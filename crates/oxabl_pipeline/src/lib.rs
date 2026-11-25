@@ -90,6 +90,7 @@ pub mod fixtures;
 mod builtin_signatures;
 mod effects;
 mod explain;
+pub mod fix;
 pub use effects::{EffectFile, Elsewhere, Routine, WorkspaceEffects};
 pub mod completion;
 mod config;

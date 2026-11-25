@@ -12,7 +12,7 @@
 
 mod base;
 mod call_fill;
-mod case;
+pub(crate) mod case;
 mod context;
 mod handles;
 mod header;
@@ -24,7 +24,7 @@ mod paths;
 mod rank;
 mod records;
 mod snippets;
-mod tokens;
+pub(crate) mod tokens;
 mod types;
 
 use std::path::{Path, PathBuf};
