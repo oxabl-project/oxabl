@@ -508,6 +508,22 @@ oxabl check src --baseline oxabl-baseline.json                     # fail only o
 
 The `message` field is only for the reader; matching does not use it. A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
 
+#### Fix
+
+`oxabl check --fix` applies the preferred quick fix of each reported finding and writes the files. The fixes and their rules are in `docs/design/quick-fixes.md`.
+
+```sh
+oxabl check src --fix                       # fix every reported finding that has a preferred fix
+oxabl check src --fix --fix-only TX006      # only this rule, by code or by name; repeatable, or comma-separated
+oxabl check src --fix --json                # the report has a `fix` object
+```
+
+- The fix phase analyses the tree on its own, with branch tracking, and applies the preferred fixes of each file together or not at all. A finding that `--baseline` hides is not fixed.
+- A file is written only when no two edits change the same text, the token guard of the formatter holds for the whole file, the fixed text parses and a fixed finding is gone, and the file did not change on disk while the run went on. It is written through a temporary file and a rename, in its own encoding. Otherwise it stays as it was, and stderr says `not fixed <path>: <reason>`. A written file has the line `fixed <path>: <n> fixes` on stderr.
+- The analysis after the fix phase reports the files as they are on disk. The findings, the format channel and the exit code come from that run.
+- `--fix` is one pass, and exits 2 with `--no-lint`, `--update-baseline` or `--watch`. `--fix-only` needs `--fix`; an unknown rule exits 2.
+- `crates/oxabl/tests/quick_fix_cli.rs` tests it through the binary. The markers `OXABL-TEST-FAULT:fix.conflict`, `OXABL-TEST-FAULT:fix.guard`, `OXABL-TEST-PANIC:fix.apply` and `OXABL-TEST-HOLD:fix.write` in a source make a test build of `oxabl` conflict two fixes, add a token to the fixed text, panic in the engine, or wait before the file is read again; no other build reads them.
+
 #### Summary
 
 A large result is not a work queue. Use `--summary` to get counts instead of each finding:

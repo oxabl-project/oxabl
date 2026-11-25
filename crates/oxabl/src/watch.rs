@@ -284,6 +284,7 @@ fn cycle(
         decoding: config.decoding,
         collect_includers: false,
         includers: std::sync::OnceLock::new(),
+        keep_sources: false,
     };
     let tasks: Vec<Task<'_>> = files
         .iter()

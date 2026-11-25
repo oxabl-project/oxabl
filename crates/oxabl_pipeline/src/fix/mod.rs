@@ -6,6 +6,7 @@
 //! the file, and keeps a fix only when it passes the token guard
 //! ([`edits_keep_tokens`]) on the root's own text.
 
+mod apply;
 mod guard;
 
 use oxabl_common::{Diagnostic, Fix};
@@ -15,7 +16,8 @@ use oxabl_style::KeywordCase;
 use crate::completion::case::{Case, is_keyword};
 use crate::completion::tokens::TokenStream;
 
-pub use guard::{TextEdit, apply_edits, edits_keep_tokens};
+pub use apply::{Applied, FixRequest, Refusal, Replacement, apply_fixes};
+pub use guard::{TextEdit, apply_edits, edits_keep_tokens, text_keeps_tokens};
 
 /// The line break of `text`: `\r\n` when its first line break is `\r\n`,
 /// else `\n`.

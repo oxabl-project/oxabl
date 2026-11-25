@@ -252,6 +252,15 @@ pub mod panic_sites {
     /// waits, for [`injected_limit_at`](super::injected_limit_at). The marker is in
     /// the workspace root path.
     pub const MCP_PROGRESS_INTERVAL: &str = "mcp.progress";
+    /// The `--fix` engine while it applies the fixes of one file: a panic
+    /// marker, and the fault marker `fix.conflict` and `fix.guard`.
+    pub const FIX_APPLY: &str = "fix.apply";
+    /// The wait of `--fix` before it reads a file again to write it.
+    pub const FIX_WRITE: &str = "fix.write";
+    /// The fault of `--fix` that makes two fixes change the same text.
+    pub const FIX_CONFLICT: &str = "fix.conflict";
+    /// The fault of `--fix` that adds a token to the fixed text.
+    pub const FIX_GUARD: &str = "fix.guard";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a
@@ -436,6 +445,25 @@ pub const TEST_COUNT_MARKER: &str = "OXABL-TEST-COUNT";
 pub fn count_requested(site: &str, source: &str) -> bool {
     #[cfg(feature = "test-panics")]
     return source.contains(&format!("{TEST_COUNT_MARKER}:{site}"));
+
+    #[cfg(not(feature = "test-panics"))]
+    {
+        let _ = (site, source);
+        false
+    }
+}
+
+/// The marker that makes a site do a wrong thing on purpose, for a test that
+/// shows a safeguard catches it: `OXABL-TEST-FAULT:<site>` in the source, as
+/// with [`TEST_PANIC_MARKER`].
+pub const TEST_FAULT_MARKER: &str = "OXABL-TEST-FAULT";
+
+/// Whether `source` asks this `site` to fault with [`TEST_FAULT_MARKER`].
+/// Always `false` unless the test-only `test-panics` feature is enabled.
+#[inline]
+pub fn fault_injected(site: &str, source: &str) -> bool {
+    #[cfg(feature = "test-panics")]
+    return source.contains(&format!("{TEST_FAULT_MARKER}:{site}"));
 
     #[cfg(not(feature = "test-panics"))]
     {

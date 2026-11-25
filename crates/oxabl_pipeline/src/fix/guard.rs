@@ -46,6 +46,12 @@ pub fn edits_keep_tokens(text: &str, edits: &[TextEdit]) -> bool {
     let Some(after_text) = apply_edits(text, edits) else {
         return false;
     };
+    text_keeps_tokens(text, edits, &after_text)
+}
+
+/// As [`edits_keep_tokens`], for an `after_text` that the caller made from
+/// `text` and `edits`: it fails when `after_text` is not what the edits make.
+pub fn text_keeps_tokens(text: &str, edits: &[TextEdit], after_text: &str) -> bool {
     let before_tokens = tokenize(text);
     let cuts = |at: usize| {
         before_tokens
@@ -78,15 +84,15 @@ pub fn edits_keep_tokens(text: &str, edits: &[TextEdit]) -> bool {
         expected.extend(token_stream(edit.new_text, tokens));
     }
     expected.extend(before[next..].iter().copied());
-    let after_tokens = tokenize(&after_text);
-    let after = token_stream(&after_text, &after_tokens);
+    let after_tokens = tokenize(after_text);
+    let after = token_stream(after_text, &after_tokens);
     expected.len() == after.len()
         && expected
             .iter()
             .zip(&after)
             .all(|(a, b)| stream_tokens_equal(a, b))
         && literal_tab_columns(text, &before_tokens)
-            == literal_tab_columns(&after_text, &after_tokens)
+            == literal_tab_columns(after_text, &after_tokens)
 }
 
 #[cfg(test)]

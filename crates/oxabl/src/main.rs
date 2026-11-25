@@ -21,6 +21,7 @@ mod build_probe;
 mod build_run;
 #[cfg(unix)]
 mod build_view;
+mod check_fix;
 mod display_path;
 mod explain;
 mod fix_cmd;
@@ -226,6 +227,29 @@ enum Cli {
         /// (exit 0). Not combinable with `--json` or `--baseline`.
         #[arg(long, conflicts_with_all = ["json", "baseline"])]
         watch: bool,
+
+        /// Apply the preferred fix of each reported finding, and write the files.
+        ///
+        /// A fix is a text edit that removes its finding: `NO-UNDO` added to a
+        /// definition, an unused variable removed, a lock added to a read, a
+        /// `USING` added. Only findings that the run reports are fixed, so a
+        /// baselined finding is not. A file is written only when all its fixes
+        /// apply, the token guard of the formatter holds for the whole file, and
+        /// the fixed text parses; otherwise it stays as it is and a `not fixed`
+        /// line on stderr says why. The write goes through a temporary file and
+        /// a rename.
+        ///
+        /// One pass: the findings, the format channel and the exit code are those
+        /// of the files as they are on disk after the fixes. `--json` adds a `fix`
+        /// object. Not combinable with `--no-lint`, `--update-baseline` or
+        /// `--watch`.
+        #[arg(long, conflicts_with_all = ["no_lint", "update_baseline", "watch"])]
+        fix: bool,
+
+        /// Fix only these rules, by code or by name (`TX006`, `missing-no-undo`).
+        /// Repeat the option or separate the rules with commas.
+        #[arg(long, requires = "fix", value_name = "RULE", value_delimiter = ',')]
+        fix_only: Vec<String>,
     },
     /// Walk a tree and report the parser's conformance: how many files parse,
     /// which ones fail and where, and the ranked error patterns behind the
@@ -905,8 +929,17 @@ fn dispatch(cli: Cli) -> ExitCode {
             summary_top,
             jobs,
             watch,
+            fix,
+            fix_only,
         } => {
             let jobs = job_count(jobs);
+            let fix = match fix.then(|| check_fix::resolve_only(&fix_only)).transpose() {
+                Ok(only) => only.map(|only| check_fix::Mode { only }),
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(2);
+                }
+            };
             if watch {
                 return watch::run(&watch::Options {
                     path: &path,
@@ -936,6 +969,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 fail_on_encrypted,
                 summary.then_some(summary_top as usize),
                 jobs,
+                fix.as_ref(),
             )
         }
         Cli::Conformance {
@@ -1635,6 +1669,10 @@ struct CheckJsonReport {
     /// Present only with `--summary`.
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<CheckJsonSummary>,
+    /// Present only with `--fix`: the files that were written and the files
+    /// that were not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<check_fix::JsonReport>,
 }
 
 /// One lint finding, carrying the pipeline's **byte** span and, when the span is
@@ -1930,6 +1968,225 @@ struct CheckJsonFailure {
     reason: String,
 }
 
+/// The inputs of one walk over the files of a `check` run.
+struct Walk<'a> {
+    path: &'a Path,
+    json_output: bool,
+    preprocess: bool,
+    no_lint: bool,
+    baseline_file: Option<(&'a Path, bool)>,
+    include_findings: bool,
+    fail_on_encrypted: bool,
+    summary: bool,
+    jobs: usize,
+    config: &'a PipelineConfig,
+    channels: &'a Channels,
+    files: &'a [PathBuf],
+    indexed: &'a [PathBuf],
+}
+
+/// Analyse every file of the run and collect what the report is made of. With
+/// a `fix` mode the walk is the fix phase: it prints nothing, keeps the text of
+/// each file with fixes, and applies the fixes (`check_fix`).
+fn walk(
+    setup: &Walk<'_>,
+    baseline: Option<&baseline::Run>,
+    fix: Option<&check_fix::Mode>,
+) -> Result<(Totals, Option<check_fix::Report>), ExitCode> {
+    let Walk {
+        path,
+        json_output,
+        preprocess,
+        no_lint,
+        baseline_file,
+        include_findings,
+        fail_on_encrypted,
+        summary,
+        jobs,
+        config,
+        channels,
+        files,
+        indexed,
+    } = *setup;
+    let fs = config.file_system();
+    // One run handle, so one cross-file index spans the whole walk: files sharing
+    // a parent class read it once, not once each. The per-file handle below is a
+    // pointer copy off this one.
+    // The walk's own file list — no directory scan — scanned once, on `jobs`
+    // threads, which is what lets a `DEFINE SHARED` consumer find its producer
+    // even when no `RUN` names the producing file. The first file that asks for
+    // a producer starts the scan and waits for all of it; the other files do
+    // not wait, and a walk in which no file asks scans nothing.
+    let producers = LintPipeline::new(config, &fs).deferred_producers(indexed, jobs);
+    // Each thread has an index of its own, but a file that many roots reach is
+    // indexed once for the run, by the first thread that reaches it.
+    let facts = oxabl_pipeline::SharedFacts::default();
+    // The fixes of a finding need what is known of each `&IF` branch; only
+    // the JSON report and `--fix` use them.
+    let track_branches = json_output || fix.is_some();
+    let lint = LintPipeline::new(config, &fs)
+        .with_preprocess(preprocess)
+        .with_branch_tracking(track_branches)
+        .with_deferred_producers(&producers)
+        .with_shared_facts(&facts);
+    // The format pipeline is built from the resolved style and nothing else, so
+    // it *cannot* see expanded macro text however this walk is configured (R4).
+    let format = FormatPipeline::new(config.style.clone());
+
+    // Include files in a walked directory. They count as ABL files here: a
+    // directory of nothing else is checked, not a usage error.
+    let fragments: Vec<(PathBuf, PathBuf)> = if channels.diagnostics && !no_lint && path.is_dir() {
+        walk_include_fragments(path)
+            .into_iter()
+            .map(|file| {
+                let indexed_path = std::path::absolute(&file).unwrap_or_else(|_| file.clone());
+                (file, indexed_path)
+            })
+            .filter(|(_, indexed_path)| lint.with_file(indexed_path).context_free_rules_enabled())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if files.is_empty() && fragments.is_empty() {
+        eprintln!("error: no ABL files found in {}", path.display());
+        return Err(ExitCode::from(2));
+    }
+
+    // Judging needs the roots of the whole workspace: the walk starts at the
+    // directory of `oxabl.toml` and every include path lies below it. Only a
+    // fragment that text-wise creates something can report HD005.
+    let workspace = std::path::absolute(path)
+        .ok()
+        .filter(|abs| oxabl_workspace::find_workspace_root(abs).as_deref() == Some(abs.as_path()))
+        .filter(|abs| {
+            let up = |p: &PathBuf| p.components().any(|c| c == std::path::Component::ParentDir);
+            config
+                .include_paths
+                .iter()
+                .all(|p| p.starts_with(abs) && !up(p))
+                // Resolved against each root's directory: an absolute path must
+                // lie below the workspace, a relative one must not climb out.
+                && config
+                    .root_relative_include_paths
+                    .iter()
+                    .all(|p| if p.is_absolute() { p.starts_with(abs) } else { true } && !up(p))
+        });
+    let judged: Vec<PathBuf> = if workspace.is_some() {
+        fragments
+            .iter()
+            .filter(|(file, key)| {
+                lint.with_file(key).rule_enabled(oxabl_lint::HD005)
+                    && read_source(file, config.decoding)
+                        .is_ok_and(|text| text.to_ascii_lowercase().contains("create"))
+            })
+            .map(|(_, key)| key.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let skip: Vec<PathBuf> = baseline_file
+        .into_iter()
+        .filter_map(|(file, _)| std::path::absolute(file).ok())
+        .collect();
+    let pools =
+        oxabl_pipeline::IncluderPools::new(indexed, &judged, jobs, workspace, &skip, || {
+            LintPipeline::new(config, &fs)
+                .with_preprocess(preprocess)
+                .with_deferred_producers(&producers)
+                .with_shared_facts(&facts)
+        });
+    pools.prepare();
+    let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
+    let pass = CheckPass {
+        json_output,
+        summary,
+        diagnostics: channels.diagnostics,
+        no_lint,
+        no_format: !channels.format,
+        include_findings,
+        pools: Some(&judge),
+        fail_on_encrypted,
+        baseline,
+        format: &format,
+        decoding: config.decoding,
+        collect_includers: preprocess && !fragments.is_empty(),
+        includers: std::sync::OnceLock::new(),
+        keep_sources: fix.is_some(),
+    };
+    // Files first, then include fragments, so the output order is the serial
+    // order whatever the thread count. The fragments run as a second batch:
+    // they need the roots' include lists.
+    let root_tasks: Vec<Task<'_>> = files
+        .iter()
+        .zip(indexed)
+        .map(|(file, indexed_path)| Task {
+            file,
+            indexed_path,
+            fragment: false,
+        })
+        .collect();
+    let fragment_tasks: Vec<Task<'_>> = fragments
+        .iter()
+        .map(|(file, indexed_path)| Task {
+            file,
+            indexed_path,
+            fragment: true,
+        })
+        .collect();
+
+    // TX004 asks for the summaries of its callees. Built once over the walk and
+    // shared, as each thread's handle would otherwise build its own.
+    let summaries =
+        (channels.diagnostics && !no_lint && lint.callee_summaries_enabled()).then(|| {
+            std::sync::Arc::new(lint.build_workspace_effect_summaries_parallel(indexed, jobs))
+        });
+    let lint = match &summaries {
+        Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
+        None => lint,
+    };
+
+    let mut totals = Totals {
+        silent: fix.is_some(),
+        includers: pass.collect_includers.then(|| {
+            IncludersBuilder::new(
+                fragments
+                    .iter()
+                    .map(|(_, indexed_path)| indexed_path.as_path()),
+                files.len(),
+            )
+        }),
+        ..Totals::default()
+    };
+    for (tasks, last) in [(&root_tasks, false), (&fragment_tasks, true)] {
+        if last && let Some(builder) = totals.includers.take() {
+            let _ = pass.includers.set(builder.finish());
+        }
+        run_ordered(
+            jobs.min(tasks.len()),
+            config.decoding,
+            &lint,
+            || {
+                let handle = LintPipeline::new(config, &fs)
+                    .with_preprocess(preprocess)
+                    .with_branch_tracking(track_branches)
+                    .with_deferred_producers(&producers)
+                    .with_shared_facts(&facts);
+                match &summaries {
+                    Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
+                    None => handle,
+                }
+            },
+            tasks,
+            |lint, texts, task| pass.run(lint, texts, task),
+            |unit| totals.absorb(unit),
+        );
+    }
+    let included_roots = included_roots(&totals);
+    drop_fixes_of(&mut totals, &included_roots);
+    let report = fix.map(|mode| check_fix::apply(mode, &totals, &lint, config.decoding));
+    Ok((totals, report))
+}
+
 /// `oxabl check`: lint every discovered file and report formatting drift, in two
 /// channels (R14, KTD7).
 ///
@@ -1979,6 +2236,7 @@ fn run_check(
     fail_on_encrypted: bool,
     summary: Option<usize>,
     jobs: usize,
+    fix: Option<&check_fix::Mode>,
 ) -> ExitCode {
     // Config once, not once per file: a resolution reads `oxabl.toml` and every
     // `.df` it names, so doing it inside the loop would re-parse the schema for
@@ -2066,179 +2324,41 @@ fn run_check(
         .map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone()))
         .collect();
 
-    let fs = config.file_system();
-    // One run handle, so one cross-file index spans the whole walk: files sharing
-    // a parent class read it once, not once each. The per-file handle below is a
-    // pointer copy off this one.
-    // The walk's own file list — no directory scan — scanned once, on `jobs`
-    // threads, which is what lets a `DEFINE SHARED` consumer find its producer
-    // even when no `RUN` names the producing file. The first file that asks for
-    // a producer starts the scan and waits for all of it; the other files do
-    // not wait, and a walk in which no file asks scans nothing.
-    let producers = LintPipeline::new(&config, &fs).deferred_producers(&indexed, jobs);
-    // Each thread has an index of its own, but a file that many roots reach is
-    // indexed once for the run, by the first thread that reaches it.
-    let facts = oxabl_pipeline::SharedFacts::default();
-    // The fixes of a finding need what is known of each `&IF` branch; only
-    // the JSON report shows them.
-    let track_branches = json_output;
-    let lint = LintPipeline::new(&config, &fs)
-        .with_preprocess(preprocess)
-        .with_branch_tracking(track_branches)
-        .with_deferred_producers(&producers)
-        .with_shared_facts(&facts);
-    // The format pipeline is built from the resolved style and nothing else, so
-    // it *cannot* see expanded macro text however this walk is configured (R4).
-    let format = FormatPipeline::new(config.style.clone());
-
-    // Include files in a walked directory. They count as ABL files here: a
-    // directory of nothing else is checked, not a usage error.
-    let fragments: Vec<(PathBuf, PathBuf)> = if channels.diagnostics && !no_lint && path.is_dir() {
-        walk_include_fragments(path)
-            .into_iter()
-            .map(|file| {
-                let indexed_path = std::path::absolute(&file).unwrap_or_else(|_| file.clone());
-                (file, indexed_path)
-            })
-            .filter(|(_, indexed_path)| lint.with_file(indexed_path).context_free_rules_enabled())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if files.is_empty() && fragments.is_empty() {
-        eprintln!("error: no ABL files found in {}", path.display());
-        return ExitCode::from(2);
-    }
-
-    // Judging needs the roots of the whole workspace: the walk starts at the
-    // directory of `oxabl.toml` and every include path lies below it. Only a
-    // fragment that text-wise creates something can report HD005.
-    let workspace = std::path::absolute(path)
-        .ok()
-        .filter(|abs| oxabl_workspace::find_workspace_root(abs).as_deref() == Some(abs.as_path()))
-        .filter(|abs| {
-            let up = |p: &PathBuf| p.components().any(|c| c == std::path::Component::ParentDir);
-            config
-                .include_paths
-                .iter()
-                .all(|p| p.starts_with(abs) && !up(p))
-                // Resolved against each root's directory: an absolute path must
-                // lie below the workspace, a relative one must not climb out.
-                && config
-                    .root_relative_include_paths
-                    .iter()
-                    .all(|p| if p.is_absolute() { p.starts_with(abs) } else { true } && !up(p))
-        });
-    let judged: Vec<PathBuf> = if workspace.is_some() {
-        fragments
-            .iter()
-            .filter(|(file, key)| {
-                lint.with_file(key).rule_enabled(oxabl_lint::HD005)
-                    && read_source(file, config.decoding)
-                        .is_ok_and(|text| text.to_ascii_lowercase().contains("create"))
-            })
-            .map(|(_, key)| key.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let skip: Vec<PathBuf> = baseline_file
-        .into_iter()
-        .filter_map(|(file, _)| std::path::absolute(file).ok())
-        .collect();
-    let pools =
-        oxabl_pipeline::IncluderPools::new(&indexed, &judged, jobs, workspace, &skip, || {
-            LintPipeline::new(&config, &fs)
-                .with_preprocess(preprocess)
-                .with_deferred_producers(&producers)
-                .with_shared_facts(&facts)
-        });
-    pools.prepare();
-    let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
-    let pass = CheckPass {
+    let setup = Walk {
+        path,
         json_output,
-        summary: summary.is_some(),
-        diagnostics: channels.diagnostics,
+        preprocess,
         no_lint,
-        no_format: !channels.format,
+        baseline_file,
         include_findings,
-        pools: Some(&judge),
         fail_on_encrypted,
-        baseline: baseline.as_ref(),
-        format: &format,
-        decoding: config.decoding,
-        collect_includers: preprocess && !fragments.is_empty(),
-        includers: std::sync::OnceLock::new(),
+        summary: summary.is_some(),
+        jobs,
+        config: &config,
+        channels: &channels,
+        files: &files,
+        indexed: &indexed,
     };
-    // Files first, then include fragments, so the output order is the serial
-    // order whatever the thread count. The fragments run as a second batch:
-    // they need the roots' include lists.
-    let root_tasks: Vec<Task<'_>> = files
-        .iter()
-        .zip(&indexed)
-        .map(|(file, indexed_path)| Task {
-            file,
-            indexed_path,
-            fragment: false,
-        })
-        .collect();
-    let fragment_tasks: Vec<Task<'_>> = fragments
-        .iter()
-        .map(|(file, indexed_path)| Task {
-            file,
-            indexed_path,
-            fragment: true,
-        })
-        .collect();
-
-    // TX004 asks for the summaries of its callees. Built once over the walk and
-    // shared, as each thread's handle would otherwise build its own.
-    let summaries =
-        (channels.diagnostics && !no_lint && lint.callee_summaries_enabled()).then(|| {
-            std::sync::Arc::new(lint.build_workspace_effect_summaries_parallel(&indexed, jobs))
-        });
-    let lint = match &summaries {
-        Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
-        None => lint,
-    };
-
-    let mut totals = Totals {
-        includers: pass.collect_includers.then(|| {
-            IncludersBuilder::new(
-                fragments
-                    .iter()
-                    .map(|(_, indexed_path)| indexed_path.as_path()),
-                files.len(),
-            )
-        }),
-        ..Totals::default()
-    };
-    for (tasks, last) in [(&root_tasks, false), (&fragment_tasks, true)] {
-        if last && let Some(builder) = totals.includers.take() {
-            let _ = pass.includers.set(builder.finish());
+    let mut fix_report = None;
+    if let Some(mode) = fix {
+        // The fix phase runs on its own analysis, with a baseline of its own so
+        // that the run's counts are made once. It writes the files that it can
+        // fix; the analysis below then reports the files as they are on disk.
+        let fixing_baseline =
+            baseline_file.and_then(|(file, _)| baseline::Run::open(file, false, path).ok());
+        match walk(&setup, fixing_baseline.as_ref(), Some(mode)) {
+            Ok((_, report)) => fix_report = report,
+            Err(code) => return code,
         }
-        run_ordered(
-            jobs.min(tasks.len()),
-            config.decoding,
-            &lint,
-            || {
-                let handle = LintPipeline::new(&config, &fs)
-                    .with_preprocess(preprocess)
-                    .with_branch_tracking(track_branches)
-                    .with_deferred_producers(&producers)
-                    .with_shared_facts(&facts);
-                match &summaries {
-                    Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
-                    None => handle,
-                }
-            },
-            tasks,
-            |lint, texts, task| pass.run(lint, texts, task),
-            |unit| totals.absorb(unit),
-        );
     }
-    let included_roots = included_roots(&totals);
-    drop_fixes_of(&mut totals, &included_roots);
+    let mut totals = match walk(&setup, baseline.as_ref(), None) {
+        Ok((totals, _)) => totals,
+        Err(code) => return code,
+    };
+    if let Some(report) = &mut fix_report {
+        report.print();
+        totals.failures.append(&mut report.failures);
+    }
     let Totals {
         diagnostics,
         preproc,
@@ -2254,6 +2374,8 @@ fn run_check(
         row_files: _,
         included: _,
         unread: _,
+        silent: _,
+        fix_sources: _,
     } = totals;
     let not_checked = encrypted_files + withheld_files;
 
@@ -2283,7 +2405,8 @@ fn run_check(
             // 4: a diagnostic row carries its `related` locations.
             // 5: a finding in an include carries its `includers`, and `summary`
             // is there with `--summary`.
-            // 6: a diagnostic row carries its quick `fixes`.
+            // 6: a diagnostic row carries its quick `fixes`, and `--fix` adds
+            // the `fix` object.
             version: 6,
             files_checked: files.len() - not_checked,
             include_files_checked,
@@ -2303,6 +2426,7 @@ fn run_check(
             failures,
             baseline,
             summary,
+            fix: fix_report.as_ref().map(check_fix::Report::json),
         };
         match serde_json::to_string_pretty(&report) {
             Ok(s) => println!("{s}"),
@@ -2578,6 +2702,9 @@ struct Unit {
     reads: Vec<PathBuf>,
     /// The names of the includes the root's expansion did not read.
     unread: Vec<String>,
+    /// The text of the root, when the run keeps it for `--fix` and the root
+    /// has findings with fixes.
+    fix_source: Option<String>,
 }
 
 /// The run's report, built from its units in file order.
@@ -2601,11 +2728,20 @@ struct Totals {
     /// The file names of the includes that a root of the run did not read, in
     /// lower case.
     unread: HashSet<String>,
+    /// The fix phase prints nothing: the analysis after it does.
+    silent: bool,
+    /// The text that a root with fixes was analysed from, by file.
+    fix_sources: HashMap<PathBuf, String>,
 }
 
 impl Totals {
     fn absorb(&mut self, unit: Unit) {
-        unit.output.flush();
+        if !self.silent {
+            unit.output.flush();
+        }
+        if let (Some(file), Some(text)) = (&unit.file, unit.fix_source) {
+            self.fix_sources.insert(file.clone(), text);
+        }
         self.row_files.push((unit.file, unit.diagnostics.len()));
         self.included.extend(unit.reads);
         self.unread
@@ -2660,6 +2796,8 @@ struct CheckPass<'a> {
     collect_includers: bool,
     /// Set once every root has run; the include files read it.
     includers: std::sync::OnceLock<Includers>,
+    /// Whether a root keeps its text when its findings have fixes (`--fix`).
+    keep_sources: bool,
 }
 
 impl CheckPass<'_> {
@@ -2886,6 +3024,9 @@ impl CheckPass<'_> {
                 reported
             };
             report_findings(self, &display, indexed_path, &root, reported, None, unit);
+            if self.keep_sources && unit.diagnostics.iter().any(|row| !row.fixes.is_empty()) {
+                unit.fix_source = Some(source.to_string());
+            }
 
             if self.include_findings {
                 let no_lint = self.no_lint;

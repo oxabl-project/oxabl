@@ -16,6 +16,7 @@ oxabl check src --include-findings --json
 - Preprocessing is on by default. `--no-preprocess` skips includes and `&IF` and floods `LINT0001`; use it only when include paths are not set up.
 - `--no-lint` hides lint findings; parse and semantic errors still fail the gate. `--no-format` skips the drift channel.
 - `--include-findings`: also report findings inside includes, once per including program, at the include's own path and line. They count toward the exit code. Not combinable with `--baseline`.
+- `--fix` writes the preferred quick fixes (see Fix below).
 - Exit: `0` clean; `1` any finding, drift or failed file; `2` usage or `oxabl.toml` error, a missing baseline, or nothing to check (both `[workspace.features]` off, or no ABL files found).
 
 ### JSON (`version` 6)
@@ -43,6 +44,21 @@ oxabl check src --include-findings --json
 - `failures`: files that could not be read or analysed (exit 1).
 - `preproc`: include and preprocessor coverage warnings (no exit effect).
 - Optional keys: `related`, `includers`, `fixes` on a row; `include_files_checked`, `include_diagnostics` (`--include-findings`), `baseline` (`--baseline`; then `diagnostics` holds only new findings), `summary` (`--summary`), `fragment_roots`.
+
+### Fix
+
+```sh
+oxabl check src --fix
+oxabl check src --fix --fix-only TX006
+oxabl check src --fix --fix-only missing-no-undo,unused-variable --json
+```
+
+- `--fix` applies the preferred fix of each reported finding and writes the file. A finding that `--baseline` hides is not fixed. A finding with no preferred fix (a choice of two fixes) is not fixed.
+- A file is written only when all its fixes apply: no two edits change the same text, the token guard of the formatter holds for the whole file, the fixed text parses, and the file did not change on disk during the run. Otherwise it stays as it is and stderr says `not fixed <path>: <reason>`. The write goes through a temporary file and a rename, in the encoding of the file.
+- stderr has one line for each file with fixes: `fixed <path>: 2 fixes`. With `--json` the report has `fix`: `{ "fixed": [ { "path": ..., "fixes": 2 } ], "not_fixed": [ { "path": ..., "reason": ... } ] }`.
+- One pass. The findings, the format channel and the exit code are those of the files as they are after the fixes, so exit `0` means no finding is left.
+- `--fix-only RULE` limits the fixes to these rules, by code or by name; repeat it or separate the rules with commas. An unknown rule is exit 2. `--fix` is not combinable with `--no-lint`, `--update-baseline` or `--watch`, and `--fix-only` needs `--fix` (exit 2).
+- A fix is never offered in an include file, in a file with a parse error, in a file that another checked file includes, or in text that an include or a preprocessor name writes.
 
 ### Include files
 
