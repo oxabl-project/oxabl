@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use oxabl_pipeline::completion::{
-    CachedListing, ClassMemo, CompletionBase, CompletionRequest, DirListing, FreshListing,
-    ListingCache, Prior, complete, lex, wants_base,
+    CachedListing, CallArguments, ClassMemo, CompletionBase, CompletionRequest, DeclaredCallees,
+    DirListing, FreshListing, ListingCache, Prior, complete, lex, wants_base,
 };
 use oxabl_pipeline::{LintPipeline, PipelineConfig};
 use oxabl_schema::test_support::schema_from_df;
@@ -127,11 +127,18 @@ fn bench_completion(c: &mut Criterion) {
             path: &path,
             keyword_case: KeywordCase::Uppercase,
             snippets: true,
+            call_arguments: CallArguments::Fill,
             trigger: None,
             config: &config,
             listing: &listing,
         };
         let base_tokens = lex(&text);
+        // The daemon makes the table once for each base, off the request path.
+        let callees = DeclaredCallees::of(
+            &handle
+                .navigation_with(&expansion, Arc::clone(&model), &none)
+                .expect("it preprocesses"),
+        );
         let ask = |request: &CompletionRequest<'_>, base_text: &str| {
             let navigation = handle
                 .navigation_with(&expansion, Arc::clone(&model), &none)
@@ -143,6 +150,7 @@ fn bench_completion(c: &mut Criterion) {
                 stale: false,
                 tokens: Some(&base_tokens),
                 classes: None,
+                callees: Some(&callees),
             };
             complete(request, Some(&base)).map_or(0, |list| list.items.len())
         };
@@ -237,11 +245,17 @@ fn bench_large_directory(c: &mut Criterion) {
             path: &path,
             keyword_case: KeywordCase::Uppercase,
             snippets: true,
+            call_arguments: CallArguments::Fill,
             trigger: None,
             config: &config,
             listing,
         };
         let tokens = lex(&text);
+        let callees = DeclaredCallees::of(
+            &handle
+                .navigation_with(&expansion, Arc::clone(&model), &none)
+                .expect("it preprocesses"),
+        );
         let ask = || {
             let navigation = handle
                 .navigation_with(&expansion, Arc::clone(&model), &none)
@@ -253,6 +267,7 @@ fn bench_large_directory(c: &mut Criterion) {
                 stale: false,
                 tokens: Some(&tokens),
                 classes: None,
+                callees: Some(&callees),
             };
             complete(&request, Some(&base)).map_or(0, |list| list.items.len())
         };
@@ -344,6 +359,7 @@ fn bench_members(c: &mut Criterion) {
             path,
             keyword_case: KeywordCase::Uppercase,
             snippets: true,
+            call_arguments: CallArguments::Fill,
             trigger: None,
             config: &config,
             listing: &listing,
@@ -372,6 +388,7 @@ fn bench_members(c: &mut Criterion) {
                     stale: false,
                     tokens: Some(&tokens),
                     classes: classes.map(|memo| memo.at(0)),
+                    callees: None,
                 };
                 complete(request, Some(&base)).map_or(0, |list| list.items.len())
             };
