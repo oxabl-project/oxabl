@@ -26,7 +26,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 
 | Tests | Location |
 | --- | --- |
-| Observed analysis (slice 1) | `crates/oxabl_pipeline/tests/observations.rs` |
+| Observed analysis (slice 1) | `crates/oxabl_pipeline/tests/integration/observations.rs` |
 | CLI build and plan | `crates/oxabl/tests/build_*.rs`, one file per behaviour group |
 | Golden key vectors | `crates/oxabl/tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
 | Worker program: golden digest of the compile part, the alias, the driver lint | `crates/oxabl_build/tests/worker_program.rs` |

@@ -292,7 +292,7 @@ in the coordinates of the file that writes each) and
 in the expanded text, and `ExpandedFile::defines` (`PlacedDefine`) and
 `ExpandedFile::include_arguments` carry them. `CompletionRequest` has the
 configuration and the file system, so `RUN` and `{` list directories with no
-base. Crate tests: `crates/oxabl_pipeline/tests/completion_paths.rs` (a
+base. Crate tests: `crates/oxabl_pipeline/tests/integration/completion_paths.rs` (a
 directory that cannot be listed, a directory that does not exist, the scope
 of a `&SCOPED-DEFINE`).
 

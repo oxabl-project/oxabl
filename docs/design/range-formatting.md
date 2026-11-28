@@ -63,7 +63,7 @@ Three more rules keep the result the same as the whole-file result:
 ## Properties
 
 - **Formatting a range and then the whole file gives the formatting of the
-  whole file.** `crates/oxabl_formatter/tests/range.rs` checks this for the
+  whole file.** `crates/oxabl_formatter/tests/integration/range.rs` checks this for the
   fixtures of the formatter, for awkward sources, and for each of them with its
   indentation removed, with an uneven indentation, and with a constant
   indentation added. It uses the `default_base` and the `oestandards` styles.

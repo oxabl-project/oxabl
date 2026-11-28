@@ -4,7 +4,7 @@
 //! resolve and the file depends on that table. Runs the real `BatchIndex`
 //! against a loaded schema.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 

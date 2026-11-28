@@ -704,7 +704,7 @@ Triggers are the build at open, saves, and a file watcher on
 file is never a trigger, so r-code that a build writes beside the sources
 starts no build (the e2e scenario `build-beside-source`). The language server
 registers no glob that matches a `.r` file either, and an `.r` event that a
-client sends anyway recomputes no open buffer (`crates/oxabl_lsp/tests/watcher_e2e.rs`). The
+client sends anyway recomputes no open buffer (`crates/oxabl_lsp/tests/integration/watcher_e2e.rs`). The
 watcher is there because agents, `git` and other tools edit files without a
 save. A save is also seen by the watcher. The extension keeps the modification
 time and size of each file at its last event, so the second event of one save

@@ -6,7 +6,7 @@
 //!
 //! All fixtures are synthetic ABL.
 
-mod support;
+use crate::support;
 
 use std::str::FromStr;
 use std::thread;

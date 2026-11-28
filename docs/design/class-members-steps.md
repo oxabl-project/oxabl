@@ -75,7 +75,7 @@ false positive before member types make it more frequent.
   lattice and is unchanged.
 
 Verify: `cargo test -p oxabl_semantic -p oxabl_lint`; clippy. Add to
-`crates/oxabl_lint/tests/lint0004_inheritance_assignability.rs` the case above
+`crates/oxabl_lint/tests/integration/lint0004_inheritance_assignability.rs` the case above
 with a `BatchIndex` over an in-memory workspace: silent with `app.Middle`
 absent, still reported when `app.Middle` exists and does not inherit
 `app.Top`. Break the lattice change and see the first case fail.
@@ -229,7 +229,7 @@ list each one in the report.
 - Tests that pin the old boundary, and change here with their reason:
   - `check.rs` `check_method_call_type_is_unknown_v1`: a method call on an
     unresolved receiver stays `Unknown`; rename and keep that assertion.
-  - `crates/oxabl_lint/tests/cross_file_inheritance.rs`
+  - `crates/oxabl_lint/tests/integration/cross_file_inheritance.rs`
     `a_colon_qualified_call_on_this_object_stays_unjudged`: becomes a test that
     `THIS-OBJECT:calc-total()` into a `LOGICAL` is reported.
   - `cross_file_inheritance.rs` `inherited_overloads_do_not_lend_calls_the_first_return_type`

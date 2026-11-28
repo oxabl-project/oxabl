@@ -1,7 +1,7 @@
 //! A scalar assigned to an `EXTENT` variable assigns every element, so
 //! `type-mismatch-assignment` judges it against the element type.
 
-mod support;
+use crate::support;
 
 use support::lint0004_without_index;
 

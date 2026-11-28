@@ -13,7 +13,7 @@
 //! dev-dependencies) makes a guarded site panic when the source carries
 //! `OXABL-TEST-PANIC:<site>` in a comment. All fixtures are synthetic ABL.
 
-mod support;
+use crate::support;
 
 use std::str::FromStr;
 use std::thread;

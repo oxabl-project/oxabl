@@ -3,7 +3,7 @@
 //! rules as inherited methods: `PROTECTED` and `PUBLIC` reach it, `PRIVATE`
 //! (the default for a data member) does not. These run the real `BatchIndex`.
 
-mod support;
+use crate::support;
 
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_semantic::{

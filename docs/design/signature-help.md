@@ -420,6 +420,6 @@ that is next to others that are.
 `crates/oxabl_pipeline/tests/signature_include_cost.rs` counts the calls of
 `tokenize` of a request: they do not follow the methods of the class, and an
 include file is lexed once for all the methods that write it.
-`crates/oxabl_pipeline/tests/signature_include_root.rs` tests that a routine of
+`crates/oxabl_pipeline/tests/integration/signature_include_root.rs` tests that a routine of
 the unit with a parameter include has no signature when the text that is read
 for the unit is not the text that was analysed.

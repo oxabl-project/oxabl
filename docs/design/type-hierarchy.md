@@ -526,7 +526,7 @@ set), and the tests count these lines. A class file with
   of its progress, and the build goes on: the next request finds its index, and
   only one index was built.
 
-`crates/oxabl_pipeline/tests/class_name_span.rs` and
+`crates/oxabl_pipeline/tests/integration/class_name_span.rs` and
 `crates/oxabl_index/tests/search_base_head.rs` check the two readers of the head
 of a file against the readers of the whole file. The
 `vitest` tests of `clients/vscode/src/superMethodModel.test.ts` pin what the
