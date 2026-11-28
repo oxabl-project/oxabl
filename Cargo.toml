@@ -48,6 +48,14 @@ binaries-rev = "0adaa4899993205d48ba994799ed21b59d0529f9"
 unsafe_code = "deny"
 unused_must_use = "deny"
 
+# The browser artifact (`scripts/build-wasm.sh`): a visitor downloads it, so
+# size matters more than speed. Native release builds keep `release`.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 too_many_lines = "deny"

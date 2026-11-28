@@ -770,24 +770,7 @@ fn schema_files(
             named.push(((path, stem), file));
         }
     }
-    let mut last = std::collections::HashMap::new();
-    for (at, (key, _)) in named.iter().enumerate() {
-        last.insert(key.clone(), at);
-    }
-    let mut files = Vec::with_capacity(last.len());
-    for (at, (key, file)) in named.iter().enumerate() {
-        let kept = last[key];
-        if kept == at {
-            files.push(file.clone());
-        } else {
-            warnings.push(ConfigWarning::SchemaPath(format!(
-                "`{}` is named more than once (last as `{}`); it is loaded once, at its last place",
-                file.display(),
-                named[kept].1.display()
-            )));
-        }
-    }
-    files
+    dedupe_schema_files(&named, warnings)
 }
 
 /// The schema entries as written, anchored: `--schema`, or else
@@ -958,6 +941,129 @@ impl PipelineConfig {
         self.schema_loaded = loaded;
         warnings
     }
+
+    /// Load the schema of `config` from `fs` into a configuration that
+    /// [`resolve_from_config_deferred`] left without one.
+    ///
+    /// Mirrors [`load_schema`](Self::load_schema) — anchors
+    /// `[workspace.schema].files` against `root`, expands directories through
+    /// `fs.list_dir`, deduplicates last-write-wins, populates
+    /// `preprocessor.inferred_databases` when `databases` is absent, and calls
+    /// [`SchemaLoader::load_files`].
+    pub fn load_schema_from_fs(
+        &mut self,
+        config: &WorkspaceConfig,
+        root: &Path,
+        fs: &dyn oxabl_workspace::FileSystem,
+    ) -> Vec<ConfigWarning> {
+        assert!(
+            !root.as_os_str().is_empty(),
+            "workspace root must not be empty"
+        );
+        let mut warnings = Vec::new();
+        let files = schema_files_from_fs(config, root, fs, &mut warnings);
+        if files.is_empty() {
+            self.schema = Schema::empty();
+            self.schema_loaded = false;
+            if self.preprocessor.databases.is_none() {
+                self.preprocessor.inferred_databases = None;
+            }
+            return warnings;
+        }
+        if self.preprocessor.databases.is_none() {
+            self.preprocessor.inferred_databases = Some(logical_database_names(&files));
+        }
+        let (schema, diags) = SchemaLoader::load_files(&files, fs);
+        warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
+        self.schema = schema;
+        self.schema_loaded = true;
+        warnings
+    }
+}
+
+/// The `.df` files `config` names in `fs`, directories expanded through
+/// `fs.list_dir` and deduplicated last-write-wins without touching disk.
+fn schema_files_from_fs(
+    config: &WorkspaceConfig,
+    root: &Path,
+    fs: &dyn oxabl_workspace::FileSystem,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<PathBuf> {
+    let mut named: Vec<((PathBuf, String), PathBuf)> = Vec::new();
+    for entry in &schema_entries(config, root, None) {
+        for file in expand_schema_entry_from_fs(entry, fs, warnings) {
+            let normalized = oxabl_index::search::normalize_lexically(&file);
+            let stem = file
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            named.push(((normalized, stem), file));
+        }
+    }
+    dedupe_schema_files(&named, warnings)
+}
+
+/// Deduplicate expanded schema paths last-write-wins, warning on shadowed copies.
+fn dedupe_schema_files(
+    named: &[((PathBuf, String), PathBuf)],
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<PathBuf> {
+    let mut last = std::collections::HashMap::with_capacity(named.len());
+    for (at, (key, _)) in named.iter().enumerate() {
+        last.insert(key, at);
+    }
+    let mut files = Vec::with_capacity(last.len());
+    for (at, (key, file)) in named.iter().enumerate() {
+        let kept = last[key];
+        if kept == at {
+            files.push(file.clone());
+        } else {
+            warnings.push(ConfigWarning::SchemaPath(format!(
+                "`{}` is named more than once (last as `{}`); it is loaded once, at its last place",
+                file.display(),
+                named[kept].1.display()
+            )));
+        }
+    }
+    assert!(files.len() <= named.len());
+    files
+}
+
+/// Expand one anchored schema entry against `fs` without touching the host disk.
+fn expand_schema_entry_from_fs(
+    entry: &Path,
+    fs: &dyn oxabl_workspace::FileSystem,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<PathBuf> {
+    let normalized = oxabl_index::search::normalize_lexically(entry);
+    if fs.exists(&normalized) {
+        return vec![normalized];
+    }
+    if let Some(entries) = fs.list_dir(&normalized) {
+        let mut files: Vec<PathBuf> = entries
+            .into_iter()
+            .filter(|item| {
+                !item.is_dir
+                    && Path::new(&item.name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("df"))
+            })
+            .map(|item| normalized.join(&item.name))
+            .collect();
+        // The same order as `df_files_in_dir` on disk: it decides which
+        // copy of a table a later file overrides.
+        files.sort();
+        if files.is_empty() {
+            warnings.push(ConfigWarning::SchemaPath(format!(
+                "`{}` matched no .df files; schema-backed resolution is off for this run",
+                normalized.display()
+            )));
+        }
+        return files;
+    }
+    // Missing path: let SchemaLoader::load_files emit SCHEMA0001, matching disk.
+    vec![normalized]
 }
 
 /// A warning for each `[workspace.lint]` name the built-in rule registry does
@@ -2040,5 +2146,153 @@ mod tests {
         };
         assert!(none.searches_any_path());
         assert!(!PipelineConfig::default().searches_any_path());
+    }
+
+    #[test]
+    fn load_schema_from_fs_loads_single_file_and_infers_db() {
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        fs.insert(
+            PathBuf::from("/ws/schema/sp2k.df"),
+            "ADD TABLE \"Customer\"\n  AREA \"Schema Area\"\nADD FIELD \"CustNum\" OF \"Customer\" AS integer\n",
+        );
+        let ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema/sp2k.df\"]\n",
+        )
+        .unwrap();
+        let (mut config, resolve_warnings) =
+            resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+        assert!(resolve_warnings.is_empty());
+        assert!(!config.schema_loaded);
+
+        let warnings = config.load_schema_from_fs(&ws, Path::new("/ws"), &fs);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(config.schema_loaded);
+        assert!(config.schema.table("Customer").is_some());
+        assert_eq!(
+            config.preprocessor.inferred_databases,
+            Some(vec!["sp2k".to_string()])
+        );
+    }
+
+    #[test]
+    fn load_schema_from_fs_expands_virtual_directory_sorted_and_warns_on_empty() {
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        // Second file alphabetically redeclares `Item` with an extra field,
+        // proving sorted load order (a.df then b.df).
+        fs.insert(
+            PathBuf::from("/ws/schema/b.df"),
+            "ADD TABLE \"Order\"\n  AREA \"Schema Area\"\n",
+        );
+        fs.insert(
+            PathBuf::from("/ws/schema/a.df"),
+            "ADD TABLE \"Customer\"\n  AREA \"Schema Area\"\n",
+        );
+        fs.insert(PathBuf::from("/ws/schema/notes.txt"), "ignored");
+        let ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema\"]\n",
+        )
+        .unwrap();
+        let (mut config, _) =
+            resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+        let warnings = config.load_schema_from_fs(&ws, Path::new("/ws"), &fs);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(config.schema_loaded);
+        assert!(config.schema.table("Customer").is_some());
+        assert!(config.schema.table("Order").is_some());
+        assert_eq!(
+            config.preprocessor.inferred_databases,
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+
+        // Directory with no `.df` files emits SchemaPath and leaves schema unloaded.
+        let mut empty_fs = oxabl_workspace::InMemoryFileSystem::new();
+        empty_fs.insert(PathBuf::from("/ws/empty/readme.txt"), "no schemas here");
+        let empty_ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"empty\"]\n",
+        )
+        .unwrap();
+        let (mut empty_config, _) =
+            resolve_from_config_deferred(&empty_ws, Path::new("/ws"), &ConfigOverrides::default());
+        let empty_warnings =
+            empty_config.load_schema_from_fs(&empty_ws, Path::new("/ws"), &empty_fs);
+        assert!(!empty_config.schema_loaded);
+        assert!(
+            empty_warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::SchemaPath(_))),
+            "expected SchemaPath warning, got {empty_warnings:?}"
+        );
+    }
+
+    // A schema folder loads in the same order from memory as from disk: the
+    // order decides which file's copy of a table wins.
+    #[test]
+    fn load_schema_from_fs_orders_a_folder_like_the_disk_path() {
+        let names = ["b.df", "B2.df", "a.df", "A1.df"];
+        let dir = tempfile::tempdir().unwrap();
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        for name in names {
+            std::fs::write(dir.path().join(name), "").unwrap();
+            fs.insert(PathBuf::from("/ws/schema").join(name), "");
+        }
+        let on_disk: Vec<String> = oxabl_schema::df_files_in_dir(dir.path())
+            .unwrap()
+            .iter()
+            .map(|f| f.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+
+        let ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema\"]\n",
+        )
+        .unwrap();
+        let (mut config, _) =
+            resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+        config.load_schema_from_fs(&ws, Path::new("/ws"), &fs);
+
+        assert_eq!(config.preprocessor.inferred_databases, Some(on_disk));
+    }
+
+    #[test]
+    fn load_schema_from_fs_deduplicates_last_write_wins_and_reports_missing_file() {
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        fs.insert(
+            PathBuf::from("/ws/schema/sp2k.df"),
+            "ADD TABLE \"Customer\"\n  AREA \"Schema Area\"\n",
+        );
+        let dup_ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\n\
+             files = [\"schema/sp2k.df\", \"schema/./sp2k.df\"]\n",
+        )
+        .unwrap();
+        let (mut config, _) =
+            resolve_from_config_deferred(&dup_ws, Path::new("/ws"), &ConfigOverrides::default());
+        let warnings = config.load_schema_from_fs(&dup_ws, Path::new("/ws"), &fs);
+        assert!(config.schema_loaded);
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| matches!(w, ConfigWarning::SchemaPath(_)))
+                .count(),
+            1,
+            "expected one duplicate-path warning, got {warnings:?}"
+        );
+
+        let missing_ws = WorkspaceConfig::from_toml(
+            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema/missing.df\"]\n",
+        )
+        .unwrap();
+        let (mut missing_config, _) = resolve_from_config_deferred(
+            &missing_ws,
+            Path::new("/ws"),
+            &ConfigOverrides::default(),
+        );
+        let missing_warnings =
+            missing_config.load_schema_from_fs(&missing_ws, Path::new("/ws"), &fs);
+        assert!(
+            missing_warnings
+                .iter()
+                .any(|w| matches!(w, ConfigWarning::Schema(d) if d.code.0 == "SCHEMA0001")),
+            "expected SCHEMA0001 warning, got {missing_warnings:?}"
+        );
     }
 }

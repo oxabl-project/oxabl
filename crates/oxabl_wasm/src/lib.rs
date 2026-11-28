@@ -3,23 +3,27 @@
 //! This crate deliberately contains no ABL behavior. It drives
 //! [`LintPipeline`] and [`FormatPipeline`] — the same two handles the CLI and the
 //! language server drive — and translates the
-//! [`LintResult`](oxabl_pipeline::LintResult) and [`FormatOutcome`] they return
-//! into a small JSON wire shape suitable for a
-//! browser (R11). The CLI, LSP, VS Code extension, and browser therefore share
-//! the same lexer, parser, semantic analysis, lint rules, formatter, safe default
-//! style, *and* run orchestration.
+//! [`LintResult`](oxabl_pipeline::LintResult), [`FormatOutcome`], inlay hints,
+//! navigation, and completion answers they return into small JSON wire shapes
+//! suitable for a browser (R11). The CLI, LSP, VS Code extension, and browser
+//! therefore share the same lexer, parser, semantic analysis, lint rules,
+//! formatter, safe default style, *and* run orchestration.
 //!
 //! Line/column derivation is not done here either: it comes from
 //! [`oxabl_pipeline::position`], the one derivation the CLI's text rendering also
 //! uses, so the two cannot drift (R13).
 //!
-//! # Reduced capability, not divergent behavior
+//! # Single-file and virtual-project surfaces
 //!
-//! The browser MVP has no project filesystem, include path, or schema upload, so
-//! the pipeline is configured with [`PipelineConfig::default`] — no include
-//! paths, no schema — and preprocessing off. Those capabilities are *absent*
-//! rather than emulated: a second, divergent implementation in this layer is
-//! exactly what R11 forbids.
+//! Two surfaces share the same pipelines:
+//!
+//! * [`analyze_source`] and [`format_source`] operate on one anonymous buffer
+//!   with [`PipelineConfig::default`] and preprocessing off.
+//! * The `project_*` exports hold a bounded in-memory virtual workspace
+//!   (`oxabl.toml`, `.df` schemas, include files, and ABL programs) over
+//!   [`InMemoryFileSystem`] and drive preprocessing, schema-backed diagnostics,
+//!   inlay hints, hover, go-to-definition, completion, and configured
+//!   formatting through `oxabl_pipeline`.
 //!
 //! # `oxabl_pipeline` directly, not through the umbrella
 //!
@@ -31,12 +35,26 @@
 //! edge adds nothing to the payload and one less hop of indirection to read. The
 //! remaining `oxabl::` imports are plain type re-exports.
 
+mod project;
+
+use std::cell::RefCell;
+
 use oxabl::analyze::{CollectedDiagnostic, DiagnosticSource};
 use oxabl::common::SourceMap;
+use oxabl::style::StyleGuide;
 use oxabl::workspace::InMemoryFileSystem;
 use oxabl_pipeline::{FormatOutcome, FormatPipeline, LintPipeline, PipelineConfig, position};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
+
+use project::{
+    DefinitionsResponse, InlayHintsResponse, ProjectAnalyzeResponse, ProjectState,
+    ProjectStatusResponse, ResolveCompletionResponse,
+};
+
+thread_local! {
+    static PROJECT: RefCell<Option<ProjectState>> = const { RefCell::new(None) };
+}
 
 /// Inline JS that stashes a panic message where JS can read it after the trap.
 ///
@@ -117,7 +135,7 @@ struct AnalyzeResponse {
 }
 
 #[derive(Serialize)]
-struct WireDiagnostic {
+pub(crate) struct WireDiagnostic {
     source: &'static str,
     severity: &'static str,
     code: &'static str,
@@ -128,17 +146,17 @@ struct WireDiagnostic {
 }
 
 #[derive(Serialize)]
-struct WirePosition {
+pub(crate) struct WirePosition {
     byte: u32,
     line: usize,
     column: usize,
 }
 
 #[derive(Serialize)]
-struct FormatResponse {
-    source: String,
-    changed: bool,
-    error: Option<String>,
+pub(crate) struct FormatResponse {
+    pub(crate) source: String,
+    pub(crate) changed: bool,
+    pub(crate) error: Option<String>,
 }
 
 /// Map one collected diagnostic onto the wire, deriving both endpoints through
@@ -148,7 +166,10 @@ struct FormatResponse {
 /// The helper's convention is `SourceMap`'s own — 1-based line, 1-based **byte**
 /// column — so this is the same number the hand-rolled pair produced, and the
 /// same number the CLI's text output prints.
-fn diagnostic_to_wire(item: CollectedDiagnostic, source_map: &SourceMap) -> WireDiagnostic {
+pub(crate) fn diagnostic_to_wire(
+    item: CollectedDiagnostic,
+    source_map: &SourceMap,
+) -> WireDiagnostic {
     let diagnostic = item.diagnostic;
     let resolved = position::resolve_diagnostic(source_map, &diagnostic);
 
@@ -268,8 +289,13 @@ fn analyze_over(
 /// `changed: false`; no arm ever returns partially formatted source.
 #[wasm_bindgen]
 pub fn format_source(source: &str) -> String {
-    let pipeline = FormatPipeline::new(PipelineConfig::default().style);
-    let result = match pipeline.format(source) {
+    let result = format_with_style(source, PipelineConfig::default().style);
+    serialize_json(&result, "format")
+}
+
+pub(crate) fn format_with_style(source: &str, style: StyleGuide) -> FormatResponse {
+    let pipeline = FormatPipeline::new(style);
+    match pipeline.format(source) {
         FormatOutcome::Reformatted(formatted) => FormatResponse {
             source: formatted,
             changed: true,
@@ -285,13 +311,151 @@ pub fn format_source(source: &str) -> String {
             changed: false,
             error: Some(not_formatted.reason()),
         },
-    };
-
-    // The wire type holds strings and booleans only, so serialization cannot fail.
-    match serde_json::to_string(&result) {
-        Ok(json) => json,
-        Err(error) => panic!("the browser format wire shape must serialize: {error}"),
     }
+}
+
+fn serialize_json<T: Serialize>(value: &T, label: &str) -> String {
+    // Wire shapes hold plain strings, numbers, and booleans, so serialization cannot fail.
+    match serde_json::to_string(value) {
+        Ok(json) => json,
+        Err(error) => panic!("the browser {label} wire shape must serialize: {error}"),
+    }
+}
+
+/// Open a virtual in-memory project (`files`, optional `config`, optional
+/// `schemas`), resolving `oxabl.toml` and loading `.df` schemas from memory.
+#[wasm_bindgen]
+pub fn project_open(json: &str) -> String {
+    let response = match ProjectState::open(json) {
+        Ok(state) => {
+            let status = state.status_ok();
+            PROJECT.with(|slot| {
+                *slot.borrow_mut() = Some(state);
+            });
+            status
+        }
+        Err(status) => status,
+    };
+    serialize_json(&response, "project status")
+}
+
+/// Insert or replace one file in the open virtual project.
+#[wasm_bindgen]
+pub fn project_update_file(path: &str, text: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.update_file(path, text),
+            None => ProjectStatusResponse::err("no project is open"),
+        }
+    });
+    serialize_json(&response, "project status")
+}
+
+/// Remove one file from the open virtual project.
+#[wasm_bindgen]
+pub fn project_remove_file(path: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.remove_file(path),
+            None => ProjectStatusResponse::err("no project is open"),
+        }
+    });
+    serialize_json(&response, "project status")
+}
+
+/// Analyze one file of the open virtual project through [`LintPipeline`].
+#[wasm_bindgen]
+pub fn project_analyze(path: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.analyze(path),
+            None => ProjectAnalyzeResponse::err("no project is open"),
+        }
+    });
+    serialize_json(&response, "project analyze")
+}
+
+/// Compute database and optional parameter inlay hints for one project file.
+#[wasm_bindgen]
+pub fn project_inlay_hints(path: &str, kinds_json: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.inlay_hints(path, kinds_json),
+            None => InlayHintsResponse::empty(),
+        }
+    });
+    serialize_json(&response, "project inlay hints")
+}
+
+/// Compute hover Markdown and span at `byte_offset` in one project file.
+#[wasm_bindgen]
+pub fn project_hover(path: &str, byte_offset: u32) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        guard
+            .as_mut()
+            .and_then(|state| state.hover(path, byte_offset))
+    });
+    serialize_json(&response, "project hover")
+}
+
+/// Resolve go-to-definition targets at `byte_offset` in one project file.
+#[wasm_bindgen]
+pub fn project_definitions(path: &str, byte_offset: u32) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.definitions(path, byte_offset),
+            None => DefinitionsResponse::empty(),
+        }
+    });
+    serialize_json(&response, "project definitions")
+}
+
+/// Compute code completion items at `byte_offset` in one project file.
+#[wasm_bindgen]
+pub fn project_complete(path: &str, byte_offset: u32, trigger: Option<String>) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        guard
+            .as_mut()
+            .and_then(|state| state.complete(path, byte_offset, trigger.as_deref()))
+    });
+    serialize_json(&response, "project complete")
+}
+
+/// Resolve Markdown documentation for a completion item's `resolve_data`.
+#[wasm_bindgen]
+pub fn project_resolve_completion(data_json: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        match guard.as_mut() {
+            Some(state) => state.resolve_completion(data_json),
+            None => ResolveCompletionResponse::none(),
+        }
+    });
+    serialize_json(&response, "project resolve completion")
+}
+
+/// Format one ABL file of the open virtual project using its configured style.
+#[wasm_bindgen]
+pub fn project_format(path: &str) -> String {
+    let response = PROJECT.with(|slot| {
+        let guard = slot.borrow();
+        match guard.as_ref() {
+            Some(state) => state.format(path),
+            None => FormatResponse {
+                source: String::new(),
+                changed: false,
+                error: Some("no project is open".to_string()),
+            },
+        }
+    });
+    serialize_json(&response, "project format")
 }
 
 #[cfg(test)]
