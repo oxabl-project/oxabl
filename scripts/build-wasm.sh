@@ -45,7 +45,7 @@ cargo build \
   --manifest-path "$repo_root/Cargo.toml" \
   --package oxabl_wasm \
   --target wasm32-unknown-unknown \
-  --release \
+  --profile wasm \
   "${cargo_features[@]}"
 
 # `--experimental-reset-state-function` exports `__wbg_reset_state`, which the
@@ -56,12 +56,15 @@ cargo build \
 # WebAssembly.Tag imports, raising the browser floor to roughly Chrome 128 /
 # Firefox 131 / Safari 18.4, where the module fails to *instantiate*. Assertion 2
 # below is what keeps that from creeping back in.
+# `--remove-name-section` drops function names, about a third of the download;
+# a crash report carries the panic message from the stash, not a stack trace.
 wasm-bindgen \
-  "$repo_root/target/wasm32-unknown-unknown/release/oxabl_wasm.wasm" \
+  "$repo_root/target/wasm32-unknown-unknown/wasm/oxabl_wasm.wasm" \
   --target web \
   --out-dir "$output_dir" \
   --out-name oxabl_wasm \
   --no-typescript \
+  --remove-name-section \
   --experimental-reset-state-function
 
 glue="$output_dir/oxabl_wasm.js"

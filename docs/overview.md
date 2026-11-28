@@ -522,6 +522,17 @@ The output is written to `target/wasm-web` by default. Pass a directory as the
 first argument to stage it for a static-site consumer. Releases attach the
 packaged browser artifact as `oxabl-wasm-web.tar.gz`.
 
+The script builds with the `wasm` cargo profile (`opt-level = "z"`, fat LTO, one
+codegen unit) and drops the name section, because a visitor downloads the file.
+
+Two surfaces share the pipelines. `analyze_source` and `format_source` take one
+buffer with the default configuration and no preprocessing. The `project_*`
+exports hold a bounded virtual workspace in memory (`oxabl.toml`, `.df` schemas,
+include files and programs) and answer diagnostics, inlay hints, hover, go to
+definition, completion and formatting for one of its files, the same way the
+language server does for a file on disk. The schema loads from the virtual
+files through `PipelineConfig::load_schema_from_fs`.
+
 The CLI version must match the `wasm-bindgen` crate version, which is pinned
 exactly (`=0.2.126`) rather than as a caret range — see the recovery notes below.
 A mismatch fails at bindgen time, which is *after* `cargo build` succeeds, so the

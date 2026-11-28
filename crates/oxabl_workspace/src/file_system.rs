@@ -293,6 +293,11 @@ impl InMemoryFileSystem {
         self.files.insert(path, content.into());
     }
 
+    /// Remove a file. Returns `true` if a file existed at `path`.
+    pub fn remove(&mut self, path: &Path) -> bool {
+        self.files.remove(path).is_some()
+    }
+
     /// Iterate over all paths in the file system.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.files.keys().map(|p| p.as_path())
@@ -538,6 +543,21 @@ mod tests {
 
         let content = fs.read(Path::new("/a.p")).unwrap();
         assert_eq!(&*content, "new");
+    }
+
+    #[test]
+    fn in_memory_remove() {
+        let mut fs = InMemoryFileSystem::new();
+        fs.insert(PathBuf::from("/dir/a.p"), "MESSAGE 'hi'.");
+
+        assert!(fs.remove(Path::new("/dir/a.p")));
+        assert!(!fs.exists(Path::new("/dir/a.p")));
+        assert_eq!(
+            fs.read(Path::new("/dir/a.p")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(fs.list_dir(Path::new("/dir")), None);
+        assert!(!fs.remove(Path::new("/dir/a.p")));
     }
 
     #[test]
