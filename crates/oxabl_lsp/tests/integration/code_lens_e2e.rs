@@ -130,7 +130,7 @@ fn renders_effects_calls_partial_and_root_headers() {
         init["capabilities"]["codeLensProvider"]["resolveProvider"],
         false
     );
-    let source = include_str!("fixtures/effect_lenses/main.p");
+    let source = include_str!("../fixtures/effect_lenses/main.p");
     let params = client.open(&root, "main.p", source);
     let lenses = client.ready(params);
     let lines: Vec<_> = lenses.iter().map(|l| l.range.start.line).collect();
@@ -165,7 +165,7 @@ fn capability_and_lenses_are_off_by_default_and_without_client_support() {
         let params = client.open(
             &root,
             "main.p",
-            include_str!("fixtures/effect_lenses/main.p"),
+            include_str!("../fixtures/effect_lenses/main.p"),
         );
         assert_eq!(client.request("textDocument/codeLens", params), json!([]));
         client.close();
@@ -181,7 +181,7 @@ fn dynamic_registration_uses_file_overrides_and_accepts_unsaved_methods() {
     let params = client.open(
         &root,
         "main.p",
-        include_str!("fixtures/effect_lenses/main.p"),
+        include_str!("../fixtures/effect_lenses/main.p"),
     );
     assert_eq!(client.request("textDocument/codeLens", params), json!([]));
     let params = client.open(&root, "sample.cls", "CLASS sample:\n  METHOD PUBLIC VOID load():\n    FIND FIRST customer NO-LOCK NO-ERROR.\n  END METHOD.\nEND CLASS.\n");

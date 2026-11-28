@@ -2,7 +2,7 @@
 //! undefined symbol, however deep in the chain it is declared and wherever the
 //! call sits: a statement, an argument, or an argument of a call chain.
 
-mod support;
+use crate::support;
 
 use support::*;
 

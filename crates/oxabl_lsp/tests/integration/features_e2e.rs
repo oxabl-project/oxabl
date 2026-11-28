@@ -385,7 +385,7 @@ fn lens_root(features: &str) -> TempDir {
     let root = TempDir::new().unwrap();
     std::fs::write(
         root.path().join("schema.df"),
-        include_str!("fixtures/effect_lenses/schema.df"),
+        include_str!("../fixtures/effect_lenses/schema.df"),
     )
     .unwrap();
     std::fs::write(

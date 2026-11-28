@@ -331,12 +331,12 @@ same time.
 
 ## Tests
 
-- `crates/oxabl_pipeline/tests/outline.rs` tests the raw outline.
-- `crates/oxabl_pipeline/tests/outline_includes.rs` tests the include symbols
+- `crates/oxabl_pipeline/tests/integration/outline.rs` tests the raw outline.
+- `crates/oxabl_pipeline/tests/integration/outline_includes.rs` tests the include symbols
   with the real preprocessor and file system: nesting, each marker, an `&IF`
   that does not compile text, an include read twice, an include in the middle of
   a statement, an argument in a name, and the symbol limit.
-- `crates/oxabl_lsp/tests/document_symbol_e2e.rs` tests the answer of the server
+- `crates/oxabl_lsp/tests/integration/document_symbol_e2e.rs` tests the answer of the server
   for one file.
 - `crates/oxabl/tests/outline_lsp.rs` tests deep outlines through the real
   `oxabl lsp` and its daemon.

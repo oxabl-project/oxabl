@@ -22,7 +22,7 @@
 //!    so a bare mention of an inherited member's name outside the subclass stays
 //!    unresolved.
 
-mod support;
+use crate::support;
 
 use oxabl_ast::NodeId;
 use oxabl_lint::{LINT0001, LINT0004};

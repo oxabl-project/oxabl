@@ -4,7 +4,7 @@
 //! The panic is injected (`oxabl_common`'s `test-panics` feature, enabled
 //! through this crate's dev-dependencies). All fixtures are synthetic ABL.
 
-mod support;
+use crate::support;
 
 use std::thread;
 use std::time::{Duration, Instant};
