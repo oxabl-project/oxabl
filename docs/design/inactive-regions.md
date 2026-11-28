@@ -223,7 +223,7 @@ include that is not found), an unset environment name in a root's text, an
 include argument and a computed name inside a reference, a `DBTYPE` default
 (with one and with all four environment keys set), a value that names itself (also through `oxabl check`, with a time
 limit), and a client that does not ask (an open and an edit).
-`crates/oxabl_lsp/tests/inactive_regions_panic.rs` injects a panic in the
+`crates/oxabl_lsp/tests/integration/inactive_regions_panic.rs` injects a panic in the
 analysis of an edit, of a reopen, and of an include's root, and wants the
 regions cleared. `clients/vscode/src/regionStore.test.ts` tests that old regions
 are not painted on new text, that they move with an inert insertion, and that a

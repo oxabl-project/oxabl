@@ -14,7 +14,7 @@
 //! publishes B on the ordinary path and the test still passes. Only the broken
 //! behavior — a dropped cancelled result — can fail it.
 
-mod support;
+use crate::support;
 
 use std::str::FromStr;
 use std::thread;

@@ -1,7 +1,7 @@
 //! U6 end-to-end: a burst of `didChange` collapses to exactly one debounced
 //! publish reflecting the final text; no stale intermediate publishes.
 
-mod support;
+use crate::support;
 
 use std::str::FromStr;
 use std::thread;

@@ -1,7 +1,7 @@
 //! U5 end-to-end: an LSP client opens a known-bad file and receives
 //! `publishDiagnostics` at the expected range; closing clears them.
 
-mod support;
+use crate::support;
 
 use std::thread;
 

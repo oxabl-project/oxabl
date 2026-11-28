@@ -36,7 +36,7 @@
 //! unconditional today, and seeding the batch with the run's file set is separate,
 //! already-tracked work.
 
-mod support;
+use crate::support;
 
 use oxabl_lint::LINT0001;
 

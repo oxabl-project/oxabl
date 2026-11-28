@@ -1,0 +1,28 @@
+//! Consolidated integration tests for `oxabl_pipeline`.
+//!
+//! Grouping independent integration test modules into a single test binary
+//! avoids linking dozens of nearly identical executables per test run.
+
+mod class_name_span;
+mod completion_listing_cache;
+mod completion_paths;
+mod conditional_references;
+mod databases;
+mod dependency_section;
+mod edge_gaps;
+mod edge_history;
+mod effect_summaries;
+mod encrypted_source;
+mod highlight_cost;
+mod include_escaped_brace;
+mod include_origin;
+mod observations;
+mod outline;
+mod outline_includes;
+mod predefined_names;
+mod reference_search;
+mod reverse;
+mod root_relative_paths;
+mod shared_producers;
+mod shared_run;
+mod signature_include_root;

@@ -2,7 +2,7 @@
 //! `TYPE-OF` and `GET-CLASS`, and unqualified names in a class whose ancestors
 //! were not all read.
 
-mod support;
+use crate::support;
 
 use oxabl_semantic::{Resolution, SymbolKind, UnresolvedReason};
 

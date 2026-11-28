@@ -22,7 +22,7 @@
 //!    type now, so the two class-typed mismatch shapes are enumerated as findings,
 //!    and so are the `:`-qualified member shapes, which have the member's type.
 
-mod support;
+use crate::support;
 
 use oxabl_ast::{NodeId, RunTarget, Statement, StatementKind};
 use oxabl_lexer::oxabl_atom::OxablAtom;
