@@ -11,6 +11,7 @@ import {
 } from "vscode-languageclient/node";
 
 import { resolveBinary } from "./binary";
+import { completionSettings } from "./callFillModel";
 import { binaryVersion } from "./cli";
 import {
   inlayHintSettings,
@@ -88,6 +89,11 @@ export function readSemanticTokens(): { enable: boolean } {
 export function readReferenceLenses(): { enable: boolean } {
   const config = vscode.workspace.getConfiguration("oxabl.referenceLenses");
   return referenceLensSettings(config.get<boolean>("enable"));
+}
+
+/** The `oxabl.completion.callArguments` setting, for the server. */
+export function readCompletion(): ReturnType<typeof completionSettings> {
+  return completionSettings(vscode.workspace.getConfiguration("oxabl.completion").get("callArguments"));
 }
 
 /** The `oxabl.outline.includes` setting, for the server. */
@@ -406,6 +412,7 @@ export class Clients implements vscode.Disposable {
         semanticTokens: readSemanticTokens(),
         referenceLenses: readReferenceLenses(),
         outline: readOutline(),
+        completion: readCompletion(),
       },
       synchronize: { fileEvents },
     };

@@ -1,8 +1,16 @@
 import * as vscode from "vscode";
 import { CliManager, resolveBinary } from "./binary";
 import { BuildController } from "./builds";
+import { FILL_CALL, fillCall } from "./callFill";
 import { binaryVersion, supportsYield } from "./cli";
-import { Clients, DEACTIVATE_WAIT_MS, readInlayHints, readReferenceLenses, readSemanticTokens } from "./clients";
+import {
+  Clients,
+  DEACTIVATE_WAIT_MS,
+  readCompletion,
+  readInlayHints,
+  readReferenceLenses,
+  readSemanticTokens,
+} from "./clients";
 import { shouldRestartForConfigChange } from "./config";
 import { ExpandedUnits } from "./expandedUnit";
 import { InactiveRegions } from "./inactiveRegions";
@@ -78,6 +86,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     vscode.commands.registerCommand("oxabl.selectIncluderContext", () => includerContexts.select()),
     vscode.commands.registerCommand("oxabl.goToSuperMethod", () => goToSuperMethod((uri) => clients.forUri(uri))),
+    vscode.commands.registerCommand(FILL_CALL, () => fillCall((uri) => clients.forUri(uri))),
     vscode.commands.registerCommand(
       SHOW_REFERENCES,
       (uri: string, position: { line: number; character: number }, places: unknown) =>
@@ -100,6 +109,9 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
       }
       if (event.affectsConfiguration("oxabl.semanticTokens")) {
         notifyClients({ semanticTokens: readSemanticTokens() });
+      }
+      if (event.affectsConfiguration("oxabl.completion")) {
+        notifyClients({ completion: readCompletion() });
       }
       if (event.affectsConfiguration("oxabl.referenceLenses")) {
         notifyClients({ referenceLenses: readReferenceLenses() });
