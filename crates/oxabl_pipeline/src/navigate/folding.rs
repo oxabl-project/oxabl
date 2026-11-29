@@ -490,9 +490,7 @@ pub(super) fn bodies_of(pools: &AstPools, body: StmtList) -> Vec<(u32, u32)> {
                 StatementKind::Method { body, .. }
                 | StatementKind::Constructor { body, .. }
                 | StatementKind::Destructor { body } => from_first(*body).into_iter().collect(),
-                StatementKind::Property {
-                    get_body, set_body, ..
-                } => [get_body, set_body]
+                StatementKind::Property(def) => [&def.get_body, &def.set_body]
                     .into_iter()
                     .flatten()
                     .filter_map(|body| {

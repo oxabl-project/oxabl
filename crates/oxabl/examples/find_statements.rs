@@ -230,19 +230,14 @@ fn child_ids(pools: &AstPools, kind: &SK) -> Vec<StmtId> {
             list(parameters);
             list(body);
         }
-        SK::Property {
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
-            if let Some(g) = get_body {
+        SK::Property(def) => {
+            if let Some(g) = &def.get_body {
                 list(g);
             }
-            if let Some(s) = set_body {
+            if let Some(s) = &def.set_body {
                 list(s);
             }
-            list(set_parameters);
+            list(&def.set_parameters);
         }
         SK::Constructor {
             parameters, body, ..
