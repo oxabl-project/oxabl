@@ -100,9 +100,9 @@ fn corpus_counts() {
             recovered += 1;
         }
         let ctx = AnalysisContext::new(FileId::new(1), &text, &schema, &program.pools);
-        let sem = analyze_file(&program.statements, &ctx);
+        let sem = analyze_file(program.statements, &ctx);
         for (i, (_, rule)) in RULES.iter().enumerate() {
-            let mut diags = rule(&program.statements, &sem, &ctx);
+            let mut diags = rule(program.statements, &sem, &ctx);
             // Include ids are per run, so an include finding is keyed by its
             // offset in the include plus the text it points at.
             diags.retain(|d| {

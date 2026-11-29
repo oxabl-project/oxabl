@@ -57,7 +57,7 @@ fn parse(source: &str) -> oxabl_parser::Program {
 /// Lint `source` with `schema` loaded, the way a configured project runs.
 fn lint_with(source: &str, schema: &Schema) -> Vec<Diagnostic> {
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
     ctx.schema_loaded = true;
     let sem = analyze_file(stmts, &ctx);
@@ -405,7 +405,7 @@ IF AVAILABLE _file THEN
   MESSAGE _file._File-Name.
 "#;
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     assert!(
         !ctx.schema_loaded,
@@ -448,7 +448,7 @@ fn unqualified_metaschema_fields_in_record_phrase() {
     let source = "FOR EACH _connect NO-LOCK WHERE _connect-usr GE 0: MESSAGE _connect-name. END.";
     for schema in [schema_from_df(APP_DF), Schema::empty()] {
         let program = parse(source);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
         let sem = analyze_file(stmts, &ctx);
         let diags = lint_file(stmts, &sem, &ctx);
@@ -474,7 +474,7 @@ fn bare_metaschema_fields_require_the_correct_record() {
             "FOR EACH _connect: MESSAGE _field-name. END.",
         ] {
             let program = parse(source);
-            let stmts = &program.statements;
+            let stmts = program.statements;
             let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
             let sem = analyze_file(stmts, &ctx);
             let diags = lint_file(stmts, &sem, &ctx);

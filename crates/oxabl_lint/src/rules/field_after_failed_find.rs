@@ -68,7 +68,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_nulls::FileNulls;
 use oxabl_scope::FileScopes;
@@ -90,7 +90,7 @@ pub const DESCRIPTION: &str =
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -107,7 +107,7 @@ pub fn run(
 pub fn check(
     nulls: &FileNulls,
     scopes: &FileScopes,
-    _program: &[Statement],
+    _program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();

@@ -54,6 +54,7 @@
 
 use oxabl_ast::{
     AstPools, ExprId, ExpressionKind, FindType, LockType, NodeId, Span, Statement, StatementKind,
+    StmtList,
 };
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{
@@ -82,7 +83,7 @@ pub const DESCRIPTION: &str =
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -98,7 +99,7 @@ enum Upgrade {
 }
 
 /// The findings over an analysed file.
-pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     if not_judged(scopes) {
         return Vec::new();
     }
@@ -258,7 +259,7 @@ fn no_wait(source: &str, span: Span) -> bool {
 }
 
 /// Every `FIND ... EXCLUSIVE-LOCK` that locks a record again, by statement.
-fn upgrades(program: &[Statement], pools: &AstPools, source: &str) -> FxHashMap<NodeId, Upgrade> {
+fn upgrades(program: StmtList, pools: &AstPools, source: &str) -> FxHashMap<NodeId, Upgrade> {
     struct Finds<'a> {
         pools: &'a AstPools,
         source: &'a str,

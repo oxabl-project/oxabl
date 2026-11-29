@@ -33,7 +33,7 @@ use oxabl_schema::Schema;
 use oxabl_semantic::{AnalysisContext, SourceContext, analyze_file};
 
 type RuleFn =
-    fn(&[oxabl_ast::Statement], &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+    fn(oxabl_ast::StmtList, &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 const SCHEMA: &str = "\
 ADD TABLE \"Customer\"
@@ -128,8 +128,8 @@ fn run(
     .with_parse_recovered(recovered)
     .with_source_context(context);
     ctx.schema_loaded = schema.is_some();
-    let sem = analyze_file(&program.statements, &ctx);
-    rule(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
 }
 
 /// The 1-based line each diagnostic is anchored on.

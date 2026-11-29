@@ -24,8 +24,8 @@ fn lint(source: &str) -> Vec<(String, String)> {
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_lint_severities(LintSeverityMap::new());
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| (d.code.0.to_string(), d.message))
         .collect()

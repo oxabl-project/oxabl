@@ -86,7 +86,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "calc-total");
     assert_eq!(sem.symbols.get(sym).kind, SymbolKind::Function);
     // The declared return type is on `data_type`, the same field a local
@@ -105,7 +105,7 @@ END CLASS."#;
     // The firewall: without an index the same call is unresolved, exactly as it
     // is for every client today.
     let (program, plain) = without_index(child);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert!(resolved_to(&plain, "calc-total").is_empty());
     assert_eq!(
         unresolved_reasons(&plain, "calc-total"),
@@ -130,7 +130,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "base-label");
     assert_eq!(sem.symbols.get(sym).kind, SymbolKind::Property);
     assert_eq!(
@@ -141,7 +141,7 @@ END CLASS."#;
 
     let (program, plain) = without_index(child);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert!(resolved_to(&plain, "base-label").is_empty());
     assert!(symbols_named(&plain, "base-label").is_empty());
 }
@@ -155,7 +155,7 @@ fn a_protected_parent_method_resolves_for_the_child() {
     END METHOD.
 END CLASS."#;
     let (program, sem) = with_index(child, &[(CALC_BASE_PATH, CALC_BASE)]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "calc-rate");
     assert_eq!(
         sem.symbols.get(sym).data_type.as_ref(),
@@ -175,7 +175,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert!(
         resolved_to(&sem, "calc-secret").is_empty(),
         "a private member is not inherited, so nothing may resolve to it"
@@ -201,7 +201,7 @@ END CLASS."#;
 
     let (program, plain) = without_index(child);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         unresolved_reasons(&plain, "calc-secret"),
         vec![UnresolvedReason::External],
@@ -231,7 +231,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         unresolved_reasons(&sem, "calc-secret"),
         vec![UnresolvedReason::NotInScope],
@@ -255,7 +255,7 @@ END CLASS."#;
     END METHOD.
 END CLASS."#;
     let (program, sem) = with_index(called, &workspace);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         unresolved_reasons(&sem, "calc-secret"),
         vec![UnresolvedReason::PresentButUnusable]
@@ -278,7 +278,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         unresolved_reasons(&sem, "calc-totl"),
         vec![UnresolvedReason::NotInScope]
@@ -312,7 +312,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "calc-total");
     assert_eq!(
         sem.symbols.get(sym).data_type.as_ref(),
@@ -335,7 +335,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert!(resolved_to(&sem, "calc-total").is_empty());
     assert_eq!(
         unresolved_reasons(&sem, "calc-total"),
@@ -364,7 +364,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(a, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "from-b");
     assert_eq!(
         sem.symbols.get(sym).data_type.as_ref(),
@@ -393,7 +393,7 @@ END INTERFACE."#,
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "required-total");
     assert_eq!(
         sem.symbols.get(sym).data_type.as_ref(),
@@ -420,7 +420,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &[(CALC_BASE_PATH, CALC_BASE)]);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "calc-total");
     let symbol = sem.symbols.get(sym);
     assert_ne!(
@@ -454,7 +454,7 @@ fn twenty_references_to_one_inherited_member_synthesize_it_once() {
 
     let (program, sem) = with_index(&body, &[(CALC_BASE_PATH, CALC_BASE)]);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let sym = sole_resolved(&sem, "calc-total");
     assert_eq!(
         symbols_named(&sem, "calc-total"),
@@ -492,7 +492,7 @@ END PROCEDURE."#;
 
     let (program, sem) = with_index(source, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     // One reference resolved (inside the class), one did not (outside it).
     assert_eq!(resolved_to(&sem, "calc-total").len(), 1);
     assert_eq!(
@@ -516,7 +516,7 @@ END PROCEDURE."#;
 fn an_unresolvable_parent_is_recorded_on_the_class_symbol_with_its_span() {
     let child = "CLASS orders.child INHERITS orders.no-such-base: END CLASS.";
     let (program, sem) = with_index(child, &[]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
 
     let class = sem
         .symbols
@@ -546,7 +546,7 @@ fn an_unresolvable_parent_is_recorded_on_the_class_symbol_with_its_span() {
 #[test]
 fn a_class_with_no_parent_is_distinguishable_from_one_whose_parent_is_missing() {
     let (program, sem) = without_index("CLASS orders.child: END CLASS.");
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let class = sem
         .symbols
         .iter()
@@ -564,7 +564,7 @@ fn implemented_interfaces_are_recorded_in_declaration_order() {
     let source = "CLASS orders.child INHERITS orders.calc-base IMPLEMENTS orders.i-calc, orders.i-audit: \
          END CLASS.";
     let (program, sem) = without_index(source);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let class = sem
         .symbols
         .iter()
@@ -823,7 +823,7 @@ fn a_mismatched_assignment_from_an_inherited_method_is_reported() {
     // the silence into the finding, and this is where that shows.
     let workspace = [(CALC_BASE_PATH, CALC_BASE)];
     let (program, sem) = with_index(MISMATCHED_CHILD, &workspace);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
 
     let member = sole_resolved(&sem, "calc-total");
     assert_eq!(
@@ -890,7 +890,7 @@ fn inherited_overloads_do_not_lend_calls_the_first_return_type() {
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "choose");
     assert_eq!(
         sem.symbols.overload_set_data_type(member),
@@ -947,7 +947,7 @@ fn an_override_up_the_chain_keeps_the_inherited_return_type() {
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "choose");
     assert_eq!(
         sem.symbols.get(member).data_type.as_ref(),
@@ -986,7 +986,7 @@ fn an_overload_set_agreeing_on_its_return_type_is_still_judged() {
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "choose");
     assert_eq!(
         sem.symbols.get(member).data_type.as_ref(),
@@ -1037,7 +1037,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "do-it");
     assert_eq!(
         sem.symbols.get(member).data_type,
@@ -1062,7 +1062,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "base-label");
     assert_eq!(
         sem.symbols.get(member).data_type.as_ref(),
@@ -1096,7 +1096,7 @@ END CLASS."#;
 
     let (program, sem) = with_index(child, &workspace);
 
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let member = sole_resolved(&sem, "calc-total");
     assert_eq!(
         sem.symbols.get(member).data_type.as_ref(),
@@ -1116,7 +1116,7 @@ fn nothing_is_synthesized_and_nothing_is_typed_without_an_index() {
     // mismatch fixture, so a regression shows as a *new* finding rather than as a
     // missing symbol.
     let (program, sem) = without_index(MISMATCHED_CHILD);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert!(symbols_named(&sem, "calc-total").is_empty());
     assert!(lint0004_without_index(MISMATCHED_CHILD).is_empty());
 }

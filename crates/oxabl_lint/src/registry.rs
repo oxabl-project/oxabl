@@ -4,7 +4,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, LintRuleRef, LintSeverityMap, Severity};
 use oxabl_effects::FileEffects;
 use oxabl_handles::FileHandles;
@@ -151,7 +151,7 @@ pub trait Rule: Send + Sync {
     fn meta(&self) -> &RuleMeta;
 
     /// Run the rule over `program` and its semantic model.
-    fn run(&self, program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic>;
+    fn run(&self, program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic>;
 
     /// Whether the rule reads the dynamic objects of the file
     /// ([`RunShared::handles`]). The default is `false`.
@@ -171,7 +171,7 @@ pub trait Rule: Send + Sync {
     /// rules. The default ignores them.
     fn run_shared(
         &self,
-        program: &[Statement],
+        program: StmtList,
         sem: &Semantic,
         ctx: &AnalysisContext,
         _shared: &RunShared,
@@ -181,7 +181,7 @@ pub trait Rule: Send + Sync {
 }
 
 /// The signature of a rule written as a plain function.
-pub type RuleFn = fn(&[Statement], &Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+pub type RuleFn = fn(StmtList, &Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// The signature of a rule that reads the lifetimes of dynamic objects
 /// ([`oxabl_handles`]) and nothing else of the analysis.
@@ -190,19 +190,18 @@ pub type HandlesFn = fn(&FileHandles, &AnalysisContext) -> Vec<Diagnostic>;
 /// The signature of a rule that reads the buffer scopes, transaction blocks
 /// and record locks of the file ([`oxabl_scope`]), with the statements they
 /// were found in.
-pub type ScopesFn = fn(&FileScopes, &[Statement], &AnalysisContext) -> Vec<Diagnostic>;
+pub type ScopesFn = fn(&FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// The signature of a rule that reads the database effects of the file
 /// ([`oxabl_effects`]) with the scope analysis they were made over.
-pub type EffectsFn =
-    fn(&FileEffects, &FileScopes, &[Statement], &AnalysisContext) -> Vec<Diagnostic>;
+pub type EffectsFn = fn(&FileEffects, &FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// The signature of a rule that reads the null analysis of the file
 /// ([`oxabl_nulls`]): its failed finds ([`FnRule::over_nulls`]), its local
 /// value facts ([`FnRule::over_null_values`]) or its nullable database fields
 /// ([`FnRule::over_null_fields`]), with the scope analysis they were made
 /// over.
-pub type NullsFn = fn(&FileNulls, &FileScopes, &[Statement], &AnalysisContext) -> Vec<Diagnostic>;
+pub type NullsFn = fn(&FileNulls, &FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
 #[derive(Debug, Clone, Copy)]
 enum Body {
@@ -213,8 +212,8 @@ enum Body {
     Nulls(NullsFn),
     NullValues(NullsFn),
     NullFields(NullsFn),
-    Shared(fn(&[Statement], &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
-    Calls(fn(&[Statement], &Semantic, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
+    Shared(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
+    Calls(fn(StmtList, &Semantic, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
 }
 
 /// A [`Rule`] made of metadata and a plain function — how every built-in rule
@@ -299,7 +298,7 @@ impl Rule for FnRule {
         &self.meta
     }
 
-    fn run(&self, program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    fn run(&self, program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
         self.run_shared(program, sem, ctx, &RunShared::default())
     }
 
@@ -321,7 +320,7 @@ impl Rule for FnRule {
 
     fn run_shared(
         &self,
-        program: &[Statement],
+        program: StmtList,
         sem: &Semantic,
         ctx: &AnalysisContext,
         shared: &RunShared,
@@ -955,12 +954,7 @@ impl Registry {
     }
 
     /// Run every rule that `ctx.lint_severities` enables, in run order.
-    pub fn run(
-        &self,
-        program: &[Statement],
-        sem: &Semantic,
-        ctx: &AnalysisContext,
-    ) -> Vec<Diagnostic> {
+    pub fn run(&self, program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
         self.run_where(program, sem, ctx, |_| true)
     }
 
@@ -971,7 +965,7 @@ impl Registry {
     /// that needs the whole compilation unit is skipped on an include fragment.
     pub fn run_where(
         &self,
-        program: &[Statement],
+        program: StmtList,
         sem: &Semantic,
         ctx: &AnalysisContext,
         select: impl Fn(&RuleMeta) -> bool,
@@ -982,7 +976,7 @@ impl Registry {
     /// Run selected rules with caller-supplied lazy facts.
     pub fn run_where_shared(
         &self,
-        program: &[Statement],
+        program: StmtList,
         sem: &Semantic,
         ctx: &AnalysisContext,
         select: impl Fn(&RuleMeta) -> bool,

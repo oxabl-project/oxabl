@@ -87,11 +87,7 @@ use super::LINT0005;
 use super::unused_symbol_shared::{declaration_span, is_skipped};
 
 /// Entry point.
-pub fn run(
-    program: &[oxabl_ast::Statement],
-    sem: &Semantic,
-    ctx: &AnalysisContext,
-) -> Vec<Diagnostic> {
+pub fn run(program: oxabl_ast::StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let hazards: Vec<(SymbolId, &Symbol)> = sem
         .symbols
         .iter()
@@ -173,7 +169,7 @@ mod paths {
 
     use oxabl_ast::{
         AstPools, CreateTarget, ExprId, ExprList, ExpressionKind, NodeId, OnAction, OnKind,
-        RunTarget, Statement, StatementKind as SK, StreamOperation, SubscribeTarget,
+        RunTarget, Statement, StatementKind as SK, StmtList, StreamOperation, SubscribeTarget,
     };
     use oxabl_flow::dataflow::{Analysis, Direction, solve};
     use oxabl_flow::{
@@ -216,7 +212,7 @@ mod paths {
     impl<'a> Paths<'a> {
         /// `tokens` are the ones `program` was parsed from, or none.
         pub(super) fn new(
-            program: &'a [Statement],
+            program: StmtList,
             pools: &'a AstPools,
             source: &'a str,
             tokens: &'a [oxabl_lexer::Token],
@@ -378,8 +374,9 @@ mod paths {
             }
         }
 
-        fn walk(&mut self, stmts: &[Statement]) {
-            for s in stmts {
+        fn walk(&mut self, stmts: StmtList) {
+            let pools = self.pools;
+            for s in pools.stmt_iter(stmts) {
                 self.stmt(s);
             }
         }
@@ -456,7 +453,7 @@ mod paths {
                         read(self, *e);
                     }
                     reads(self, *on_actions);
-                    self.walk(body);
+                    self.walk(*body);
                 }
                 SK::Repeat {
                     while_condition,
@@ -467,7 +464,7 @@ mod paths {
                         read(self, *e);
                     }
                     reads(self, *on_actions);
-                    self.walk(body);
+                    self.walk(*body);
                 }
                 SK::ForEach {
                     where_clause,
@@ -479,7 +476,7 @@ mod paths {
                         read(self, *e);
                     }
                     reads(self, *on_actions);
-                    self.walk(body);
+                    self.walk(*body);
                 }
                 SK::If {
                     condition,
@@ -487,9 +484,9 @@ mod paths {
                     else_branch,
                 } => {
                     read(self, *condition);
-                    self.stmt(then_branch);
+                    self.stmt(self.pools.stmt(*then_branch));
                     if let Some(e) = else_branch {
-                        self.stmt(e);
+                        self.stmt(self.pools.stmt(*e));
                     }
                 }
                 SK::Case {
@@ -500,10 +497,10 @@ mod paths {
                     read(self, *expression);
                     for w in when_branches {
                         reads(self, w.values);
-                        self.walk(&w.body);
+                        self.walk(w.body);
                     }
                     if let Some(o) = otherwise {
-                        self.walk(o);
+                        self.walk(*o);
                     }
                 }
                 SK::Find {
@@ -720,7 +717,7 @@ mod paths {
                     }
                     for t in triggers {
                         match &t.action {
-                            OnAction::Block(b) => self.stmt(b),
+                            OnAction::Block(b) => self.stmt(self.pools.stmt(*b)),
                             OnAction::PersistentRun {
                                 procedure,
                                 in_handle,
@@ -738,7 +735,7 @@ mod paths {
                 SK::On { kind } => match kind {
                     OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => match action
                     {
-                        OnAction::Block(b) => self.stmt(b),
+                        OnAction::Block(b) => self.stmt(self.pools.stmt(*b)),
                         OnAction::PersistentRun {
                             procedure,
                             in_handle,
@@ -753,7 +750,7 @@ mod paths {
                     },
                     OnKind::KeyRemap { .. } => {}
                 },
-                SK::Label { body, .. } => self.stmt(body),
+                SK::Label { body, .. } => self.stmt(self.pools.stmt(*body)),
                 SK::Block(body)
                 | SK::VariableDeclarationList(body)
                 | SK::Procedure { body, .. }
@@ -762,15 +759,15 @@ mod paths {
                 | SK::Interface { body, .. }
                 | SK::Destructor { body }
                 | SK::Catch { body, .. }
-                | SK::Finally { body } => self.walk(body),
+                | SK::Finally { body } => self.walk(*body),
                 SK::Method {
                     parameters, body, ..
                 }
                 | SK::Constructor {
                     parameters, body, ..
                 } => {
-                    self.walk(parameters);
-                    self.walk(body);
+                    self.walk(*parameters);
+                    self.walk(*body);
                 }
                 SK::Property {
                     get_body,
@@ -778,18 +775,18 @@ mod paths {
                     set_parameters,
                     ..
                 } => {
-                    self.walk(set_parameters);
+                    self.walk(*set_parameters);
                     for b in [get_body, set_body].into_iter().flatten() {
-                        self.walk(b);
+                        self.walk(*b);
                     }
                 }
                 SK::PreprocIf(p) => {
-                    self.walk(&p.then_branch);
+                    self.walk(p.then_branch);
                     for (_, b) in &p.elseif_branches {
-                        self.walk(b);
+                        self.walk(*b);
                     }
                     if let Some(b) = &p.else_branch {
-                        self.walk(b);
+                        self.walk(*b);
                     }
                 }
                 // Statements without expressions the semantic pass resolves
@@ -1009,6 +1006,7 @@ mod tests {
         )))
     }
     fn do_block(body: Vec<Statement>) -> Statement {
+        let body = test_ast::stmts(&body);
         stmt(StatementKind::Do {
             loop_var: None,
             from: None,
@@ -1022,9 +1020,10 @@ mod tests {
     }
     fn lint(stmts: Vec<Statement>) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 

@@ -26,14 +26,16 @@
 //! string literal) resolves against the schema's sequences the same way: a name
 //! the loaded schema does not declare is reported as an unknown sequence.
 
-use oxabl_ast::{ExprId, ExprList, ExpressionKind, Statement, StatementKind, StreamOperation};
+use oxabl_ast::{
+    ExprId, ExprList, ExpressionKind, Statement, StatementKind, StmtList, StreamOperation,
+};
 use oxabl_common::{Diagnostic, FileSpan};
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
 
 use super::LINT0003;
 
 /// Entry point.
-pub fn run(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     if !ctx.schema_loaded {
         return Vec::new();
     }
@@ -53,8 +55,9 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn walk_block(&mut self, stmts: &[Statement]) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList) {
+        let pools = self.ctx.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.walk_statement(stmt);
         }
     }
@@ -79,26 +82,26 @@ impl Visitor<'_> {
             | StatementKind::Class { body, .. }
             | StatementKind::Interface { body, .. }
             | StatementKind::Destructor { body }
-            | StatementKind::Finally { body } => self.walk_block(body),
+            | StatementKind::Finally { body } => self.walk_block(*body),
             StatementKind::Method {
                 parameters, body, ..
             }
             | StatementKind::Constructor {
                 parameters, body, ..
             } => {
-                self.walk_block(parameters);
-                self.walk_block(body);
+                self.walk_block(*parameters);
+                self.walk_block(*body);
             }
-            StatementKind::Catch { body, .. } => self.walk_block(body),
-            StatementKind::DefineEvent { parameters, .. } => self.walk_block(parameters),
+            StatementKind::Catch { body, .. } => self.walk_block(*body),
+            StatementKind::DefineEvent { parameters, .. } => self.walk_block(*parameters),
             StatementKind::Property {
                 get_body, set_body, ..
             } => {
                 if let Some(b) = get_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
                 if let Some(b) = set_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
             }
             StatementKind::Do {
@@ -114,7 +117,7 @@ impl Visitor<'_> {
                     self.walk_expression(*e);
                 }
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -123,7 +126,7 @@ impl Visitor<'_> {
             } => {
                 self.walk_opt_expr(*while_condition);
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::ForEach {
                 where_clause,
@@ -133,7 +136,7 @@ impl Visitor<'_> {
             } => {
                 self.walk_opt_expr(*where_clause);
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::Find {
                 key_value,
@@ -149,9 +152,9 @@ impl Visitor<'_> {
                 else_branch,
             } => {
                 self.walk_expression(*condition);
-                self.walk_statement(then_branch);
+                self.walk_statement(self.ctx.pools.stmt(*then_branch));
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb);
+                    self.walk_statement(self.ctx.pools.stmt(*eb));
                 }
             }
             StatementKind::Case {
@@ -162,25 +165,25 @@ impl Visitor<'_> {
                 self.walk_expression(*expression);
                 for wb in when_branches {
                     self.walk_exprs(wb.values);
-                    self.walk_block(&wb.body);
+                    self.walk_block(wb.body);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o);
+                    self.walk_block(*o);
                 }
             }
             StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                self.walk_block(body)
+                self.walk_block(*body)
             }
-            StatementKind::Label { body, .. } => self.walk_statement(body),
+            StatementKind::Label { body, .. } => self.walk_statement(self.ctx.pools.stmt(*body)),
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition);
-                self.walk_block(&pif.then_branch);
+                self.walk_block(pif.then_branch);
                 for (c, br) in &pif.elseif_branches {
                     self.walk_expression(*c);
-                    self.walk_block(br);
+                    self.walk_block(*br);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb);
+                    self.walk_block(*eb);
                 }
             }
             StatementKind::PreprocMessage { expression } => self.walk_expression(*expression),
@@ -492,19 +495,21 @@ mod tests {
 
     fn lint_with(stmts: Vec<Statement>, schema_loaded: bool) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", &schema, |ctx| {
             ctx.schema_loaded = schema_loaded;
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 
     use oxabl_schema::test_support::customer_schema as test_schema;
 
     fn lint_with_schema(stmts: Vec<Statement>, schema: &Schema) -> Vec<Diagnostic> {
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 

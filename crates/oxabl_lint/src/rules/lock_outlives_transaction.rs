@@ -78,7 +78,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::{Span, Statement};
+use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, BlockKind, ForQualifier};
 use oxabl_lexer::{Kind, Lexer};
@@ -108,7 +108,7 @@ pub const DESCRIPTION: &str =
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -116,7 +116,7 @@ pub fn run(
 }
 
 /// The findings over an analysed file.
-pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     if not_judged(scopes) || is_class(scopes) {
         return Vec::new();
     }

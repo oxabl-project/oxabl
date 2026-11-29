@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use oxabl_ast::{AstPools, NodeId, Statement, StatementKind};
+use oxabl_ast::{AstPools, NodeId, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, FileId};
 use oxabl_index::BatchIndex;
 use oxabl_lexer::oxabl_atom::OxablAtom;
@@ -42,7 +42,7 @@ fn parse(source: &str) -> oxabl_parser::Program {
 fn lint(source: &str) -> (oxabl_parser::Program, Semantic, Vec<Diagnostic>) {
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
     let diags = type_mismatch_assignment::run(stmts, &sem, &ctx)
@@ -66,7 +66,7 @@ fn lint_with_index(
     let index = BatchIndex::new(&fs, &paths);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -82,20 +82,20 @@ fn lint_with_index(
 /// The *last*, because every fixture puts its subject assignment at the end
 /// after whatever declarations it needs.
 fn last_assignment_value_id(program: &oxabl_parser::Program) -> NodeId {
-    fn find(stmts: &[Statement], pools: &AstPools, out: &mut Option<NodeId>) {
-        for s in stmts {
+    fn find(stmts: StmtList, pools: &AstPools, out: &mut Option<NodeId>) {
+        for s in pools.stmt_iter(stmts) {
             match &s.kind {
                 StatementKind::Assignment { value, .. } => *out = Some(pools.expr(*value).id),
                 StatementKind::Procedure { body, .. }
                 | StatementKind::Block(body)
                 | StatementKind::Method { body, .. }
-                | StatementKind::Class { body, .. } => find(body, pools, out),
+                | StatementKind::Class { body, .. } => find(*body, pools, out),
                 _ => {}
             }
         }
     }
     let mut out = None;
-    find(&program.statements, &program.pools, &mut out);
+    find(program.statements, &program.pools, &mut out);
     out.expect("fixture must contain an assignment statement")
 }
 
