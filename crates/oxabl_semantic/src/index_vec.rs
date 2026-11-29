@@ -6,7 +6,7 @@
 //! See plan §Proposed Solution ("Side tables are stored as `IndexVec<NodeId,
 //! Option<T>>`") and CLAUDE.md's no-heap-alloc guidance.
 
-use oxabl_ast::{NodeId, Statement};
+use oxabl_ast::{AstPools, NodeId, StmtList};
 
 /// A dense side table keyed by [`NodeId`]. Expands the backing `Vec` as
 /// needed on insert; `None` means "no entry at this NodeId". Does not grow
@@ -38,8 +38,8 @@ impl<T> NodeIndexVec<T> {
     /// avoids repeated `resize_with` calls on the hot `insert` path. A
     /// hand-built tree breaks this at worst into a growing table, never a
     /// wrong one.
-    pub fn for_program(program: &[Statement]) -> Self {
-        let slots = match program.last() {
+    pub fn for_program(program: StmtList, pools: &AstPools) -> Self {
+        let slots = match pools.stmts(program).last().map(|&id| pools.stmt(id)) {
             Some(s) if s.id != NodeId::DUMMY => s.id.as_u32() as usize + 1,
             _ => 0,
         };
@@ -141,9 +141,9 @@ mod tests {
             &schema,
             &program.pools,
         );
-        let sem = crate::analyze_file(&program.statements, &ctx);
+        let sem = crate::analyze_file(program.statements, &ctx);
 
-        let prefilled = NodeIndexVec::<u32>::for_program(&program.statements);
+        let prefilled = NodeIndexVec::<u32>::for_program(program.statements, &program.pools);
         let slots = prefilled.inner.capacity();
         assert_eq!(prefilled.len(), slots);
         assert!(sem.types.len() > 1 && sem.types.len() <= slots);
@@ -152,8 +152,12 @@ mod tests {
 
     #[test]
     fn for_program_ignores_hand_built_ids() {
-        let program = [Statement::new(oxabl_ast::StatementKind::Empty)];
-        let v = NodeIndexVec::<u32>::for_program(&program);
+        let mut pools = AstPools::new();
+        let id = pools
+            .stmts
+            .push(oxabl_ast::Statement::new(oxabl_ast::StatementKind::Empty));
+        let program = pools.stmts.push_list(&[id]);
+        let v = NodeIndexVec::<u32>::for_program(program, &pools);
         assert_eq!(v.inner.capacity(), 0);
     }
 

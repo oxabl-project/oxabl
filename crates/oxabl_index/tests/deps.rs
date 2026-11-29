@@ -62,7 +62,7 @@ fn analyse(source: &str, schema: &Schema, index: &dyn oxabl_semantic::WorkspaceI
     let program = Parser::new(&tokens, source).parse_program();
     let mut ctx = AnalysisContext::new(ANALYSED, source, schema, &program.pools).with_index(index);
     ctx.schema_loaded = !schema.is_empty();
-    analyze_file(&program.statements, &ctx)
+    analyze_file(program.statements, &ctx)
 }
 
 /// The mapping for an unpreprocessed buffer: virtual offsets *are* real offsets.

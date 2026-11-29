@@ -354,7 +354,7 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
         if program.is_ok() && !scan_definitions(&mut tokens, source, &mut names) {
             // A statement that does not parse alone in a text that parses
             // whole: the names of the declare pass, as the index finds them.
-            names = crate::declared_shared(&program.statements, &program.pools, source);
+            names = crate::declared_shared(program.statements, &program.pools, source);
         }
         crate::may_be_expanded_parsed(&program)
     } else {
@@ -378,7 +378,7 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
                 .parse_program();
             if program.is_ok() {
                 names.extend(crate::declared_shared(
-                    &program.statements,
+                    program.statements,
                     &program.pools,
                     &text,
                 ));
@@ -436,7 +436,7 @@ fn scan_definitions(tokens: &mut [Token], source: &str, out: &mut Vec<IndexName>
             let mut parser = Parser::new(&tokens[at..=end], source);
             parser
                 .parse_statement()
-                .map(|statement| new_shared_name(&statement, &parser).map(IndexName::new))
+                .map(|id| new_shared_name(parser.stmt_node(id), &parser).map(IndexName::new))
         };
         if let Some(next) = cut {
             tokens[next].kind = Kind::Define;
