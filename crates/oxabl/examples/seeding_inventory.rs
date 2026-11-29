@@ -58,7 +58,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use oxabl_ast::{AstPools, Statement, StatementKind as SK};
+use oxabl_ast::{AstPools, Statement, StatementKind as SK, StmtId, StmtList};
 use oxabl_common::{SourceMap, catch_panic};
 use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_parser::Parser;
@@ -155,7 +155,7 @@ fn main() {
             file: &file_display,
             pools: &program.pools,
         };
-        walk_routines(&program.statements, None, false, &ctx, &mut rows);
+        walk_routines(program.statements, None, false, &ctx, &mut rows);
     }
 
     if let Err(e) = write_csv(&cfg.out, &rows) {
@@ -195,19 +195,19 @@ struct WalkCtx<'a> {
 /// and descending into Class/Interface bodies (tracking the enclosing class
 /// name and whether we are inside an INTERFACE, which makes members non-seedable).
 fn walk_routines(
-    stmts: &[Statement],
+    stmts: StmtList,
     class_name: Option<&str>,
     in_interface: bool,
     ctx: &WalkCtx,
     out: &mut Vec<Row>,
 ) {
-    for s in stmts {
+    for s in ctx.pools.stmt_iter(stmts) {
         match &s.kind {
             SK::Class { name, body, .. } => {
-                walk_routines(body, Some(ctx.pools.ident(*name)), false, ctx, out);
+                walk_routines(*body, Some(ctx.pools.ident(*name)), false, ctx, out);
             }
             SK::Interface { name, body, .. } => {
-                walk_routines(body, Some(ctx.pools.ident(*name)), true, ctx, out);
+                walk_routines(*body, Some(ctx.pools.ident(*name)), true, ctx, out);
             }
             SK::Procedure { name, body, .. } => {
                 out.push(build_routine(
@@ -217,7 +217,7 @@ fn walk_routines(
                     false,
                     in_interface,
                     s,
-                    body,
+                    *body,
                 ));
             }
             SK::Function { name, body, .. } => {
@@ -228,7 +228,7 @@ fn walk_routines(
                     false,
                     in_interface,
                     s,
-                    body,
+                    *body,
                 ));
             }
             SK::Method {
@@ -248,7 +248,7 @@ fn walk_routines(
                     *is_abstract,
                     in_interface,
                     s,
-                    body,
+                    *body,
                 ));
             }
             _ => {}
@@ -265,9 +265,9 @@ fn build_routine(
     is_abstract: bool,
     in_interface: bool,
     node: &Statement,
-    body: &[Statement],
+    body: StmtList,
 ) -> Row {
-    let extent = match statement_span(node) {
+    let extent = match statement_span(ctx.pools, node) {
         Some((s, e)) => {
             let (ls, cs) = ctx.sm.lookup(s);
             let (le, ce) = ctx.sm.lookup(e.saturating_sub(1).max(s));
@@ -299,7 +299,7 @@ fn build_routine(
         row.flag_reason = "abstract method".into();
         return row;
     }
-    let (node_start, _node_end) = match statement_span(node) {
+    let (node_start, _node_end) = match statement_span(ctx.pools, node) {
         Some((s, e)) => (s, e),
         None => {
             row.flag_reason = "no source span (no leaf tokens)".into();
@@ -317,14 +317,20 @@ fn build_routine(
     };
 
     // --- FINALLY (R7): a routine-level FINALLY child means we merge, not insert ---
-    let finally_child = body.iter().find(|c| matches!(c.kind, SK::Finally { .. }));
+    let finally_child = ctx
+        .pools
+        .stmt_iter(body)
+        .find(|c| matches!(c.kind, SK::Finally { .. }));
     if let Some(fin) = finally_child {
         row.has_finally = true;
         let fin_body = match &fin.kind {
             SK::Finally { body } => body,
             _ => unreachable!(),
         };
-        let first = fin_body.iter().find_map(statement_span);
+        let first = ctx
+            .pools
+            .stmt_iter(*fin_body)
+            .find_map(|s| statement_span(ctx.pools, s));
         match first {
             Some((s, _)) => {
                 row.decl = decl;
@@ -349,7 +355,7 @@ fn build_routine(
     // at the start (never a mid-body leaf) means trailing spanless statements — a
     // bare RETURN, an inner DO whose last child has no span — can no longer make the
     // count resolve to a nested block's END and attach the FINALLY to it (14144).
-    let n = match count_block_ends(body) {
+    let n = match count_block_ends(ctx.pools, ctx.pools.stmts(body)) {
         Some(n) => n + 1, // + the routine's own END
         None => {
             row.flag_reason = "unrecognized block shape — cannot place END include".into();
@@ -399,17 +405,16 @@ fn build_routine(
 /// line is the first significant token after that boundary — the executable's own
 /// leading keyword. Any shape that cannot be pinned to such a boundary returns an
 /// `Err`, which the caller turns into a non-seedable flag (fail safe, never guess).
-fn compute_decl(
-    ctx: &WalkCtx,
-    node: &Statement,
-    body: &[Statement],
-) -> Result<(usize, usize), String> {
-    let eff = effective_decl_body(body);
+fn compute_decl(ctx: &WalkCtx, node: &Statement, body: StmtList) -> Result<(usize, usize), String> {
+    let pools = ctx.pools;
+    let eff = effective_decl_body(pools, pools.stmts(body));
 
-    let first_exec = eff.iter().find(|c| {
-        !is_declaration(&c.kind) && !is_catch_or_finally(&c.kind) && statement_span(c).is_some()
+    let first_exec = eff.iter().map(|&id| pools.stmt(id)).find(|c| {
+        !is_declaration(&c.kind)
+            && !is_catch_or_finally(&c.kind)
+            && statement_span(pools, c).is_some()
     });
-    let s0 = match first_exec.and_then(statement_span) {
+    let s0 = match first_exec.and_then(|c| statement_span(pools, c)) {
         Some((s, _)) => s,
         None => return Err("no locatable executable statement".into()),
     };
@@ -418,7 +423,7 @@ fn compute_decl(
     // terminating period before it (end of the leading declaration region); if
     // there is none (no declaration block), fall back to the routine header's
     // block-opening colon. Either anchors us cleanly ahead of the executable.
-    let node_start = statement_span(node).map(|(s, _)| s).unwrap_or(0);
+    let node_start = statement_span(ctx.pools, node).map(|(s, _)| s).unwrap_or(0);
     let last_period_end = ctx
         .tokens
         .iter()
@@ -468,12 +473,14 @@ fn compute_decl(
 /// transaction, `IF … THEN DO:`) never holds parameters and is left alone, so the
 /// include stays in the routine's top-level block. Bounded against pathological
 /// nesting.
-fn effective_decl_body(body: &[Statement]) -> &[Statement] {
+fn effective_decl_body<'a>(pools: &'a AstPools, body: &'a [StmtId]) -> &'a [StmtId] {
     let mut cur = body;
     for _ in 0..4 {
-        match cur.first().map(|s| &s.kind) {
-            Some(SK::Do { body: inner, .. }) if leading_region_has_parameter(inner) => {
-                cur = inner;
+        match cur.first().map(|&id| &pools.stmt(id).kind) {
+            Some(SK::Do { body: inner, .. })
+                if leading_region_has_parameter(pools, pools.stmts(*inner)) =>
+            {
+                cur = pools.stmts(*inner);
             }
             _ => break,
         }
@@ -483,15 +490,17 @@ fn effective_decl_body(body: &[Statement]) -> &[Statement] {
 
 /// True when a `DEFINE … PARAMETER` appears in the leading declaration region of
 /// `stmts` (before the first executable statement).
-fn leading_region_has_parameter(stmts: &[Statement]) -> bool {
-    for s in stmts {
+fn leading_region_has_parameter(pools: &AstPools, stmts: &[StmtId]) -> bool {
+    for s in stmts.iter().map(|&id| pools.stmt(id)) {
         if matches!(s.kind, SK::DefineParameter { .. }) {
             return true;
         }
         // Keep scanning across the declaration region (and spanless artifacts such
         // as DEFINE QUERY, which the parser may not model); stop at the first
         // real executable statement.
-        if !is_declaration(&s.kind) && !is_catch_or_finally(&s.kind) && statement_span(s).is_some()
+        if !is_declaration(&s.kind)
+            && !is_catch_or_finally(&s.kind)
+            && statement_span(pools, s).is_some()
         {
             return false;
         }
@@ -541,22 +550,23 @@ fn is_catch_or_finally(kind: &SK) -> bool {
 /// block ENDs when a trailing statement is spanless or a nested block does not sit
 /// on the rightmost spine. `None` means a shape whose END tokens we cannot count
 /// reliably (a nested routine, property, etc.), so the caller flags the row.
-fn count_block_ends(stmts: &[Statement]) -> Option<usize> {
+fn count_block_ends(pools: &AstPools, stmts: &[StmtId]) -> Option<usize> {
     let mut total = 0;
-    for s in stmts {
-        total += block_ends_of(s)?;
+    for s in stmts.iter().map(|&id| pools.stmt(id)) {
+        total += block_ends_of(pools, s)?;
     }
     Some(total)
 }
 
-fn block_ends_of(s: &Statement) -> Option<usize> {
+fn block_ends_of(pools: &AstPools, s: &Statement) -> Option<usize> {
+    let count = |list: &StmtList| count_block_ends(pools, pools.stmts(*list));
     match &s.kind {
         // END-closed blocks: their own END, plus every END inside their body.
         SK::Do { body, .. }
         | SK::Repeat { body, .. }
         | SK::ForEach { body, .. }
         | SK::Catch { body, .. }
-        | SK::Finally { body, .. } => Some(1 + count_block_ends(body)?),
+        | SK::Finally { body, .. } => Some(1 + count(body)?),
         SK::Case {
             when_branches,
             otherwise,
@@ -564,10 +574,10 @@ fn block_ends_of(s: &Statement) -> Option<usize> {
         } => {
             let mut inner = 0;
             for w in when_branches {
-                inner += count_block_ends(&w.body)?;
+                inner += count(&w.body)?;
             }
             if let Some(o) = otherwise {
-                inner += count_block_ends(o)?;
+                inner += count(o)?;
             }
             Some(1 + inner) // END CASE
         }
@@ -577,23 +587,23 @@ fn block_ends_of(s: &Statement) -> Option<usize> {
             else_branch,
             ..
         } => {
-            let mut c = block_ends_of(then_branch)?;
+            let mut c = block_ends_of(pools, pools.stmt(*then_branch))?;
             if let Some(e) = else_branch {
-                c += block_ends_of(e)?;
+                c += block_ends_of(pools, pools.stmt(*e))?;
             }
             Some(c)
         }
-        SK::Label { body, .. } => block_ends_of(body),
-        SK::Block(body) | SK::VariableDeclarationList(body) => count_block_ends(body),
+        SK::Label { body, .. } => block_ends_of(pools, pools.stmt(*body)),
+        SK::Block(body) | SK::VariableDeclarationList(body) => count(body),
         // `&IF …&THEN …&ELSE …&ENDIF` emits no `END` tokens, but its branches are
         // all present in unpreprocessed source — count the block ENDs in each.
         SK::PreprocIf(p) => {
-            let mut c = count_block_ends(&p.then_branch)?;
+            let mut c = count(&p.then_branch)?;
             for (_, b) in &p.elseif_branches {
-                c += count_block_ends(b)?;
+                c += count(b)?;
             }
             if let Some(e) = &p.else_branch {
-                c += count_block_ends(e)?;
+                c += count(e)?;
             }
             Some(c)
         }
@@ -631,10 +641,109 @@ fn variant_name(kind: &SK) -> String {
         .to_string()
 }
 
-/// (min start, max end) over every `Span { start, end }` in a statement's
-/// derived `Debug` — the extent of all leaf tokens in its subtree. `None` when
-/// the statement contains no spanned leaves.
-fn statement_span(stmt: &Statement) -> Option<(usize, usize)> {
+/// Every statement a statement kind holds directly, in source order of its
+/// lists. This is the full set of statement-carrying variants in
+/// `oxabl_ast::StatementKind`; leaves return an empty vec.
+fn child_ids(pools: &AstPools, kind: &SK) -> Vec<StmtId> {
+    let mut out: Vec<StmtId> = Vec::new();
+    let mut list = |l: &StmtList| out.extend_from_slice(pools.stmts(*l));
+    match kind {
+        SK::Block(b) | SK::VariableDeclarationList(b) => list(b),
+        SK::Do { body, .. } => list(body),
+        SK::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            out.push(*then_branch);
+            out.extend(*else_branch);
+        }
+        SK::Repeat { body, .. } => list(body),
+        SK::ForEach { body, .. } => list(body),
+        SK::Case {
+            when_branches,
+            otherwise,
+            ..
+        } => {
+            for w in when_branches {
+                list(&w.body);
+            }
+            if let Some(o) = otherwise {
+                list(o);
+            }
+        }
+        SK::Procedure { body, .. } => list(body),
+        SK::Function { body, .. } => list(body),
+        SK::Class { body, .. } => list(body),
+        SK::Method {
+            parameters, body, ..
+        } => {
+            list(parameters);
+            list(body);
+        }
+        SK::Property {
+            get_body,
+            set_body,
+            set_parameters,
+            ..
+        } => {
+            if let Some(g) = get_body {
+                list(g);
+            }
+            if let Some(s) = set_body {
+                list(s);
+            }
+            list(set_parameters);
+        }
+        SK::Constructor {
+            parameters, body, ..
+        } => {
+            list(parameters);
+            list(body);
+        }
+        SK::Destructor { body, .. } => list(body),
+        SK::Interface { body, .. } => list(body),
+        SK::Catch { body, .. } => list(body),
+        SK::Finally { body, .. } => list(body),
+        SK::DefineEvent { parameters, .. } => list(parameters),
+        SK::Label { body, .. } => out.push(*body),
+        SK::PreprocIf(p) => {
+            list(&p.then_branch);
+            for (_, b) in &p.elseif_branches {
+                list(b);
+            }
+            if let Some(e) = &p.else_branch {
+                list(e);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// (min start, max end) over every `Span { start, end }` in a
+/// statement's derived `Debug` and in those of its descendants, which the
+/// statement holds as ids — i.e. the extent of all leaf tokens in its subtree.
+/// Returns `None` when the statement contains no spanned leaves.
+fn statement_span(pools: &AstPools, stmt: &Statement) -> Option<(usize, usize)> {
+    let mut extent: Option<(usize, usize)> = None;
+    let mut stack = vec![stmt];
+    while let Some(s) = stack.pop() {
+        if let Some((start, end)) = debug_extent(s) {
+            extent = Some(extent.map_or((start, end), |(lo, hi)| (lo.min(start), hi.max(end))));
+        }
+        stack.extend(
+            child_ids(pools, &s.kind)
+                .into_iter()
+                .map(|id| pools.stmt(id)),
+        );
+    }
+    extent
+}
+
+/// The (min start, max end) over every `Span { start, end }` in the derived
+/// `Debug` of `stmt.kind`, which holds no child statement.
+fn debug_extent(stmt: &Statement) -> Option<(usize, usize)> {
     let dbg = format!("{:?}", stmt.kind);
     let mut min_start: Option<usize> = None;
     let mut max_end: usize = 0;
@@ -804,7 +913,7 @@ mod tests {
             pools: &program.pools,
         };
         let mut rows = Vec::new();
-        walk_routines(&program.statements, None, false, &ctx, &mut rows);
+        walk_routines(program.statements, None, false, &ctx, &mut rows);
         rows
     }
 

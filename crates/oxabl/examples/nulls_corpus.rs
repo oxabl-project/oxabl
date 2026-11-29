@@ -214,14 +214,14 @@ fn count_fallbacks(
             ..Default::default()
         };
         let flow = oxabl_flow::build_file_tokens(
-            &program.statements,
+            program.statements,
             &program.pools,
             text,
             &tokens,
             &options.flow,
         );
         let scopes = oxabl_scope::analyze_flow(
-            oxabl_flow::FileInput::new(&program.statements, &program.pools, text, &tokens),
+            oxabl_flow::FileInput::new(program.statements, &program.pools, text, &tokens),
             &flow,
             schema,
             &options,
@@ -234,13 +234,13 @@ fn count_fallbacks(
             &oxabl_nulls::NullOptions::default(),
         )
         .with_values(
-            oxabl_flow::FileInput::new(&program.statements, &program.pools, text, &tokens),
+            oxabl_flow::FileInput::new(program.statements, &program.pools, text, &tokens),
             &flow,
             &oxabl_nulls::NullOptions::default(),
         );
         let nulls = match schema {
             Some(schema) => nulls.with_fields(
-                oxabl_flow::FileInput::new(&program.statements, &program.pools, text, &tokens),
+                oxabl_flow::FileInput::new(program.statements, &program.pools, text, &tokens),
                 &flow,
                 &oxabl_nulls::FieldSources {
                     scopes: &scopes,

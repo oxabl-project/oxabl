@@ -13,7 +13,7 @@ fn kind_at(source: &str) -> ScopeKind {
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, &text, &schema, &program.pools)
         .with_unclosed_blocks(&program.unclosed_blocks);
-    let semantic = analyze_file_untyped(&program.statements, &ctx);
+    let semantic = analyze_file_untyped(program.statements, &ctx);
     let tree = &semantic.scope_tree;
     tree.get(tree.innermost_at(at)).kind()
 }

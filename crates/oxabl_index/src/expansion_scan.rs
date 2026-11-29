@@ -50,8 +50,8 @@ pub(crate) fn parsed(source: &str, tokens: &[Token]) -> bool {
         .without_comments()
         .parse_program();
     !program.is_ok()
-        || crate::only_includes(&program.statements)
-        || program.statements.iter().any(is_header)
+        || crate::only_includes(program.statements, &program.pools)
+        || program.top_level().any(is_header)
 }
 
 fn is_header(stmt: &Statement) -> bool {

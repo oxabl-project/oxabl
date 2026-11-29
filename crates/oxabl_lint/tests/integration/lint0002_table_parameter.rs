@@ -25,8 +25,8 @@ fn lint0002(source: &str) -> Vec<String> {
     );
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
-    unused_variable::run(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    unused_variable::run(program.statements, &sem, &ctx)
         .into_iter()
         .filter(|d| d.code.0 == LINT0002)
         .map(|d| d.message)

@@ -34,9 +34,9 @@ fn run(source: &str) -> Run {
     let schema: Schema = schema_from_df(DF);
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     ctx.schema_loaded = true;
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     let mut diags = sem.diagnostics.clone();
-    diags.extend(lint_file(&program.statements, &sem, &ctx));
+    diags.extend(lint_file(program.statements, &sem, &ctx));
     Run { sem, diags }
 }
 

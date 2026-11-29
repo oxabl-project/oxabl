@@ -28,14 +28,14 @@ fn missing(body: &str) -> Vec<usize> {
     );
     let options = ScopeOptions::default();
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         &source,
         &tokens,
         &options.flow,
     );
     let scopes = oxabl_scope::analyze_flow(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, &source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, &source, &tokens),
         &flow,
         Some(&schema),
         &options,

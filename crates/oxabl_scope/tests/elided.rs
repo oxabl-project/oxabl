@@ -27,7 +27,7 @@ fn locks(source: &str, fragment: bool) -> Vec<Lock> {
         ..ScopeOptions::default()
     };
     oxabl_scope::analyze_tokens(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, &text, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, &text, &tokens),
         Some(&schema),
         &options,
     )
@@ -93,7 +93,7 @@ fn written(source: &str) -> Vec<Written> {
         ..ScopeOptions::default()
     };
     oxabl_scope::analyze_tokens(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, &text, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, &text, &tokens),
         Some(&schema),
         &options,
     )

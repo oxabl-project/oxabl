@@ -132,7 +132,7 @@ pub use model::{
     Placement, PoolSite, Site, Step, Summary, UnitHandles, Verdict,
 };
 
-use oxabl_ast::{AstPools, Statement};
+use oxabl_ast::{AstPools, StmtList};
 use oxabl_flow::{FileFlow, FileInput, FlowOptions, UnitBuilder, UnitId};
 
 /// The dynamic objects of one file, by unit.
@@ -168,13 +168,13 @@ impl FileHandles {
 
 /// Analyse a parsed file. `source` must be the text the statements were
 /// parsed from (the expanded text when includes were expanded).
-pub fn analyze_file(program: &[Statement], pools: &AstPools, source: &str) -> FileHandles {
+pub fn analyze_file(program: StmtList, pools: &AstPools, source: &str) -> FileHandles {
     analyze_file_with(program, pools, source, &FlowOptions::default())
 }
 
 /// [`analyze_file`] with the flow options (the default error directive).
 pub fn analyze_file_with(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     options: &FlowOptions,

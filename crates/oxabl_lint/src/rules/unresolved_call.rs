@@ -70,7 +70,7 @@
 //! leaves out: a name with no extension (`RUN post-invoice`), and a name with
 //! a path and no extension. A `RUN` is never reported by both rules.
 
-use oxabl_ast::{RunTarget, Statement, StatementKind};
+use oxabl_ast::{RunTarget, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_index::calls::{
     CallKind, CallTarget, FileCalls, ProgramAnswer, UnknownCall, is_this_procedure, resolve_program,
@@ -96,12 +96,12 @@ pub const DESCRIPTION: &str =
     "A RUN of a name that is neither a procedure of the file nor a program on the search paths";
 
 /// Entry point without shared facts.
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     check(program, ctx, &RunShared::default())
 }
 
 /// Shared entry point.
-pub fn check(program: &[Statement], ctx: &AnalysisContext, shared: &RunShared) -> Vec<Diagnostic> {
+pub fn check(program: StmtList, ctx: &AnalysisContext, shared: &RunShared) -> Vec<Diagnostic> {
     if !ctx.index_loaded || !ctx.index_searches_paths || ctx.parse_recovered {
         return Vec::new();
     }

@@ -31,8 +31,8 @@ fn lint_all(source: &str, severities: LintSeverityMap) -> Vec<(String, String, u
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_lint_severities(severities);
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| (d.code.0.to_string(), d.message, d.span.span.start))
         .collect()
@@ -126,8 +126,8 @@ v-total = 1.
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools)
         .with_lint_severities(as_error);
-    let sem = analyze_file(&program.statements, &ctx);
-    let escalated = lint_file(&program.statements, &sem, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
+    let escalated = lint_file(program.statements, &sem, &ctx);
     let dead: Vec<_> = escalated.iter().filter(|d| d.code.0 == LINT0006).collect();
     assert_eq!(dead.len(), 1, "{escalated:?}");
     assert_eq!(dead[0].severity, Severity::Error, "{escalated:?}");

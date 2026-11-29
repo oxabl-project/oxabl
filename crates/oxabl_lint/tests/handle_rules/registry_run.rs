@@ -23,9 +23,9 @@ fn codes(map: LintSeverityMap) -> Vec<&'static str> {
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, SRC, &schema, &program.pools)
         .with_lint_severities(map);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     Registry::builtin()
-        .run(&program.statements, &sem, &ctx)
+        .run(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| d.code.0)
         .filter(|c| c.starts_with("HD"))

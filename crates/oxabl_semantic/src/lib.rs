@@ -325,7 +325,10 @@ pub struct Semantic {
 /// runs all three passes: declare (Phase 3), resolve (Phase 4a), and
 /// type-check (Phase 4b). The resulting `Semantic` carries fully populated
 /// scope tree, symbol table, reference map, and type map.
-pub fn analyze_file(program: &[oxabl_ast::Statement], ctx: &AnalysisContext) -> Semantic {
+///
+/// `program` is the top-level [`StmtList`](oxabl_ast::StmtList) of the parse
+/// whose pools `ctx` carries (`Program::statements`).
+pub fn analyze_file(program: oxabl_ast::StmtList, ctx: &AnalysisContext) -> Semantic {
     analyze(program, ctx, true)
 }
 
@@ -335,11 +338,11 @@ pub fn analyze_file(program: &[oxabl_ast::Statement], ctx: &AnalysisContext) -> 
 /// builds: the type-check pass only reads them. The `types` table holds the
 /// declaration entries and none for an expression, so use this only where no
 /// reader looks an expression's type up, as when only dependency edges are wanted.
-pub fn analyze_file_untyped(program: &[oxabl_ast::Statement], ctx: &AnalysisContext) -> Semantic {
+pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext) -> Semantic {
     analyze(program, ctx, false)
 }
 
-fn analyze(program: &[oxabl_ast::Statement], ctx: &AnalysisContext, type_check: bool) -> Semantic {
+fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
     let (mut references, mut types, resolve_diags) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
@@ -472,8 +475,8 @@ mod tests {
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
 
-        let typed = analyze_file(&program.statements, &ctx);
-        let untyped = analyze_file_untyped(&program.statements, &ctx);
+        let typed = analyze_file(program.statements, &ctx);
+        let untyped = analyze_file_untyped(program.statements, &ctx);
 
         assert_eq!(untyped.symbols.iter().count(), typed.symbols.iter().count());
         let resolutions = |sem: &Semantic| -> Vec<_> {
@@ -494,7 +497,7 @@ mod tests {
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
 
         let unit = analyze_file(
-            &program.statements,
+            program.statements,
             &AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools),
         );
         assert!(unit.references.iter().any(|(_, resolution)| matches!(
@@ -506,7 +509,7 @@ mod tests {
         )));
 
         let fragment = analyze_file(
-            &program.statements,
+            program.statements,
             &AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
                 .with_source_context(SourceContext::IncludeFragment),
         );
@@ -578,12 +581,12 @@ mod tests {
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
 
         let without = analyze_file(
-            &program.statements,
+            program.statements,
             &AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools),
         );
         let stub = StubIndex;
         let with = analyze_file(
-            &program.statements,
+            program.statements,
             &AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
                 .with_index(&stub),
         );

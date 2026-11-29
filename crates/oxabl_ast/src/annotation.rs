@@ -5,7 +5,7 @@
 //! [`associate_annotations`] pairs each run of annotations with the statement
 //! that follows it.
 
-use crate::{Identifier, NamePool, Statement, StatementKind};
+use crate::{Identifier, NamePool, Statement, StatementKind, StmtList, StmtPool};
 
 /// One annotation statement.
 ///
@@ -71,16 +71,16 @@ pub struct Annotated<'a> {
 }
 
 /// Pair each run of consecutive annotations in `statements` with the statement
-/// that follows it.
+/// that follows it. `pool` is the [`StmtPool`] that owns `statements`.
 ///
 /// Works on one statement list; it does not descend into bodies, so callers
 /// apply it to each body they visit. Empty statements between an annotation
 /// and its target are skipped. Statements without annotations are not
 /// reported.
-pub fn associate_annotations(statements: &[Statement]) -> Vec<Annotated<'_>> {
+pub fn associate_annotations(pool: &StmtPool, statements: StmtList) -> Vec<Annotated<'_>> {
     let mut out = Vec::new();
     let mut pending: Vec<&Annotation> = Vec::new();
-    for stmt in statements {
+    for stmt in pool.iter(statements) {
         match &stmt.kind {
             StatementKind::Annotation(a) => pending.push(a),
             StatementKind::Empty if !pending.is_empty() => {}
@@ -123,16 +123,24 @@ mod tests {
     fn proc(names: &mut NamePool, name: &str) -> Statement {
         Statement::new(StatementKind::Procedure {
             name: ident(names, name),
-            body: Vec::new(),
+            body: StmtList::EMPTY,
             is_prototype: false,
             is_external: false,
         })
     }
 
+    /// Store `stmts` in a pool as one list.
+    fn pooled(stmts: impl IntoIterator<Item = Statement>) -> (StmtPool, StmtList) {
+        let mut pool = StmtPool::new();
+        let ids: Vec<_> = stmts.into_iter().map(|s| pool.push(s)).collect();
+        let list = pool.push_list(&ids);
+        (pool, list)
+    }
+
     #[test]
     fn pairs_a_run_with_the_next_statement() {
         let mut names = NamePool::new();
-        let stmts = [
+        let stmts = vec![
             annotation(&mut names, "A"),
             annotation(&mut names, "B"),
             proc(&mut names, "p"),
@@ -140,33 +148,37 @@ mod tests {
             annotation(&mut names, "C"),
             proc(&mut names, "r"),
         ];
-        let pairs = associate_annotations(&stmts);
+        let expected = stmts.clone();
+        let (pool, list) = pooled(stmts);
+        let pairs = associate_annotations(&pool, list);
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0].annotations.len(), 2);
         assert_eq!(names.get(pairs[0].annotations[1].name.name), "B");
-        assert_eq!(pairs[0].target, Some(&stmts[2]));
+        assert_eq!(pairs[0].target, Some(&expected[2]));
         assert_eq!(pairs[1].annotations.len(), 1);
-        assert_eq!(pairs[1].target, Some(&stmts[5]));
+        assert_eq!(pairs[1].target, Some(&expected[5]));
     }
 
     #[test]
     fn skips_empty_statements_between_annotation_and_target() {
         let mut names = NamePool::new();
-        let stmts = [
+        let stmts = vec![
             annotation(&mut names, "A"),
             Statement::new(StatementKind::Empty),
             proc(&mut names, "p"),
         ];
-        let pairs = associate_annotations(&stmts);
+        let expected = stmts.clone();
+        let (pool, list) = pooled(stmts);
+        let pairs = associate_annotations(&pool, list);
         assert_eq!(pairs.len(), 1);
-        assert_eq!(pairs[0].target, Some(&stmts[2]));
+        assert_eq!(pairs[0].target, Some(&expected[2]));
     }
 
     #[test]
     fn a_trailing_run_has_no_target() {
         let mut names = NamePool::new();
-        let stmts = [proc(&mut names, "p"), annotation(&mut names, "A")];
-        let pairs = associate_annotations(&stmts);
+        let (pool, list) = pooled([proc(&mut names, "p"), annotation(&mut names, "A")]);
+        let pairs = associate_annotations(&pool, list);
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].target, None);
     }
@@ -174,8 +186,9 @@ mod tests {
     #[test]
     fn no_annotations_no_pairs() {
         let mut names = NamePool::new();
-        assert!(associate_annotations(&[proc(&mut names, "p")]).is_empty());
-        assert!(associate_annotations(&[]).is_empty());
+        let (pool, list) = pooled([proc(&mut names, "p")]);
+        assert!(associate_annotations(&pool, list).is_empty());
+        assert!(associate_annotations(&StmtPool::new(), StmtList::EMPTY).is_empty());
     }
 
     #[test]

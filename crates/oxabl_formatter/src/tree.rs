@@ -2,7 +2,7 @@
 //! enumerating a statement's direct child statements, and identifying the type
 //! keyword a block's `END` takes under `end_with_type`.
 
-use oxabl_ast::{OnAction, OnKind, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, OnAction, OnKind, Span, Statement, StatementKind};
 use oxabl_lexer::{Kind, Token};
 
 /// Return the direct child statements of a block-bearing statement in source
@@ -11,7 +11,10 @@ use oxabl_lexer::{Kind, Token};
 /// `Some(vec![])` is a block with an empty body (e.g. `DO: END.`) — distinct
 /// from a leaf, because comments inside it are *dangling*, not *interior*, and
 /// the printer treats it as a nesting level.
-pub(crate) fn block_children(kind: &StatementKind) -> Option<Vec<&Statement>> {
+pub(crate) fn block_children<'a>(
+    pools: &'a AstPools,
+    kind: &'a StatementKind,
+) -> Option<Vec<&'a Statement>> {
     let mut out: Vec<&Statement> = Vec::new();
     match kind {
         StatementKind::Block(body)
@@ -24,16 +27,17 @@ pub(crate) fn block_children(kind: &StatementKind) -> Option<Vec<&Statement>> {
         | StatementKind::Catch { body, .. }
         | StatementKind::Finally { body }
         | StatementKind::Destructor { body } => {
-            out.extend(body.iter());
+            out.extend(pools.stmt_iter(*body));
         }
         StatementKind::Method { body, .. } | StatementKind::Constructor { body, .. } => {
-            out.extend(body.iter());
+            out.extend(pools.stmt_iter(*body));
         }
         // The parser prepends the signature parameters to a function body.
         // They belong to the header, and a function body defines no parameter.
         StatementKind::Function { body, .. } => {
             out.extend(
-                body.iter()
+                pools
+                    .stmt_iter(*body)
                     .skip_while(|s| matches!(s.kind, StatementKind::DefineParameter { .. })),
             );
         }
@@ -43,11 +47,11 @@ pub(crate) fn block_children(kind: &StatementKind) -> Option<Vec<&Statement>> {
             let mut any = false;
             if let Some(b) = get_body {
                 any = true;
-                out.extend(b.iter());
+                out.extend(pools.stmt_iter(*b));
             }
             if let Some(b) = set_body {
                 any = true;
-                out.extend(b.iter());
+                out.extend(pools.stmt_iter(*b));
             }
             if !any {
                 return None;
@@ -58,9 +62,9 @@ pub(crate) fn block_children(kind: &StatementKind) -> Option<Vec<&Statement>> {
             else_branch,
             ..
         } => {
-            out.push(then_branch);
+            out.push(pools.stmt(*then_branch));
             if let Some(e) = else_branch {
-                out.push(e);
+                out.push(pools.stmt(*e));
             }
         }
         StatementKind::Case {
@@ -69,23 +73,23 @@ pub(crate) fn block_children(kind: &StatementKind) -> Option<Vec<&Statement>> {
             ..
         } => {
             for w in when_branches {
-                out.extend(w.body.iter());
+                out.extend(pools.stmt_iter(w.body));
             }
             if let Some(o) = otherwise {
-                out.extend(o.iter());
+                out.extend(pools.stmt_iter(*o));
             }
         }
         StatementKind::Label { body, .. } => {
-            out.push(body);
+            out.push(pools.stmt(*body));
         }
-        StatementKind::On { kind: on_kind } => out.push(on_action(on_kind)?),
+        StatementKind::On { kind: on_kind } => out.push(on_action(pools, on_kind)?),
         StatementKind::PreprocIf(p) => {
-            out.extend(p.then_branch.iter());
+            out.extend(pools.stmt_iter(p.then_branch));
             for (_, branch) in &p.elseif_branches {
-                out.extend(branch.iter());
+                out.extend(pools.stmt_iter(*branch));
             }
             if let Some(e) = &p.else_branch {
-                out.extend(e.iter());
+                out.extend(pools.stmt_iter(*e));
             }
         }
         _ => return None,
@@ -178,6 +182,7 @@ fn wrapper_child_delta(child: &Statement, is_else: bool) -> usize {
 /// any block kind added there is automatically covered here with the default
 /// `+1`.
 pub(crate) fn children_with_deltas<'a>(
+    pools: &'a AstPools,
     kind: &'a StatementKind,
     starts_own_line: &dyn Fn(&Statement) -> bool,
 ) -> Option<Vec<(&'a Statement, usize)>> {
@@ -188,26 +193,29 @@ pub(crate) fn children_with_deltas<'a>(
             else_branch,
             ..
         } => {
+            let then_branch = pools.stmt(*then_branch);
             out.push((then_branch, wrapper_child_delta(then_branch, false)));
             if let Some(e) = else_branch {
+                let e = pools.stmt(*e);
                 out.push((e, wrapper_child_delta(e, true)));
             }
         }
         StatementKind::Label { body, .. } => {
+            let body = pools.stmt(*body);
             out.push((body, wrapper_child_delta(body, false)));
         }
         StatementKind::On { kind: on_kind } => {
-            let action = on_action(on_kind)?;
+            let action = on_action(pools, on_kind)?;
             out.push((action, wrapper_child_delta(action, false)));
         }
         StatementKind::Case { .. } => {
-            for ch in block_children(kind)? {
+            for ch in block_children(pools, kind)? {
                 let own_line = starts_own_line(ch) && !is_self_delimiting_block(&ch.kind);
                 out.push((ch, 1 + usize::from(own_line)));
             }
         }
         _ => {
-            for ch in block_children(kind)? {
+            for ch in block_children(pools, kind)? {
                 out.push((ch, 1));
             }
         }
@@ -231,7 +239,11 @@ pub(crate) struct Accessor {
 /// An auto accessor (`GET.`) has no body and no entry. The AST keeps no spans
 /// for the accessors, so they are read from the tokens of the statement that
 /// are outside the accessor bodies.
-pub(crate) fn property_accessors(stmt: &Statement, toks: &[Token]) -> Vec<Accessor> {
+pub(crate) fn property_accessors(
+    pools: &AstPools,
+    stmt: &Statement,
+    toks: &[Token],
+) -> Vec<Accessor> {
     let StatementKind::Property {
         get_body, set_body, ..
     } = &stmt.kind
@@ -241,7 +253,7 @@ pub(crate) fn property_accessors(stmt: &Statement, toks: &[Token]) -> Vec<Access
     let mut bodies: Vec<Span> = get_body
         .iter()
         .chain(set_body.iter())
-        .flatten()
+        .flat_map(|b| pools.stmt_iter(*b))
         .map(|s| s.span)
         .filter(|s| *s != Span::DUMMY)
         .collect();
@@ -321,13 +333,13 @@ fn is_access_modifier(kind: Kind) -> bool {
 }
 
 /// The trigger-block statement of an `ON` statement, if it has one.
-pub(crate) fn on_action(on_kind: &OnKind) -> Option<&Statement> {
+pub(crate) fn on_action<'a>(pools: &'a AstPools, on_kind: &OnKind) -> Option<&'a Statement> {
     let action = match on_kind {
         OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => action,
         OnKind::KeyRemap { .. } => return None,
     };
     match action {
-        OnAction::Block(stmt) => Some(stmt),
+        OnAction::Block(stmt) => Some(pools.stmt(*stmt)),
         OnAction::Revert | OnAction::PersistentRun { .. } => None,
     }
 }

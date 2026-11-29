@@ -451,8 +451,8 @@ fn every_module_is_reachable() {
         &schema,
         &program.pools,
     );
-    let sem: Semantic = analyze_file(&program.statements, &ctx);
-    let _lints = oxabl::lint::lint_file(&program.statements, &sem, &ctx);
+    let sem: Semantic = analyze_file(program.statements, &ctx);
+    let _lints = oxabl::lint::lint_file(program.statements, &sem, &ctx);
     let formatted = oxabl::formatter::format("MESSAGE \"x\".", &program, &style);
     assert!(formatted.is_ok());
     // A caller that holds the tokens of the source passes them.
@@ -466,7 +466,7 @@ fn every_module_is_reachable() {
     assert!(parser.parse_program().is_ok());
     let _pe: fn(ParseError, oxabl::common::FileId) -> oxabl::common::Diagnostic =
         ParseError::into_diagnostic;
-    let _stmt: Option<&Statement> = program.statements.first();
+    let _stmt: Option<&Statement> = program.top_level().next();
     let _expr: fn() -> Option<Expression> = || None;
     let _pp = Preprocessor::new;
     let _cd: Option<oxabl::analyze::CollectedDiagnostics> = None;

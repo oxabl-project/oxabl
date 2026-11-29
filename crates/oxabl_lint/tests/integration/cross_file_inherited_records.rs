@@ -47,7 +47,7 @@ fn analyse(source: &str, base: &str) -> (Semantic, Vec<(&'static str, String)>) 
     let index = BatchIndex::new(&fs, &dirs);
     let schema = customer_schema();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     ctx.schema_loaded = true;
@@ -218,7 +218,7 @@ fn a_temp_table_of_a_farther_ancestor_hides_a_schema_table() {
     let schema = customer_schema();
     let source = child("FIND FIRST mid_.");
     let program = parse(&source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx =
         AnalysisContext::new(FileId::UNKNOWN, &source, &schema, &program.pools).with_index(&index);
     ctx.schema_loaded = true;
@@ -245,7 +245,7 @@ fn analyse_in(classes: &[(&str, &str)], source: &str) -> Semantic {
     let index = BatchIndex::new(&fs, &dirs);
     let schema = customer_schema();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     ctx.schema_loaded = true;

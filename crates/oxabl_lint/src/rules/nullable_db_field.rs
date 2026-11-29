@@ -36,7 +36,7 @@
 
 use super::handle_support::warning;
 use super::null_support::with_source_labels;
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_nulls::FileNulls;
 use oxabl_scope::FileScopes;
@@ -54,7 +54,7 @@ pub const DESCRIPTION: &str =
 
 /// Run the rule over a parsed file.
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -71,7 +71,7 @@ pub fn run(
 pub fn check(
     nulls: &FileNulls,
     _scopes: &FileScopes,
-    _program: &[Statement],
+    _program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
     nulls

@@ -36,7 +36,7 @@ fn parse(source: &str) -> oxabl_parser::Program {
 
 fn lint(source: &str, schema: &Schema, schema_loaded: bool) -> Vec<Diagnostic> {
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
     ctx.schema_loaded = schema_loaded;
     let sem = analyze_file(stmts, &ctx);
@@ -133,7 +133,7 @@ fn a_sequence_only_df_counts_as_a_loaded_schema() {
     let schema = schema_from_df("ADD SEQUENCE \"Only\"\n  INITIAL 1\n");
     let source = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(only).\ni = NEXT-VALUE(typo).\nMESSAGE i.\n";
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     assert!(ctx.schema_loaded);
     let sem = analyze_file(stmts, &ctx);
@@ -158,12 +158,12 @@ fn a_variable_operand_of_a_dynamic_form_is_still_a_symbol() {
 /// The resolution recorded on each sequence operand of `source`, in order.
 fn operand_resolutions(source: &str, schema: &Schema, schema_loaded: bool) -> Vec<Resolution> {
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
     ctx.schema_loaded = schema_loaded;
     let sem = analyze_file(stmts, &ctx);
     let mut out = Vec::new();
-    for stmt in stmts {
+    for stmt in program.top_level() {
         if let oxabl_ast::StatementKind::Assignment { value, .. } = &stmt.kind
             && let oxabl_ast::ExpressionKind::FunctionCall { name, arguments } =
                 &program.pools.expr(*value).kind

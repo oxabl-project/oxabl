@@ -27,8 +27,16 @@ fn parse(source: &str) -> Parsed {
 }
 
 impl Parsed {
+    /// The `n`th top-level statement.
+    fn top(&self, n: usize) -> &oxabl_ast::Statement {
+        self.program
+            .top_level()
+            .nth(n)
+            .expect("top-level statement")
+    }
+
     fn flow(&self) -> FileFlow {
-        oxabl_flow::build_file(&self.program.statements, &self.program.pools, &self.source)
+        oxabl_flow::build_file(self.program.statements, &self.program.pools, &self.source)
     }
 
     /// Statement and header nodes of `cfg` whose text starts with `prefix`.
@@ -142,7 +150,7 @@ END.
     );
     let flow = p.flow();
     let cfg = &flow.units()[0];
-    let blk = cfg.block_of(p.program.statements[2].id).or_else(|| {
+    let blk = cfg.block_of(p.top(2).id).or_else(|| {
         cfg.blocks()
             .find(|(_, b)| b.label.as_deref() == Some("blk"))
             .map(|(id, _)| id)
@@ -595,7 +603,7 @@ END PROCEDURE.
         default_directive: Some(ErrorDirective::RoutineLevel),
     };
     let flow =
-        oxabl_flow::build_file_with(&p.program.statements, &p.program.pools, &p.source, &opts);
+        oxabl_flow::build_file_with(p.program.statements, &p.program.pools, &p.source, &opts);
     assert_eq!(flow.directive(), Some(ErrorDirective::RoutineLevel));
     let cfg = &flow.units()[1];
     let routine_error = cfg
@@ -613,7 +621,7 @@ END PROCEDURE.
     // In the file, BLOCK-LEVEL beats the ROUTINE-LEVEL option.
     let p = parse(&format!("BLOCK-LEVEL ON ERROR UNDO, THROW.\n{source}"));
     let flow =
-        oxabl_flow::build_file_with(&p.program.statements, &p.program.pools, &p.source, &opts);
+        oxabl_flow::build_file_with(p.program.statements, &p.program.pools, &p.source, &opts);
     assert_eq!(flow.directive(), Some(ErrorDirective::BlockLevel));
     let cfg = &flow.units()[1];
     let for_error = cfg
@@ -644,10 +652,12 @@ END PROCEDURE.
         kinds,
         [UnitKind::Main, UnitKind::Trigger, UnitKind::Procedure]
     );
-    let proc_stmt = p.program.statements[2].id;
+    let proc_stmt = p.top(2).id;
     assert_eq!(flow.units_defined_by(proc_stmt).count(), 1);
-    let assign = match &p.program.statements[2].kind {
-        StatementKind::Procedure { body, .. } => body[0].id,
+    let assign = match &p.top(2).kind {
+        StatementKind::Procedure { body, .. } => {
+            p.program.pools.stmt(p.program.pools.stmts(*body)[0]).id
+        }
         _ => unreachable!(),
     };
     let (cfg, nodes) = flow.find_stmt(assign).expect("statement has a node");
@@ -733,7 +743,7 @@ fn nodes_line_up_with_the_ast() {
     let p = parse(GUARD);
     let flow = p.flow();
     let cfg = &flow.units()[0];
-    for s in &p.program.statements {
+    for s in p.program.top_level() {
         let nodes = cfg.nodes_of(s.id);
         assert_eq!(nodes.len(), 1, "{:?}", s.kind);
         let span = cfg.node(nodes[0]).span;

@@ -30,7 +30,7 @@
 
 use oxabl_ast::{
     AssignPair, AstPools, ExprId, Expression, ExpressionKind, Literal, Statement, StatementKind,
-    TypeSource,
+    StmtList, TypeSource,
 };
 use oxabl_common::{Diagnostic, FileSpan, Severity};
 use oxabl_semantic::{
@@ -41,7 +41,7 @@ use oxabl_semantic::{
 use super::LINT0004;
 
 /// Entry point.
-pub fn run(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = Visitor {
         sem,
         ctx,
@@ -60,8 +60,9 @@ struct Visitor<'a> {
 }
 
 impl<'a> Visitor<'a> {
-    fn walk_block(&mut self, stmts: &[Statement]) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList) {
+        let pools = self.ctx.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.walk_statement(stmt);
         }
     }
@@ -105,39 +106,39 @@ impl<'a> Visitor<'a> {
             | StatementKind::Class { body, .. }
             | StatementKind::Interface { body, .. }
             | StatementKind::Destructor { body }
-            | StatementKind::Finally { body } => self.walk_block(body),
+            | StatementKind::Finally { body } => self.walk_block(*body),
             StatementKind::Method {
                 parameters, body, ..
             }
             | StatementKind::Constructor {
                 parameters, body, ..
             } => {
-                self.walk_block(parameters);
-                self.walk_block(body);
+                self.walk_block(*parameters);
+                self.walk_block(*body);
             }
-            StatementKind::Catch { body, .. } => self.walk_block(body),
+            StatementKind::Catch { body, .. } => self.walk_block(*body),
             StatementKind::Property {
                 get_body, set_body, ..
             } => {
                 if let Some(b) = get_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
                 if let Some(b) = set_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
             }
             StatementKind::Do { body, .. } | StatementKind::Repeat { body, .. } => {
-                self.walk_block(body);
+                self.walk_block(*body);
             }
-            StatementKind::ForEach { body, .. } => self.walk_block(body),
+            StatementKind::ForEach { body, .. } => self.walk_block(*body),
             StatementKind::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.walk_statement(then_branch);
+                self.walk_statement(self.ctx.pools.stmt(*then_branch));
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb);
+                    self.walk_statement(self.ctx.pools.stmt(*eb));
                 }
             }
             StatementKind::Case {
@@ -146,23 +147,23 @@ impl<'a> Visitor<'a> {
                 ..
             } => {
                 for wb in when_branches {
-                    self.walk_block(&wb.body);
+                    self.walk_block(wb.body);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o);
+                    self.walk_block(*o);
                 }
             }
             StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                self.walk_block(body)
+                self.walk_block(*body)
             }
-            StatementKind::Label { body, .. } => self.walk_statement(body),
+            StatementKind::Label { body, .. } => self.walk_statement(self.ctx.pools.stmt(*body)),
             StatementKind::PreprocIf(pif) => {
-                self.walk_block(&pif.then_branch);
+                self.walk_block(pif.then_branch);
                 for (_, br) in &pif.elseif_branches {
-                    self.walk_block(br);
+                    self.walk_block(*br);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb);
+                    self.walk_block(*eb);
                 }
             }
             _ => {}
@@ -412,9 +413,10 @@ mod tests {
 
     fn analyze_and_lint(stmts: Vec<Statement>) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 
@@ -579,7 +581,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             var_decl("a", DataType::Class("Foo".into())),
             var_decl("b", DataType::Class("Foo".into())),
@@ -626,9 +628,10 @@ mod tests {
     use oxabl_schema::test_support::customer_schema as test_schema;
 
     fn analyze_and_lint_with_schema(stmts: Vec<Statement>, schema: &Schema) -> Vec<Diagnostic> {
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 
@@ -735,7 +738,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             var_decl("a", DataType::Class("Foo".into())),
             var_decl("n", DataType::Integer),

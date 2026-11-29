@@ -193,10 +193,10 @@ fn the_envelope_reports_dependencies_at_version_four_and_nothing_else_moves() {
         &schema,
         &program.pools,
     );
-    let sem = oxabl_semantic::analyze_file(&program.statements, &ctx);
+    let sem = oxabl_semantic::analyze_file(program.statements, &ctx);
 
     let v: Value = dump_json(
-        &program.statements,
+        program.statements,
         &sem,
         &ctx,
         true,

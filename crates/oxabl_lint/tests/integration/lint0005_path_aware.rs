@@ -16,8 +16,8 @@ fn reported(source: &str) -> Vec<String> {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
-    let mut names: Vec<String> = lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    let mut names: Vec<String> = lint_file(program.statements, &sem, &ctx)
         .iter()
         .filter(|d| d.code.0 == LINT0005)
         .map(|d| d.message.split('`').nth(1).unwrap().to_string())
@@ -32,8 +32,8 @@ fn lint0005(source: &str) -> usize {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
         .iter()
         .filter(|d| d.code.0 == LINT0005)
         .count()

@@ -137,17 +137,14 @@ compares the bytes that the returned `Program` keeps:
 | Stage | Allocations | Bytes | Kept |
 | --- | --- | --- | --- |
 | lex | 1 | 310,284 | |
-| parse | 890 | 1,280,178 | 1,024,162 |
+| parse | 331 | 938,722 | 927,454 |
 
-The kept bytes include the capacity that the vectors of the program do not use
-(111,938 bytes here): the parser sizes the pools from the number of tokens and
+The kept bytes include the capacity that the pools of the program do not use
+(163,218 bytes here): the parser sizes the pools from the number of tokens and
 does not shrink them, and a shrink of the expression pool alone costs 4% of the
-instructions of this parse. The statement list is shrunk: it costs a few
-hundred instructions, and a file with one top-level statement, such as a class,
-would otherwise keep the capacity of 64 statements. The counter counts the
-shrink, a `realloc`, as one more allocation and its new size as bytes
-requested, so the bytes of the `check` benches below read about 5% higher for
-it; their peak reads lower.
+instructions of this parse. The statement pool holds 1,771 statements of 192
+bytes in 2,031 slots, and the lists of statement ids are ranges of one vector,
+so a block body costs no allocation of its own.
 
 The expression pool is sized at half the number of tokens. `lsp_bench.p` holds
 8,259 expressions for 20,311 tokens, more than the third that the pool once had.
@@ -193,7 +190,7 @@ length of the source asks for 34,174 bytes for the slice.
 
 A `const` assertion holds the size of each type that a file has many of:
 `Token` (12 bytes), `NameId` (4), `ExprId` (4), `ExprList`
-(8), `Identifier` (12), `Literal` (32), `Expression` (48), `Statement` (192),
+(8), `StmtId` (4), `StmtList` (8), `Identifier` (12), `Literal` (32), `Expression` (48), `Statement` (192),
 `Scope` (48), `BindingMap` (80) and `Symbol` (64), and `FoldedNameId` is 4. A type that grows does not
 compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
 variants:

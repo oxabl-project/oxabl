@@ -15,7 +15,7 @@ fn analyze(source: &str) -> Semantic {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    analyze_file(&program.statements, &ctx)
+    analyze_file(program.statements, &ctx)
 }
 
 /// What each `MESSAGE` reference of `source` resolves to, in source order.
@@ -105,12 +105,15 @@ fn a_non_ascii_letter_does_not_fold() {
             span: Span { start: 0, end: 1 },
             name: pools.names.push(name),
         };
-        Statement::new(StatementKind::DefineStream { name })
+        pools
+            .stmts
+            .push(Statement::new(StatementKind::DefineStream { name }))
     };
-    let program = [stream("Ärger"), stream("ärger"), stream("ÄRGER")];
+    let ids = [stream("Ärger"), stream("ärger"), stream("ÄRGER")];
+    let program = pools.stmts.push_list(&ids);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
-    let semantic = analyze_file(&program, &ctx);
+    let semantic = analyze_file(program, &ctx);
     let tree = &semantic.scope_tree;
     let find = |name: &str| tree.resolve_name(ScopeId::ROOT, NamespaceId::Streams, name);
     let upper = find("ÄRGER").expect("the ASCII letters of ÄRGER fold to Ärger");

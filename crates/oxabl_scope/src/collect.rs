@@ -4,8 +4,8 @@
 
 use oxabl_ast::{
     AstPools, BufferTarget, CreateTarget, ExprId, ExpressionKind as EK, NodeId, OnAction, OnKind,
-    ParameterType, RunTarget, Span, Statement, StatementKind as SK, StreamOperation, StreamTarget,
-    TriggerReferencing,
+    ParameterType, RunTarget, Span, Statement, StatementKind as SK, StmtList, StreamOperation,
+    StreamTarget, TriggerReferencing,
 };
 use oxabl_flow::{BlockId, BlockKind, Cfg, FileFlow, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token as LexToken, is_callable_kind};
@@ -226,7 +226,7 @@ fn significant(tokens: &[LexToken]) -> Vec<Token> {
 }
 
 pub(crate) fn collect(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     tokens: &[LexToken],
@@ -325,12 +325,13 @@ impl<'a> Collector<'a> {
 
     fn list(
         &mut self,
-        stmts: &[Statement],
+        stmts: StmtList,
         unit: UnitId,
         block: BlockId,
         enclosing: &mut SmallVec<[BlockId; 4]>,
     ) {
-        for s in stmts {
+        let pools = self.pools;
+        for s in pools.stmt_iter(stmts) {
             self.stmt(s, unit, block, enclosing);
         }
     }
@@ -342,6 +343,7 @@ impl<'a> Collector<'a> {
         block: BlockId,
         enclosing: &mut SmallVec<[BlockId; 4]>,
     ) {
+        let pools = self.pools;
         let place = Place {
             unit,
             block,
@@ -354,27 +356,27 @@ impl<'a> Collector<'a> {
                 body, is_prototype, ..
             } => {
                 if !*is_prototype {
-                    self.unit_body(s, body);
+                    self.unit_body(s, *body);
                 }
             }
-            SK::Function { body, .. } => self.unit_body(s, body),
+            SK::Function { body, .. } => self.unit_body(s, *body),
             SK::Method {
                 body, parameters, ..
             } => {
                 if let Some(&u) = self.units_of.get(&s.id).and_then(|v| v.first()) {
-                    self.declare_list(parameters, u);
+                    self.declare_list(*parameters, u);
                 }
-                self.unit_body(s, body);
+                self.unit_body(s, *body);
             }
             SK::Constructor {
                 body, parameters, ..
             } => {
                 if let Some(&u) = self.units_of.get(&s.id).and_then(|v| v.first()) {
-                    self.declare_list(parameters, u);
+                    self.declare_list(*parameters, u);
                 }
-                self.unit_body(s, body);
+                self.unit_body(s, *body);
             }
-            SK::Destructor { body } => self.unit_body(s, body),
+            SK::Destructor { body } => self.unit_body(s, *body),
             SK::Property {
                 name,
                 get_body,
@@ -389,10 +391,10 @@ impl<'a> Collector<'a> {
                     self.units_of.get(&s.id).cloned().unwrap_or_default();
                 for u in units {
                     let body = match self.cfg(u).unit().kind {
-                        UnitKind::PropertyGet => get_body.as_deref(),
+                        UnitKind::PropertyGet => *get_body,
                         _ => {
-                            self.declare_list(set_parameters, u);
-                            set_body.as_deref()
+                            self.declare_list(*set_parameters, u);
+                            *set_body
                         }
                     };
                     if let Some(body) = body {
@@ -400,7 +402,7 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            SK::Class { body, .. } => self.list(body, unit, block, enclosing),
+            SK::Class { body, .. } => self.list(*body, unit, block, enclosing),
             SK::Interface { .. } => {}
             SK::On { kind } => self.on(s, kind, unit),
             SK::TriggerProcedure {
@@ -413,9 +415,9 @@ impl<'a> Collector<'a> {
                 self.trigger_buffers(unit, table, referencing, target.span);
             }
             SK::Do { body, .. } | SK::Repeat { body, .. } | SK::ForEach { body, .. } => {
-                self.block_stmt(s, body, unit, block, enclosing)
+                self.block_stmt(s, *body, unit, block, enclosing)
             }
-            SK::Label { body, .. } => self.stmt(body, unit, block, enclosing),
+            SK::Label { body, .. } => self.stmt(pools.stmt(*body), unit, block, enclosing),
             SK::Catch {
                 body, error_var, ..
             } => {
@@ -423,11 +425,11 @@ impl<'a> Collector<'a> {
                     .variables
                     .push((unit, fold(self.pools.ident(*error_var))));
                 let b = self.cfg(unit).block_of(s.id).unwrap_or(block);
-                self.list(body, unit, b, enclosing);
+                self.list(*body, unit, b, enclosing);
             }
             SK::Finally { body } => {
                 let b = self.cfg(unit).block_of(s.id).unwrap_or(block);
-                self.list(body, unit, b, enclosing);
+                self.list(*body, unit, b, enclosing);
             }
             SK::If {
                 then_branch,
@@ -435,14 +437,14 @@ impl<'a> Collector<'a> {
                 ..
             } => {
                 let mut children: SmallVec<[Span; 2]> = SmallVec::new();
-                children.push(then_branch.span);
+                children.push(pools.stmt(*then_branch).span);
                 if let Some(e) = else_branch {
-                    children.push(e.span);
+                    children.push(pools.stmt(*e).span);
                 }
                 self.scan_gaps(s, &children, unit, block, enclosing);
-                self.stmt(then_branch, unit, block, enclosing);
+                self.stmt(pools.stmt(*then_branch), unit, block, enclosing);
                 if let Some(e) = else_branch {
-                    self.stmt(e, unit, block, enclosing);
+                    self.stmt(pools.stmt(*e), unit, block, enclosing);
                 }
             }
             SK::Case {
@@ -452,29 +454,29 @@ impl<'a> Collector<'a> {
             } => {
                 let mut children: SmallVec<[Span; 4]> = when_branches
                     .iter()
-                    .filter_map(|w| list_span(&w.body))
+                    .filter_map(|w| list_span(pools, w.body))
                     .collect();
-                children.extend(otherwise.as_deref().and_then(list_span));
+                children.extend(otherwise.and_then(|o| list_span(pools, o)));
                 self.scan_gaps(s, &children, unit, block, enclosing);
                 for w in when_branches {
-                    self.list(&w.body, unit, block, enclosing);
+                    self.list(w.body, unit, block, enclosing);
                 }
                 if let Some(o) = otherwise {
-                    self.list(o, unit, block, enclosing);
+                    self.list(*o, unit, block, enclosing);
                 }
             }
             SK::PreprocIf(p) => {
-                self.list(&p.then_branch, unit, block, enclosing);
+                self.list(p.then_branch, unit, block, enclosing);
                 for (_, b) in &p.elseif_branches {
-                    self.list(b, unit, block, enclosing);
+                    self.list(*b, unit, block, enclosing);
                 }
                 if let Some(e) = &p.else_branch {
-                    self.list(e, unit, block, enclosing);
+                    self.list(*e, unit, block, enclosing);
                 }
             }
-            SK::Block(list) => self.list(list, unit, block, enclosing),
+            SK::Block(list) => self.list(*list, unit, block, enclosing),
             SK::VariableDeclarationList(list) => {
-                for d in list {
+                for d in pools.stmt_iter(*list) {
                     self.declare(d, unit);
                 }
             }
@@ -889,7 +891,7 @@ impl<'a> Collector<'a> {
             .any(|t| !matches!(t.kind, Kind::Period | Kind::NoError))
     }
 
-    fn unit_body(&mut self, s: &Statement, body: &[Statement]) {
+    fn unit_body(&mut self, s: &Statement, body: StmtList) {
         let Some(units) = self.units_of.get(&s.id).cloned() else {
             return;
         };
@@ -924,8 +926,9 @@ impl<'a> Collector<'a> {
             self.trigger_buffers(u, table, referencing, target.span);
         }
         let _ = unit;
+        let body = self.pools.stmt(*body);
         match &body.kind {
-            SK::Do { body, .. } => self.list(body, u, BlockId::ROUTINE, &mut SmallVec::new()),
+            SK::Do { body, .. } => self.list(*body, u, BlockId::ROUTINE, &mut SmallVec::new()),
             _ => self.stmt(body, u, BlockId::ROUTINE, &mut SmallVec::new()),
         }
     }
@@ -948,8 +951,9 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn declare_list(&mut self, stmts: &[Statement], unit: UnitId) {
-        for s in stmts {
+    fn declare_list(&mut self, stmts: StmtList, unit: UnitId) {
+        let pools = self.pools;
+        for s in pools.stmt_iter(stmts) {
             self.declare(s, unit);
         }
     }
@@ -960,7 +964,7 @@ impl<'a> Collector<'a> {
             SK::VariableDeclaration { name, .. } => {
                 self.out.variables.push((unit, fold(pools.ident(*name))));
             }
-            SK::VariableDeclarationList(list) => self.declare_list(list, unit),
+            SK::VariableDeclarationList(list) => self.declare_list(*list, unit),
             SK::DefineParameter { param_type, .. } => match param_type {
                 ParameterType::Variable { name, .. } => {
                     self.out.variables.push((unit, fold(pools.ident(*name))));
@@ -1120,7 +1124,7 @@ impl<'a> Collector<'a> {
     fn block_stmt(
         &mut self,
         s: &Statement,
-        body: &[Statement],
+        body: StmtList,
         unit: UnitId,
         parent: BlockId,
         enclosing: &mut SmallVec<[BlockId; 4]>,
@@ -1130,9 +1134,11 @@ impl<'a> Collector<'a> {
         let kind = cfg.block(b).kind;
         let header = Span {
             start: s.span.start,
-            end: body
+            end: self
+                .pools
+                .stmts(body)
                 .first()
-                .map(|f| f.span.start)
+                .map(|&f| self.pools.stmt(f).span.start)
                 .filter(|&e| e >= s.span.start && e <= s.span.end)
                 .unwrap_or(s.span.end),
         };
@@ -1931,10 +1937,11 @@ fn adjacent(toks: &[Token], i: usize) -> bool {
     i > 0 && matches!((toks.get(i - 1), toks.get(i)), (Some(a), Some(b)) if a.end == b.start)
 }
 
-fn list_span(list: &[Statement]) -> Option<Span> {
+fn list_span(pools: &AstPools, list: StmtList) -> Option<Span> {
+    let ids = pools.stmts(list);
     Some(Span {
-        start: list.first()?.span.start,
-        end: list.last()?.span.end,
+        start: pools.stmt(*ids.first()?).span.start,
+        end: pools.stmt(*ids.last()?).span.end,
     })
 }
 

@@ -10,7 +10,7 @@
 
 use oxabl_ast::{
     AstPools, HandleParamKind, ParameterDirection, ParameterExtent, ParameterType, PreprocIf,
-    Statement, StatementKind, TypeSource,
+    Statement, StatementKind, StmtId, StmtList, TypeSource,
 };
 
 use crate::index::{IndexName, MemberType};
@@ -79,9 +79,9 @@ pub struct ProgramSignatures {
 
 impl ProgramSignatures {
     /// The parameters `statements` define.
-    pub fn of(statements: &[Statement], pools: &AstPools) -> Self {
+    pub fn of(statements: StmtList, pools: &AstPools) -> Self {
         let mut out = ProgramSignatures::default();
-        let class = statements.iter().any(|s| {
+        let class = pools.stmt_iter(statements).any(|s| {
             matches!(
                 s.kind,
                 StatementKind::Class { .. } | StatementKind::Interface { .. }
@@ -92,11 +92,12 @@ impl ProgramSignatures {
         if class || statements.is_empty() {
             return out;
         }
-        let (main, written) = collect(statements);
+        let ids = pools.stmts(statements);
+        let (main, written) = collect(ids, pools);
         out.main = main;
         out.main_written = written;
         let mut found = Vec::new();
-        procedures(statements, pools, &mut found);
+        procedures(ids, pools, &mut found);
         for (name, list, written) in found {
             out.procedures.push((name.clone(), list));
             out.procedures_written.push((name, written));
@@ -144,9 +145,9 @@ impl ProgramSignatures {
 
 /// The parameters one block defines, or `None` when something hides part of
 /// the list, and how many parameter statements the block's own text holds.
-fn collect(statements: &[Statement]) -> (Option<Signature>, usize) {
+fn collect(statements: &[StmtId], pools: &AstPools) -> (Option<Signature>, usize) {
     let mut params = Vec::new();
-    let known = collect_into(statements, &mut params);
+    let known = collect_into(statements, pools, &mut params);
     let written = params.len();
     let signature = known.then_some(Signature {
         params,
@@ -158,9 +159,10 @@ fn collect(statements: &[Statement]) -> (Option<Signature>, usize) {
 /// Add the parameters of `statements` to `params`, looking inside a `DO` block
 /// and a label. Returns `false` when something hides part of the list: an
 /// include, a conditional or a loop body that holds a parameter.
-fn collect_into(statements: &[Statement], params: &mut Vec<Param>) -> bool {
+fn collect_into(statements: &[StmtId], pools: &AstPools, params: &mut Vec<Param>) -> bool {
     let mut known = true;
-    for s in statements {
+    for &id in statements {
+        let s = pools.stmt(id);
         match &s.kind {
             StatementKind::DefineParameter {
                 direction,
@@ -173,8 +175,10 @@ fn collect_into(statements: &[Statement], params: &mut Vec<Param>) -> bool {
             StatementKind::IncludeReference { .. } | StatementKind::IncludeArgReference { .. } => {
                 known = false;
             }
-            StatementKind::PreprocIf(branches) if hides_parameters(branches) => known = false,
-            StatementKind::Block(body) => known &= collect_into(body, params),
+            StatementKind::PreprocIf(branches) if hides_parameters(branches, pools) => {
+                known = false
+            }
+            StatementKind::Block(body) => known &= collect_into(pools.stmts(*body), pools, params),
             StatementKind::Do {
                 from: None,
                 to: None,
@@ -183,13 +187,15 @@ fn collect_into(statements: &[Statement], params: &mut Vec<Param>) -> bool {
                 on_actions,
                 body,
                 ..
-            } if on_actions.is_empty() => known &= collect_into(body, params),
+            } if on_actions.is_empty() => {
+                known &= collect_into(pools.stmts(*body), pools, params);
+            }
             StatementKind::Label { body, .. } => {
-                known &= collect_into(std::slice::from_ref(&**body), params);
+                known &= collect_into(std::slice::from_ref(body), pools, params);
             }
             // A loop or a condition that defines a parameter: how many
             // times it runs is a run-time fact.
-            _ if holds_parameter(s) => known = false,
+            _ if holds_parameter(s, pools) => known = false,
             _ => {}
         }
     }
@@ -198,37 +204,40 @@ fn collect_into(statements: &[Statement], params: &mut Vec<Param>) -> bool {
 
 /// Whether a statement other than a routine holds a parameter definition in
 /// its body.
-fn holds_parameter(s: &Statement) -> bool {
-    let any = |body: &[Statement]| body.iter().any(holds_parameter);
+fn holds_parameter(s: &Statement, pools: &AstPools) -> bool {
+    let any = |body: StmtList| pools.stmt_iter(body).any(|s| holds_parameter(s, pools));
     match &s.kind {
         StatementKind::DefineParameter { .. } => true,
         StatementKind::Do { body, .. }
         | StatementKind::Repeat { body, .. }
         | StatementKind::ForEach { body, .. }
-        | StatementKind::Block(body) => any(body),
+        | StatementKind::Block(body) => any(*body),
         StatementKind::If {
             then_branch,
             else_branch,
             ..
-        } => holds_parameter(then_branch) || else_branch.as_deref().is_some_and(holds_parameter),
+        } => {
+            holds_parameter(pools.stmt(*then_branch), pools)
+                || else_branch.is_some_and(|e| holds_parameter(pools.stmt(e), pools))
+        }
         StatementKind::Case {
             when_branches,
             otherwise,
             ..
-        } => when_branches.iter().any(|w| any(&w.body)) || otherwise.as_deref().is_some_and(any),
-        StatementKind::Label { body, .. } => holds_parameter(body),
+        } => when_branches.iter().any(|w| any(w.body)) || otherwise.is_some_and(any),
+        StatementKind::Label { body, .. } => holds_parameter(pools.stmt(*body), pools),
         _ => false,
     }
 }
 
 /// Whether a conditional block holds a parameter definition or an include.
-fn hides_parameters(branches: &PreprocIf<Vec<Statement>>) -> bool {
-    let hides = |body: &Vec<Statement>| {
-        body.iter().any(|s| match &s.kind {
+fn hides_parameters(branches: &PreprocIf<StmtList>, pools: &AstPools) -> bool {
+    let hides = |body: &StmtList| {
+        pools.stmt_iter(*body).any(|s| match &s.kind {
             StatementKind::DefineParameter { .. }
             | StatementKind::IncludeReference { .. }
             | StatementKind::IncludeArgReference { .. } => true,
-            StatementKind::PreprocIf(inner) => hides_parameters(inner),
+            StatementKind::PreprocIf(inner) => hides_parameters(inner, pools),
             _ => false,
         })
     };
@@ -239,12 +248,12 @@ fn hides_parameters(branches: &PreprocIf<Vec<Statement>>) -> bool {
 
 /// The internal procedures of `statements`, nested `&IF` branches included.
 fn procedures(
-    statements: &[Statement],
+    statements: &[StmtId],
     pools: &AstPools,
     out: &mut Vec<(IndexName, Option<Signature>, usize)>,
 ) {
-    for s in statements {
-        match &s.kind {
+    for &id in statements {
+        match &pools.stmt(id).kind {
             StatementKind::Procedure {
                 name,
                 body,
@@ -255,17 +264,17 @@ fn procedures(
                 if let Some(entry) = out.iter_mut().find(|(n, _, _)| *n == key) {
                     entry.1 = None;
                 } else {
-                    let (list, written) = collect(body);
+                    let (list, written) = collect(pools.stmts(*body), pools);
                     out.push((key, list, written));
                 }
             }
             StatementKind::PreprocIf(branches) => {
-                procedures(&branches.then_branch, pools, out);
+                procedures(pools.stmts(branches.then_branch), pools, out);
                 for (_, b) in &branches.elseif_branches {
-                    procedures(b, pools, out);
+                    procedures(pools.stmts(*b), pools, out);
                 }
                 if let Some(b) = &branches.else_branch {
-                    procedures(b, pools, out);
+                    procedures(pools.stmts(*b), pools, out);
                 }
             }
             _ => {}
@@ -315,7 +324,7 @@ mod tests {
     fn signatures(source: &str) -> ProgramSignatures {
         let tokens = oxabl_lexer::tokenize(source);
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
-        ProgramSignatures::of(&program.statements, &program.pools)
+        ProgramSignatures::of(program.statements, &program.pools)
     }
 
     fn scalar(mode: ParamMode, ty: Option<PrimitiveTy>) -> Param {
@@ -462,9 +471,9 @@ pub enum MemberParamShape {
 /// parentheses. `None` when a statement is not a plain parameter definition
 /// (an `&IF`, an include reference, a `RETURN` parameter): then the list is
 /// not known.
-pub fn member_params(parameters: &[Statement], pools: &AstPools) -> Option<Vec<MemberParam>> {
-    parameters
-        .iter()
+pub fn member_params(parameters: StmtList, pools: &AstPools) -> Option<Vec<MemberParam>> {
+    pools
+        .stmt_iter(parameters)
         .map(|s| member_param_of(s, pools))
         .collect()
 }

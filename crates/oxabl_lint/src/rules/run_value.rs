@@ -45,7 +45,7 @@
 //! (`StatementKind::Skipped`) cannot be seen; `RUN` itself is always modelled,
 //! so in practice nothing is lost.
 
-use oxabl_ast::{ExpressionKind, Literal, RunTarget, Statement, StatementKind};
+use oxabl_ast::{ExpressionKind, Literal, RunTarget, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
@@ -62,7 +62,7 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 pub const DESCRIPTION: &str = "RUN VALUE(...) calls a procedure chosen at run time";
 
 /// Entry point.
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = RunValues {
         ctx,
         diags: Vec::new(),

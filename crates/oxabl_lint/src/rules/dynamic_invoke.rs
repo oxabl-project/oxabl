@@ -61,6 +61,7 @@
 
 use oxabl_ast::{
     CreateTarget, CreateTargetKind, Expression, ExpressionKind, Span, Statement, StatementKind,
+    StmtList,
 };
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, tokenize};
@@ -79,7 +80,7 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 pub const DESCRIPTION: &str = "DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects are resolved at run time";
 
 /// Entry point.
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = DynamicCalls {
         ctx,
         diags: Vec::new(),

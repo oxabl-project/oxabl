@@ -29,14 +29,14 @@ fn analyze(schema: &Schema, source: &str) -> (oxabl_parser::Program, Semantic) {
         program.errors
     );
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     (program, sem)
 }
 
 /// Every diagnostic `source` draws under `schema`.
 fn lint(schema: &Schema, source: &str) -> Vec<Diagnostic> {
     let (program, sem) = analyze(schema, source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
     lint_file(stmts, &sem, &ctx)
 }
@@ -62,7 +62,7 @@ fn output_to_unquoted_file_name_is_not_a_table_reference() {
 
     let (program, sem) = analyze(&schema, source);
 
-    let _ = &program.statements;
+    let _ = program.statements;
     let names = resolved_names(&sem);
     assert!(
         !names.iter().any(|n| n == "report"),
@@ -80,7 +80,7 @@ fn input_from_unquoted_file_name_is_not_a_table_reference() {
 
     let (program, sem) = analyze(&schema, source);
 
-    let _ = &program.statements;
+    let _ = program.statements;
     let names = resolved_names(&sem);
     assert!(
         !names.iter().any(|n| n == "report"),
@@ -98,7 +98,7 @@ fn output_to_value_still_reads_its_expression() {
 
     let (program, sem) = analyze(&schema, source);
 
-    let _ = &program.statements;
+    let _ = program.statements;
     let names = resolved_names(&sem);
     assert!(
         names.iter().any(|n| n == "v-file"),

@@ -618,7 +618,10 @@ impl Navigation<'_, '_> {
                 continue;
             };
             let written = self.text(span)?;
-            let imports = ImportContext::from_statements(&self.parsed().program.statements);
+            let imports = ImportContext::from_statements(
+                self.parsed().program.statements,
+                &self.parsed().program.pools,
+            );
             let resolved = self
                 .run
                 .with_run_index(|index| imports.resolve_class(written, index));
@@ -1148,7 +1151,7 @@ impl Navigation<'_, '_> {
         self.model.calls.get_or_init(|| {
             let parsed = self.parsed();
             FileCalls::extract(
-                &parsed.program.statements,
+                parsed.program.statements,
                 &parsed.program.pools,
                 &self.expanded.text,
                 parsed.tokens,
