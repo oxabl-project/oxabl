@@ -169,11 +169,13 @@ database under `database-types` to dim on its type.
   undecided region, in the include that has the argument or below it, is a
   guess, so the name stays unknown in the includes deeper still. A global
   define or undefine of the name below the argument, in a decided region or
-  not, also makes the name undecided in the rest of the include that has the
-  argument: the run does not track what the define did to the argument's own
-  entry. This holds for each include below, however deep, and also when the
-  state of the name does not change at the start of the include below (the
-  name and the argument are both unknown, or both known in fragment mode).
+  not, does not change what the include that has the argument reads: the
+  argument stays known there, as in the compiler. The global define goes under
+  the argument, the undefine removes only the name below it, and a scoped
+  define ends with its include. This holds for each include below, however
+  deep, and also when the state of the name does not change at the start of
+  the include below (the name and the argument are both unknown, or both known
+  in fragment mode).
 
 ## Known limits
 
