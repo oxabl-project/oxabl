@@ -459,24 +459,18 @@ fn new_shared_name<'a>(statement: &Statement, parser: &'a Parser<'_>) -> Option<
             is_new_global_shared,
             ..
         }
-        | StatementKind::DefineTempTable {
-            name,
-            is_new_shared,
-            is_new_global_shared,
-            ..
-        }
         | StatementKind::DefineBuffer {
             name,
             is_new_shared,
             is_new_global_shared,
             ..
-        }
-        | StatementKind::DefineDataset {
-            name,
-            is_new_shared,
-            is_new_global_shared,
-            ..
         } => (name, *is_new_shared, *is_new_global_shared),
+        StatementKind::DefineTempTable(def) => {
+            (&def.name, def.is_new_shared, def.is_new_global_shared)
+        }
+        StatementKind::DefineDataset(def) => {
+            (&def.name, def.is_new_shared, def.is_new_global_shared)
+        }
         _ => return None,
     };
     (new_shared || new_global_shared).then_some(parser.ident(*name))

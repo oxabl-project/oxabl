@@ -1088,19 +1088,12 @@ fn collect_members(
                     member_params(*parameters, pools).map(Into::into)
                 },
             }),
-            StatementKind::Property {
-                access,
-                is_static,
-                name,
-                data_type,
-                extent,
-                ..
-            } => members.push(MemberDescriptor {
-                name: IndexName::new(pools.ident(*name)),
+            StatementKind::Property(def) => members.push(MemberDescriptor {
+                name: IndexName::new(pools.ident(def.name)),
                 kind: SymbolKind::Property,
-                ty: member_type(data_type, *extent),
-                access: *access,
-                is_static: *is_static,
+                ty: member_type(&def.data_type, def.extent),
+                access: def.access,
+                is_static: def.is_static,
                 record: None,
                 params: None,
             }),
@@ -1120,17 +1113,12 @@ fn collect_members(
                 };
                 members.push(data(name, SymbolKind::Variable, ty, *access, *is_static));
             }
-            StatementKind::DefineTempTable {
-                name,
-                access,
-                is_static,
-                ..
-            } => members.push(data(
-                name,
+            StatementKind::DefineTempTable(def) => members.push(data(
+                &def.name,
                 SymbolKind::TempTable,
                 MemberType::Untyped,
-                *access,
-                *is_static,
+                def.access,
+                def.is_static,
             )),
             StatementKind::DefineBuffer {
                 name,
@@ -1157,17 +1145,12 @@ fn collect_members(
                     )
                 });
             }
-            StatementKind::DefineDataset {
-                name,
-                access,
-                is_static,
-                ..
-            } => members.push(data(
-                name,
+            StatementKind::DefineDataset(def) => members.push(data(
+                &def.name,
                 SymbolKind::Dataset,
                 MemberType::Untyped,
-                *access,
-                *is_static,
+                def.access,
+                def.is_static,
             )),
             StatementKind::DefineDataSource {
                 name,
