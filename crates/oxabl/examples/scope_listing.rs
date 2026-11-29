@@ -176,7 +176,7 @@ fn compare_file(
         ..ScopeOptions::default()
     };
     let scopes = oxabl_scope::analyze_tokens(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, text, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, text, &tokens),
         schema,
         &options,
     );

@@ -21,7 +21,7 @@ use oxabl_semantic::{AnalysisContext, SourceContext, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 type RuleFn =
-    fn(&[oxabl_ast::Statement], &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+    fn(oxabl_ast::StmtList, &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// How the harness builds the context.
 #[derive(Default)]
@@ -75,8 +75,8 @@ pub fn run_with(rule: RuleFn, source: &str, setup: &Setup) -> Vec<Diagnostic> {
     if !setup.no_index {
         ctx = ctx.with_index(&index);
     }
-    let sem = analyze_file(&program.statements, &ctx);
-    rule(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
 }
 
 /// The 1-based line each diagnostic is anchored on.

@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, OnceCell};
 
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_effects::{EffectOptions, FileEffects};
 use oxabl_flow::{FileFlow, FileInput, FlowOptions};
 use oxabl_handles::FileHandles;
@@ -56,7 +56,7 @@ impl<'a> RunShared<'a> {
     }
 
     /// The dynamic objects of the file, analysed once.
-    pub fn handles(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileHandles {
+    pub fn handles(&self, program: StmtList, ctx: &AnalysisContext) -> &FileHandles {
         self.handles.get_or_init(|| {
             if self.share_flow.get() || self.flow.get().is_some() {
                 let flow = self.flow(program, ctx);
@@ -75,7 +75,7 @@ impl<'a> RunShared<'a> {
     /// The buffer scopes, transaction blocks and record reads of the file,
     /// analysed once against the context's schema (none when it is not
     /// loaded).
-    pub fn scopes(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileScopes {
+    pub fn scopes(&self, program: StmtList, ctx: &AnalysisContext) -> &FileScopes {
         self.scopes.get_or_init(|| {
             let options = scope_options(ctx);
             let schema = ctx.schema_loaded.then_some(ctx.schema);
@@ -91,7 +91,7 @@ impl<'a> RunShared<'a> {
 
     /// The database effects of the file, analysed once over
     /// [`scopes`](Self::scopes).
-    pub fn effects(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileEffects {
+    pub fn effects(&self, program: StmtList, ctx: &AnalysisContext) -> &FileEffects {
         self.effects.get_or_init(|| {
             let scopes = self.scopes(program, ctx);
             let tokens = self.tokens(ctx);
@@ -112,14 +112,14 @@ impl<'a> RunShared<'a> {
     }
 
     /// The calls the file makes and what each one calls, extracted once.
-    pub fn calls(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileCalls {
+    pub fn calls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileCalls {
         self.calls
             .get_or_init(|| FileCalls::extract(program, ctx.pools, ctx.source, self.tokens(ctx)))
     }
 
     /// The failed finds of the file and the field references they reach,
     /// analysed once over [`scopes`](Self::scopes).
-    pub fn nulls(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileNulls {
+    pub fn nulls(&self, program: StmtList, ctx: &AnalysisContext) -> &FileNulls {
         self.nulls.get_or_init(|| {
             oxabl_nulls::analyze_file(
                 ctx.source,
@@ -133,7 +133,7 @@ impl<'a> RunShared<'a> {
 
     /// The local value facts of the file and the uses of possible `?`
     /// values, analysed once and apart from [`nulls`](Self::nulls).
-    pub fn null_values(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileNulls {
+    pub fn null_values(&self, program: StmtList, ctx: &AnalysisContext) -> &FileNulls {
         self.null_values.get_or_init(|| {
             oxabl_nulls::analyze_values(
                 FileInput::new(program, ctx.pools, ctx.source, self.tokens(ctx)),
@@ -147,7 +147,7 @@ impl<'a> RunShared<'a> {
     /// The uses of database fields the loaded schema starts at `?`, analysed
     /// once and apart from [`null_values`](Self::null_values). Empty when no
     /// schema is loaded.
-    pub fn null_fields(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileNulls {
+    pub fn null_fields(&self, program: StmtList, ctx: &AnalysisContext) -> &FileNulls {
         self.null_fields.get_or_init(|| {
             if !ctx.schema_loaded {
                 return FileNulls::default();
@@ -172,7 +172,7 @@ impl<'a> RunShared<'a> {
             .get_or_init(|| oxabl_lexer::tokenize(ctx.source))
     }
 
-    fn flow(&self, program: &[Statement], ctx: &AnalysisContext) -> &FileFlow {
+    fn flow(&self, program: StmtList, ctx: &AnalysisContext) -> &FileFlow {
         self.flow.get_or_init(|| {
             oxabl_flow::build_file_tokens(
                 program,
@@ -197,7 +197,7 @@ fn scope_options<'a>(ctx: &AnalysisContext<'a>) -> ScopeOptions<'a> {
 
 /// The buffers and temp-tables the class of `program` inherits, as the scope
 /// analysis names them. Nothing without a workspace index that searches.
-fn inherited(program: &[Statement], ctx: &AnalysisContext) -> Inherited {
+fn inherited(program: StmtList, ctx: &AnalysisContext) -> Inherited {
     // An index with nowhere to search answers every class with a miss: that is
     // no sign that a superclass is missing.
     if !ctx.index_loaded || !ctx.index_searches_paths {
@@ -228,7 +228,7 @@ fn inherited(program: &[Statement], ctx: &AnalysisContext) -> Inherited {
 /// [`oxabl_scope::analyze_tokens_inherited`] under `ctx`, with the records
 /// its class inherits and its tokens when it has them. The rules a registry
 /// runs read [`RunShared::scopes`]; this is the entry of a rule run alone.
-pub(crate) fn analyze_scopes(program: &[Statement], ctx: &AnalysisContext) -> FileScopes {
+pub(crate) fn analyze_scopes(program: StmtList, ctx: &AnalysisContext) -> FileScopes {
     let options = scope_options(ctx);
     let schema = ctx.schema_loaded.then_some(ctx.schema);
     let inherited = inherited(program, ctx);
@@ -263,12 +263,12 @@ mod tests {
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
 
         let shared = RunShared::default();
-        shared.nulls(&program.statements, &ctx);
+        shared.nulls(program.statements, &ctx);
         assert!(shared.null_values.get().is_none());
 
         let shared = RunShared::default();
         assert_eq!(
-            shared.null_values(&program.statements, &ctx).values().len(),
+            shared.null_values(program.statements, &ctx).values().len(),
             1
         );
         assert!(shared.nulls.get().is_none());

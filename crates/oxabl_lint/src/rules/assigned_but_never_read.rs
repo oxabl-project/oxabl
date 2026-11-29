@@ -86,7 +86,7 @@
 
 use oxabl_ast::{
     AssignPair, AstPools, CreateTarget, ExprId, ExpressionKind, Identifier, NodeId, OnAction,
-    OnKind, Statement, StatementKind,
+    OnKind, Statement, StatementKind, StmtList,
 };
 use oxabl_common::{Diagnostic, FileSpan};
 use oxabl_semantic::{
@@ -100,7 +100,7 @@ use super::unused_symbol_shared::{
 };
 
 /// Entry point.
-pub fn run(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     // Stage one — candidates straight off the symbol table: written, never
     // read, and not exempt. Cheap enough to do before any walking, and it
     // usually leaves nothing to walk for.
@@ -189,8 +189,9 @@ fn opened_scopes(sem: &Semantic) -> FxHashMap<NodeId, Vec<(ScopeId, ScopeKind)>>
 }
 
 impl Visitor<'_> {
-    fn walk_block(&mut self, stmts: &[Statement]) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList) {
+        let pools = self.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.walk_statement(stmt);
         }
     }
@@ -257,7 +258,7 @@ impl Visitor<'_> {
                 self.within(owner, ScopeKind::Trigger, |v| {
                     for t in triggers {
                         if let OnAction::Block(body) = &t.action {
-                            v.walk_statement(body);
+                            v.walk_statement(v.pools.stmt(*body));
                         }
                     }
                 });
@@ -265,52 +266,52 @@ impl Visitor<'_> {
 
             // Recurse into bodies.
             StatementKind::Procedure { body, .. } => {
-                self.within(owner, ScopeKind::Procedure, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Procedure, |v| v.walk_block(*body))
             }
             StatementKind::Function { body, .. } => {
-                self.within(owner, ScopeKind::Function, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Function, |v| v.walk_block(*body))
             }
             StatementKind::Class { body, .. } => {
-                self.within(owner, ScopeKind::Class, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Class, |v| v.walk_block(*body))
             }
             StatementKind::Interface { body, .. } => {
-                self.within(owner, ScopeKind::Interface, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Interface, |v| v.walk_block(*body))
             }
             StatementKind::Destructor { body } => {
-                self.within(owner, ScopeKind::Destructor, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Destructor, |v| v.walk_block(*body))
             }
             StatementKind::Finally { body } => {
-                self.within(owner, ScopeKind::Finally, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Finally, |v| v.walk_block(*body))
             }
             StatementKind::Method {
                 parameters, body, ..
             } => self.within(owner, ScopeKind::Method, |v| {
-                v.walk_block(parameters);
-                v.walk_block(body);
+                v.walk_block(*parameters);
+                v.walk_block(*body);
             }),
             StatementKind::Constructor {
                 parameters, body, ..
             } => self.within(owner, ScopeKind::Constructor, |v| {
-                v.walk_block(parameters);
-                v.walk_block(body);
+                v.walk_block(*parameters);
+                v.walk_block(*body);
             }),
             StatementKind::Catch { body, .. } => {
-                self.within(owner, ScopeKind::Catch, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Catch, |v| v.walk_block(*body))
             }
             StatementKind::Property {
                 get_body, set_body, ..
             } => {
                 if let Some(b) = get_body {
-                    self.within(owner, ScopeKind::PropertyGet, |v| v.walk_block(b));
+                    self.within(owner, ScopeKind::PropertyGet, |v| v.walk_block(*b));
                 }
                 if let Some(b) = set_body {
-                    self.within(owner, ScopeKind::PropertySet, |v| v.walk_block(b));
+                    self.within(owner, ScopeKind::PropertySet, |v| v.walk_block(*b));
                 }
             }
             StatementKind::Do { body, .. }
             | StatementKind::Repeat { body, .. }
             | StatementKind::ForEach { body, .. } => {
-                self.within(owner, ScopeKind::Block, |v| v.walk_block(body))
+                self.within(owner, ScopeKind::Block, |v| v.walk_block(*body))
             }
             StatementKind::On {
                 kind:
@@ -322,15 +323,17 @@ impl Visitor<'_> {
                         action: OnAction::Block(body),
                         ..
                     },
-            } => self.within(owner, ScopeKind::Trigger, |v| v.walk_statement(body)),
+            } => self.within(owner, ScopeKind::Trigger, |v| {
+                v.walk_statement(v.pools.stmt(*body))
+            }),
             StatementKind::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.walk_statement(then_branch);
+                self.walk_statement(self.pools.stmt(*then_branch));
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb);
+                    self.walk_statement(self.pools.stmt(*eb));
                 }
             }
             StatementKind::Case {
@@ -339,25 +342,25 @@ impl Visitor<'_> {
                 ..
             } => {
                 for wb in when_branches {
-                    self.walk_block(&wb.body);
+                    self.walk_block(wb.body);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o);
+                    self.walk_block(*o);
                 }
             }
             StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                self.walk_block(body)
+                self.walk_block(*body)
             }
-            StatementKind::Label { body, .. } => self.walk_statement(body),
+            StatementKind::Label { body, .. } => self.walk_statement(self.pools.stmt(*body)),
             StatementKind::PreprocIf(pif) => {
                 // Every branch is walked: a write in any of them is a real
                 // write site, and the lint layer does not evaluate conditions.
-                self.walk_block(&pif.then_branch);
+                self.walk_block(pif.then_branch);
                 for (_, br) in &pif.elseif_branches {
-                    self.walk_block(br);
+                    self.walk_block(*br);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb);
+                    self.walk_block(*eb);
                 }
             }
             _ => {}
@@ -507,6 +510,7 @@ mod tests {
     }
     fn lint(stmts: &[Statement]) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(stmts);
         test_ast::with_ctx("", &schema, |ctx| {
             let sem = analyze_file(stmts, ctx);
             run(stmts, &sem, ctx)
@@ -514,6 +518,7 @@ mod tests {
     }
     fn lint0002(stmts: &[Statement]) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(stmts);
         test_ast::with_ctx("", &schema, |ctx| {
             let sem = analyze_file(stmts, ctx);
             super::super::unused_variable::run(stmts, &sem, ctx)
@@ -629,7 +634,7 @@ mod tests {
             name: id("p"),
             is_prototype: false,
             is_external: false,
-            body: vec![
+            body: test_ast::stmts(&[
                 stmt(StatementKind::DefineParameter {
                     direction: ParameterDirection::Output,
                     param_type: ParameterType::Variable {
@@ -640,7 +645,7 @@ mod tests {
                     },
                 }),
                 assign("out", 40),
-            ],
+            ]),
         })];
         assert!(lint(&stmts).is_empty(), "{:?}", lint(&stmts));
     }
@@ -733,7 +738,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: oxabl_ast::ExprList::EMPTY,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
         ];
         assert!(lint(&stmts).is_empty(), "{:?}", lint(&stmts));
@@ -831,7 +836,7 @@ mod tests {
                 kind: OnKind::UiEvent {
                     clauses: vec![],
                     anywhere: true,
-                    action: OnAction::Block(Box::new(assign("x", 60))),
+                    action: OnAction::Block(test_ast::stmt(assign("x", 60))),
                 },
             }),
         ];
@@ -855,7 +860,7 @@ mod tests {
                     assignments: Vec::new(),
                     triggers: vec![WidgetTrigger {
                         events: Vec::new(),
-                        action: OnAction::Block(Box::new(assign("x", 60))),
+                        action: OnAction::Block(test_ast::stmt(assign("x", 60))),
                     }],
                     connect: None,
                     for_table: None,

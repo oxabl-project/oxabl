@@ -83,7 +83,7 @@
 //! [`fragment`].
 //!
 
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_common::Diagnostic;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
@@ -118,6 +118,6 @@ pub use shared::{CalleeSummaries, RunShared};
 /// one, else the rule's default. For LINT0004, which emits both an error and a
 /// warning variant, that one severity applies to both. Callers who need a
 /// subset or their own rules use [`Registry`] directly.
-pub fn lint_file(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn lint_file(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     Registry::builtin_shared().run(program, sem, ctx)
 }

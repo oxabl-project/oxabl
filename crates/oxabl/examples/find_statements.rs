@@ -34,7 +34,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use oxabl_ast::{Statement, StatementKind as SK};
+use oxabl_ast::{AstPools, Statement, StatementKind as SK, StmtId, StmtList};
 use oxabl_common::SourceMap;
 use walkdir::WalkDir;
 
@@ -115,8 +115,8 @@ fn main() {
 
         let sm = SourceMap::new(&source);
         let file_display = file.display().to_string();
-        walk(&program.statements, &cfg.kind, |stmt| {
-            match statement_span(stmt) {
+        walk(&program.pools, program.statements, &cfg.kind, |stmt| {
+            match statement_span(&program.pools, stmt) {
                 Some((start, end)) => {
                     let (line_start, col_start) = sm.lookup(start);
                     // `end` is exclusive; look up the last byte actually covered.
@@ -165,20 +165,19 @@ fn main() {
 /// Recursively visit `stmts`, invoking `emit` on every statement whose
 /// `StatementKind` variant name equals `target`, and descending through every
 /// variant that carries nested statements.
-fn walk(stmts: &[Statement], target: &str, mut emit: impl FnMut(&Statement)) {
+fn walk(pools: &AstPools, stmts: StmtList, target: &str, mut emit: impl FnMut(&Statement)) {
     // `emit` is borrowed mutably by the recursion, so route everything through
     // a helper that takes `&mut impl FnMut`.
-    fn go(stmts: &[Statement], target: &str, emit: &mut dyn FnMut(&Statement)) {
-        for s in stmts {
+    fn go(pools: &AstPools, ids: &[StmtId], target: &str, emit: &mut dyn FnMut(&Statement)) {
+        for &id in ids {
+            let s = pools.stmt(id);
             if variant_name(&s.kind) == target {
                 emit(s);
             }
-            for child in child_statements(&s.kind) {
-                go(child, target, emit);
-            }
+            go(pools, &child_ids(pools, &s.kind), target, emit);
         }
     }
-    go(stmts, target, &mut emit);
+    go(pools, pools.stmts(stmts), target, &mut emit);
 }
 
 /// The leading identifier of a `StatementKind`'s derived `Debug`, i.e. its
@@ -191,46 +190,45 @@ fn variant_name(kind: &SK) -> String {
         .to_string()
 }
 
-/// Every nested `&[Statement]` a statement kind can contain. This is the full
-/// set of statement-carrying variants in `oxabl_ast::StatementKind`; leaves
-/// return an empty vec.
-fn child_statements(kind: &SK) -> Vec<&[Statement]> {
-    let mut out: Vec<&[Statement]> = Vec::new();
+/// Every statement a statement kind holds directly, in source order of its
+/// lists. This is the full set of statement-carrying variants in
+/// `oxabl_ast::StatementKind`; leaves return an empty vec.
+fn child_ids(pools: &AstPools, kind: &SK) -> Vec<StmtId> {
+    let mut out: Vec<StmtId> = Vec::new();
+    let mut list = |l: &StmtList| out.extend_from_slice(pools.stmts(*l));
     match kind {
-        SK::Block(b) | SK::VariableDeclarationList(b) => out.push(b),
-        SK::Do { body, .. } => out.push(body),
+        SK::Block(b) | SK::VariableDeclarationList(b) => list(b),
+        SK::Do { body, .. } => list(body),
         SK::If {
             then_branch,
             else_branch,
             ..
         } => {
-            out.push(std::slice::from_ref(then_branch));
-            if let Some(e) = else_branch {
-                out.push(std::slice::from_ref(e));
-            }
+            out.push(*then_branch);
+            out.extend(*else_branch);
         }
-        SK::Repeat { body, .. } => out.push(body),
-        SK::ForEach { body, .. } => out.push(body),
+        SK::Repeat { body, .. } => list(body),
+        SK::ForEach { body, .. } => list(body),
         SK::Case {
             when_branches,
             otherwise,
             ..
         } => {
             for w in when_branches {
-                out.push(&w.body);
+                list(&w.body);
             }
             if let Some(o) = otherwise {
-                out.push(o);
+                list(o);
             }
         }
-        SK::Procedure { body, .. } => out.push(body),
-        SK::Function { body, .. } => out.push(body),
-        SK::Class { body, .. } => out.push(body),
+        SK::Procedure { body, .. } => list(body),
+        SK::Function { body, .. } => list(body),
+        SK::Class { body, .. } => list(body),
         SK::Method {
             parameters, body, ..
         } => {
-            out.push(parameters);
-            out.push(body);
+            list(parameters);
+            list(body);
         }
         SK::Property {
             get_body,
@@ -239,32 +237,32 @@ fn child_statements(kind: &SK) -> Vec<&[Statement]> {
             ..
         } => {
             if let Some(g) = get_body {
-                out.push(g);
+                list(g);
             }
             if let Some(s) = set_body {
-                out.push(s);
+                list(s);
             }
-            out.push(set_parameters);
+            list(set_parameters);
         }
         SK::Constructor {
             parameters, body, ..
         } => {
-            out.push(parameters);
-            out.push(body);
+            list(parameters);
+            list(body);
         }
-        SK::Destructor { body, .. } => out.push(body),
-        SK::Interface { body, .. } => out.push(body),
-        SK::Catch { body, .. } => out.push(body),
-        SK::Finally { body, .. } => out.push(body),
-        SK::DefineEvent { parameters, .. } => out.push(parameters),
-        SK::Label { body, .. } => out.push(std::slice::from_ref(body)),
+        SK::Destructor { body, .. } => list(body),
+        SK::Interface { body, .. } => list(body),
+        SK::Catch { body, .. } => list(body),
+        SK::Finally { body, .. } => list(body),
+        SK::DefineEvent { parameters, .. } => list(parameters),
+        SK::Label { body, .. } => out.push(*body),
         SK::PreprocIf(p) => {
-            out.push(&p.then_branch);
+            list(&p.then_branch);
             for (_, b) in &p.elseif_branches {
-                out.push(b);
+                list(b);
             }
             if let Some(e) = &p.else_branch {
-                out.push(e);
+                list(e);
             }
         }
         _ => {}
@@ -273,9 +271,28 @@ fn child_statements(kind: &SK) -> Vec<&[Statement]> {
 }
 
 /// The (min start, max end) byte range over every `Span { start, end }` in a
-/// statement's derived `Debug` — i.e. the extent of all leaf tokens in its
-/// subtree. Returns `None` when the statement contains no spanned leaves.
-fn statement_span(stmt: &Statement) -> Option<(usize, usize)> {
+/// statement's derived `Debug` and in those of its descendants, which the
+/// statement holds as ids — i.e. the extent of all leaf tokens in its subtree.
+/// Returns `None` when the statement contains no spanned leaves.
+fn statement_span(pools: &AstPools, stmt: &Statement) -> Option<(usize, usize)> {
+    let mut extent: Option<(usize, usize)> = None;
+    let mut stack = vec![stmt];
+    while let Some(s) = stack.pop() {
+        if let Some((start, end)) = debug_extent(s) {
+            extent = Some(extent.map_or((start, end), |(lo, hi)| (lo.min(start), hi.max(end))));
+        }
+        stack.extend(
+            child_ids(pools, &s.kind)
+                .into_iter()
+                .map(|id| pools.stmt(id)),
+        );
+    }
+    extent
+}
+
+/// The (min start, max end) over every `Span { start, end }` in the derived
+/// `Debug` of `stmt.kind`, which holds no child statement.
+fn debug_extent(stmt: &Statement) -> Option<(usize, usize)> {
     let dbg = format!("{:?}", stmt.kind);
     let mut min_start: Option<usize> = None;
     let mut max_end: usize = 0;

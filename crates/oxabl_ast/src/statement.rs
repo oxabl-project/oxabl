@@ -1,10 +1,10 @@
-use crate::{Annotation, ExprId, ExprList, Identifier, NodeId, Span};
+use crate::{Annotation, ExprId, ExprList, Identifier, NodeId, Span, StmtId, StmtList};
 use smallvec::SmallVec;
 
 /// Preprocessor conditional block, generic over the content type.
 ///
 /// Used as:
-/// - `Statement::PreprocIf(PreprocIf<Vec<Statement>>)` — statement level
+/// - `Statement::PreprocIf(PreprocIf<StmtList>)` — statement level
 /// - `ExpressionKind::PreprocIf(PreprocIfId)` — expression level, stored in the `ExprPool`
 /// - `DataType::PreprocIf(Box<PreprocIf<DataType>>)` — data type level
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,8 +15,9 @@ pub struct PreprocIf<T> {
     pub else_branch: Option<T>,
 }
 
-// Guard against accidental growth of the AST's central enum. Expressions and
-// names live in `AstPools`, so `StatementKind` fits within 168 bytes. Gated to
+// Guard against accidental growth of the AST's central enum. Expressions,
+// names and child statements live in `AstPools`, so `StatementKind` fits within
+// 168 bytes. `DefineTempTable` and `DefineDataset` set that size. Gated to
 // 64-bit; bump the bound deliberately if a variant legitimately grows.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StatementKind>() <= 168);
@@ -58,7 +59,7 @@ pub enum StatementKind {
     /// `VAR <type> a [= x], b [= y].` — one declaration per name, sharing the
     /// type. Each child is a [`StatementKind::VariableDeclaration`] spanning
     /// `name [= initial]`. A single-name `VAR` is a plain `VariableDeclaration`.
-    VariableDeclarationList(Vec<Statement>),
+    VariableDeclarationList(StmtList),
 
     /// Assignment
     Assignment { target: ExprId, value: ExprId },
@@ -67,7 +68,7 @@ pub enum StatementKind {
     ExpressionStatement(ExprId),
 
     /// Code block
-    Block(Vec<Statement>),
+    Block(StmtList),
 
     /// DO block with optional loop
     Do {
@@ -84,14 +85,14 @@ pub enum StatementKind {
         transaction: bool,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// IF statements
     If {
         condition: ExprId,
-        then_branch: Box<Statement>,
-        else_branch: Option<Box<Statement>>,
+        then_branch: StmtId,
+        else_branch: Option<StmtId>,
     },
 
     /// REPEAT block
@@ -99,7 +100,7 @@ pub enum StatementKind {
         while_condition: Option<ExprId>,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// FOR EACH
@@ -111,7 +112,7 @@ pub enum StatementKind {
         lock_type: LockType,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// FIND statement
@@ -129,13 +130,13 @@ pub enum StatementKind {
     Case {
         expression: ExprId,
         when_branches: Vec<WhenBranch>,
-        otherwise: Option<Vec<Statement>>,
+        otherwise: Option<StmtList>,
     },
 
     /// Procedures
     Procedure {
         name: Identifier,
-        body: Vec<Statement>, // parameters are parsed as DEFINE PARAMTER statements
+        body: StmtList, // parameters are parsed as DEFINE PARAMTER statements
         /// An `EXTERNAL` or `IN ...` declaration: a signature with no ABL body,
         /// so its parameters are never referenced by name.
         is_prototype: bool,
@@ -573,7 +574,7 @@ pub enum StatementKind {
         /// The error class type (e.g., "Progress.Lang.Error").
         error_type: String,
         /// Statements in the CATCH body.
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// FINALLY block within a DO/REPEAT/FOR block.
@@ -585,7 +586,7 @@ pub enum StatementKind {
     /// ```
     Finally {
         /// Statements in the FINALLY body.
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// UNDO/THROW statement.
@@ -611,11 +612,11 @@ pub enum StatementKind {
         /// Return data type.
         return_type: DataType,
         /// Function body statements (parameters are parsed as DEFINE PARAMETER).
-        body: Vec<Statement>,
+        body: StmtList,
         /// The parameters of a `FORWARD`, `IN` or `MAP TO` prototype, which has
         /// no body to hold them. Empty for a definition, whose parameters lead
         /// its body.
-        prototype_parameters: Vec<Statement>,
+        prototype_parameters: StmtList,
     },
 
     /// CLASS definition.
@@ -639,7 +640,7 @@ pub enum StatementKind {
         /// Whether `USE-WIDGET-POOL` was specified.
         use_widget_pool: bool,
         /// Class body statements (methods, properties, variables, constructors).
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// METHOD definition inside a CLASS.
@@ -661,9 +662,9 @@ pub enum StatementKind {
         /// Method name.
         name: Identifier,
         /// Parameters (reuses DefineParameter Statement variant).
-        parameters: Vec<Statement>,
-        /// Method body (empty vec if abstract).
-        body: Vec<Statement>,
+        parameters: StmtList,
+        /// Method body (empty list if abstract).
+        body: StmtList,
     },
 
     /// DEFINE PROPERTY inside a CLASS.
@@ -686,19 +687,19 @@ pub enum StatementKind {
         extent: Option<ParameterExtent>,
         /// Whether NO-UNDO was specified.
         no_undo: bool,
-        /// GET accessor: None = no getter, Some(vec![]) = auto-getter (`GET.`),
+        /// GET accessor: None = no getter, Some(empty list) = auto-getter (`GET.`),
         /// Some(body) = computed getter (`GET: body END GET.`).
-        get_body: Option<Vec<Statement>>,
+        get_body: Option<StmtList>,
         /// The text of the GET accessor, from `GET` to the period after its
         /// `END` (or after `GET.`). `None` when there is no getter.
         get_span: Option<Span>,
-        /// SET accessor: None = no setter, Some(vec![]) = auto-setter (`SET.`),
+        /// SET accessor: None = no setter, Some(empty list) = auto-setter (`SET.`),
         /// Some(body) = computed setter (`SET: body END SET.`).
-        set_body: Option<Vec<Statement>>,
+        set_body: Option<StmtList>,
         /// Parameters of a computed SET accessor (`SET (INPUT pv AS CHARACTER):`).
         /// Empty when the setter has no parenthesized parameter list. Each
         /// entry is a `DefineParameter` statement (same shape as METHOD params).
-        set_parameters: Vec<Statement>,
+        set_parameters: StmtList,
         /// The text of the SET accessor, from `SET` to the period after its
         /// `END` (or after `SET.`). `None` when there is no setter.
         set_span: Option<Span>,
@@ -713,9 +714,9 @@ pub enum StatementKind {
         /// `CONSTRUCTOR STATIC`: the static constructor of the class.
         is_static: bool,
         /// Parameters (reuses DefineParameter Statement variant).
-        parameters: Vec<Statement>,
+        parameters: StmtList,
         /// Constructor body.
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// DESTRUCTOR definition inside a CLASS.
@@ -723,7 +724,7 @@ pub enum StatementKind {
     /// `DESTRUCTOR PUBLIC MyClass(): body END DESTRUCTOR.`
     Destructor {
         /// Destructor body.
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// INTERFACE definition.
@@ -735,7 +736,7 @@ pub enum StatementKind {
         /// Interfaces this interface inherits from.
         inherits: Vec<Identifier>,
         /// Interface body (method signatures, property signatures).
-        body: Vec<Statement>,
+        body: StmtList,
     },
 
     /// USING statement for class imports.
@@ -829,7 +830,7 @@ pub enum StatementKind {
     },
 
     /// Preprocessor conditional: &IF cond &THEN stmts [&ELSEIF ...] [&ELSE stmts] &ENDIF
-    PreprocIf(PreprocIf<Vec<Statement>>),
+    PreprocIf(PreprocIf<StmtList>),
 
     /// &SCOPED-DEFINE name value / &GLOBAL-DEFINE name value
     PreprocDefine {
@@ -944,8 +945,8 @@ pub enum StatementKind {
         is_abstract: bool,
         /// Event name.
         name: Identifier,
-        /// Signature parameters (reuses DefineParameter via `Vec<Statement>`).
-        parameters: Vec<Statement>,
+        /// Signature parameters (`DefineParameter` statements).
+        parameters: StmtList,
     },
 
     /// INPUT/OUTPUT/INPUT-OUTPUT stream I/O statement.
@@ -1042,7 +1043,7 @@ pub enum StatementKind {
 
     /// A labeled block: `LABEL: DO: ... END.` or `LABEL: REPEAT: ... END.`
     /// The label can be referenced by LEAVE and NEXT statements.
-    Label { name: String, body: Box<Statement> },
+    Label { name: String, body: StmtId },
 }
 
 /// Source clause attached to a [`StatementKind::Using`] import.
@@ -1274,7 +1275,7 @@ pub struct WhenBranch {
     /// One or more values to match against the CASE expression.
     pub values: ExprList,
     /// Statements to execute when a value matches.
-    pub body: Vec<Statement>,
+    pub body: StmtList,
 }
 
 /// Direction qualifier for a procedure parameter (INPUT, OUTPUT, or INPUT-OUTPUT).
@@ -1787,7 +1788,7 @@ pub struct OnEventClause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnAction {
     /// A trigger block -- either a single statement or DO...END block.
-    Block(Box<Statement>),
+    Block(StmtId),
     /// REVERT -- removes the trigger.
     Revert,
     /// PERSISTENT RUN procedure | VALUE(expr) [IN handle] [(args)].

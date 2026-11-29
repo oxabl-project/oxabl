@@ -4013,7 +4013,7 @@ fn run_debug_parse(path: &Path, preprocess: bool, fs: &EncodedFileSystem, config
     if start_idx > 0 {
         println!("  ... ({} earlier statements omitted)", start_idx);
     }
-    for (i, stmt) in program.statements.iter().enumerate().skip(start_idx) {
+    for (i, stmt) in program.top_level().enumerate().skip(start_idx) {
         let debug_str = format!("{:?}", stmt);
         if debug_str.len() > 200 {
             println!("  [{}] {}...", i, &debug_str[..200]);

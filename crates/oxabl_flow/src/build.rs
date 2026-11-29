@@ -11,6 +11,7 @@ use std::mem;
 
 use oxabl_ast::{
     AstPools, FindType, LockType, NodeId, OnAction, OnKind, Span, Statement, StatementKind as SK,
+    StmtId, StmtList,
 };
 use oxabl_lexer::Token;
 use rustc_hash::FxHashMap;
@@ -33,13 +34,13 @@ pub struct FlowOptions {
 ///
 /// `source` must be the text the statements were parsed from (the expanded
 /// text when includes were expanded): block-header phrases are read from it.
-pub fn build_file(program: &[Statement], pools: &AstPools, source: &str) -> FileFlow {
+pub fn build_file(program: StmtList, pools: &AstPools, source: &str) -> FileFlow {
     build_file_with(program, pools, source, &FlowOptions::default())
 }
 
 /// [`build_file`] with options.
 pub fn build_file_with(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     options: &FlowOptions,
@@ -51,7 +52,7 @@ pub fn build_file_with(
 /// (`oxabl_lexer::tokenize(source)`), so header phrases are read from them
 /// instead of lexing each header again. Empty `tokens` lex as before.
 pub fn build_file_tokens(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     tokens: &[Token],
@@ -61,12 +62,12 @@ pub fn build_file_tokens(
         text: source,
         tokens,
     };
-    let directive = file_directive(program, src).max(options.default_directive);
+    let directive = file_directive(program, pools, src).max(options.default_directive);
     let specs = unit_specs(program, pools, source);
     let units = specs
         .iter()
         .enumerate()
-        .map(|(i, spec)| Builder::new(src, directive, UnitId(i as u32), spec).build(spec))
+        .map(|(i, spec)| Builder::new(src, pools, directive, UnitId(i as u32), spec).build(spec))
         .collect();
     FileFlow { units, directive }
 }
@@ -79,6 +80,7 @@ pub fn build_file_tokens(
 /// the unit of [`build_file`] with the same [`UnitId`].
 pub struct UnitBuilder<'a> {
     src: Src<'a>,
+    pools: &'a AstPools,
     directive: Option<ErrorDirective>,
     specs: Vec<UnitSpec<'a>>,
     unit_of: FxHashMap<NodeId, UnitId>,
@@ -88,7 +90,7 @@ impl<'a> UnitBuilder<'a> {
     /// Find the units of `program`, which was parsed from `source`. This walks
     /// the statements once and builds nothing.
     pub fn new(
-        program: &'a [Statement],
+        program: StmtList,
         pools: &'a AstPools,
         source: &'a str,
         options: &FlowOptions,
@@ -99,7 +101,7 @@ impl<'a> UnitBuilder<'a> {
     /// [`new`](Self::new) with the tokens the statements were parsed from, as
     /// [`build_file_tokens`] takes them.
     pub fn with_tokens(
-        program: &'a [Statement],
+        program: StmtList,
         pools: &'a AstPools,
         source: &'a str,
         tokens: &'a [Token],
@@ -109,11 +111,11 @@ impl<'a> UnitBuilder<'a> {
             text: source,
             tokens,
         };
-        let directive = file_directive(program, src).max(options.default_directive);
+        let directive = file_directive(program, pools, src).max(options.default_directive);
         let specs = unit_specs(program, pools, source);
         let mut unit_of = FxHashMap::default();
         for (i, spec) in specs.iter().enumerate() {
-            index_stmts(spec.body, UnitId(i as u32), &mut unit_of);
+            index_stmts(pools, spec.body, UnitId(i as u32), &mut unit_of);
         }
         // The unit a statement defines (and the `DO` of a trigger) is its own,
         // not the one that registers it.
@@ -126,6 +128,7 @@ impl<'a> UnitBuilder<'a> {
         }
         UnitBuilder {
             src,
+            pools,
             directive,
             specs,
             unit_of,
@@ -144,26 +147,33 @@ impl<'a> UnitBuilder<'a> {
     /// Build one unit.
     pub fn build(&self, unit: UnitId) -> Cfg {
         let spec = &self.specs[unit.index()];
-        Builder::new(self.src, self.directive, unit, spec).build(spec)
+        Builder::new(self.src, self.pools, self.directive, unit, spec).build(spec)
     }
 }
 
 /// Map every statement of `stmts`, outside nested units, to `unit`.
-fn index_stmts(stmts: &[Statement], unit: UnitId, out: &mut FxHashMap<NodeId, UnitId>) {
-    for s in stmts {
+fn index_stmts(
+    pools: &AstPools,
+    stmts: &[StmtId],
+    unit: UnitId,
+    out: &mut FxHashMap<NodeId, UnitId>,
+) {
+    for &id in stmts {
+        let s = pools.stmt(id);
         if !is_unit_stmt(s) {
             out.insert(s.id, unit);
-            for list in child_lists(s) {
-                index_stmts(list, unit, out);
+            for list in child_lists(pools, s) {
+                index_stmts(pools, list, unit, out);
             }
         }
     }
 }
 
 /// The main block and every nested unit, in source pre-order.
-fn unit_specs<'a>(program: &'a [Statement], pools: &AstPools, source: &str) -> Vec<UnitSpec<'a>> {
-    let main_kind = if program
-        .iter()
+fn unit_specs<'a>(program: StmtList, pools: &'a AstPools, source: &str) -> Vec<UnitSpec<'a>> {
+    let body = pools.stmts(program);
+    let main_kind = if pools
+        .stmt_iter(program)
         .any(|s| matches!(s.kind, SK::TriggerProcedure { .. }))
     {
         UnitKind::DbTrigger
@@ -179,16 +189,16 @@ fn unit_specs<'a>(program: &'a [Statement], pools: &AstPools, source: &str) -> V
             end: source.len() as u32,
         },
         parent: None,
-        body: program,
+        body,
         header: None,
     }];
-    collect_units(program, pools, UnitId(0), source, &mut specs);
+    collect_units(body, pools, UnitId(0), source, &mut specs);
     specs
 }
 
-fn file_directive(program: &[Statement], source: Src<'_>) -> Option<ErrorDirective> {
-    program
-        .iter()
+fn file_directive(program: StmtList, pools: &AstPools, source: Src<'_>) -> Option<ErrorDirective> {
+    pools
+        .stmt_iter(program)
         .filter(|s| matches!(s.kind, SK::Skipped { .. }))
         .filter_map(|s| match tokens::read_control(source, s.span) {
             Control::Directive(d) => Some(d),
@@ -203,7 +213,7 @@ struct UnitSpec<'a> {
     stmt: NodeId,
     span: Span,
     parent: Option<UnitId>,
-    body: &'a [Statement],
+    body: &'a [StmtId],
     /// The `DO` of an `ON ... DO:` trigger, whose header phrases apply to the
     /// trigger block.
     header: Option<&'a Statement>,
@@ -211,21 +221,24 @@ struct UnitSpec<'a> {
 
 /// Find every nested unit, in source pre-order.
 fn collect_units<'a>(
-    stmts: &'a [Statement],
-    pools: &AstPools,
+    stmts: &'a [StmtId],
+    pools: &'a AstPools,
     parent: UnitId,
     src: &str,
     out: &mut Vec<UnitSpec<'a>>,
 ) {
     let named = |name: &oxabl_ast::Identifier| Some(pools.ident(*name));
-    for s in stmts {
+    for &sid in stmts {
+        let s = pools.stmt(sid);
         match &s.kind {
             SK::Procedure { name, body, .. } => {
+                let body = pools.stmts(*body);
                 let id = push_unit(out, s, parent, UnitKind::Procedure, named(name), body);
                 collect_units(body, pools, id, src, out);
             }
             SK::Function { name, body, .. } => {
                 if !body.is_empty() || tokens::function_has_block(src, s.span) {
+                    let body = pools.stmts(*body);
                     let id = push_unit(out, s, parent, UnitKind::Function, named(name), body);
                     collect_units(body, pools, id, src, out);
                 }
@@ -237,15 +250,18 @@ fn collect_units<'a>(
                 ..
             } => {
                 if !is_abstract {
+                    let body = pools.stmts(*body);
                     let id = push_unit(out, s, parent, UnitKind::Method, named(name), body);
                     collect_units(body, pools, id, src, out);
                 }
             }
             SK::Constructor { body, .. } => {
+                let body = pools.stmts(*body);
                 let id = push_unit(out, s, parent, UnitKind::Constructor, None, body);
                 collect_units(body, pools, id, src, out);
             }
             SK::Destructor { body } => {
+                let body = pools.stmts(*body);
                 let id = push_unit(out, s, parent, UnitKind::Destructor, None, body);
                 collect_units(body, pools, id, src, out);
             }
@@ -256,35 +272,51 @@ fn collect_units<'a>(
                 ..
             } => {
                 for (kind, body) in [
-                    (UnitKind::PropertyGet, get_body),
-                    (UnitKind::PropertySet, set_body),
+                    (UnitKind::PropertyGet, *get_body),
+                    (UnitKind::PropertySet, *set_body),
                 ] {
-                    if let Some(body) = body.as_deref().filter(|b| !b.is_empty()) {
+                    if let Some(body) = body.filter(|b| !b.is_empty()) {
+                        let body = pools.stmts(body);
                         let id = push_unit(out, s, parent, kind, named(name), body);
                         collect_units(body, pools, id, src, out);
                     }
                 }
             }
-            SK::Class { body, .. } => collect_units(body, pools, parent, src, out),
+            SK::Class { body, .. } => collect_units(pools.stmts(*body), pools, parent, src, out),
             SK::Interface { .. } => {}
-            SK::On { kind } => {
-                if let Some(action) = trigger_block(kind) {
-                    let (body, header) = match &action.kind {
-                        SK::Do { body, .. } => (body.as_slice(), Some(action)),
-                        _ => (std::slice::from_ref(action), None),
-                    };
-                    let id = push_unit(out, s, parent, UnitKind::Trigger, None, body);
-                    out[id.index()].header = header;
-                    collect_units(body, pools, id, src, out);
-                }
-            }
+            SK::On { .. } => collect_trigger(s, pools, parent, src, out),
             _ => {
-                for list in child_lists(s) {
+                for list in child_lists(pools, s) {
                     collect_units(list, pools, parent, src, out);
                 }
             }
         }
     }
+}
+
+/// The unit of an `ON ...` trigger, with the `DO` of `ON ... DO:` as its
+/// header.
+fn collect_trigger<'a>(
+    s: &'a Statement,
+    pools: &'a AstPools,
+    parent: UnitId,
+    src: &str,
+    out: &mut Vec<UnitSpec<'a>>,
+) {
+    let SK::On { kind } = &s.kind else {
+        unreachable!("collect_trigger takes an ON statement");
+    };
+    let Some(action_id) = trigger_block(kind) else {
+        return;
+    };
+    let action = pools.stmt(*action_id);
+    let (body, header) = match &action.kind {
+        SK::Do { body, .. } => (pools.stmts(*body), Some(action)),
+        _ => (std::slice::from_ref(action_id), None),
+    };
+    let id = push_unit(out, s, parent, UnitKind::Trigger, None, body);
+    out[id.index()].header = header;
+    collect_units(body, pools, id, src, out);
 }
 
 fn push_unit<'a>(
@@ -293,7 +325,7 @@ fn push_unit<'a>(
     parent: UnitId,
     kind: UnitKind,
     name: Option<&str>,
-    body: &'a [Statement],
+    body: &'a [StmtId],
 ) -> UnitId {
     out.push(UnitSpec {
         kind,
@@ -307,7 +339,7 @@ fn push_unit<'a>(
     UnitId(out.len() as u32 - 1)
 }
 
-fn trigger_block(kind: &OnKind) -> Option<&Statement> {
+fn trigger_block(kind: &OnKind) -> Option<&StmtId> {
     match kind {
         OnKind::UiEvent {
             action: OnAction::Block(b),
@@ -322,8 +354,8 @@ fn trigger_block(kind: &OnKind) -> Option<&Statement> {
 }
 
 /// The statement lists nested in a statement that is not a unit.
-fn child_lists(s: &Statement) -> SmallVec<[&[Statement]; 2]> {
-    let mut out: SmallVec<[&[Statement]; 2]> = SmallVec::new();
+fn child_lists<'a>(pools: &'a AstPools, s: &'a Statement) -> SmallVec<[&'a [StmtId]; 2]> {
+    let mut out: SmallVec<[&[StmtId]; 2]> = SmallVec::new();
     match &s.kind {
         SK::Do { body, .. }
         | SK::Repeat { body, .. }
@@ -331,16 +363,16 @@ fn child_lists(s: &Statement) -> SmallVec<[&[Statement]; 2]> {
         | SK::Catch { body, .. }
         | SK::Finally { body }
         | SK::Block(body)
-        | SK::VariableDeclarationList(body) => out.push(body),
-        SK::Label { body, .. } => out.push(std::slice::from_ref(&**body)),
+        | SK::VariableDeclarationList(body) => out.push(pools.stmts(*body)),
+        SK::Label { body, .. } => out.push(std::slice::from_ref(body)),
         SK::If {
             then_branch,
             else_branch,
             ..
         } => {
-            out.push(std::slice::from_ref(&**then_branch));
+            out.push(std::slice::from_ref(then_branch));
             if let Some(e) = else_branch {
-                out.push(std::slice::from_ref(&**e));
+                out.push(std::slice::from_ref(e));
             }
         }
         SK::Case {
@@ -348,16 +380,16 @@ fn child_lists(s: &Statement) -> SmallVec<[&[Statement]; 2]> {
             otherwise,
             ..
         } => {
-            out.extend(when_branches.iter().map(|w| w.body.as_slice()));
+            out.extend(when_branches.iter().map(|w| pools.stmts(w.body)));
             if let Some(o) = otherwise {
-                out.push(o);
+                out.push(pools.stmts(*o));
             }
         }
         SK::PreprocIf(p) => {
-            out.push(&p.then_branch);
-            out.extend(p.elseif_branches.iter().map(|(_, b)| b.as_slice()));
+            out.push(pools.stmts(p.then_branch));
+            out.extend(p.elseif_branches.iter().map(|(_, b)| pools.stmts(*b)));
             if let Some(e) = &p.else_branch {
-                out.push(e);
+                out.push(pools.stmts(*e));
             }
         }
         _ => {}
@@ -381,17 +413,22 @@ fn is_unit_stmt(s: &Statement) -> bool {
 }
 
 /// Whether any statement in `stmts` (outside nested units) blocks for input.
-fn contains_input(stmts: &[Statement], src: Src<'_>) -> bool {
-    stmts.iter().any(|s| match &s.kind {
-        SK::Skipped { .. } => tokens::skipped_input(src, s.span) == Input::Blocking,
-        SK::Update { .. } | SK::Set { .. } | SK::PromptFor { .. } | SK::WaitFor { .. } => true,
-        SK::Message {
-            set_targets,
-            fields,
-            ..
-        } => !set_targets.is_empty() || !fields.is_empty(),
-        _ if is_unit_stmt(s) => false,
-        _ => child_lists(s).iter().any(|l| contains_input(l, src)),
+fn contains_input(pools: &AstPools, stmts: &[StmtId], src: Src<'_>) -> bool {
+    stmts.iter().any(|&id| {
+        let s = pools.stmt(id);
+        match &s.kind {
+            SK::Skipped { .. } => tokens::skipped_input(src, s.span) == Input::Blocking,
+            SK::Update { .. } | SK::Set { .. } | SK::PromptFor { .. } | SK::WaitFor { .. } => true,
+            SK::Message {
+                set_targets,
+                fields,
+                ..
+            } => !set_targets.is_empty() || !fields.is_empty(),
+            _ if is_unit_stmt(s) => false,
+            _ => child_lists(pools, s)
+                .iter()
+                .any(|l| contains_input(pools, l, src)),
+        }
     })
 }
 
@@ -402,13 +439,14 @@ struct Body<'a> {
     finally: Option<&'a Statement>,
 }
 
-fn split_body(body: &[Statement]) -> Body<'_> {
+fn split_body<'a>(pools: &'a AstPools, body: &[StmtId]) -> Body<'a> {
     let mut out = Body {
         main: Vec::with_capacity(body.len()),
         catches: Vec::new(),
         finally: None,
     };
-    for s in body {
+    for &id in body {
+        let s = pools.stmt(id);
         match s.kind {
             SK::Catch { .. } => out.catches.push(s),
             SK::Finally { .. } if out.finally.is_none() => out.finally = Some(s),
@@ -418,22 +456,22 @@ fn split_body(body: &[Statement]) -> Body<'_> {
     out
 }
 
-fn body_of(s: &Statement) -> &[Statement] {
+fn body_of<'a>(pools: &'a AstPools, s: &Statement) -> &'a [StmtId] {
     match &s.kind {
         SK::Do { body, .. }
         | SK::Repeat { body, .. }
         | SK::ForEach { body, .. }
         | SK::Catch { body, .. }
-        | SK::Finally { body } => body,
+        | SK::Finally { body } => pools.stmts(*body),
         _ => &[],
     }
 }
 
 /// From the block statement's start to its first body statement.
-fn header_span(s: &Statement) -> Span {
-    let end = body_of(s)
+fn header_span(pools: &AstPools, s: &Statement) -> Span {
+    let end = body_of(pools, s)
         .first()
-        .map(|b| b.span.start)
+        .map(|&b| pools.stmt(b).span.start)
         .filter(|&e| e >= s.span.start && e <= s.span.end)
         .unwrap_or(s.span.end);
     Span {
@@ -542,6 +580,7 @@ struct BlockInit<'a, 'h> {
 
 struct Builder<'a> {
     src: Src<'a>,
+    pools: &'a AstPools,
     directive: Option<ErrorDirective>,
     cfg: Cfg,
     frames: Vec<Frame<'a>>,
@@ -550,9 +589,16 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn new(src: Src<'a>, directive: Option<ErrorDirective>, id: UnitId, spec: &UnitSpec) -> Self {
+    fn new(
+        src: Src<'a>,
+        pools: &'a AstPools,
+        directive: Option<ErrorDirective>,
+        id: UnitId,
+        spec: &UnitSpec,
+    ) -> Self {
         Builder {
             src,
+            pools,
             directive,
             cfg: Cfg {
                 id,
@@ -582,9 +628,9 @@ impl<'a> Builder<'a> {
     fn build(mut self, spec: &UnitSpec<'a>) -> Cfg {
         let header = spec
             .header
-            .map(|h| tokens::read_header(self.src, header_span(h)))
+            .map(|h| tokens::read_header(self.src, header_span(self.pools, h)))
             .unwrap_or_default();
-        let body = split_body(spec.body);
+        let body = split_body(self.pools, spec.body);
         let kind = BlockKind::Routine(spec.kind);
         let handling = self.handling(kind, false, &header);
         self.cfg.blocks.push(Block {
@@ -597,7 +643,7 @@ impl<'a> Builder<'a> {
             transaction: false,
             stop_after: header.stop_after,
             buffers: Vec::new(),
-            input_blocking: contains_input(spec.body, self.src),
+            input_blocking: contains_input(self.pools, spec.body, self.src),
             handling,
             catches: SmallVec::new(),
             finally: None,
@@ -778,7 +824,7 @@ impl<'a> Builder<'a> {
         let handling = self.handling(init.kind, init.transaction, init.header);
         let input_blocking = match init.kind {
             BlockKind::Catch | BlockKind::Finally => false,
-            _ => contains_input(body_of(init.stmt), self.src),
+            _ => contains_input(self.pools, body_of(self.pools, init.stmt), self.src),
         };
         let catch_type = match &init.stmt.kind {
             SK::Catch { error_type, .. } => Some(error_type.clone()),
@@ -919,7 +965,7 @@ impl<'a> Builder<'a> {
         }
         let saved_frames = self.frames.split_off(i);
         let saved_pending = mem::take(&mut self.pending);
-        let header = header_span(fin);
+        let header = header_span(self.pools, fin);
         let head = self.new_node(NodeKind::Head, fb, Some(fin.id), header);
         self.frames.push(Frame {
             kind: FrameKind::Finally,
@@ -937,7 +983,7 @@ impl<'a> Builder<'a> {
             handlers: SmallVec::new(),
         });
         self.pending.push((head, EdgeKind::Normal));
-        self.seq(body_of(fin));
+        self.seq(body_of(self.pools, fin));
         if !self.pending.is_empty() {
             let end = self.end_node(self.top());
             for (from, k) in mem::take(&mut self.pending) {
@@ -1129,7 +1175,7 @@ impl<'a> Builder<'a> {
     // ----- blocks -----
 
     fn block_stmt(&mut self, s: &'a Statement, label: Option<&'a str>) {
-        let hspan = header_span(s);
+        let hspan = header_span(self.pools, s);
         let header = tokens::read_header(self.src, hspan);
         let (kind, iterating, tests, transaction) = match &s.kind {
             SK::Do {
@@ -1159,7 +1205,7 @@ impl<'a> Builder<'a> {
                 header.transaction,
             ),
         };
-        let body = split_body(body_of(s));
+        let body = split_body(self.pools, body_of(self.pools, s));
         let parent = self.cur_block();
         let b = self.open_block(BlockInit {
             kind,
@@ -1228,7 +1274,7 @@ impl<'a> Builder<'a> {
         let mut catch_heads: SmallVec<[(BlockId, NodeIx); 1]> = SmallVec::new();
         let catch_blocks = self.block(k).catches.clone();
         for (&c, &cb) in catches.iter().zip(&catch_blocks) {
-            let header = header_span(c);
+            let header = header_span(self.pools, c);
             let head = self.new_node(NodeKind::Head, cb, Some(c.id), header);
             catch_heads.push((cb, head));
             self.frames.push(Frame {
@@ -1247,7 +1293,7 @@ impl<'a> Builder<'a> {
                 handlers: SmallVec::new(),
             });
             self.pending.push((head, EdgeKind::Normal));
-            self.seq(body_of(c));
+            self.seq(body_of(self.pools, c));
             if !self.pending.is_empty() {
                 let end = self.end_node(self.top());
                 for (from, kind) in mem::take(&mut self.pending) {
@@ -1299,21 +1345,24 @@ impl<'a> Builder<'a> {
     // ----- statements -----
 
     /// A statement list that is not a block body.
-    fn seq(&mut self, stmts: &'a [Statement]) {
-        for s in stmts {
-            self.stmt(s);
+    fn seq(&mut self, stmts: &'a [StmtId]) {
+        for &id in stmts {
+            self.stmt(self.pools.stmt(id));
         }
     }
 
     fn stmt(&mut self, s: &'a Statement) {
         match &s.kind {
             SK::Do { .. } | SK::Repeat { .. } | SK::ForEach { .. } => self.block_stmt(s, None),
-            SK::Label { name, body } => match body.kind {
-                SK::Do { .. } | SK::Repeat { .. } | SK::ForEach { .. } => {
-                    self.block_stmt(body, Some(name.as_str()))
+            SK::Label { name, body } => {
+                let body = self.pools.stmt(*body);
+                match body.kind {
+                    SK::Do { .. } | SK::Repeat { .. } | SK::ForEach { .. } => {
+                        self.block_stmt(body, Some(name.as_str()))
+                    }
+                    _ => self.stmt(body),
                 }
-                _ => self.stmt(body),
-            },
+            }
             SK::If {
                 then_branch,
                 else_branch,
@@ -1321,17 +1370,22 @@ impl<'a> Builder<'a> {
             } => {
                 let span = Span {
                     start: s.span.start,
-                    end: then_branch.span.start.clamp(s.span.start, s.span.end),
+                    end: self
+                        .pools
+                        .stmt(*then_branch)
+                        .span
+                        .start
+                        .clamp(s.span.start, s.span.end),
                 };
                 let n = self.place(NodeKind::Stmt, s, span);
                 self.raise(n, Condition::Error, EdgeKind::Raise(Condition::Error));
                 self.may_stop(n, false);
                 self.pending.push((n, EdgeKind::True));
-                self.stmt(then_branch);
+                self.stmt(self.pools.stmt(*then_branch));
                 let then_out = mem::take(&mut self.pending);
                 self.pending.push((n, EdgeKind::False));
                 if let Some(e) = else_branch {
-                    self.stmt(e);
+                    self.stmt(self.pools.stmt(*e));
                 }
                 self.pending.splice(0..0, then_out);
             }
@@ -1346,12 +1400,12 @@ impl<'a> Builder<'a> {
                 let mut out = Vec::new();
                 for (i, w) in when_branches.iter().enumerate() {
                     self.pending.push((n, EdgeKind::When(i as u32)));
-                    self.seq(&w.body);
+                    self.seq(self.pools.stmts(w.body));
                     out.append(&mut self.pending);
                 }
                 self.pending.push((n, EdgeKind::Otherwise));
                 if let Some(o) = otherwise {
-                    self.seq(o);
+                    self.seq(self.pools.stmts(*o));
                 }
                 out.append(&mut self.pending);
                 self.pending = out;
@@ -1359,9 +1413,10 @@ impl<'a> Builder<'a> {
             SK::PreprocIf(p) => {
                 let n = self.place(NodeKind::Stmt, s, s.span);
                 let mut out = Vec::new();
-                let branches = std::iter::once(p.then_branch.as_slice())
-                    .chain(p.elseif_branches.iter().map(|(_, b)| b.as_slice()))
-                    .chain(p.else_branch.as_deref());
+                let pools = self.pools;
+                let branches = std::iter::once(pools.stmts(p.then_branch))
+                    .chain(p.elseif_branches.iter().map(|(_, b)| pools.stmts(*b)))
+                    .chain(p.else_branch.map(|e| pools.stmts(e)));
                 for list in branches {
                     self.pending.push((n, EdgeKind::Preproc));
                     self.seq(list);
@@ -1372,7 +1427,9 @@ impl<'a> Builder<'a> {
                 }
                 self.pending = out;
             }
-            SK::Block(list) | SK::VariableDeclarationList(list) => self.seq(list),
+            SK::Block(list) | SK::VariableDeclarationList(list) => {
+                self.seq(self.pools.stmts(*list))
+            }
             SK::Catch { .. } | SK::Finally { .. } => {
                 let n = self.place(NodeKind::Stmt, s, s.span);
                 self.set_opaque(n, OpaqueReason::StrayHandlerBlock);

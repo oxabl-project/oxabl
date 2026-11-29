@@ -54,16 +54,16 @@ fn model() -> Vec<ModelSearch> {
     assert!(program.errors.is_empty());
     let options = ScopeOptions::default();
     let flow =
-        oxabl_flow::build_file_with(&program.statements, &program.pools, &source, &options.flow);
+        oxabl_flow::build_file_with(program.statements, &program.pools, &source, &options.flow);
     let scopes = oxabl_scope::analyze_flow(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, &source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, &source, &tokens),
         &flow,
         Some(&schema),
         &options,
     );
-    let calls = FileCalls::extract(&program.statements, &program.pools, &source, &tokens);
+    let calls = FileCalls::extract(program.statements, &program.pools, &source, &tokens);
     let effects = oxabl_effects::analyze_file(
-        &program.statements,
+        program.statements,
         &program.pools,
         &source,
         &tokens,

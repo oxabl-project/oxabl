@@ -82,7 +82,7 @@ pub use oxabl_preprocessor::{
     TextLossKind, UnresolvedInclude,
 };
 
-use oxabl_ast::{NodeId, Statement};
+use oxabl_ast::{NodeId, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_semantic::{
     AnalysisContext, NamespaceId, Resolution, ResolvedType, ScopeId, ScopeKind, Semantic, SymbolId,
@@ -163,7 +163,7 @@ fn section_versions() -> Value {
 /// Produce a stable, versioned JSON document describing a file's semantic
 /// analysis. Includes lint diagnostics from [`oxabl_lint::lint_file`].
 pub fn dump_json(
-    program: &[Statement],
+    program: StmtList,
     sem: &Semantic,
     ctx: &AnalysisContext,
     include_lint: bool,
@@ -256,7 +256,7 @@ pub fn unjudged_symbol_count(sem: &Semantic) -> usize {
 /// you need stability, dump to JSON. Used for interactive `oxabl analyze`
 /// runs without `--format json`.
 pub fn dump_text(
-    program: &[Statement],
+    program: StmtList,
     sem: &Semantic,
     ctx: &AnalysisContext,
     dependencies: &DependencySection,
@@ -1155,12 +1155,25 @@ mod tests {
         })
     }
 
+    /// Store `statements` in this thread's pool, children before parents.
+    fn list(statements: Vec<Statement>) -> StmtList {
+        POOLS.with(|pools| {
+            let mut pools = pools.borrow_mut();
+            let ids: Vec<_> = statements
+                .into_iter()
+                .map(|statement| pools.stmts.push(statement))
+                .collect();
+            pools.stmts.push_list(&ids)
+        })
+    }
+
     fn run_dump(stmts: Vec<Statement>) -> Value {
         let schema = Schema::empty();
+        let stmts = list(stmts);
         let pools = pools();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
-        let sem = analyze_file(&stmts, &ctx);
-        dump_json(&stmts, &sem, &ctx, true, &DependencySection::default())
+        let sem = analyze_file(stmts, &ctx);
+        dump_json(stmts, &sem, &ctx, true, &DependencySection::default())
     }
 
     #[test]
@@ -1266,11 +1279,11 @@ mod tests {
     #[test]
     fn dump_text_contains_scopes_and_symbols_headers() {
         let schema = Schema::empty();
-        let stmts = vec![var_decl("x", DataType::Integer)];
+        let stmts = list(vec![var_decl("x", DataType::Integer)]);
         let pools = pools();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
-        let sem = analyze_file(&stmts, &ctx);
-        let text = dump_text(&stmts, &sem, &ctx, &DependencySection::default());
+        let sem = analyze_file(stmts, &ctx);
+        let text = dump_text(stmts, &sem, &ctx, &DependencySection::default());
         assert!(text.contains("=== Scopes"));
         assert!(text.contains("=== Symbols"));
         assert!(text.contains("=== Diagnostics"));
@@ -1337,10 +1350,11 @@ mod tests {
                 StatementKind::ExpressionStatement(expr(fa)),
             ),
         ];
+        let stmts = list(stmts);
         let pools = pools();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
-        let sem = analyze_file(&stmts, &ctx);
-        let v = dump_json(&stmts, &sem, &ctx, true, &DependencySection::default());
+        let sem = analyze_file(stmts, &ctx);
+        let v = dump_json(stmts, &sem, &ctx, true, &DependencySection::default());
 
         assert_eq!(v["sections"]["symbols"], 4);
         let symbols = v["symbols"].as_array().unwrap();
@@ -1422,17 +1436,17 @@ mod tests {
         );
         let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &program.pools)
             .with_index(&index);
-        let sem = analyze_file(&program.statements, &ctx);
+        let sem = analyze_file(program.statements, &ctx);
         (
             dump_json(
-                &program.statements,
+                program.statements,
                 &sem,
                 &ctx,
                 true,
                 &DependencySection::default(),
             ),
             dump_text(
-                &program.statements,
+                program.statements,
                 &sem,
                 &ctx,
                 &DependencySection::default(),
@@ -1578,13 +1592,13 @@ mod tests {
     #[test]
     fn fragment_context_is_an_explicit_coverage_fact() {
         let schema = Schema::empty();
-        let statements = vec![var_decl("x", DataType::Integer)];
+        let statements = list(vec![var_decl("x", DataType::Integer)]);
         let pools = pools();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools)
             .with_source_context(SourceContext::IncludeFragment);
-        let sem = analyze_file(&statements, &ctx);
-        let json = dump_json(&statements, &sem, &ctx, true, &DependencySection::default());
-        let text = dump_text(&statements, &sem, &ctx, &DependencySection::default());
+        let sem = analyze_file(statements, &ctx);
+        let json = dump_json(statements, &sem, &ctx, true, &DependencySection::default());
+        let text = dump_text(statements, &sem, &ctx, &DependencySection::default());
 
         assert_eq!(json["coverage"]["source_context"], "include_fragment");
         assert!(text.contains("source context: include_fragment"));
@@ -1603,10 +1617,10 @@ mod tests {
         assert!(text.contains("integer(inherited)"), "got:\n{text}");
 
         let schema = Schema::empty();
-        let stmts = vec![var_decl("x", DataType::Integer)];
+        let stmts = list(vec![var_decl("x", DataType::Integer)]);
         let pools = pools();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
-        let sem = analyze_file(&stmts, &ctx);
+        let sem = analyze_file(stmts, &ctx);
         let collected = CollectedDiagnostics::default();
         let text = dump_text_with_diagnostics(&sem, &collected, &DependencySection::default());
         assert!(text.contains("=== Dependencies ==="), "got:\n{text}");

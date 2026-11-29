@@ -19,11 +19,15 @@ fn text<'a>(src: &'a str, c: &Comment) -> &'a str {
     src[c.span.start as usize..c.span.end as usize].trim_end()
 }
 
+/// The `n`th top-level statement.
+fn top(program: &Program, n: usize) -> &Statement {
+    program.top_level().nth(n).expect("top-level statement")
+}
+
 /// The first top-level statement whose kind matches `pred`.
 fn find(program: &Program, pred: impl Fn(&StatementKind) -> bool) -> &Statement {
     program
-        .statements
-        .iter()
+        .top_level()
         .find(|s| pred(&s.kind))
         .expect("no matching statement")
 }
@@ -35,7 +39,7 @@ fn leading_comment_on_own_line() {
     assert!(program.is_ok());
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let msg = &program.statements[0];
+    let msg = top(&program, 0);
     let nc = map.get(msg.id).expect("message has comments");
     assert_eq!(nc.leading.len(), 1);
     assert_eq!(text(src, &nc.leading[0]), "/* lead */");
@@ -51,8 +55,8 @@ fn trailing_period_ownership_end_done() {
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
 
-    let do_block = &program.statements[0];
-    let after = &program.statements[1];
+    let do_block = top(&program, 0);
+    let after = top(&program, 1);
     let nc = map.get(do_block.id).expect("do block has trailing");
     assert_eq!(nc.trailing.len(), 1, "END. comment trails the DO block");
     assert_eq!(text(src, &nc.trailing[0]), "/* done */");
@@ -69,7 +73,7 @@ fn line_comment_span_includes_newline_no_off_by_one() {
     assert!(program.is_ok());
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let msg = &program.statements[0];
+    let msg = top(&program, 0);
     let nc = map.get(msg.id).expect("message has leading");
     assert_eq!(nc.leading.len(), 1);
     assert_eq!(text(src, &nc.leading[0]), "// lead");
@@ -102,7 +106,7 @@ fn dangling_comment_in_empty_do_body() {
     assert!(program.is_ok(), "errors: {:?}", program.errors);
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let do_block = &program.statements[0];
+    let do_block = top(&program, 0);
     let nc = map.get(do_block.id).expect("do block has dangling");
     assert_eq!(nc.dangling.len(), 1);
     assert_eq!(text(src, &nc.dangling[0]), "/* dangle */");
@@ -136,7 +140,7 @@ fn run_of_consecutive_leading_comments_order_preserved() {
     assert!(program.is_ok());
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let msg = &program.statements[0];
+    let msg = top(&program, 0);
     let nc = map.get(msg.id).expect("message has leading run");
     let got: Vec<&str> = nc.leading.iter().map(|c| text(src, c)).collect();
     assert_eq!(got, vec!["/* a */", "/* b */", "/* c */"]);
@@ -149,7 +153,7 @@ fn nested_block_comment_as_trailing_is_one_entry() {
     assert!(program.is_ok(), "errors: {:?}", program.errors);
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let assign = &program.statements[0];
+    let assign = top(&program, 0);
     let nc = map.get(assign.id).expect("assign has trailing");
     assert_eq!(nc.trailing.len(), 1, "nested comment is a single entry");
     assert_eq!(text(src, &nc.trailing[0]), "/* a /* b */ c */");
@@ -162,7 +166,7 @@ fn gap_comment_on_own_blank_separated_line_leads_next() {
     assert!(program.is_ok());
     let sm = SourceMap::new(src);
     let map = attach(&program, &sm);
-    let second = &program.statements[1];
+    let second = top(&program, 1);
     let nc = map.get(second.id).expect("second has leading");
     assert_eq!(nc.leading.len(), 1);
     assert_eq!(text(src, &nc.leading[0]), "/* between */");

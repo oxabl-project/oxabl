@@ -69,7 +69,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::{AstPools, RunTarget, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, RunTarget, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::FileScopes;
@@ -92,7 +92,7 @@ pub const DESCRIPTION: &str =
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -101,7 +101,7 @@ pub fn run(
 
 /// Shared entry point with optional cross-file callee summaries.
 pub fn check_shared(
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
     shared: &crate::RunShared,
 ) -> Vec<Diagnostic> {
@@ -126,7 +126,7 @@ enum Callee {
 }
 
 /// The findings over an analysed file.
-pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     if not_judged(scopes) {
         return Vec::new();
     }
@@ -177,7 +177,7 @@ pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) 
 
 /// Every `RUN` whose callee is not in the file, in source order. One with an
 /// `ON SERVER` phrase, which runs in another session, is among them.
-fn opaque_runs(program: &[Statement], pools: &AstPools, source: &str) -> Vec<(Span, Callee)> {
+fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, Callee)> {
     struct Runs<'a> {
         pools: &'a AstPools,
         source: &'a str,
@@ -235,7 +235,7 @@ fn opaque_runs(program: &[Statement], pools: &AstPools, source: &str) -> Vec<(Sp
 
 /// The internal procedures the file defines with a body, or as an entry
 /// point of a shared library.
-fn internal_procedures(program: &[Statement], pools: &AstPools) -> Vec<String> {
+fn internal_procedures(program: StmtList, pools: &AstPools) -> Vec<String> {
     struct Procs<'a>(&'a AstPools, Vec<String>);
     impl Visitor for Procs<'_> {
         fn statement(&mut self, stmt: &Statement) -> bool {

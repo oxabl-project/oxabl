@@ -76,9 +76,9 @@ fn messages(source: &str, schema: &Schema, with_index: bool) -> Vec<String> {
     } else {
         base
     };
-    let sem = analyze_file(&stmts, &ctx);
+    let sem = analyze_file(stmts, &ctx);
     let mut out: Vec<String> = sem.diagnostics.iter().map(|d| d.message.clone()).collect();
-    out.extend(lint_file(&stmts, &sem, &ctx).into_iter().map(|d| d.message));
+    out.extend(lint_file(stmts, &sem, &ctx).into_iter().map(|d| d.message));
     out
 }
 

@@ -61,7 +61,7 @@
 //!
 //! A delete in an include is reported in the include, once.
 
-use oxabl_ast::Statement;
+use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_handles::FileHandles;
 use oxabl_semantic::{AnalysisContext, Semantic};
@@ -80,7 +80,7 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 pub const DESCRIPTION: &str = "A delete that an error between the create and the delete skips";
 
 /// Entry point: analyse the file, then [`check`].
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     check(
         &oxabl_handles::analyze_file(program, ctx.pools, ctx.source),
         ctx,

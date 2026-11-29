@@ -62,7 +62,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, Lexer, Token};
 use oxabl_scope::FileScopes;
@@ -84,7 +84,7 @@ pub const DESCRIPTION: &str = "A statement that waits for the user inside a tran
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -92,7 +92,7 @@ pub fn run(
 }
 
 /// The findings over an analysed file.
-pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     if not_judged(scopes) {
         return Vec::new();
     }
@@ -148,7 +148,7 @@ impl Candidate {
 }
 
 /// The statements that may wait for the user, in source order.
-fn candidates(program: &[Statement], pools: &AstPools) -> Vec<(Span, Candidate)> {
+fn candidates(program: StmtList, pools: &AstPools) -> Vec<(Span, Candidate)> {
     struct Candidates(Vec<(Span, Candidate)>);
     impl Visitor for Candidates {
         fn statement(&mut self, stmt: &Statement) -> bool {

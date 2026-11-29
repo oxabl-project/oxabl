@@ -41,7 +41,7 @@ fn schema_tables(source: &str) -> Vec<String> {
     let mut ctx =
         AnalysisContext::new(FileId::new(1), source, &schema, &program.pools).with_index(&index);
     ctx.schema_loaded = true;
-    let semantic = analyze_file(&program.statements, &ctx);
+    let semantic = analyze_file(program.statements, &ctx);
     let identity = |span: VirtualSpan| {
         Some(Span {
             start: span.start,

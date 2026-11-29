@@ -4,7 +4,7 @@ use std::sync::Arc;
 use oxabl_ast::{
     AstPools, DataType, ExprId, ExpressionKind as E, FoldedNameId, FoldedNames, Literal, NameId,
     NodeId, OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement,
-    StatementKind as S, TypeSource,
+    StatementKind as S, StmtList, TypeSource,
 };
 use oxabl_flow::dataflow::{
     Analysis, BitSet, Direction, Limits, Solution, default_budget, solve_bounded,
@@ -529,7 +529,7 @@ fn default_value(t: &TypeSource) -> u8 {
         _ => UNKNOWN,
     }
 }
-fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
+fn children<'a>(pools: &'a AstPools, s: &'a Statement, out: &mut Vec<&'a Statement>) {
     out.push(s);
     match &s.kind {
         S::If {
@@ -537,9 +537,9 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
             else_branch,
             ..
         } => {
-            children(then_branch, out);
+            children(pools, pools.stmt(*then_branch), out);
             if let Some(s) = else_branch {
-                children(s, out);
+                children(pools, pools.stmt(*s), out);
             }
         }
         S::Block(body)
@@ -554,8 +554,8 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
         | S::Destructor { body, .. }
         | S::Catch { body, .. }
         | S::Finally { body } => {
-            for s in body {
-                children(s, out);
+            for s in pools.stmt_iter(*body) {
+                children(pools, s, out);
             }
         }
         S::Method {
@@ -564,8 +564,8 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
         | S::Constructor {
             parameters, body, ..
         } => {
-            for s in parameters.iter().chain(body) {
-                children(s, out);
+            for s in pools.stmt_iter(*parameters).chain(pools.stmt_iter(*body)) {
+                children(pools, s, out);
             }
         }
         S::Case {
@@ -574,17 +574,17 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
             ..
         } => {
             for b in when_branches {
-                for s in &b.body {
-                    children(s, out);
+                for s in pools.stmt_iter(b.body) {
+                    children(pools, s, out);
                 }
             }
             if let Some(body) = otherwise {
-                for s in body {
-                    children(s, out);
+                for s in pools.stmt_iter(*body) {
+                    children(pools, s, out);
                 }
             }
         }
-        S::Label { body, .. } => children(body, out),
+        S::Label { body, .. } => children(pools, pools.stmt(*body), out),
         S::On {
             kind:
                 OnKind::UiEvent {
@@ -595,7 +595,7 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
                     action: OnAction::Block(body),
                     ..
                 },
-        } => children(body, out),
+        } => children(pools, pools.stmt(*body), out),
         S::Property {
             get_body,
             set_body,
@@ -604,11 +604,11 @@ fn children<'a>(s: &'a Statement, out: &mut Vec<&'a Statement>) {
         } => {
             for s in get_body
                 .iter()
-                .flatten()
-                .chain(set_body.iter().flatten())
-                .chain(set_parameters)
+                .chain(set_body.iter())
+                .chain(std::iter::once(set_parameters))
+                .flat_map(|list| pools.stmt_iter(*list))
             {
-                children(s, out);
+                children(pools, s, out);
             }
         }
         _ => {}
@@ -2472,8 +2472,8 @@ fn analyze_inspect(
     } = input;
     let unit_fields = fields.map(|input| fields::collect(source, input));
     let mut all = Vec::new();
-    for s in program {
-        children(s, &mut all);
+    for s in pools.stmt_iter(program) {
+        children(pools, s, &mut all);
     }
     let repeat_vars = repeat_vars(&all, source, tokens);
     let when_values = if fields.is_some() {
@@ -2559,14 +2559,12 @@ fn analyze_inspect(
     };
     for s in local_all {
         let parameters = match &s.kind {
-            S::Method { parameters, .. } | S::Constructor { parameters, .. } => {
-                parameters.as_slice()
-            }
-            S::Property { set_parameters, .. } => set_parameters.as_slice(),
-            _ => &[],
+            S::Method { parameters, .. } | S::Constructor { parameters, .. } => *parameters,
+            S::Property { set_parameters, .. } => *set_parameters,
+            _ => StmtList::EMPTY,
         };
         for cfg in flow.units_defined_by(s.id) {
-            for param in parameters {
+            for param in pools.stmt_iter(parameters) {
                 owners.insert(param.id, cfg.id());
             }
         }
@@ -2941,7 +2939,7 @@ mod tests {
             let tokens = oxabl_lexer::tokenize(&wrapped);
             let program = oxabl_parser::Parser::new(&tokens, &wrapped).parse_program();
             assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-            let expression = match &program.statements[0].kind {
+            let expression = match &program.top_level().next().expect("a statement").kind {
                 S::Assignment { value, .. } => *value,
                 other => panic!("expected assignment for {source}, got {other:?}"),
             };
@@ -3010,7 +3008,7 @@ mod tests {
         let tokens = oxabl_lexer::tokenize(source);
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
         let flow = oxabl_flow::build_file_tokens(
-            &program.statements,
+            program.statements,
             &program.pools,
             source,
             &tokens,
@@ -3025,7 +3023,7 @@ mod tests {
         for k in 0..300 {
             let source = programs.program();
             let (tokens, program, flow) = parse(&source);
-            let input = FileInput::new(&program.statements, &program.pools, &source, &tokens);
+            let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
             let (_, facts) = analyze(input, &flow, &[]);
             assert!(
                 facts.iter().all(|f| !f.exhausted),
@@ -3040,7 +3038,7 @@ mod tests {
         for k in 0..100 {
             let source = programs.program();
             let (tokens, program, flow) = parse(&source);
-            let input = FileInput::new(&program.statements, &program.pools, &source, &tokens);
+            let input = FileInput::new(program.statements, &program.pools, &source, &tokens);
             analyze_inspect(input, &flow, &[], None, &mut |cfg, p, solution| {
                 let mut pool: Vec<&Fact> = Vec::new();
                 for (n, _) in cfg.nodes() {

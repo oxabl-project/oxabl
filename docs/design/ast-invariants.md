@@ -21,6 +21,7 @@ Baselined 2026-04-17 (commit on `feat/ast-invariants-doc`) and maintained since 
 
 - `crates/oxabl_ast/src/statement.rs` — `Statement`, `PreprocIf<T>`, declaration variants.
 - `crates/oxabl_ast/src/expression.rs` — `Expression`, `Identifier`, precedence comment.
+- `crates/oxabl_ast/src/expr_pool.rs`, `crates/oxabl_ast/src/stmt_pool.rs` — `AstPools`, `ExprPool`, `StmtPool` and their handles (see §14).
 - `crates/oxabl_ast/src/span.rs` — `Span { start: u32, end: u32 }`.
 - `crates/oxabl_ast/src/comment.rs` — `Comment { span, kind }`, `CommentKind` (see §13).
 - `crates/oxabl_parser/src/parser/mod.rs` — `Program`, `parse_program`, `synchronize`.
@@ -89,8 +90,12 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
   enums are `StatementKind` and `ExpressionKind`. `Statement::new(kind)` / `Expression::new(kind)`
   construct with `id = NodeId::DUMMY` for tests; the parser uses the `&mut self` helpers
   `Parser::stmt(kind)` and `Parser::expr(kind)` to allocate real ids.
-- `PartialEq` on both wrappers is **implemented manually** to ignore `id`: structural value
-  equality (`self.kind == other.kind`) is preserved. Cross-type `PartialEq<StatementKind> for
+- `PartialEq` on both wrappers is **implemented manually** to ignore `id`: it compares
+  `self.kind == other.kind`. For a statement with children this is **shallow**: the children are
+  `StmtId` and `StmtList` handles, so `==` compares positions in a pool, not subtrees, and
+  `Clone` copies the handles, not the children. Two parses of different text can compare equal,
+  and the same statement in two pools can compare unequal. Compare structure through the pools
+  (as the parser test helpers `stmts_of` and `stmt_of` do). Cross-type `PartialEq<StatementKind> for
   Statement` and `PartialEq<ExpressionKind> for Expression` (and their symmetric partners) let
   tests assert against a bare `...Kind` value. No compare-ignoring helper is required at call
   sites.
@@ -174,7 +179,7 @@ should bottom out on the innermost non-postfix expression.
 
 ## 6. `PreprocIf<T>` never commits to preprocessor truth
 
-- `PreprocIf<T>` appears at three levels: `Statement::PreprocIf(PreprocIf<Vec<Statement>>)`,
+- `PreprocIf<T>` appears at three levels: `Statement::PreprocIf(PreprocIf<StmtList>)`,
   `ExpressionKind::PreprocIf(PreprocIfId)` (its branches are `ExprId`s, §14), and
   (per the plan) a future `DataType::PreprocIf(Box<PreprocIf<DataType>>)`.
 - Every branch (`then_branch`, each `elseif_branches` branch, `else_branch` if present) is
@@ -361,18 +366,19 @@ kind.
 ## 9. Property body distinguishes absence from emptiness
 
 `Statement::Property` represents the three GET/SET accessor shapes with
-`Option<Vec<Statement>>`:
+`Option<StmtList>`:
 
 - `get_body: None` — no `GET` accessor.
-- `get_body: Some(vec![])` — auto-getter (`GET.`). Backed by the implicit backing field.
+- `get_body: Some(StmtList::EMPTY)` — auto-getter (`GET.`). Backed by the implicit backing field.
 - `get_body: Some(body)` — computed getter (`GET: body END GET.`).
 
-The same pattern applies to `set_body`. The `None` / `Some(vec![])` / `Some(body)` tri-state
-is observable and load-bearing: lint rules that need to tell "no getter" from "trivial
-auto-getter" must not collapse them. (`Method.body`, in contrast, is always `Vec<Statement>`,
-empty if the method is `ABSTRACT`; the "no body" case is carried by the `is_abstract` flag.)
+The same pattern applies to `set_body`. The `None` / `Some(StmtList::EMPTY)` / `Some(body)`
+tri-state is observable and load-bearing: lint rules that need to tell "no getter" from
+"trivial auto-getter" must not collapse them. (`Method.body`, in contrast, is always a
+`StmtList`, empty if the method is `ABSTRACT`; the "no body" case is carried by the
+`is_abstract` flag.)
 
-`set_parameters: Vec<Statement>` holds the optional parenthesized SET parameter list
+`set_parameters: StmtList` holds the optional parenthesized SET parameter list
 (`SET (INPUT pv AS CHARACTER):`). Entries are `DefineParameter` statements (same shape as
 method parameters). Empty when the setter has no parameter list. Parameters bind in the
 `PropertySet` scope so the computed SET body can reference them.
@@ -384,7 +390,8 @@ A `TempTableField` has a `span` too: from `FIELD` to its last option.
 
 ## 10. `Program.errors` non-empty does not invalidate `Program.statements`
 
-- `Program.statements` contains every successfully-parsed statement in source order, even
+- `Program.statements` (a `StmtList`; read it with `program.top_level()`) contains every
+  successfully-parsed top-level statement in source order, even
   when `Program.errors` is non-empty. Recovery guarantees the two lists are independently
   meaningful.
 - Semantic and lint passes run against `Program.statements` regardless of
@@ -492,10 +499,10 @@ Both `//` and `&`-directive comments are `CommentKind::Line` despite this tail a
 
 ---
 
-## 14. Names and expressions live in the program's pools
+## 14. Names, expressions and statements live in the program's pools
 
-`Program.pools` (`AstPools`) holds the text of every name and every expression node of one
-parse. The tree holds only handles into it.
+`Program.pools` (`AstPools`) holds the text of every name, every expression node and every
+statement node of one parse. The tree holds only handles into it.
 
 - **`NameId`** (4 bytes) is a handle into `NamePool`. `Identifier.name`, the value of a
   `StringLiteral` and the other names of the tree are `NameId`s. Read the text with
@@ -516,6 +523,20 @@ parse. The tree holds only handles into it.
 - **`ExprList`** (8 bytes, a start and a length) is a run of `ExprId`s in the pool. Every
   place that held a `Vec<Expression>` holds an `ExprList`. Read it with `pools.exprs(list)`.
   An empty list is `ExprList::EMPTY` and holds no storage.
+- **`StmtId`** (4 bytes) is a handle into `StmtPool`. Every place that held a `Statement`, a
+  `Box<Statement>` or an `Option<Box<Statement>>` holds a `StmtId` or an `Option<StmtId>`
+  (the branches of an `IF`, the body of a `Label`, the action of an `ON` trigger). Read the
+  node with `pools.stmt(id)`.
+- **`StmtList`** (8 bytes, a start and a length) is a run of `StmtId`s in the pool. Every
+  place that held a `Vec<Statement>` holds a `StmtList`: the top-level statements
+  (`Program.statements`), the body of every block, procedure, function, method, class and
+  accessor, each `parameters` list and each `PreprocIf` branch. Read it with
+  `pools.stmts(list)`, or with `pools.stmt_iter(list)` for the nodes. An empty list is
+  `StmtList::EMPTY` and holds no storage.
+- **Pool order is not source order.** The parser stores a statement when it is done, so a
+  child comes before its parent. A pass must follow the lists to read statements in source
+  order, never walk `StmtPool` by index. A rewind of the parser can leave a node that no list
+  holds; a list never holds a node of a failed parse.
 - **`PreprocIfId`** and **`TypeArgsId`** (4 bytes each) are handles into side pools of
   `ExprPool`, for the two payloads that own a `Vec`: the `PreprocIf<ExprId>` of a
   mid-expression `&IF` (`pools.preproc_if(id)`) and the `TypeArguments` of a generic `NEW`
@@ -525,14 +546,18 @@ parse. The tree holds only handles into it.
   read through the pools of another gives a wrong node or a panic. Code that keeps
   statements of several files (the workspace index, the daemon, a cross-file view) keeps each
   file's pools beside its statements and passes them together. An analysis entry point takes
-  `pools: &AstPools` directly after `program: &[Statement]`, and `AnalysisContext` carries
+  `pools: &AstPools` directly after `program: StmtList`, and `AnalysisContext` carries
   the pools of the file it analyses.
-- **`NameId::DUMMY` and `ExprId::DUMMY`** are placeholders for hand-built trees. They are
+- **`NameId::DUMMY`, `ExprId::DUMMY` and `StmtId::DUMMY`** are placeholders for hand-built trees. They are
   in no pool: `get` panics on them and `try_get` gives `None`.
 - **Hand-built trees** (unit tests) put their names and expressions in an `AstPools` of
   their own and give that pool to the analysis. `AstPools::new()` makes no allocation.
-- **Sibling order.** The ids of an `ExprList` are in source order, as statement siblings
-  are (§1); a debug build asserts this for each list the parser stores.
+- **Sibling order.** The ids of an `ExprList` or a `StmtList` are in source order (§1); a
+  debug build asserts this for each list the parser stores.
+- **The parser's scratch stack.** A block collects the ids of its statements on one stack of
+  the parser and moves them into the pool as one list when it ends, so a block body owns no
+  `Vec`. A parse that fails inside a block leaves nothing on the stack: a debug build
+  asserts it.
 
 ## Debug assertions
 

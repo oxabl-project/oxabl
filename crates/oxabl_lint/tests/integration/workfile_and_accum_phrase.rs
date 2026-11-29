@@ -22,8 +22,8 @@ fn lint(source: &str) -> Vec<Diagnostic> {
     let schema = schema_from_df(DF);
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     ctx.schema_loaded = true;
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
 }
 
 fn assert_silent(source: &str) {

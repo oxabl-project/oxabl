@@ -88,7 +88,9 @@
 //! when either accessor is an auto accessor (`GET.` / `SET.`); the parser
 //! stores an empty computed body (`GET: END GET.`) the same way.
 
-use oxabl_ast::{DataType, Identifier, ParameterType, Statement, StatementKind, TypeSource};
+use oxabl_ast::{
+    DataType, Identifier, ParameterType, Statement, StatementKind, StmtList, TypeSource,
+};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Semantic};
@@ -113,7 +115,7 @@ pub const SHARED_HELP: &str = "Add `NO-UNDO` to the `NEW SHARED` producer and to
      changing one side alone makes the definitions disagree.";
 
 /// Entry point.
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = Definitions {
         ctx,
         diags: Vec::new(),

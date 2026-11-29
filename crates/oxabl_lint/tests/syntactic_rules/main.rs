@@ -20,7 +20,7 @@ use oxabl_schema::Schema;
 use oxabl_semantic::{AnalysisContext, analyze_file};
 
 type RuleFn =
-    fn(&[oxabl_ast::Statement], &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+    fn(oxabl_ast::StmtList, &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// The four rules, in code order.
 const RULES: [(&str, RuleFn); 4] = [
@@ -43,7 +43,7 @@ pub fn check(rule: RuleFn, source: &str) -> Vec<Diagnostic> {
 }
 
 pub fn run_parsed(rule: RuleFn, source: &str, program: &oxabl_parser::Program) -> Vec<Diagnostic> {
-    let statements = &program.statements;
+    let statements = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(statements, &ctx);

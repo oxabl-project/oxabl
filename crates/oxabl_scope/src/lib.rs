@@ -72,7 +72,7 @@ pub use model::{
     Written,
 };
 
-use oxabl_ast::{AstPools, Span, Statement};
+use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_flow::{FileInput, FlowOptions, UnitId};
 use oxabl_schema::Schema;
 use rustc_hash::FxHashMap;
@@ -239,7 +239,7 @@ fn include_may_run_after(
 /// Analyse a parsed file. `source` must be the text the statements were
 /// parsed from; `schema` is `None` when no schema is loaded.
 pub fn analyze_file(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     schema: Option<&Schema>,
@@ -249,7 +249,7 @@ pub fn analyze_file(
 
 /// [`analyze_file`] with options.
 pub fn analyze_file_with(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     schema: Option<&Schema>,

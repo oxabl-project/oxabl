@@ -21,7 +21,7 @@ use oxabl_schema::Schema;
 use oxabl_semantic::{AnalysisContext, SourceContext, analyze_file};
 
 type RuleFn =
-    fn(&[oxabl_ast::Statement], &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+    fn(oxabl_ast::StmtList, &oxabl_semantic::Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// Run one rule over `source`, requiring a clean parse.
 pub fn check(rule: RuleFn, source: &str) -> Vec<Diagnostic> {
@@ -45,8 +45,8 @@ pub fn check_with_include(rule: RuleFn, source: &str, include_len: u32) -> Vec<D
     }];
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_include_regions(&regions);
-    let sem = analyze_file(&program.statements, &ctx);
-    rule(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
 }
 
 fn check_in(rule: RuleFn, source: &str, context: SourceContext) -> Vec<Diagnostic> {
@@ -60,8 +60,8 @@ fn check_in(rule: RuleFn, source: &str, context: SourceContext) -> Vec<Diagnosti
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_source_context(context);
-    let sem = analyze_file(&program.statements, &ctx);
-    rule(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
 }
 
 /// Run one rule over `source`, which the parser must recover from. The
@@ -87,8 +87,8 @@ pub fn check_recovered(
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_source_context(context)
         .with_parse_recovered(flagged);
-    let sem = analyze_file(&program.statements, &ctx);
-    rule(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
 }
 
 /// The 1-based line each diagnostic is anchored on.

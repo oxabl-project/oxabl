@@ -44,7 +44,7 @@ fn parse(source: &str) -> oxabl_parser::Program {
 
 fn analyze(source: &str, schema: &Schema) -> (Semantic, Vec<Diagnostic>) {
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
     ctx.schema_loaded = !schema.is_empty();
     let sem = analyze_file(stmts, &ctx);

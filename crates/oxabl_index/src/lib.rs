@@ -89,7 +89,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, BufferTarget, DataType, ParameterExtent, Statement, StatementKind, TypeSource,
+    AccessModifier, AstPools, BufferTarget, DataType, ParameterExtent, Statement, StatementKind,
+    StmtList, TypeSource,
 };
 use oxabl_common::FileId;
 use oxabl_lexer::{Kind, Token};
@@ -186,7 +187,7 @@ pub fn program_signatures_at(
             .parse_program();
         program
             .is_ok()
-            .then(|| ProgramSignatures::of(&program.statements, &program.pools))
+            .then(|| ProgramSignatures::of(program.statements, &program.pools))
     }
     let Some(written) = parse(source) else {
         return (None, Vec::new());
@@ -289,7 +290,7 @@ fn index_file_and_signatures(
     let written = Written::parse(source);
     if let Some(written) = written.as_ref().filter(|w| !w.needs_expansion()) {
         let shown = signatures
-            .then(|| ProgramSignatures::of(&written.program.statements, &written.program.pools))
+            .then(|| ProgramSignatures::of(written.program.statements, &written.program.pools))
             .filter(|s| s.main.is_some() && s.procedures.iter().all(|(_, list)| list.is_some()));
         return (written.facts(file, None, true), shown, Vec::new());
     }
@@ -398,8 +399,8 @@ pub(crate) fn may_be_expanded_tokens(source: &str, tokens: &[Token]) -> bool {
 /// [`may_be_expanded`] of a text already parsed.
 pub(crate) fn may_be_expanded_parsed(program: &Program) -> bool {
     !program.is_ok()
-        || only_includes(&program.statements)
-        || program.statements.iter().any(|stmt| {
+        || only_includes(program.statements, &program.pools)
+        || program.top_level().any(|stmt| {
             matches!(
                 stmt.kind,
                 StatementKind::Class { .. } | StatementKind::Interface { .. }
@@ -410,7 +411,7 @@ pub(crate) fn may_be_expanded_parsed(program: &Program) -> bool {
 /// The names the declare pass gives the `NEW [GLOBAL] SHARED` flags in
 /// `statements`, the text of `source`: what [`index_file`] reports.
 pub(crate) fn declared_shared(
-    statements: &[Statement],
+    statements: StmtList,
     pools: &oxabl_ast::AstPools,
     source: &str,
 ) -> Vec<IndexName> {
@@ -529,12 +530,12 @@ impl<'s> Written<'s> {
                 StatementKind::Class { .. } | StatementKind::Interface { .. }
             )
         };
-        let statements = &self.program.statements;
-        only_includes(statements)
-            || (statements.iter().any(|stmt| is_class(&stmt))
+        only_includes(self.program.statements, &self.program.pools)
+            || (self.program.top_level().any(|stmt| is_class(&stmt))
                 && self.tokens.iter().any(|t| t.kind == Kind::IncludeReference))
-            || statements
-                .iter()
+            || self
+                .program
+                .top_level()
                 .filter(is_class)
                 .any(|stmt| holds_reference(stmt, &self.tokens, self.source))
     }
@@ -558,7 +559,7 @@ impl<'s> Written<'s> {
         let schema = Schema::empty();
         let ctx = AnalysisContext::new(INDEXED_FILE, self.source, &schema, &self.program.pools);
         let (_scopes, symbols, _diagnostics, _schema_revision) =
-            declare_pass(&self.program.statements, &ctx);
+            declare_pass(self.program.statements, &ctx);
 
         let mut procedures = Vec::new();
         let mut functions = Vec::new();
@@ -581,8 +582,9 @@ impl<'s> Written<'s> {
             }
         }
 
-        let mut imports = ImportContext::from_statements(&self.program.statements);
-        if include_before_header(&self.tokens, &self.program.statements) {
+        let mut imports =
+            ImportContext::from_statements(self.program.statements, &self.program.pools);
+        if include_before_header(&self.tokens, self.program.statements, &self.program.pools) {
             imports = imports.with_unseen_imports();
         }
 
@@ -610,9 +612,9 @@ impl<'s> Written<'s> {
 
 /// Whether `statements` are includes and directives, with at least one include:
 /// a file whose code all comes from what it includes.
-fn only_includes(statements: &[Statement]) -> bool {
-    fn walk(statements: &[Statement], includes: &mut bool) -> bool {
-        statements.iter().all(|stmt| match &stmt.kind {
+fn only_includes(statements: StmtList, pools: &AstPools) -> bool {
+    fn walk(statements: StmtList, pools: &AstPools, includes: &mut bool) -> bool {
+        pools.stmt_iter(statements).all(|stmt| match &stmt.kind {
             StatementKind::IncludeReference { .. } | StatementKind::IncludeArgReference { .. } => {
                 *includes = true;
                 true
@@ -621,21 +623,20 @@ fn only_includes(statements: &[Statement]) -> bool {
             | StatementKind::PreprocUndefine { .. }
             | StatementKind::PreprocMessage { .. } => true,
             StatementKind::PreprocIf(branches) => {
-                walk(&branches.then_branch, includes)
+                walk(branches.then_branch, pools, includes)
                     && branches
                         .elseif_branches
                         .iter()
-                        .all(|(_, branch)| walk(branch, includes))
+                        .all(|(_, branch)| walk(*branch, pools, includes))
                     && branches
                         .else_branch
-                        .as_ref()
-                        .is_none_or(|branch| walk(branch, includes))
+                        .is_none_or(|branch| walk(branch, pools, includes))
             }
             _ => false,
         })
     }
     let mut includes = false;
-    walk(statements, &mut includes) && includes
+    walk(statements, pools, &mut includes) && includes
 }
 
 /// Whether an `{include}` stands ahead of the first class or interface header
@@ -644,9 +645,9 @@ fn only_includes(statements: &[Statement]) -> bool {
 /// The header is found in the statements, not the tokens: `USING Progress.Lang.Class.`
 /// holds a `CLASS` token that is no header. With no header statement at file
 /// level, an include anywhere counts.
-fn include_before_header(tokens: &[Token], statements: &[Statement]) -> bool {
-    let header = statements
-        .iter()
+fn include_before_header(tokens: &[Token], statements: StmtList, pools: &AstPools) -> bool {
+    let header = pools
+        .stmt_iter(statements)
         .find(|stmt| {
             matches!(
                 stmt.kind,
@@ -697,7 +698,7 @@ fn declared_classes(
     };
     let pools = &program.pools;
     let mut classes = Vec::new();
-    for stmt in &program.statements {
+    for stmt in program.top_level() {
         if let StatementKind::Class {
             name,
             inherits,
@@ -707,7 +708,7 @@ fn declared_classes(
             ..
         } = &stmt.kind
         {
-            let members = declared_members(body, pools, tokens, source);
+            let members = declared_members(*body, pools, tokens, source);
             classes.push(ClassFacts {
                 descriptor: Arc::new(ClassDescriptor {
                     name: IndexName::new(pools.ident(*name)),
@@ -719,7 +720,7 @@ fn declared_classes(
                         .map(|id| IndexName::new(pools.ident(*id)))
                         .collect(),
                     imports: imports_for(inherits.is_some() || !implements.is_empty(), &members),
-                    members_complete: members_readable(stmt, body, tokens, source, values),
+                    members_complete: members_readable(stmt, pools, tokens, source, values),
                     is_abstract: *is_abstract,
                 }),
                 members,
@@ -731,7 +732,7 @@ fn declared_classes(
             body,
         } = &stmt.kind
         {
-            let members = declared_members(body, pools, tokens, source);
+            let members = declared_members(*body, pools, tokens, source);
             classes.push(ClassFacts {
                 descriptor: Arc::new(ClassDescriptor {
                     name: IndexName::new(pools.ident(*name)),
@@ -750,7 +751,7 @@ fn declared_classes(
                         .map(|id| IndexName::new(pools.ident(*id)))
                         .collect(),
                     imports: imports_for(!inherits.is_empty(), &members),
-                    members_complete: members_readable(stmt, body, tokens, source, values),
+                    members_complete: members_readable(stmt, pools, tokens, source, values),
                     is_abstract: false,
                 }),
                 members,
@@ -780,12 +781,16 @@ fn names_a_class(member: &MemberDescriptor) -> bool {
 /// expanded ([`index_file_with_includes`]), and the expanded text has none.
 fn members_readable(
     class: &Statement,
-    body: &[Statement],
+    pools: &AstPools,
     tokens: &[Token],
     source: &str,
     values: Option<&KnownValues>,
 ) -> bool {
-    !hides_members(body)
+    let body = match &class.kind {
+        StatementKind::Class { body, .. } | StatementKind::Interface { body, .. } => *body,
+        _ => unreachable!("members_readable takes a class or an interface"),
+    };
+    !hides_members(body, pools)
         && !references(class, tokens, source)
             .any(|t| !values.is_some_and(|values| values.harmless(t.start as usize)))
 }
@@ -812,18 +817,16 @@ fn holds_reference(stmt: &Statement, tokens: &[Token], source: &str) -> bool {
 /// Whether a class body may declare more members than its statements show: it
 /// names an `{include}` at member level, or holds an `&IF` around a member
 /// declaration. The facts of an expanded text hold neither.
-fn hides_members(body: &[Statement]) -> bool {
-    fn declares(stmt: &Statement) -> bool {
+fn hides_members(body: StmtList, pools: &AstPools) -> bool {
+    fn declares(stmt: &Statement, pools: &AstPools) -> bool {
         match &stmt.kind {
             StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
-                inner.iter().any(declares)
+                pools.stmt_iter(*inner).any(|s| declares(s, pools))
             }
-            StatementKind::PreprocIf(branches) => branches
-                .then_branch
-                .iter()
-                .chain(branches.elseif_branches.iter().flat_map(|(_, b)| b))
-                .chain(branches.else_branch.iter().flatten())
-                .any(declares),
+            StatementKind::PreprocIf(branches) => std::iter::once(branches.then_branch)
+                .chain(branches.elseif_branches.iter().map(|(_, b)| *b))
+                .chain(branches.else_branch)
+                .any(|list| pools.stmt_iter(list).any(|s| declares(s, pools))),
             StatementKind::IncludeReference { .. }
             | StatementKind::IncludeArgReference { .. }
             | StatementKind::Method { .. }
@@ -837,11 +840,11 @@ fn hides_members(body: &[Statement]) -> bool {
             _ => false,
         }
     }
-    body.iter().any(|stmt| match &stmt.kind {
+    pools.stmt_iter(body).any(|stmt| match &stmt.kind {
         StatementKind::IncludeReference { .. } | StatementKind::IncludeArgReference { .. } => true,
-        StatementKind::PreprocIf(_) => declares(stmt),
+        StatementKind::PreprocIf(_) => declares(stmt, pools),
         StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
-            hides_members(inner)
+            hides_members(*inner, pools)
         }
         _ => false,
     })
@@ -988,7 +991,7 @@ fn enum_members(
 ///
 /// A data member written without an access modifier is `PRIVATE`, as in ABL.
 fn declared_members(
-    body: &[Statement],
+    body: StmtList,
     pools: &oxabl_ast::AstPools,
     tokens: &[Token],
     source: &str,
@@ -1036,7 +1039,7 @@ fn list_hides_params(tokens: &[Token], source: &str, name_end: usize) -> bool {
 }
 
 fn collect_members(
-    body: &[Statement],
+    body: StmtList,
     pools: &oxabl_ast::AstPools,
     tokens: &[Token],
     source: &str,
@@ -1055,7 +1058,7 @@ fn collect_members(
         record: None,
         params: None,
     };
-    for stmt in body {
+    for stmt in pools.stmt_iter(body) {
         match &stmt.kind {
             StatementKind::Method {
                 access,
@@ -1082,7 +1085,7 @@ fn collect_members(
                 params: if list_hides_params(tokens, source, name.span.end as usize) {
                     None
                 } else {
-                    member_params(parameters, pools).map(Into::into)
+                    member_params(*parameters, pools).map(Into::into)
                 },
             }),
             StatementKind::Property {
@@ -1191,7 +1194,7 @@ fn collect_members(
                 *is_static,
             )),
             StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
-                collect_members(inner, pools, tokens, source, members);
+                collect_members(*inner, pools, tokens, source, members);
             }
             _ => {}
         }

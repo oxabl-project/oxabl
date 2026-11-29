@@ -40,7 +40,7 @@ pub use model::{
     UnitCall, UnitEffects,
 };
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtId, StmtList};
 use oxabl_flow::{BlockId, BlockKind, FileFlow, UnitId};
 use oxabl_index::calls::FileCalls;
 use oxabl_lexer::{Kind, Token};
@@ -103,7 +103,7 @@ impl FileEffects {
 /// no schema is loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn analyze_file(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     source: &str,
     tokens: &[Token],
@@ -591,7 +591,7 @@ struct Decls {
 
 impl Decls {
     fn collect(
-        program: &[Statement],
+        program: StmtList,
         pools: &AstPools,
         reader: &Reader<'_>,
         schema: Option<&Schema>,
@@ -600,7 +600,7 @@ impl Decls {
             variables: FxHashSet::default(),
             temp_tables: FxHashMap::default(),
         };
-        walk(program, &mut |s| match &s.kind {
+        walk(pools, pools.stmts(program), &mut |s| match &s.kind {
             StatementKind::VariableDeclaration { name, .. } => {
                 d.variables.insert(pools.ident(*name).to_ascii_lowercase());
             }
@@ -800,8 +800,9 @@ fn of_join(own: &TableInfo, other: &TableInfo) -> Option<Vec<String>> {
 }
 
 /// Visit every statement, nested bodies included.
-fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
-    for s in stmts {
+fn walk(pools: &AstPools, stmts: &[StmtId], f: &mut impl FnMut(&Statement)) {
+    for &id in stmts {
+        let s = pools.stmt(id);
         f(s);
         match &s.kind {
             StatementKind::Procedure { body, .. }
@@ -816,12 +817,12 @@ fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
             | StatementKind::Constructor { body, .. }
             | StatementKind::Do { body, .. }
             | StatementKind::Repeat { body, .. }
-            | StatementKind::ForEach { body, .. } => walk(body, f),
+            | StatementKind::ForEach { body, .. } => walk(pools, pools.stmts(*body), f),
             StatementKind::Property {
                 get_body, set_body, ..
             } => {
                 for body in [get_body, set_body].into_iter().flatten() {
-                    walk(body, f);
+                    walk(pools, pools.stmts(*body), f);
                 }
             }
             StatementKind::If {
@@ -829,9 +830,9 @@ fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
                 else_branch,
                 ..
             } => {
-                walk(std::slice::from_ref(then_branch), f);
+                walk(pools, std::slice::from_ref(then_branch), f);
                 if let Some(e) = else_branch {
-                    walk(std::slice::from_ref(e), f);
+                    walk(pools, std::slice::from_ref(e), f);
                 }
             }
             StatementKind::Case {
@@ -840,13 +841,13 @@ fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
                 ..
             } => {
                 for wb in when_branches {
-                    walk(&wb.body, f);
+                    walk(pools, pools.stmts(wb.body), f);
                 }
                 if let Some(o) = otherwise {
-                    walk(o, f);
+                    walk(pools, pools.stmts(*o), f);
                 }
             }
-            StatementKind::Label { body, .. } => walk(std::slice::from_ref(body), f),
+            StatementKind::Label { body, .. } => walk(pools, std::slice::from_ref(body), f),
             StatementKind::On {
                 kind:
                     oxabl_ast::OnKind::UiEvent {
@@ -857,14 +858,14 @@ fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
                         action: oxabl_ast::OnAction::Block(body),
                         ..
                     },
-            } => walk(std::slice::from_ref(body), f),
+            } => walk(pools, std::slice::from_ref(body), f),
             StatementKind::PreprocIf(pif) => {
-                walk(&pif.then_branch, f);
+                walk(pools, pools.stmts(pif.then_branch), f);
                 for (_, b) in &pif.elseif_branches {
-                    walk(b, f);
+                    walk(pools, pools.stmts(*b), f);
                 }
                 if let Some(b) = &pif.else_branch {
-                    walk(b, f);
+                    walk(pools, pools.stmts(*b), f);
                 }
             }
             _ => {}

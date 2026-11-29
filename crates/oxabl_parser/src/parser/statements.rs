@@ -13,7 +13,7 @@ use oxabl_ast::{
     ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
     HandlePassingOptions, Identifier, IndexField, Literal, LockType, OnAction, OnEventClause,
     OnKind, ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
-    RunArgument, RunTarget, SkippedTail, SortDirection, Span, Statement, StatementKind,
+    RunArgument, RunTarget, SkippedTail, SortDirection, Span, StatementKind, StmtId, StmtList,
     StreamDirection, StreamOperation, StreamTarget, StringLiteral, SubscribeTarget, TempTableField,
     TempTableIndex, TriggerAssignParam, TriggerReferencing, TypeSource, UnknownLiteral, UseIndex,
     UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
@@ -21,7 +21,7 @@ use oxabl_ast::{
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
 
-use super::{ParseError, ParseResult, Parser, Program, tok_span};
+use super::{ParamIds, ParseError, ParseResult, Parser, Program, tok_span};
 
 /// Returns true if the given Kind can start a new top-level statement.
 ///
@@ -133,8 +133,8 @@ struct MethodModifiers {
 
 /// Parsed `SET` accessor of a `DEFINE PROPERTY` declaration.
 struct PropertySetter {
-    body: Option<Vec<Statement>>,
-    parameters: Vec<Statement>,
+    body: Option<StmtList>,
+    parameters: StmtList,
     span: Option<Span>,
 }
 
@@ -152,7 +152,7 @@ impl Parser<'_> {
     // Forced: left to the inliner, it lands in another codegen unit after
     // unrelated edits and every statement returned is copied once more.
     #[inline(always)]
-    pub fn parse_statement(&mut self) -> ParseResult<Statement> {
+    pub fn parse_statement(&mut self) -> ParseResult<StmtId> {
         let lo = self.peek().start;
         // Anchor the unmodelled-form harvest range on this statement's first
         // token. A bare store, deliberately: this is the parser's hottest
@@ -166,16 +166,15 @@ impl Parser<'_> {
         // No statement is inside an expression, so no chain is open here; a
         // chain left open by an error is closed.
         self.chain = 0;
-        let mut stmt = self.parse_statement_inner()?;
+        let id = self.parse_statement_inner()?;
         let hi = self.prev_end().max(lo);
-        stmt.span = Span { start: lo, end: hi };
-        Ok(stmt)
+        self.stmt_mut(id).span = Span { start: lo, end: hi };
+        Ok(id)
     }
 
     /// The compiler tolerates one stray comma right after a statement's
     /// terminating period (`RUN a.p.,`); it belongs to no statement. Called
-    /// by the statement loops once the statement is stored: checking inside
-    /// `parse_statement` costs a copy of every statement it returns.
+    /// by the statement loops once the statement is stored.
     #[inline]
     pub(crate) fn skip_stray_comma(&mut self) {
         if self.check(Kind::Comma) {
@@ -234,7 +233,7 @@ impl Parser<'_> {
         next == Some(Kind::Period)
     }
 
-    fn parse_statement_inner(&mut self) -> ParseResult<Statement> {
+    fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {
         // Skip empty statements
         if self.check(Kind::Period) {
             self.advance();
@@ -284,7 +283,7 @@ impl Parser<'_> {
     }
 
     /// Block label (`LABEL: DO: ...`) or numeric-prefixed label (`1TO99: DO: ...`).
-    fn try_parse_block_label(&mut self) -> ParseResult<Option<Statement>> {
+    fn try_parse_block_label(&mut self) -> ParseResult<Option<StmtId>> {
         // Block label: `LABEL: DO: ...` or `LABEL: REPEAT: ...`
         // An identifier (or identifier-like keyword) followed by a colon where
         // the token after the colon is a block-starting keyword.
@@ -299,10 +298,7 @@ impl Parser<'_> {
             let name = token.slice(self.source).to_string();
             self.advance(); // consume ':'
             let body = self.nested(Self::parse_statement)?;
-            return Ok(Some(self.stmt(StatementKind::Label {
-                name,
-                body: Box::new(body),
-            })));
+            return Ok(Some(self.stmt(StatementKind::Label { name, body })));
         }
         // Numeric-prefixed block label: `1TO99-MILLIONS: DO:` — ABL allows labels that
         // start with a digit.  The lexer splits this into IntegerLiteral + Identifier + Colon.
@@ -324,16 +320,13 @@ impl Parser<'_> {
             );
             self.advance(); // consume ':'
             let body = self.nested(Self::parse_statement)?;
-            return Ok(Some(self.stmt(StatementKind::Label {
-                name,
-                body: Box::new(body),
-            })));
+            return Ok(Some(self.stmt(StatementKind::Label { name, body })));
         }
         Ok(None)
     }
 
     /// Dispatch control-flow, event, procedure, assignment, and database statements.
-    fn dispatch_control_and_db_statement(&mut self) -> Option<ParseResult<Statement>> {
+    fn dispatch_control_and_db_statement(&mut self) -> Option<ParseResult<StmtId>> {
         match self.peek().kind {
             // DO blocks
             Kind::Do => Some(self.parse_do_statement()),
@@ -401,7 +394,7 @@ impl Parser<'_> {
     }
 
     /// Dispatch modelled I/O, stream, and UI statements.
-    fn dispatch_io_and_ui_statement(&mut self) -> Option<ParseResult<Statement>> {
+    fn dispatch_io_and_ui_statement(&mut self) -> Option<ParseResult<StmtId>> {
         match self.peek().kind {
             // DISPLAY statement
             Kind::Display => Some(self.parse_display_statement()),
@@ -473,7 +466,7 @@ impl Parser<'_> {
     }
 
     /// Dispatch OS, system, embedded-SQL, and unmodelled skipped statements.
-    fn dispatch_skipped_statement(&mut self) -> Option<ParseResult<Statement>> {
+    fn dispatch_skipped_statement(&mut self) -> Option<ParseResult<StmtId>> {
         match self.peek().kind {
             // DOS / UNIX / VMS statements: launch the OS command interpreter.
             // Use skip_to_statement_end() so that field-access periods inside VALUE(db.field)
@@ -570,7 +563,7 @@ impl Parser<'_> {
     }
 
     /// Dispatch preprocessor, OO-ABL, definition, include, and identifier-keyword statements.
-    fn dispatch_decl_and_preproc_statement(&mut self) -> Option<ParseResult<Statement>> {
+    fn dispatch_decl_and_preproc_statement(&mut self) -> Option<ParseResult<StmtId>> {
         match self.peek().kind {
             // Preprocessor statements
             Kind::PreprocIf => Some(self.parse_preproc_if_statement()),
@@ -618,7 +611,7 @@ impl Parser<'_> {
     }
 
     /// `LEAVE [label].` or `NEXT [label].`.
-    fn parse_leave_or_next_statement(&mut self, is_leave: bool) -> ParseResult<Statement> {
+    fn parse_leave_or_next_statement(&mut self, is_leave: bool) -> ParseResult<StmtId> {
         self.advance();
         let label = if Self::can_be_identifier(self.peek().kind) {
             let token = *self.advance();
@@ -636,14 +629,14 @@ impl Parser<'_> {
     }
 
     /// `QUIT.` — exits the entire program.
-    fn parse_quit_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_quit_statement(&mut self) -> ParseResult<StmtId> {
         self.advance();
         self.expect_period("Expected '.' after QUIT")?;
         Ok(self.stmt(StatementKind::Empty))
     }
 
     /// Bare `END [qualifier].` — an orphaned block terminator at the top-level loop.
-    fn parse_orphaned_end_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_orphaned_end_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume END
         if matches!(
             self.peek().kind,
@@ -665,7 +658,7 @@ impl Parser<'_> {
     }
 
     /// `UNDO [label] [, LEAVE/RETRY/NEXT/RETURN/THROW ...].`.
-    fn parse_undo_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_undo_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume UNDO
         // consume optional block label
         if Self::can_be_identifier(self.peek().kind)
@@ -711,7 +704,7 @@ impl Parser<'_> {
     }
 
     /// `THROW expr.` — raise an exception.
-    fn parse_throw_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_throw_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume THROW
         let value = self.parse_optional_value();
         self.expect_period("Expected '.' after THROW")?;
@@ -722,14 +715,14 @@ impl Parser<'_> {
     ///
     /// Skipped with no harvested names so path segments and grammar keywords do not
     /// suppress count-gated rules for variables with matching names.
-    fn parse_compile_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_compile_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume COMPILE
         let (_lo, _hi) = self.skip_to_statement_end();
         Ok(self.skipped_stmt_no_names())
     }
 
     /// Disambiguate `INPUT` / `OUTPUT` / `INPUT-OUTPUT` stream I/O via lookahead.
-    fn try_dispatch_stream_io(&mut self) -> Option<ParseResult<Statement>> {
+    fn try_dispatch_stream_io(&mut self) -> Option<ParseResult<StmtId>> {
         let next = self.peek_at(1).kind;
         match self.peek().kind {
             Kind::Input
@@ -767,7 +760,7 @@ impl Parser<'_> {
     }
 
     /// `EMPTY [TEMP-TABLE] tt-name [NO-ERROR].`, preserving the table name (#130).
-    fn parse_empty_temp_table(&mut self) -> ParseResult<Statement> {
+    fn parse_empty_temp_table(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume EMPTY
         // Optionally consume TEMP-TABLE or the table name directly
         if self.check(Kind::TempTable) {
@@ -791,7 +784,7 @@ impl Parser<'_> {
     }
 
     /// `OPEN QUERY q ...` (marked as a table candidate) or bare `OPEN ...`.
-    fn parse_open_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_open_statement(&mut self) -> ParseResult<StmtId> {
         let is_query = self.peek_nth_non_comment(2).kind == Kind::Query;
         let (_, hi) = self.skip_to_statement_end();
         if is_query {
@@ -802,7 +795,7 @@ impl Parser<'_> {
     }
 
     /// `ENUM class-name: DEFINE ENUM ... END ENUM.` — skipped to `END [ENUM].`.
-    fn parse_enum_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_enum_statement(&mut self) -> ParseResult<StmtId> {
         self.synchronize();
         // Skip until `END [ENUM].`; the lexer makes `END ENUM` as two tokens.
         while !self.at_end() {
@@ -838,7 +831,7 @@ impl Parser<'_> {
 
     /// Unreserved statement keywords that lex as `Kind::Identifier`: `VMS`, `LOAD`,
     /// `UNLOAD`, `USE`.
-    fn try_dispatch_identifier_statement(&mut self) -> Option<ParseResult<Statement>> {
+    fn try_dispatch_identifier_statement(&mut self) -> Option<ParseResult<StmtId>> {
         // LOAD "key" [BASE-KEY "root"]. / UNLOAD "key". / USE "key". — Windows registry access.
         // These are not dedicated lexer kinds; detect by identifier name.
         let tok = self.peek();
@@ -871,7 +864,7 @@ impl Parser<'_> {
     }
 
     /// An assignment, or an expression evaluated for its effect (a call).
-    fn parse_expression_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_expression_statement(&mut self) -> ParseResult<StmtId> {
         // Parse left-hand assignment, stop before comparison operators
         let left = self.parse_additive()?;
         self.skip_in_frame_or_browse();
@@ -924,7 +917,7 @@ impl Parser<'_> {
         &mut self,
         first_target: ExprId,
         first_value: ExprId,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         let mut assignments = SmallVec::new();
         assignments.push(AssignPair {
             target: first_target,
@@ -957,7 +950,7 @@ impl Parser<'_> {
 
     /// Terminate an expression statement, handling trailing `NO-ERROR` and implicit
     /// output / preprocessor-macro continuations.
-    fn finish_expression_statement(&mut self, expr: ExprId) -> ParseResult<Statement> {
+    fn finish_expression_statement(&mut self, expr: ExprId) -> ParseResult<StmtId> {
         // Consume optional NO-ERROR trailing clause (e.g. handle:method() NO-ERROR.)
         self.parse_no_error();
         // Fast path: statement ends with period (vast majority of cases).
@@ -1020,7 +1013,7 @@ impl Parser<'_> {
     }
 
     // parse define variable as type [no-undo] [initial]
-    fn parse_define_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_define_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DEFINE
 
         // Skip optional preprocessor/include-arg references that may appear as modifiers
@@ -1118,7 +1111,7 @@ impl Parser<'_> {
     }
 
     /// `DEFINE PARAMETER BUFFER b FOR [TEMP-TABLE] tt.`.
-    fn parse_define_buffer_parameter(&mut self) -> ParseResult<Statement> {
+    fn parse_define_buffer_parameter(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PARAMETER
         self.advance(); // consume BUFFER
         let name = self.parse_identifier()?;
@@ -1229,7 +1222,7 @@ impl Parser<'_> {
     }
 
     /// UI widget definitions (`DEFINE BUTTON/BROWSE/... name ...`).
-    fn parse_define_widget(&mut self) -> ParseResult<Statement> {
+    fn parse_define_widget(&mut self) -> ParseResult<StmtId> {
         if Self::can_be_identifier(self.peek_nth_non_comment(2).kind) {
             self.advance(); // consume the widget type
             let name = self.parse_identifier()?;
@@ -1241,7 +1234,7 @@ impl Parser<'_> {
     }
 
     /// `DEFINE [modifiers] VARIABLE name AS type | LIKE field [options].`.
-    fn parse_define_variable(&mut self, modifiers: DefineModifiers) -> ParseResult<Statement> {
+    fn parse_define_variable(&mut self, modifiers: DefineModifiers) -> ParseResult<StmtId> {
         // DEFINE VARIABLE / DEFINE VAR
         if self.check(Kind::Variable) {
             self.advance(); // consume VARIABLE or VAR
@@ -1400,7 +1393,7 @@ impl Parser<'_> {
     }
 
     /// Parse: VAR type name [= value] [, name [= value]]....
-    fn parse_var_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_var_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume VAR
 
         // Parse type source (AS type | LIKE field).
@@ -1422,7 +1415,9 @@ impl Parser<'_> {
             return Ok(stmt);
         }
 
-        let mut declarations = vec![self.var_declaration(first, type_source.clone())];
+        // A local list, not the scratch stack: a `?` below must not leave ids on it.
+        let mut declarations: SmallVec<[StmtId; 8]> = SmallVec::new();
+        declarations.push(self.var_declaration(first, type_source.clone()));
         while self.check(Kind::Comma) {
             self.advance(); // consume ,
             let next = self.parse_var_declarator()?;
@@ -1431,6 +1426,7 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' to end statement")?;
 
+        let declarations = self.push_stmt_list(&declarations);
         Ok(self.stmt(StatementKind::VariableDeclarationList(declarations)))
     }
 
@@ -1468,8 +1464,8 @@ impl Parser<'_> {
         &mut self,
         (name, initial_value, span): (Identifier, Option<ExprId>, Span),
         type_source: TypeSource,
-    ) -> Statement {
-        let mut stmt = self.stmt(StatementKind::VariableDeclaration {
+    ) -> StmtId {
+        let id = self.stmt(StatementKind::VariableDeclaration {
             name,
             type_source,
             initial_value,
@@ -1482,11 +1478,11 @@ impl Parser<'_> {
             is_shared: false,
             is_new_global_shared: false,
         });
-        stmt.span = span;
-        stmt
+        self.stmt_mut(id).span = span;
+        id
     }
 
-    fn parse_define_parameter(&mut self) -> ParseResult<Statement> {
+    fn parse_define_parameter(&mut self) -> ParseResult<StmtId> {
         // Parse direction (INPUT, OUTPUT, INPUT-OUTPUT, or RETURN)
         let direction = match self.peek().kind {
             Kind::Input => {
@@ -1715,7 +1711,7 @@ impl Parser<'_> {
     }
 
     // Parse DEFINE TEMP-TABLE
-    fn parse_define_temp_table(&mut self, modifiers: DefineModifiers) -> ParseResult<Statement> {
+    fn parse_define_temp_table(&mut self, modifiers: DefineModifiers) -> ParseResult<StmtId> {
         // A workfile is never undo-able, so it counts as NO-UNDO.
         let is_workfile = self.check(Kind::Workfile) || self.check(Kind::WorkTable);
         self.advance(); // consume TEMP-TABLE, WORKFILE or WORK-TABLE
@@ -1986,7 +1982,7 @@ impl Parser<'_> {
     }
 
     // Parse DEFINE BUFFER name FOR [TEMP-TABLE] table [PRESELECT] [LABEL "str"].
-    fn parse_define_buffer(&mut self, modifiers: DefineModifiers) -> ParseResult<Statement> {
+    fn parse_define_buffer(&mut self, modifiers: DefineModifiers) -> ParseResult<StmtId> {
         self.advance(); // consume BUFFER
 
         let mut name = self.parse_identifier()?;
@@ -2067,7 +2063,7 @@ impl Parser<'_> {
         &mut self,
         modifiers: DefineModifiers,
         serial: DatasetSerialFlags,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         self.advance(); // consume DATASET
 
         let name = self.parse_identifier()?;
@@ -2306,7 +2302,7 @@ impl Parser<'_> {
         &mut self,
         access: Option<AccessModifier>,
         is_static: bool,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         self.advance(); // consume DATA-SOURCE
 
         let name = self.parse_identifier()?;
@@ -2473,7 +2469,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_do_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_do_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consume DO
 
         let mut loop_var = None;
@@ -2722,7 +2718,7 @@ impl Parser<'_> {
         false
     }
 
-    fn parse_if_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_if_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consumes IF
 
         // If "condition" THEN
@@ -2747,7 +2743,7 @@ impl Parser<'_> {
         // `parse_statement` arm already carries a correct span; re-stamping it
         // with the identical `lo`/`hi` is a harmless no-op.
         let then_lo = self.peek().start;
-        let mut then_branch = if self.check(Kind::Do) {
+        let then_branch = if self.check(Kind::Do) {
             self.parse_do_statement()?
         } else if self.check(Kind::End) {
             // Empty THEN branch: END belongs to the enclosing block, as for ELSE below.
@@ -2758,9 +2754,10 @@ impl Parser<'_> {
             self.skip_stray_comma();
             stmt
         };
-        then_branch.span = Span {
+        let then_end = self.prev_end().max(then_lo);
+        self.stmt_mut(then_branch).span = Span {
             start: then_lo,
-            end: self.prev_end().max(then_lo),
+            end: then_end,
         };
 
         // Skip any stray bare periods between THEN-branch and ELSE (e.g. double-period `..`
@@ -2801,7 +2798,7 @@ impl Parser<'_> {
             // ELSE-IF arms bypass the `parse_statement` funnel, so stamp their
             // real span here to avoid a `Span::DUMMY` (0..0) branch.
             let else_lo = self.peek().start;
-            let mut else_stmt = if self.check(Kind::Do) {
+            let else_stmt = if self.check(Kind::Do) {
                 self.parse_do_statement()?
             } else if self.check(Kind::KwIf) {
                 self.nested(Self::parse_if_statement)?
@@ -2812,23 +2809,24 @@ impl Parser<'_> {
             } else {
                 self.nested(Self::parse_statement)?
             };
-            else_stmt.span = Span {
+            let else_end = self.prev_end().max(else_lo);
+            self.stmt_mut(else_stmt).span = Span {
                 start: else_lo,
-                end: self.prev_end().max(else_lo),
+                end: else_end,
             };
-            Some(Box::new(else_stmt))
+            Some(else_stmt)
         } else {
             None
         };
 
         Ok(self.stmt(StatementKind::If {
             condition,
-            then_branch: Box::new(then_branch),
+            then_branch,
             else_branch,
         }))
     }
 
-    fn parse_repeat_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_repeat_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume REPEAT
 
         // `REPEAT FOR b1, b2 [TRANSACTION]`: strongly scoped buffers.
@@ -3032,7 +3030,7 @@ impl Parser<'_> {
         self.parse_expression().ok()
     }
 
-    fn parse_return_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_return_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume RETURN
 
         // RETURN ERROR [expr]. — ABL error-throw syntax; ERROR is an identifier modifier.
@@ -3080,7 +3078,7 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::Return(value)))
     }
 
-    fn parse_for_each(&mut self) -> ParseResult<Statement> {
+    fn parse_for_each(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consume FOR
         // FOR EACH / FOR FIRST / FOR LAST / FOR NEXT / FOR PREV are all valid.
         // Qualifier may also be omitted: FOR table WHERE ... is valid ABL.
@@ -3324,7 +3322,7 @@ impl Parser<'_> {
     }
 
     // parse find statements
-    fn parse_find_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_find_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consume FIND
 
         // parse optional find type
@@ -3447,7 +3445,7 @@ impl Parser<'_> {
     }
 
     // Parse Case statement and when clauses
-    fn parse_case_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_case_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CASE
         let expression = self.parse_expression()?;
         // ABL requires ':' as block opener; some code uses '.' — accept either
@@ -3465,14 +3463,15 @@ impl Parser<'_> {
             let empty_before_end = self.check(Kind::End);
 
             // parse statements until next WHEN, OTHERWISE, or END
-            let mut body = Vec::new();
+            let base = self.stmt_base();
             while !self.check(Kind::When)
                 && !self.check(Kind::Otherwise)
                 && !self.check(Kind::End)
                 && !self.at_end()
             {
-                self.parse_block_statement_recovering(&mut body);
+                self.parse_block_statement_recovering();
             }
+            let body = self.finish_stmts(base);
             if body.is_empty() && matches!(self.peek().kind, Kind::Otherwise | Kind::When) {
                 self.record_error(ParseError {
                     message: "Expected a statement after THEN".to_string(),
@@ -3494,10 +3493,11 @@ impl Parser<'_> {
         let otherwise = if self.check(Kind::Otherwise) {
             self.advance();
             let empty_before_end = self.check(Kind::End);
-            let mut body = Vec::new();
+            let base = self.stmt_base();
             while !self.check(Kind::End) && !self.at_end() {
-                self.parse_block_statement_recovering(&mut body);
+                self.parse_block_statement_recovering();
             }
+            let body = self.finish_stmts(base);
             if empty_before_end {
                 // As for an empty WHEN branch, END belongs to the enclosing block.
                 return Ok(self.stmt(StatementKind::Case {
@@ -3561,7 +3561,7 @@ impl Parser<'_> {
         Ok(self.push_expr_list(&values))
     }
 
-    fn parse_procedure(&mut self) -> ParseResult<Statement> {
+    fn parse_procedure(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PROCEDURE
 
         let name = self.parse_procedure_declared_name()?;
@@ -3598,7 +3598,7 @@ impl Parser<'_> {
             if self.consume_procedure_in_clause()? {
                 return Ok(self.stmt(StatementKind::Procedure {
                     name,
-                    body: Vec::new(),
+                    body: StmtList::EMPTY,
                     is_prototype,
                     is_external,
                 }));
@@ -3616,10 +3616,11 @@ impl Parser<'_> {
         }
 
         // parse body until END
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         while !self.check(Kind::End) && !self.at_end() {
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
 
         // Recover a missing END rather than discarding the whole PROCEDURE.
         if self.check(Kind::End) {
@@ -3768,7 +3769,7 @@ impl Parser<'_> {
     }
 
     // parse RUN statements
-    fn parse_run_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_run_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume RUN
 
         let target = self.parse_run_target()?;
@@ -4106,7 +4107,7 @@ impl Parser<'_> {
     /// `EXPORT [STREAM s] [DELIMITER c] item ...` and
     /// `IMPORT [STREAM s] [DELIMITER c | UNFORMATTED] {target | ^} ...`. Items are
     /// parsed up to `EXCEPT`, `NO-LOBS` or `NO-ERROR`; the rest is the skipped tail.
-    fn parse_export_import_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_export_import_statement(&mut self) -> ParseResult<StmtId> {
         let import = self.check(Kind::Import);
         self.advance(); // consume EXPORT / IMPORT
 
@@ -4175,7 +4176,7 @@ impl Parser<'_> {
     }
 
     /// `PAUSE [n] [BEFORE-HIDE] [MESSAGE msg | NO-MESSAGE] [IN WINDOW h]`.
-    fn parse_pause_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_pause_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PAUSE
         let options = |k: Kind| {
             matches!(
@@ -4200,7 +4201,7 @@ impl Parser<'_> {
     }
 
     /// `FORM [item ...] [{HEADER | BACKGROUND} item ...] [EXCEPT ...] [frame-phrase]`.
-    fn parse_form_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_form_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume FORM
         let mut fields = Vec::new();
         let (items, _) = self.parse_frame_items(false, Some(&mut fields));
@@ -4211,7 +4212,7 @@ impl Parser<'_> {
     /// `WAIT-FOR event-list OF widget-list [OR event-list OF widget-list]...`.
     /// Event names are not symbols and are dropped; `FRAME f`, `FOCUS`, `PAUSE`
     /// and a form without `OF` (`WAIT-FOR obj:ShowDialog()`) stay in the skipped tail.
-    fn parse_wait_for_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_wait_for_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume WAIT-FOR
         let mut widgets: SmallVec<[ExprId; 8]> = SmallVec::new();
         'lists: loop {
@@ -4253,7 +4254,7 @@ impl Parser<'_> {
 
     /// `APPLY event [TO widget]`. A target that is not an expression (`FRAME f`,
     /// `BROWSE b`) stays in the skipped tail.
-    fn parse_apply_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_apply_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume APPLY
         let event = self.parse_head_item(|k| k == Kind::To);
         let mut target = None;
@@ -4272,7 +4273,7 @@ impl Parser<'_> {
     /// `ENABLE` / `DISABLE` `[UNLESS-HIDDEN] {ALL | widget [format-phrase] ...}
     /// [frame-phrase]` and `HIDE` / `VIEW` `[STREAM s] [widget ...]`. `ALL`,
     /// `FRAME f`, `MESSAGE`, `IN FRAME f` and `IN WINDOW w` end the list.
-    fn parse_widget_list_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_widget_list_statement(&mut self) -> ParseResult<StmtId> {
         let verb = self.peek().kind;
         self.advance(); // consume the verb
         let mut stream_name = None;
@@ -4301,7 +4302,7 @@ impl Parser<'_> {
     /// `UPDATE` / `SET` `[UNLESS-HIDDEN] {field [format-phrase] | name AS type |
     /// name LIKE field | ^ | constant}... [frame-phrase] [EDITING: ... END]`.
     /// The editing block is part of the skipped tail.
-    fn parse_update_set_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_update_set_statement(&mut self) -> ParseResult<StmtId> {
         let update = self.check(Kind::Update);
         self.advance(); // consume UPDATE / SET
         if self.check(Kind::UnlessHidden) {
@@ -4330,7 +4331,7 @@ impl Parser<'_> {
     /// `CLOSE QUERY query` and `CLOSE STORED-PROCEDURE proc [field = PROC-STATUS]
     /// [WHERE PROC-HANDLE = field]`. A target that is not an expression leaves
     /// the statement skipped.
-    fn parse_close_statement(&mut self, stored: bool) -> ParseResult<Statement> {
+    fn parse_close_statement(&mut self, stored: bool) -> ParseResult<StmtId> {
         self.advance(); // consume CLOSE
         self.advance(); // consume QUERY / STORED-PROCEDURE
         let Some(target) = self.parse_head_item(|k| k == Kind::KwWhere) else {
@@ -4388,7 +4389,7 @@ impl Parser<'_> {
     /// `REPOSITION query {TO ROW n | TO ROWID r[, r]... | TO RECID n | ROW n |
     /// FORWARD n | BACKWARD n} [NO-ERROR]`. A query that is not an expression
     /// leaves the statement skipped.
-    fn parse_reposition_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_reposition_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume REPOSITION
         let Some(query) = self.parse_head_item(|k| matches!(k, Kind::To | Kind::Row)) else {
             let (_, hi) = self.skip_to_statement_end();
@@ -4436,7 +4437,7 @@ impl Parser<'_> {
 
     /// `CLEAR [FRAME f] [ALL] [NO-PAUSE]`. A frame name that does not parse stays
     /// in the skipped tail.
-    fn parse_clear_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_clear_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CLEAR
         let mut frame = None;
         if self.check(Kind::Frame) {
@@ -4507,7 +4508,7 @@ impl Parser<'_> {
     /// expression must be one name, or end right before the parenthesis: a name
     /// followed by `(` would otherwise read as a call. Any other shape leaves the
     /// statement skipped.
-    fn parse_accumulate_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_accumulate_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume ACCUMULATE
         let start = self.current;
         let open = self.find_accumulate_open_paren(start);
@@ -4557,7 +4558,7 @@ impl Parser<'_> {
     /// `INPUT`, `MESSAGES`, a string or `fg[/bg]`; its words are dropped. A
     /// phrase whose color does not parse leaves the statement skipped. The list
     /// of fields ends at the first token that is not a name.
-    fn parse_color_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_color_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume COLOR
         let Ok(stream_name) = self.parse_stream_head() else {
             let (_, hi) = self.skip_to_statement_end();
@@ -4631,7 +4632,7 @@ impl Parser<'_> {
     /// [NO-CONVERT | CONVERT [TARGET CODEPAGE cp] [SOURCE CODEPAGE cp]]
     /// [NO-ERROR]`. A source or target that does not parse leaves the statement
     /// skipped.
-    fn parse_copy_lob_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_copy_lob_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume COPY-LOB
         if self.check(Kind::From) {
             self.advance();
@@ -4751,7 +4752,7 @@ impl Parser<'_> {
     /// `ACCUMULATE`. A spelling that is none of the head-parsed forms (`GET` of a
     /// property, `CLOSE DATASET`, `COLOR v`) is skipped.
     #[inline(never)]
-    fn parse_clear_color_get_close_accumulate(&mut self) -> ParseResult<Statement> {
+    fn parse_clear_color_get_close_accumulate(&mut self) -> ParseResult<StmtId> {
         let next = self.peek_at(1);
         match self.peek().kind {
             Kind::Clear
@@ -4796,7 +4797,7 @@ impl Parser<'_> {
 
     /// `GET {FIRST | NEXT | PREV | LAST | CURRENT} query [lock] [NO-WAIT]`. A query
     /// that is not an expression leaves the statement skipped.
-    fn parse_get_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_get_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume GET
         let get_type = match self.advance().kind {
             Kind::First => FindType::First,
@@ -4842,7 +4843,7 @@ impl Parser<'_> {
     /// `PROMPT-FOR [STREAM s] [UNLESS-HIDDEN] {field [format-phrase] | name AS type |
     /// name LIKE field | constant}... [frame-phrase] [EDITING: ... END]`. The
     /// editing block is part of the skipped tail.
-    fn parse_prompt_for_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_prompt_for_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PROMPT-FOR
         let mut stream_name = None;
         let mut targets = ExprList::EMPTY;
@@ -5213,7 +5214,7 @@ impl Parser<'_> {
 
     /// `DOWN [STREAM s] [n] [frame-phrase]`, and the same for `UP`. The stream
     /// may also follow the line count.
-    fn parse_down_up_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_down_up_statement(&mut self) -> ParseResult<StmtId> {
         let up = self.check(Kind::Up);
         self.advance(); // consume DOWN / UP
         let mut stream_name = None;
@@ -5244,7 +5245,7 @@ impl Parser<'_> {
     // Parse DISPLAY statement
     /// `PUT [STREAM s | STREAM-HANDLE h] [UNFORMATTED] item ...`. Items are parsed
     /// until the first token that is not a value; the rest becomes the skipped tail.
-    fn parse_put_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_put_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PUT
 
         // A stream that is not a plain name leaves the whole statement to the
@@ -5320,7 +5321,7 @@ impl Parser<'_> {
         Ok(self.stmt_with_tail(StatementKind::Put { stream_name, items }, tail))
     }
 
-    fn parse_display_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_display_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DISPLAY
 
         // Optional STREAM clause: DISPLAY STREAM stream-name ...
@@ -5493,7 +5494,7 @@ impl Parser<'_> {
     }
 
     // Parse MESSAGE statement
-    fn parse_message_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_message_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume MESSAGE
 
         let mut items: SmallVec<[ExprId; 8]> = SmallVec::new();
@@ -5602,7 +5603,7 @@ impl Parser<'_> {
     }
 
     // Parse ASSIGN statement: ASSIGN target = value [target = value ...].
-    fn parse_assign_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_assign_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume ASSIGN
         // ASSIGN FRAME framename [field...] -- frame-field assignment form (no = pairs)
         // skip_to_period() already consumes the terminating period
@@ -5839,7 +5840,7 @@ impl Parser<'_> {
     // FUNCTION name RETURNS type [(params)]:
     //   body
     // END [FUNCTION].
-    fn parse_function(&mut self) -> ParseResult<Statement> {
+    fn parse_function(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume FUNCTION (identifier)
         // Parse function name
         let name = self.parse_identifier()?;
@@ -5878,18 +5879,19 @@ impl Parser<'_> {
         // which stays empty, so prototype-only symbols do not collide with a
         // later definition.
         let signature_params = if self.check(Kind::LeftParen) {
-            self.parse_parenthesized_params()?
+            self.parse_parenthesized_param_ids()?
         } else {
-            Vec::new()
+            ParamIds::new()
         };
 
         if let Some(tail) = self.try_parse_function_prototype_tail()? {
+            let prototype_parameters = self.push_stmt_list(&signature_params);
             return Ok(self.stmt_with_tail(
                 StatementKind::Function {
                     name,
                     return_type,
-                    body: Vec::new(),
-                    prototype_parameters: signature_params,
+                    body: StmtList::EMPTY,
+                    prototype_parameters,
                 },
                 tail,
             ));
@@ -5906,9 +5908,10 @@ impl Parser<'_> {
         }
 
         // Parse body until END; prepend signature params so they bind in-scope.
-        let mut body = signature_params;
+        let base = self.stmt_base();
+        self.scratch.extend_from_slice(&signature_params);
         while !self.check(Kind::End) && !self.at_end() {
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
 
         self.recover_block_end(
@@ -5916,12 +5919,13 @@ impl Parser<'_> {
             "Expected END at end of FUNCTION body",
             "Expected '.' after END FUNCTION",
         );
+        let body = self.finish_stmts(base);
 
         Ok(self.stmt(StatementKind::Function {
             name,
             return_type,
             body,
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
         }))
     }
 
@@ -5966,8 +5970,8 @@ impl Parser<'_> {
 
     // Parse the block body for code blocks like DO, consume till END.
     // Also handles CATCH and FINALLY blocks that appear before END.
-    pub(crate) fn parse_block_body(&mut self) -> ParseResult<Vec<Statement>> {
-        let mut statements = Vec::new();
+    pub(crate) fn parse_block_body(&mut self) -> ParseResult<StmtList> {
+        let base = self.stmt_base();
 
         loop {
             if self.at_end() {
@@ -6000,7 +6004,7 @@ impl Parser<'_> {
                 }
                 break; // This END closes the current block.
             }
-            self.parse_block_statement_recovering(&mut statements);
+            self.parse_block_statement_recovering();
         }
 
         // Consume the END (or record its absence at EOF) — either way the block
@@ -6011,13 +6015,13 @@ impl Parser<'_> {
             "Expected '.' to end statement",
         );
 
-        Ok(statements)
+        Ok(self.finish_stmts(base))
     }
 
     // Parse CATCH e AS ClassName:
     //   body
     // END CATCH.
-    fn parse_catch_block(&mut self) -> ParseResult<Statement> {
+    fn parse_catch_block(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CATCH
 
         let error_var = self.parse_identifier()?;
@@ -6047,9 +6051,9 @@ impl Parser<'_> {
         self.expect_kind(Kind::Colon, "Expected ':' after CATCH type")?;
 
         // Parse body until END
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         while !self.check(Kind::End) && !self.at_end() {
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
 
         self.recover_block_end(
@@ -6057,6 +6061,7 @@ impl Parser<'_> {
             "Expected END to close CATCH",
             "Expected '.' after END CATCH",
         );
+        let body = self.finish_stmts(base);
 
         Ok(self.stmt(StatementKind::Catch {
             error_var,
@@ -6068,13 +6073,13 @@ impl Parser<'_> {
     // Parse FINALLY:
     //   body
     // END FINALLY.
-    fn parse_finally_block(&mut self) -> ParseResult<Statement> {
+    fn parse_finally_block(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume FINALLY
         self.expect_kind(Kind::Colon, "Expected ':' after FINALLY")?;
 
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         while !self.check(Kind::End) && !self.at_end() {
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
 
         self.recover_block_end(
@@ -6082,6 +6087,7 @@ impl Parser<'_> {
             "Expected END to close FINALLY",
             "Expected '.' after END FINALLY",
         );
+        let body = self.finish_stmts(base);
 
         Ok(self.stmt(StatementKind::Finally { body }))
     }
@@ -6304,7 +6310,7 @@ impl Parser<'_> {
     }
 
     /// Parse an include file reference as a statement: {file.i} or {file.i args}
-    fn parse_include_reference_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_include_reference_statement(&mut self) -> ParseResult<StmtId> {
         let token = *self.advance();
         let path_and_args = match token.text(self.source) {
             Some(text) => text.to_string(),
@@ -6329,7 +6335,7 @@ impl Parser<'_> {
     }
 
     /// Parse an include positional argument reference as a statement: {0}, {1}, {2}
-    fn parse_include_arg_reference_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_include_arg_reference_statement(&mut self) -> ParseResult<StmtId> {
         let token = *self.advance();
         let span = tok_span(&token);
         let Some(index) = token.include_arg_index(self.source).map(i64::from) else {
@@ -6370,7 +6376,7 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_class(&mut self) -> ParseResult<Statement> {
+    fn parse_class(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CLASS
 
         // Parse optional ABSTRACT/FINAL flags (before name, in any order)
@@ -6412,7 +6418,7 @@ impl Parser<'_> {
         self.expect_kind(Kind::Colon, "Expected ':' after CLASS header")?;
 
         // Parse body until END CLASS
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         let mut closed = false;
         while !self.at_end() {
             if self.check(Kind::End) {
@@ -6428,8 +6434,9 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
         if !closed {
             self.note_unclosed();
         }
@@ -6452,7 +6459,7 @@ impl Parser<'_> {
     ///     body (method signatures, property signatures)
     /// END INTERFACE.
     /// ```
-    fn parse_interface(&mut self) -> ParseResult<Statement> {
+    fn parse_interface(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume INTERFACE
 
         let name = self.parse_class_qualified_name()?;
@@ -6472,7 +6479,7 @@ impl Parser<'_> {
 
         // Parse body until END INTERFACE
         let outer_in_interface = std::mem::replace(&mut self.in_interface, true);
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         let mut closed = false;
         while !self.at_end() {
             if self.check(Kind::End) {
@@ -6486,8 +6493,9 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
         if !closed {
             self.note_unclosed();
         }
@@ -6501,8 +6509,8 @@ impl Parser<'_> {
     }
 
     /// Parse statements until `END [qualifier].`, recording unclosed blocks and missing periods.
-    fn parse_end_delimited_body(&mut self, qualifier: Kind, period_msg: &str) -> Vec<Statement> {
-        let mut body = Vec::new();
+    fn parse_end_delimited_body(&mut self, qualifier: Kind, period_msg: &str) -> StmtList {
+        let base = self.stmt_base();
         let mut closed = false;
         while !self.at_end() {
             if self.check(Kind::End) {
@@ -6516,8 +6524,9 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
         if !closed {
             self.note_unclosed();
         }
@@ -6585,7 +6594,7 @@ impl Parser<'_> {
     ///     body
     /// END METHOD.
     /// ```
-    fn parse_method(&mut self) -> ParseResult<Statement> {
+    fn parse_method(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume METHOD
         let mods = self.parse_method_modifiers();
 
@@ -6614,15 +6623,15 @@ impl Parser<'_> {
         // Abstract methods have no body — just a period
         let body = if mods.is_abstract {
             self.expect_period("Expected '.' after abstract method signature")?;
-            Vec::new()
+            StmtList::EMPTY
         } else if is_forward {
             self.advance();
             self.expect_period("Expected '.' after METHOD FORWARD")?;
-            Vec::new()
+            StmtList::EMPTY
         } else if self.in_interface && self.check(Kind::Period) {
             // In an interface a signature ends at its period and has no body.
             self.advance();
-            Vec::new()
+            StmtList::EMPTY
         } else {
             // Non-abstract: expect ':' or '.' to open the body (legacy ABL uses '.')
             if self.check(Kind::Colon) || self.check(Kind::Period) {
@@ -6665,7 +6674,7 @@ impl Parser<'_> {
         &mut self,
         access: AccessModifier,
         is_static: bool,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         self.advance(); // consume PROPERTY
 
         let name = self.parse_identifier()?;
@@ -6740,7 +6749,7 @@ impl Parser<'_> {
     }
 
     /// Optional `[access] GET [(...)] (. | : body END [GET].)` clause on `DEFINE PROPERTY`.
-    fn parse_property_getter(&mut self) -> ParseResult<(Option<Vec<Statement>>, Option<Span>)> {
+    fn parse_property_getter(&mut self) -> ParseResult<(Option<StmtList>, Option<Span>)> {
         self.skip_accessor_modifier(Kind::Get);
         let get_start = self.current_span().start;
         if !self.check(Kind::Get) {
@@ -6765,7 +6774,7 @@ impl Parser<'_> {
         }
         let body = if self.check(Kind::Period) {
             self.advance();
-            Vec::new()
+            StmtList::EMPTY
         } else if self.check(Kind::Colon) {
             self.advance();
             self.parse_end_delimited_body(Kind::Get, "Expected '.' after END GET")
@@ -6790,7 +6799,7 @@ impl Parser<'_> {
         if !self.check(Kind::Set) {
             return Ok(PropertySetter {
                 body: None,
-                parameters: Vec::new(),
+                parameters: StmtList::EMPTY,
                 span: None,
             });
         }
@@ -6799,11 +6808,11 @@ impl Parser<'_> {
         let parameters = if self.check(Kind::LeftParen) {
             self.parse_parenthesized_params()?
         } else {
-            Vec::new()
+            StmtList::EMPTY
         };
         let body = if self.check(Kind::Period) {
             self.advance();
-            Vec::new()
+            StmtList::EMPTY
         } else if self.check(Kind::Colon) {
             self.advance();
             self.parse_end_delimited_body(Kind::Set, "Expected '.' after END SET")
@@ -6831,7 +6840,7 @@ impl Parser<'_> {
     ///     body
     /// END CONSTRUCTOR.
     /// ```
-    fn parse_constructor(&mut self) -> ParseResult<Statement> {
+    fn parse_constructor(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CONSTRUCTOR
 
         let access = self
@@ -6859,7 +6868,7 @@ impl Parser<'_> {
             self.expect_kind(Kind::Colon, "Expected ':' after CONSTRUCTOR header")?;
         }
 
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         let mut closed = false;
         while !self.at_end() {
             if self.check(Kind::End) {
@@ -6874,8 +6883,9 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
         if !closed {
             self.note_unclosed();
         }
@@ -6895,7 +6905,7 @@ impl Parser<'_> {
     ///     body
     /// END DESTRUCTOR.
     /// ```
-    fn parse_destructor(&mut self) -> ParseResult<Statement> {
+    fn parse_destructor(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DESTRUCTOR
 
         // Optional PUBLIC
@@ -6917,7 +6927,7 @@ impl Parser<'_> {
 
         self.expect_kind(Kind::Colon, "Expected ':' after DESTRUCTOR header")?;
 
-        let mut body = Vec::new();
+        let base = self.stmt_base();
         let mut closed = false;
         while !self.at_end() {
             if self.check(Kind::End) {
@@ -6932,8 +6942,9 @@ impl Parser<'_> {
                 closed = true;
                 break;
             }
-            self.parse_block_statement_recovering(&mut body);
+            self.parse_block_statement_recovering();
         }
+        let body = self.finish_stmts(base);
         if !closed {
             self.note_unclosed();
         }
@@ -6946,7 +6957,7 @@ impl Parser<'_> {
     /// ```text
     /// USING dotted-name[.*].
     /// ```
-    fn parse_using(&mut self) -> ParseResult<Statement> {
+    fn parse_using(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume USING
 
         // Build the type name from dotted identifiers
@@ -7052,7 +7063,7 @@ impl Parser<'_> {
     //     [TRIGGERS: ON event block ... END TRIGGERS] [NO-ERROR].
     // CREATE "com.class" | VALUE(expr) handle [CONNECT [TO file]] [NO-ERROR].
     // CREATE WIDGET-POOL [pool] [PERSISTENT] [NO-ERROR].
-    fn parse_create_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_create_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume CREATE
         let resume = (
             self.current,
@@ -7137,7 +7148,7 @@ impl Parser<'_> {
         &mut self,
         (resume, error_count, anchor, import_count): (usize, usize, usize, usize),
         mut error: ParseError,
-    ) -> Statement {
+    ) -> StmtId {
         // A tail that runs to the end of the text fails there, far from its
         // cause: the error is placed at the `CREATE` keyword.
         let eof = self.tokens.last().map_or(0, |token| token.start);
@@ -7156,7 +7167,7 @@ impl Parser<'_> {
     }
 
     // CREATE WIDGET-POOL [pool-name] [PERSISTENT] [NO-ERROR].
-    fn parse_create_widget_pool(&mut self) -> ParseResult<Statement> {
+    fn parse_create_widget_pool(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume WIDGET-POOL
         let name = if self.check(Kind::Period)
             || self.check(Kind::Persistent)
@@ -7189,7 +7200,7 @@ impl Parser<'_> {
     }
 
     // CREATE VALUE(type-expr) handle ...
-    fn parse_create_computed_type(&mut self) -> ParseResult<Statement> {
+    fn parse_create_computed_type(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume VALUE
         self.advance(); // consume '('
         let class = self.parse_expression()?;
@@ -7198,7 +7209,7 @@ impl Parser<'_> {
     }
 
     // CREATE "com.class" handle [CONNECT [TO file]] [NO-ERROR].
-    fn parse_create_automation(&mut self) -> ParseResult<Statement> {
+    fn parse_create_automation(&mut self) -> ParseResult<StmtId> {
         // A primary, not an expression: implicit string concatenation would
         // otherwise read the handle name as part of the class.
         let class = self.parse_primary()?;
@@ -7210,7 +7221,7 @@ impl Parser<'_> {
         &mut self,
         kind: CreateTargetKind,
         class: Option<ExprId>,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         let handle = self.parse_postfix()?;
         let mut widget_pool = None;
         let mut assignments = Vec::new();
@@ -7382,7 +7393,7 @@ impl Parser<'_> {
     // DELETE buffer-name [NO-ERROR].
     // DELETE OBJECT | PROCEDURE | WIDGET | SERVER handle [NO-ERROR].
     // DELETE WIDGET-POOL [pool-name] [NO-ERROR].
-    fn parse_delete_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_delete_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DELETE
         if self.check(Kind::WidgetPool) {
             self.advance(); // consume WIDGET-POOL
@@ -7464,7 +7475,7 @@ impl Parser<'_> {
     }
 
     // RELEASE buffer-name [NO-ERROR].
-    fn parse_release_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_release_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume RELEASE
 
         // RELEASE OBJECT com-handle [NO-ERROR]. — release a COM object
@@ -7488,14 +7499,14 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::Release { buffer, no_error }))
     }
 
-    fn parse_release_object(&mut self) -> ParseResult<Statement> {
+    fn parse_release_object(&mut self) -> ParseResult<StmtId> {
         let target = self.parse_expression()?;
         let no_error = self.parse_no_error();
         self.expect_period("Expected '.' after RELEASE OBJECT statement")?;
         Ok(self.stmt(StatementKind::ReleaseObject { target, no_error }))
     }
 
-    fn recover_release_as_skipped(&mut self, (resume, error_count): (usize, usize)) -> Statement {
+    fn recover_release_as_skipped(&mut self, (resume, error_count): (usize, usize)) -> StmtId {
         self.errors.truncate(error_count);
         self.current = resume;
         let (_, hi) = self.skip_to_statement_end();
@@ -7503,7 +7514,7 @@ impl Parser<'_> {
     }
 
     // VALIDATE buffer-name [NO-ERROR].
-    fn parse_validate_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_validate_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume VALIDATE
         let buffer = self.parse_record_name()?;
         let no_error = self.parse_no_error();
@@ -7512,7 +7523,7 @@ impl Parser<'_> {
     }
 
     // BUFFER-COPY source [EXCEPT field...] TO target [ASSIGN field = expr ...] [NO-ERROR].
-    fn parse_buffer_copy(&mut self) -> ParseResult<Statement> {
+    fn parse_buffer_copy(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume BUFFER-COPY
         let source = self.parse_record_name()?;
 
@@ -7561,7 +7572,7 @@ impl Parser<'_> {
     }
 
     // BUFFER-COMPARE source TO target [SAVE RESULT IN lvar] [NO-ERROR].
-    fn parse_buffer_compare(&mut self) -> ParseResult<Statement> {
+    fn parse_buffer_compare(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume BUFFER-COMPARE
         let source = self.parse_record_name()?;
 
@@ -7706,7 +7717,7 @@ impl Parser<'_> {
     }
 
     /// PUBLISH event-name [FROM publisher-handle] [(args...)].
-    fn parse_publish_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_publish_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume PUBLISH
 
         let event_name = self.parse_event_name()?;
@@ -7731,7 +7742,7 @@ impl Parser<'_> {
 
     /// `SUBSCRIBE [PROCEDURE subscriber-handle] [TO] event-name {IN handle | ANYWHERE}`
     ///   `[RUN-PROCEDURE handler-name] [NO-ERROR].`
-    fn parse_subscribe_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_subscribe_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume SUBSCRIBE
 
         // Optional PROCEDURE subscriber-handle
@@ -7784,7 +7795,7 @@ impl Parser<'_> {
     }
 
     /// `UNSUBSCRIBE [PROCEDURE subscriber-handle] [TO] {event-name | ALL} [IN publisher-handle].`
-    fn parse_unsubscribe_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_unsubscribe_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume UNSUBSCRIBE
 
         // Optional PROCEDURE subscriber-handle
@@ -7831,7 +7842,7 @@ impl Parser<'_> {
         access: AccessModifier,
         is_static: bool,
         is_abstract: bool,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         self.advance(); // consume EVENT
 
         let name = self.parse_identifier()?;
@@ -7873,7 +7884,7 @@ impl Parser<'_> {
     // ── Stream / Frame parsing ───────────────────────────────────────
 
     /// Parse DEFINE STREAM stream-name.
-    fn parse_define_stream(&mut self) -> ParseResult<Statement> {
+    fn parse_define_stream(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume STREAM
         let name = self.parse_stream_name()?;
         // Skip any options or include files before the terminating period
@@ -7884,7 +7895,7 @@ impl Parser<'_> {
     /// Parse DEFINE FRAME frame-name ... .
     /// Simplified: skips all tokens between name and period, storing the raw span.
     /// Only the frame fields the body declares are modelled.
-    fn parse_define_frame(&mut self) -> ParseResult<Statement> {
+    fn parse_define_frame(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume FRAME
         let name = self.parse_identifier()?;
 
@@ -7951,7 +7962,7 @@ impl Parser<'_> {
     /// 1. Advance past direction keyword
     /// 2. Optional STREAM stream-name
     /// 3. Dispatch on operation: FROM / TO / THROUGH / CLOSE
-    fn parse_stream_io(&mut self, direction: StreamDirection) -> ParseResult<Statement> {
+    fn parse_stream_io(&mut self, direction: StreamDirection) -> ParseResult<StmtId> {
         self.advance(); // consume INPUT / OUTPUT / INPUT-OUTPUT
 
         // Optional STREAM stream-name (or a preprocessor reference expanding to a stream name)
@@ -8062,7 +8073,7 @@ impl Parser<'_> {
         &mut self,
         direction: StreamDirection,
         stream_name: Option<Identifier>,
-    ) -> ParseResult<Statement> {
+    ) -> ParseResult<StmtId> {
         self.advance(); // consume THROUGH/THRU
         // The THROUGH target may be a raw OS command (e.g. "date +%Z") that
         // contains tokens invalid in ABL expressions (%, etc.). Try to parse
@@ -8248,22 +8259,27 @@ impl Parser<'_> {
     }
 
     /// Parse statements until a preprocessor boundary (&ELSEIF, &ELSE, &ENDIF).
-    fn parse_block_until_preproc_boundary(&mut self) -> ParseResult<Vec<Statement>> {
-        let mut stmts = Vec::new();
+    fn parse_block_until_preproc_boundary(&mut self) -> ParseResult<StmtList> {
+        let base = self.stmt_base();
         while !self.at_end()
             && !self.check(Kind::PreprocElseif)
             && !self.check(Kind::PreprocElse)
             && !self.check(Kind::PreprocEndif)
         {
-            stmts.push(self.nested(Self::parse_statement)?);
+            match self.nested(Self::parse_statement) {
+                Ok(id) => self.scratch.push(id),
+                Err(err) => {
+                    self.scratch.truncate(base);
+                    return Err(err);
+                }
+            }
             self.skip_stray_comma();
         }
-        crate::parser::debug_assert_stmt_sibling_order(&stmts);
-        Ok(stmts)
+        Ok(self.finish_stmts(base))
     }
 
     /// &IF ... &THEN stmts [&ELSEIF ... &THEN stmts]... [&ELSE stmts] &ENDIF
-    fn parse_preproc_if_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_preproc_if_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume &IF
         let preproc = self.parse_preproc_if(1, &Self::parse_block_until_preproc_boundary)?;
         Ok(self.stmt(StatementKind::PreprocIf(preproc)))
@@ -8271,7 +8287,7 @@ impl Parser<'_> {
 
     /// &SCOPED-DEFINE name [value tokens...] PreprocEnd
     /// &GLOBAL-DEFINE name [value tokens...] PreprocEnd
-    fn parse_preproc_define(&mut self) -> ParseResult<Statement> {
+    fn parse_preproc_define(&mut self) -> ParseResult<StmtId> {
         let is_global = self.check(Kind::PreprocGlobalDefine);
         self.advance(); // consume &SCOPED-DEFINE or &GLOBAL-DEFINE
 
@@ -8315,14 +8331,14 @@ impl Parser<'_> {
     }
 
     /// &UNDEFINE name
-    fn parse_preproc_undefine(&mut self) -> ParseResult<Statement> {
+    fn parse_preproc_undefine(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume &UNDEFINE
         let name = self.parse_identifier()?;
         Ok(self.stmt(StatementKind::PreprocUndefine { name }))
     }
 
     /// &MESSAGE expression
-    fn parse_preproc_message(&mut self) -> ParseResult<Statement> {
+    fn parse_preproc_message(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume &MESSAGE
         let expression = self.parse_expression()?;
         Ok(self.stmt(StatementKind::PreprocMessage { expression }))
@@ -8336,7 +8352,7 @@ impl Parser<'_> {
     /// 1. UI/developer event trigger: ON event-list OF widget-list ...
     /// 2. Database event trigger: ON CREATE/DELETE/FIND/WRITE/ASSIGN OF table ...
     /// 3. Key remapping: ON key-label key-function.
-    fn parse_on_statement(&mut self) -> ParseResult<Statement> {
+    fn parse_on_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume ON
 
         // Check for string literal event name (e.g., ON "WEB-NOTIFY" ANYWHERE ...)
@@ -8369,7 +8385,7 @@ impl Parser<'_> {
     /// Parse a UI/developer event trigger:
     /// `ON event-list [OF widget-list] [OR event-list OF widget-list]... [ANYWHERE]`
     ///   `{ trigger-block | REVERT | PERSISTENT RUN proc [(args)] }`
-    fn parse_on_ui_event(&mut self) -> ParseResult<Statement> {
+    fn parse_on_ui_event(&mut self) -> ParseResult<StmtId> {
         let mut clauses = Vec::new();
         let mut anywhere = false;
 
@@ -8422,7 +8438,7 @@ impl Parser<'_> {
     /// Parse a database event trigger:
     /// `ON CREATE|DELETE|FIND|WRITE|ASSIGN OF table [referencing] [OVERRIDE]`
     ///   `{ trigger-block | REVERT }`
-    fn parse_on_db_event(&mut self) -> ParseResult<Statement> {
+    fn parse_on_db_event(&mut self) -> ParseResult<StmtId> {
         let event = self.parse_db_event_kind()?;
         self.expect_kind(Kind::Of, "Expected OF after database event")?;
         let target = self.parse_dotted_name()?;
@@ -8479,7 +8495,7 @@ impl Parser<'_> {
     /// Parse key remapping: ON key-label key-function.
     /// Key labels and functions can be any identifier, including reserved keywords
     /// like HELP, ENDKEY, GO, RETURN, STOP, ERROR, END, TAB, HOME, CLEAR, etc.
-    fn parse_on_key_remap(&mut self) -> ParseResult<Statement> {
+    fn parse_on_key_remap(&mut self) -> ParseResult<StmtId> {
         let key_label = self.parse_any_keyword_as_identifier()?;
         let key_function = self.parse_any_keyword_as_identifier()?;
         self.expect_period("Expected '.' after key remapping")?;
@@ -8537,17 +8553,15 @@ impl Parser<'_> {
         // DO...END block
         if self.check(Kind::Do) {
             let lo = self.peek().start;
-            let mut block = self.parse_do_statement()?;
-            block.span = Span {
-                start: lo,
-                end: self.prev_end().max(lo),
-            };
-            return Ok(OnAction::Block(Box::new(block)));
+            let block = self.parse_do_statement()?;
+            let end = self.prev_end().max(lo);
+            self.stmt_mut(block).span = Span { start: lo, end };
+            return Ok(OnAction::Block(block));
         }
 
         // Single statement (terminates with its own period)
         let stmt = self.nested(Self::parse_statement)?;
-        Ok(OnAction::Block(Box::new(stmt)))
+        Ok(OnAction::Block(stmt))
     }
 
     /// Parse PERSISTENT RUN arguments: (INPUT expr, ...).
@@ -8753,7 +8767,7 @@ impl Parser<'_> {
     }
 
     /// Parse an annotation: `@name[ qualifier][(attr="value", ...)].`
-    fn parse_annotation(&mut self) -> ParseResult<Statement> {
+    fn parse_annotation(&mut self) -> ParseResult<StmtId> {
         // A lone `@` is reported at the `@` itself, before any token is consumed.
         if !self.is_annotation_word(self.peek_at(1)) {
             return Err(ParseError {
@@ -8938,7 +8952,7 @@ impl Parser<'_> {
 
     /// Parse a TRIGGER PROCEDURE statement:
     /// TRIGGER PROCEDURE FOR event OF table [NEW/OLD clauses].
-    fn parse_trigger_procedure(&mut self) -> ParseResult<Statement> {
+    fn parse_trigger_procedure(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume TRIGGER
         self.expect_kind(Kind::Procedure, "Expected PROCEDURE after TRIGGER")?;
         self.expect_kind(Kind::KwFor, "Expected FOR after TRIGGER PROCEDURE")?;
@@ -9009,7 +9023,7 @@ impl Parser<'_> {
 
     /// `OF table.field.` or `NEW [VALUE] param [OLD [VALUE] param].` for
     /// `TRIGGER PROCEDURE FOR ASSIGN`.
-    fn parse_trigger_procedure_assign(&mut self) -> ParseResult<Statement> {
+    fn parse_trigger_procedure_assign(&mut self) -> ParseResult<StmtId> {
         if self.check(Kind::Of) {
             // OF table.field form
             self.advance();

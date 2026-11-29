@@ -1,7 +1,7 @@
 //! The public rule registry: enumeration, consumer rules, subset selection,
 //! groups and severity resolution.
 
-use oxabl_ast::{Span, Statement};
+use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, FileId, FileSpan, LintLayer, LintSeverityMap, Severity};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{
@@ -15,7 +15,7 @@ use oxabl_semantic::{AnalysisContext, Semantic, SourceContext, analyze_file};
 const UNUSED: &str = "DEFINE VARIABLE v-unused AS INTEGER NO-UNDO.\n";
 
 /// A consumer rule that flags every file once, at offset 0.
-fn flag_file(_: &[Statement], _: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+fn flag_file(_: StmtList, _: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     vec![Diagnostic::error(
         "X001",
         "flagged".to_string(),
@@ -46,9 +46,9 @@ fn run_with(
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_lint_severities(severities)
         .with_source_context(context);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     registry
-        .run(&program.statements, &sem, &ctx)
+        .run(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| (d.code.0, d.severity))
         .collect()
@@ -276,8 +276,8 @@ fn lint_file_is_the_builtin_registry() {
     let program = Parser::new(&tokens, UNUSED).parse_program();
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, UNUSED, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
-    let via_lint_file: Vec<_> = lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    let via_lint_file: Vec<_> = lint_file(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| (d.code.0, d.severity))
         .collect();
@@ -329,9 +329,9 @@ fn run_where_selects_a_subset() {
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, UNUSED, &schema, &program.pools)
         .with_lint_severities(map);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     let codes: Vec<_> = registry
-        .run_where(&program.statements, &sem, &ctx, |m| {
+        .run_where(program.statements, &sem, &ctx, |m| {
             m.group.starts_with("strict.")
         })
         .into_iter()
@@ -379,7 +379,7 @@ fn a_consumer_rule_can_be_a_stateful_trait_object() {
         fn meta(&self) -> &RuleMeta {
             &self.1
         }
-        fn run(&self, _: &[Statement], _: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+        fn run(&self, _: StmtList, _: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
             vec![Diagnostic::warning(
                 self.0,
                 "custom".to_string(),

@@ -6,7 +6,7 @@
 
 use oxabl_ast::{
     AstPools, CreateTarget, DataType, ExprId, ExprList, Expression, ExpressionKind, OnAction,
-    OnKind, ParameterType, PreprocIf, Span, Statement, StatementKind, StreamOperation,
+    OnKind, ParameterType, PreprocIf, Span, Statement, StatementKind, StmtList, StreamOperation,
     SubscribeTarget, TypeSource,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
@@ -82,7 +82,7 @@ impl DocumentSyntax {
             statements: Vec::new(),
             expressions: Vec::new(),
         };
-        walk_statements(&mut builder, &program.pools, &program.statements);
+        walk_statements(&mut builder, &program.pools, program.statements);
         builder.comments_and_markers();
         builder.preproc_branches();
         let folds = builder.one_fold_per_line();
@@ -355,9 +355,9 @@ impl<'a> Builder<'a> {
 
     /// A run starts at a one-line `DEFINE`: a run that started at a longer
     /// one would share its first line with that statement's own fold.
-    fn define_runs(&mut self, statements: &[Statement]) {
+    fn define_runs(&mut self, pools: &AstPools, statements: StmtList) {
         let mut run: Option<(u32, u32, usize)> = None;
-        for statement in statements {
+        for statement in pools.stmt_iter(statements) {
             if self.is_define(statement) {
                 match run.as_mut() {
                     Some((_, end, count)) => {
@@ -488,8 +488,8 @@ impl<'a> Builder<'a> {
 }
 
 impl Visitor for Builder<'_> {
-    fn statement_list(&mut self, statements: &[Statement]) {
-        self.define_runs(statements);
+    fn statement_list(&mut self, pools: &AstPools, statements: StmtList) {
+        self.define_runs(pools, statements);
     }
 
     fn statement(&mut self, statement: &Statement) {
@@ -580,14 +580,14 @@ fn token_span(token: &Token) -> Span {
 }
 
 trait Visitor {
-    fn statement_list(&mut self, _statements: &[Statement]) {}
+    fn statement_list(&mut self, _pools: &AstPools, _statements: StmtList) {}
     fn statement(&mut self, statement: &Statement);
     fn expression(&mut self, expression: &Expression);
 }
 
-fn walk_statements(v: &mut impl Visitor, p: &AstPools, statements: &[Statement]) {
-    v.statement_list(statements);
-    for statement in statements {
+fn walk_statements(v: &mut impl Visitor, p: &AstPools, statements: StmtList) {
+    v.statement_list(p, statements);
+    for statement in p.stmt_iter(statements) {
         walk_statement(v, p, statement);
     }
 }
@@ -615,7 +615,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             walk_type_source(v, p, type_source);
             walk_opt(v, p, *initial_value);
         }
-        StatementKind::VariableDeclarationList(body) => walk_statements(v, p, body),
+        StatementKind::VariableDeclarationList(body) => walk_statements(v, p, *body),
         StatementKind::DefineTempTable { fields, .. } => {
             for field in fields {
                 walk_type_source(v, p, &field.type_source);
@@ -632,9 +632,9 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             ..
         } => {
             walk_data_type(v, p, data_type);
-            walk_statements(v, p, set_parameters);
+            walk_statements(v, p, *set_parameters);
             for body in [get_body, set_body].into_iter().flatten() {
-                walk_statements(v, p, body);
+                walk_statements(v, p, *body);
             }
         }
         StatementKind::Procedure { body, .. }
@@ -643,7 +643,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         | StatementKind::Destructor { body }
         | StatementKind::Finally { body }
         | StatementKind::Catch { body, .. }
-        | StatementKind::Block(body) => walk_statements(v, p, body),
+        | StatementKind::Block(body) => walk_statements(v, p, *body),
         StatementKind::Function {
             return_type,
             body,
@@ -651,8 +651,8 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             ..
         } => {
             walk_data_type(v, p, return_type);
-            walk_statements(v, p, prototype_parameters);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *prototype_parameters);
+            walk_statements(v, p, *body);
         }
         StatementKind::Method {
             return_type,
@@ -663,16 +663,16 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             if let Some(data_type) = return_type {
                 walk_data_type(v, p, data_type);
             }
-            walk_statements(v, p, parameters);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *parameters);
+            walk_statements(v, p, *body);
         }
         StatementKind::Constructor {
             parameters, body, ..
         } => {
-            walk_statements(v, p, parameters);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *parameters);
+            walk_statements(v, p, *body);
         }
-        StatementKind::DefineEvent { parameters, .. } => walk_statements(v, p, parameters),
+        StatementKind::DefineEvent { parameters, .. } => walk_statements(v, p, *parameters),
         StatementKind::DefineParameter { param_type, .. } => {
             if let ParameterType::Variable { type_source, .. } = param_type {
                 walk_type_source(v, p, type_source);
@@ -691,7 +691,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
                 walk_expression(v, p, *expression);
             }
             walk_list(v, p, *on_actions);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *body);
         }
         StatementKind::Repeat {
             while_condition,
@@ -700,7 +700,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         } => {
             walk_opt(v, p, *while_condition);
             walk_list(v, p, *on_actions);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *body);
         }
         StatementKind::ForEach {
             where_clause,
@@ -710,7 +710,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         } => {
             walk_opt(v, p, *where_clause);
             walk_list(v, p, *on_actions);
-            walk_statements(v, p, body);
+            walk_statements(v, p, *body);
         }
         StatementKind::Find {
             key_value,
@@ -726,9 +726,9 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             else_branch,
         } => {
             walk_expression(v, p, *condition);
-            walk_statement(v, p, then_branch);
+            walk_statement(v, p, p.stmt(*then_branch));
             if let Some(else_branch) = else_branch {
-                walk_statement(v, p, else_branch);
+                walk_statement(v, p, p.stmt(*else_branch));
             }
         }
         StatementKind::Case {
@@ -739,13 +739,13 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             walk_expression(v, p, *expression);
             for branch in when_branches {
                 walk_list(v, p, branch.values);
-                walk_statements(v, p, &branch.body);
+                walk_statements(v, p, branch.body);
             }
             if let Some(otherwise) = otherwise {
-                walk_statements(v, p, otherwise);
+                walk_statements(v, p, *otherwise);
             }
         }
-        StatementKind::Label { body, .. } => walk_statement(v, p, body),
+        StatementKind::Label { body, .. } => walk_statement(v, p, p.stmt(*body)),
         StatementKind::On { kind } => match kind {
             OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => {
                 walk_on_action(v, p, action)
@@ -754,13 +754,13 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         },
         StatementKind::PreprocIf(preproc) => {
             walk_expression(v, p, preproc.condition);
-            walk_statements(v, p, &preproc.then_branch);
+            walk_statements(v, p, preproc.then_branch);
             for (condition, branch) in &preproc.elseif_branches {
                 walk_expression(v, p, *condition);
-                walk_statements(v, p, branch);
+                walk_statements(v, p, *branch);
             }
             if let Some(branch) = &preproc.else_branch {
-                walk_statements(v, p, branch);
+                walk_statements(v, p, *branch);
             }
         }
         StatementKind::PreprocMessage { expression } => walk_expression(v, p, *expression),
@@ -1014,7 +1014,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
 
 fn walk_on_action(v: &mut impl Visitor, p: &AstPools, action: &OnAction) {
     match action {
-        OnAction::Block(body) => walk_statement(v, p, body),
+        OnAction::Block(body) => walk_statement(v, p, p.stmt(*body)),
         OnAction::PersistentRun {
             procedure,
             in_handle,

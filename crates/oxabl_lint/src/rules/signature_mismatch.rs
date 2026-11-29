@@ -92,7 +92,7 @@
 
 use oxabl_ast::{
     AstPools, Expression, ExpressionKind, ParameterDirection, RunArgument, RunTarget, Span,
-    Statement, StatementKind,
+    StatementKind, StmtList,
 };
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_index::calls::{CallKind, CallTarget};
@@ -119,13 +119,13 @@ pub const DESCRIPTION: &str =
     "A RUN whose arguments differ from the callee's parameters in count, kind, mode or type";
 
 /// Entry point without shared facts.
-pub fn run(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     check(program, sem, ctx, &RunShared::default())
 }
 
 /// Shared entry point.
 pub fn check(
-    program: &[Statement],
+    program: StmtList,
     sem: &Semantic,
     ctx: &AnalysisContext,
     shared: &RunShared,
@@ -187,7 +187,7 @@ pub fn check(
 /// is not compared. `local` keeps the signatures of `program`'s own procedures.
 fn signature_of(
     target: &CallTarget,
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
     local: &mut Option<ProgramSignatures>,
 ) -> Option<Arc<Signature>> {

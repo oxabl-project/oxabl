@@ -58,7 +58,7 @@ use super::unused_symbol_shared::{
 
 /// Entry point.
 pub fn run(
-    _program: &[oxabl_ast::Statement],
+    _program: oxabl_ast::StmtList,
     sem: &Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -199,7 +199,7 @@ mod tests {
     use crate::rules::test_ast;
     use oxabl_ast::{
         AccessModifier, DataType, Identifier, ParameterDirection, ParameterType, Span, Statement,
-        StatementKind, TypeSource,
+        StatementKind, StmtList, TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -243,9 +243,10 @@ mod tests {
     }
     fn analyze_and_lint(stmts: Vec<Statement>) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 
@@ -294,10 +295,10 @@ mod tests {
     #[test]
     fn skip_list_output_parameter() {
         let stmts = vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![param("out", ParameterDirection::Output)],
+            body: test_ast::stmts(&[param("out", ParameterDirection::Output)]),
         })];
         let diags = analyze_and_lint(stmts);
         assert!(
@@ -309,10 +310,10 @@ mod tests {
     #[test]
     fn skip_list_input_output_parameter() {
         let stmts = vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![param("io", ParameterDirection::InputOutput)],
+            body: test_ast::stmts(&[param("io", ParameterDirection::InputOutput)]),
         })];
         let diags = analyze_and_lint(stmts);
         assert!(diags.is_empty());
@@ -322,10 +323,10 @@ mod tests {
     fn fires_on_unused_input_parameter() {
         // True positive: a read-free INPUT parameter is a genuine smell.
         let stmts = vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![param("in_", ParameterDirection::Input)],
+            body: test_ast::stmts(&[param("in_", ParameterDirection::Input)]),
         })];
         let diags = analyze_and_lint(stmts);
         assert_eq!(diags.len(), 1);
@@ -337,7 +338,7 @@ mod tests {
         let stmts = vec![stmt(StatementKind::Interface {
             name: id("I"),
             inherits: vec![],
-            body: vec![stmt(StatementKind::Method {
+            body: test_ast::stmts(&[stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -345,9 +346,9 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![param("p", ParameterDirection::Input)],
-                body: vec![],
-            })],
+                parameters: test_ast::stmts(&[param("p", ParameterDirection::Input)]),
+                body: StmtList::EMPTY,
+            })]),
         })];
         let diags = analyze_and_lint(stmts);
         assert!(
@@ -365,7 +366,7 @@ mod tests {
             is_abstract: true,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: test_ast::stmts(&[stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -373,9 +374,9 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![param("p", ParameterDirection::Input)],
-                body: vec![],
-            })],
+                parameters: test_ast::stmts(&[param("p", ParameterDirection::Input)]),
+                body: StmtList::EMPTY,
+            })]),
         })];
         let diags = analyze_and_lint(stmts);
         assert!(diags.is_empty());
@@ -388,7 +389,7 @@ mod tests {
         let stmts_iface = vec![stmt(StatementKind::Interface {
             name: id("I"),
             inherits: vec![],
-            body: vec![stmt(StatementKind::Method {
+            body: test_ast::stmts(&[stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -396,9 +397,9 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![param("x", ParameterDirection::Input)],
-                body: vec![],
-            })],
+                parameters: test_ast::stmts(&[param("x", ParameterDirection::Input)]),
+                body: StmtList::EMPTY,
+            })]),
         })];
         assert!(analyze_and_lint(stmts_iface).is_empty());
     }
@@ -414,7 +415,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: test_ast::stmts(&[stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -422,11 +423,11 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![param("p", ParameterDirection::Input)],
-                body: vec![stmt(StatementKind::ExpressionStatement(test_ast::expr(
+                parameters: test_ast::stmts(&[param("p", ParameterDirection::Input)]),
+                body: test_ast::stmts(&[stmt(StatementKind::ExpressionStatement(test_ast::expr(
                     use_p,
-                )))],
-            })],
+                )))]),
+            })]),
         })];
         assert!(analyze_and_lint(stmts).is_empty());
     }
@@ -483,7 +484,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: oxabl_ast::ExprList::EMPTY,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
         ];
         let diags = analyze_and_lint(stmts);
@@ -781,7 +782,7 @@ mod tests {
         // Variable/Parameter).
         let diags = analyze_and_lint(vec![stmt(StatementKind::Procedure {
             name: id("p"),
-            body: vec![],
+            body: StmtList::EMPTY,
             is_prototype: false,
             is_external: false,
         })]);
@@ -805,9 +806,10 @@ mod tests {
         });
         let stmts = vec![stmt(StatementKind::ExpressionStatement(test_ast::expr(fa)))];
         let schema = customer_schema();
+        let stmts = test_ast::stmts(&stmts);
         let diags = test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         });
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
     }

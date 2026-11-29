@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 
-use oxabl_ast::{NodeId, Statement, StatementKind};
+use oxabl_ast::{AstPools, NodeId, Statement, StatementKind};
 use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_style::StyleGuide;
 
@@ -147,6 +147,7 @@ fn line_index(line_starts: &[usize], offset: usize) -> usize {
 /// `end_with_type`).
 #[allow(clippy::too_many_arguments)]
 fn collect(
+    pools: &AstPools,
     stmt: &Statement,
     depth: usize,
     line_starts: &[usize],
@@ -172,7 +173,7 @@ fn collect(
     if let Some(ty) = typed_end_keyword(&stmt.kind) {
         typed_ends.push((ll, ty));
     }
-    for a in property_accessors(stmt, toks) {
+    for a in property_accessors(pools, stmt, toks) {
         accessors.push(AccessorLines {
             head: a.head,
             head_line: line_index(line_starts, a.head),
@@ -197,7 +198,7 @@ fn collect(
                     < line_index(line_starts, s.span.start as usize)
             })
     };
-    if let Some(children) = children_with_deltas(&stmt.kind, &starts_own_line) {
+    if let Some(children) = children_with_deltas(pools, &stmt.kind, &starts_own_line) {
         // A block's closing `END` line is a structural line that must snap to the
         // block's own depth, not delta-preserve like an intra-statement
         // continuation. Prefix wrappers (`IF … THEN`, `ELSE`, a label, `ON …`)
@@ -221,6 +222,7 @@ fn collect(
                 head_depth.insert(ch.id, depth + 1);
             }
             collect(
+                pools,
                 ch,
                 depth + delta,
                 line_starts,
@@ -298,8 +300,9 @@ pub(crate) fn print(
     let mut head_depth: HashMap<NodeId, usize> = HashMap::new();
     let mut accessors: Vec<AccessorLines> = Vec::new();
 
-    for stmt in &program.statements {
+    for stmt in program.top_level() {
         collect(
+            &program.pools,
             stmt,
             0,
             &line_starts,
