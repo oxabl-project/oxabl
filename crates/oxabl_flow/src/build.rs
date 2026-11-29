@@ -284,18 +284,7 @@ fn collect_units<'a>(
             }
             SK::Class { body, .. } => collect_units(pools.stmts(*body), pools, parent, src, out),
             SK::Interface { .. } => {}
-            SK::On { kind } => {
-                if let Some(action_id) = trigger_block(kind) {
-                    let action = pools.stmt(*action_id);
-                    let (body, header) = match &action.kind {
-                        SK::Do { body, .. } => (pools.stmts(*body), Some(action)),
-                        _ => (std::slice::from_ref(action_id), None),
-                    };
-                    let id = push_unit(out, s, parent, UnitKind::Trigger, None, body);
-                    out[id.index()].header = header;
-                    collect_units(body, pools, id, src, out);
-                }
-            }
+            SK::On { .. } => collect_trigger(s, pools, parent, src, out),
             _ => {
                 for list in child_lists(pools, s) {
                     collect_units(list, pools, parent, src, out);
@@ -303,6 +292,31 @@ fn collect_units<'a>(
             }
         }
     }
+}
+
+/// The unit of an `ON ...` trigger, with the `DO` of `ON ... DO:` as its
+/// header.
+fn collect_trigger<'a>(
+    s: &'a Statement,
+    pools: &'a AstPools,
+    parent: UnitId,
+    src: &str,
+    out: &mut Vec<UnitSpec<'a>>,
+) {
+    let SK::On { kind } = &s.kind else {
+        unreachable!("collect_trigger takes an ON statement");
+    };
+    let Some(action_id) = trigger_block(kind) else {
+        return;
+    };
+    let action = pools.stmt(*action_id);
+    let (body, header) = match &action.kind {
+        SK::Do { body, .. } => (pools.stmts(*body), Some(action)),
+        _ => (std::slice::from_ref(action_id), None),
+    };
+    let id = push_unit(out, s, parent, UnitKind::Trigger, None, body);
+    out[id.index()].header = header;
+    collect_units(body, pools, id, src, out);
 }
 
 fn push_unit<'a>(

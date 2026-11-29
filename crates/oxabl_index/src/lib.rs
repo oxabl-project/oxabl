@@ -720,7 +720,7 @@ fn declared_classes(
                         .map(|id| IndexName::new(pools.ident(*id)))
                         .collect(),
                     imports: imports_for(inherits.is_some() || !implements.is_empty(), &members),
-                    members_complete: members_readable(stmt, *body, pools, tokens, source, values),
+                    members_complete: members_readable(stmt, pools, tokens, source, values),
                     is_abstract: *is_abstract,
                 }),
                 members,
@@ -751,7 +751,7 @@ fn declared_classes(
                         .map(|id| IndexName::new(pools.ident(*id)))
                         .collect(),
                     imports: imports_for(!inherits.is_empty(), &members),
-                    members_complete: members_readable(stmt, *body, pools, tokens, source, values),
+                    members_complete: members_readable(stmt, pools, tokens, source, values),
                     is_abstract: false,
                 }),
                 members,
@@ -781,12 +781,15 @@ fn names_a_class(member: &MemberDescriptor) -> bool {
 /// expanded ([`index_file_with_includes`]), and the expanded text has none.
 fn members_readable(
     class: &Statement,
-    body: StmtList,
     pools: &AstPools,
     tokens: &[Token],
     source: &str,
     values: Option<&KnownValues>,
 ) -> bool {
+    let body = match &class.kind {
+        StatementKind::Class { body, .. } | StatementKind::Interface { body, .. } => *body,
+        _ => unreachable!("members_readable takes a class or an interface"),
+    };
     !hides_members(body, pools)
         && !references(class, tokens, source)
             .any(|t| !values.is_some_and(|values| values.harmless(t.start as usize)))
