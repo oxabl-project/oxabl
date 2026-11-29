@@ -11,11 +11,12 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Two tiers. A pull request runs the fast tier: the jobs that `cargo xtask ci --changed --list`
-# selects for its changed paths. The merge queue (`merge_group`) and master run every job. The
-# job `CI` is the one required check.
+# selects for its changed paths. The merge queue (`merge_group`) runs every job. A push to master
+# runs no job here: every master commit is a merge group that passed the full suite, and
+# `cache.yml` saves the caches of master. `workflow_dispatch` runs every job on request. The job
+# `CI` is the one required check.
 on:
-  push:
-    branches: [master]
+  workflow_dispatch:
   merge_group:
   # Unfiltered by branch: stacked pull requests, whose base is a feature branch, get the fast
   # tier too. GitHub runs this against each pull request's merge ref.
@@ -42,7 +43,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-      # Every job on a merge group and on master, and on a pull request with the label
+      # Every job on a merge group and on request, and on a pull request with the label
       # `full-ci`. The release pull request gets the lint jobs only. Any other pull request
       # gets the jobs of its changed paths (xtask/src/changed.rs).
       - id: select
@@ -74,11 +75,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
-      # This job alone saves the registry, after fetching every dependency.
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-          save-registry: true
       # The steps are in xtask/src/jobs.rs.
       - run: cargo xtask ci check
 
@@ -166,8 +165,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-      # Only a push to master saves the cache: the entry is 1 GB, and a pull request would evict
-      # the others.
+      # Only `cache.yml` saves the cache, on master: the entry is 1 GB, and a pull request would
+      # evict the others.
       - uses: actions/cache/restore@v6
         id: musl-cache
         with:
@@ -179,11 +178,6 @@ jobs:
       - run: cargo xtask ci musl-binary
         env:
           OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && steps.musl-cache.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/oxabl-musl
-          key: oxabl-musl-${{ hashFiles('Cargo.lock', 'scripts/build-musl.sh') }}
 
   fmt:
     name: Format
@@ -339,7 +333,7 @@ jobs:
           if-no-files-found: ignore
 
   # The one required check. It passes when `changes` succeeded, every selected job succeeded
-  # and no other job failed or was cancelled. A merge group or a push to master must have run
+  # and no other job failed or was cancelled. A merge group or a run on request must have run
   # every job: a skipped job is not a pass there.
   ci:
     name: CI

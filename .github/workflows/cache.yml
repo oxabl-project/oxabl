@@ -1,0 +1,59 @@
+name: Cache
+
+# Saves the caches of master, which every branch, pull request and merge group can read. CI does
+# not run on a push to master: each master commit is a merge group that passed the full suite.
+# A save from a merge group ref would be visible to that ref alone, so the saves run here.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# One run at a time. GitHub keeps only the newest pending run, and the next run saves what a
+# skipped one would have saved.
+concurrency:
+  group: cache-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    name: Cargo registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      # This job alone saves the registry, after fetching every dependency. It does nothing when
+      # an entry for the lock files exists.
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          save-registry: true
+
+  musl:
+    name: Musl cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache/restore@v6
+        id: musl-cache
+        with:
+          path: ${{ runner.temp }}/oxabl-musl
+          key: oxabl-musl-${{ hashFiles('Cargo.lock', 'scripts/build-musl.sh') }}
+          restore-keys: oxabl-musl-
+      # An entry for this key exists: nothing to build or save.
+      - uses: ./.github/actions/setup-rust
+        if: steps.musl-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: stable
+      - if: steps.musl-cache.outputs.cache-hit != 'true'
+        run: cargo xtask ci musl-binary
+        env:
+          OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
+      - uses: actions/cache/save@v6
+        if: steps.musl-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/oxabl-musl
+          key: oxabl-musl-${{ hashFiles('Cargo.lock', 'scripts/build-musl.sh') }}
