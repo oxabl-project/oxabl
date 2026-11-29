@@ -2594,7 +2594,8 @@ struct Knowledge {
     includer_unknown: bool,
     /// One frame per include being expanded: what was known of each name
     /// before the include first changed it with a scoped define or an
-    /// argument, restored when the include ends.
+    /// argument, and of each argument of the include around that it hides,
+    /// saved at the start. Restored when the include ends.
     frames: Vec<Frame>,
     /// One list per include being expanded: each named argument and what was
     /// known of its name before the argument defined it. A name is in a list
@@ -2623,6 +2624,11 @@ struct Saved {
     before: (bool, bool),
     /// A global define or an undefine of the name met inside the include.
     touched: bool,
+    /// The state of an argument of the include around, saved when this include
+    /// hid it. Nothing below can change it: a global define goes under the
+    /// argument, an undefine removes only the name below it, and a scoped
+    /// define ends with its include.
+    pinned: bool,
 }
 
 impl Knowledge {
@@ -2754,14 +2760,14 @@ impl Knowledge {
             return;
         }
         if scoped {
-            self.save(name, before);
+            self.save(name, before, false);
         }
         self.apply(name, after);
     }
 
     /// Remember `before` as the state of `name` to restore when the include
     /// being expanded ends. The first state saved in an include is kept.
-    fn save(&mut self, name: &str, before: (bool, bool)) {
+    fn save(&mut self, name: &str, before: (bool, bool), pinned: bool) {
         if let Some(frame) = self.frames.last_mut()
             && !frame.index.contains_key(name)
         {
@@ -2770,6 +2776,7 @@ impl Knowledge {
                 name: name.to_string(),
                 before,
                 touched: false,
+                pinned,
             });
         }
     }
@@ -2820,11 +2827,10 @@ impl Knowledge {
         let list = std::mem::take(&mut self.arguments[around]);
         for argument in &list {
             if hidden(&argument.name) {
-                // Saved also when the state does not change: a global define
-                // below this include must still leave the name unknown after
-                // it, for the include that reads the argument again.
+                // Saved also when the state does not change, so that the end
+                // of this include restores it after a define below.
                 let current = self.state(&argument.name);
-                self.save(&argument.name, current);
+                self.save(&argument.name, current, true);
                 self.change(&argument.name, argument.before, true);
             }
         }
@@ -2846,7 +2852,7 @@ impl Knowledge {
             }
         }
         for saved in self.frames.pop().unwrap_or_default().saved {
-            if saved.touched {
+            if saved.touched && !saved.pinned {
                 let set = self.set.contains(&saved.name);
                 self.apply(&saved.name, (set, true));
             } else {

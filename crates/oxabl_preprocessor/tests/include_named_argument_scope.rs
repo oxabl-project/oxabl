@@ -111,13 +111,130 @@ fn a_define_in_an_undecided_region_below_the_argument_keeps_the_name_unknown() {
 }
 
 #[test]
-fn without_its_includer_a_global_define_below_the_argument_leaves_the_name_unknown_after_it() {
+fn without_its_includer_a_global_define_below_the_argument_keeps_the_argument_after_it() {
     let files = [
         ("/inc/p.i", "{b.i}\n&IF \"{&x}\" = \"zzz\" &THEN\nA\n&ENDIF"),
         ("/inc/b.i", "&GLOBAL-DEFINE x yes\n"),
     ];
     let result = run("{p.i &x=zzz}", &files, true);
-    assert_eq!(states(&result), [BranchState::Undecided]);
+    assert_eq!(states(&result), [BranchState::Taken]);
+}
+
+/// The includer passes `x=1`; the include below sets it, and `p.i` reads it
+/// again.
+fn reads_the_argument_after(below: &str, includer_unknown: bool) -> Vec<BranchState> {
+    let files = [
+        ("/inc/p.i", format!("{{b.i}}\n{READS_ARGUMENT_AFTER}")),
+        ("/inc/b.i", below.to_string()),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    states(&run("{p.i &x=1}", &files, includer_unknown))
+}
+
+#[test]
+fn a_global_define_below_a_known_argument_keeps_it_known_after_it() {
+    for includer_unknown in [false, true] {
+        assert_eq!(
+            reads_the_argument_after("&GLOBAL-DEFINE x 2\n", includer_unknown),
+            [BranchState::Taken, BranchState::NotTaken],
+            "includer unknown: {includer_unknown}"
+        );
+    }
+}
+
+#[test]
+fn an_undefine_below_a_known_argument_keeps_it_known_after_it() {
+    for includer_unknown in [false, true] {
+        assert_eq!(
+            reads_the_argument_after("&UNDEFINE x\n", includer_unknown),
+            [BranchState::Taken, BranchState::NotTaken],
+            "includer unknown: {includer_unknown}"
+        );
+    }
+}
+
+#[test]
+fn a_scoped_define_below_a_known_argument_keeps_it_known_after_it() {
+    for includer_unknown in [false, true] {
+        assert_eq!(
+            reads_the_argument_after("&SCOPED-DEFINE x 2\n", includer_unknown),
+            [BranchState::Taken, BranchState::NotTaken],
+            "includer unknown: {includer_unknown}"
+        );
+    }
+}
+
+#[test]
+fn a_global_define_two_includes_below_a_known_argument_keeps_it_known_after_it() {
+    let files = [
+        (
+            "/inc/p.i",
+            "{m.i}\n&IF \"{&x}\" = \"1\" &THEN\nA\n&ELSE\nZ\n&ENDIF",
+        ),
+        ("/inc/m.i", "{b.i}\n"),
+        ("/inc/b.i", "&GLOBAL-DEFINE x 2\n"),
+    ];
+    for includer_unknown in [false, true] {
+        let result = run("{p.i &x=1}", &files, includer_unknown);
+        assert_eq!(
+            states(&result),
+            [BranchState::Taken, BranchState::NotTaken],
+            "includer unknown: {includer_unknown}"
+        );
+    }
+}
+
+#[test]
+fn the_global_define_below_the_argument_is_read_after_the_include_with_the_argument_ends() {
+    // The global define stays after `p.i` ends, so the root reads `2`.
+    let files = [("/inc/p.i", "{b.i}"), ("/inc/b.i", "&GLOBAL-DEFINE x 2\n")];
+    let source = format!("{{p.i &x=1}}\n{READS_ARGUMENT_AFTER}");
+    let result = run(&source, &files, false);
+    assert_eq!(states(&result), [BranchState::NotTaken, BranchState::Taken]);
+}
+
+#[test]
+fn a_global_define_in_an_undecided_region_below_a_known_argument_keeps_it_known_after_it() {
+    // `p.i` reads its own argument whether or not the define ran.
+    let below = "&IF SEARCH(\"nofile\") <> ? &THEN\n&GLOBAL-DEFINE x 2\n&ENDIF\n";
+    for includer_unknown in [false, true] {
+        assert_eq!(
+            reads_the_argument_after(below, includer_unknown),
+            [
+                BranchState::Undecided,
+                BranchState::Taken,
+                BranchState::NotTaken
+            ],
+            "includer unknown: {includer_unknown}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_of_the_same_name_in_the_include_below_is_restored_level_by_level() {
+    // `b.i` passes its own `x` to `c.i`, which defines it globally: each
+    // include reads the argument it was given, `p.i` last.
+    let read = |value: &str| format!("&IF \"{{&x}}\" = \"{value}\" &THEN\nA\n&ELSE\nZ\n&ENDIF\n");
+    let p = format!("{{b.i &x=2}}\n{}", read("1"));
+    let b = format!("{{c.i}}\n{}", read("2"));
+    let files = [
+        ("/inc/p.i", p.as_str()),
+        ("/inc/b.i", b.as_str()),
+        ("/inc/c.i", "&GLOBAL-DEFINE x 3\n"),
+    ];
+    for includer_unknown in [false, true] {
+        let result = run("{p.i &x=1}", &files, includer_unknown);
+        assert_eq!(
+            states(&result),
+            [
+                BranchState::Taken,
+                BranchState::NotTaken,
+                BranchState::Taken,
+                BranchState::NotTaken
+            ],
+            "includer unknown: {includer_unknown}"
+        );
+    }
 }
 
 const SCOPED_COND: &str = "&IF \"{&x}\" = \"yes\" &THEN\nA\n&ELSE\nZ\n&ENDIF\n";

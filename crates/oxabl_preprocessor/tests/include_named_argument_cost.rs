@@ -8,12 +8,13 @@ use oxabl_common::FileId;
 use oxabl_preprocessor::{BranchState, Preprocessor};
 use oxabl_workspace::InMemoryFileSystem;
 
-/// How many times as long as the run without tracking the tracked run may take.
-/// Linear tracking takes two to four times as long; a walk over the arguments
-/// of every include around (quadratic in the depth) or a scan of what an
-/// include saved for each argument (quadratic in the arguments) takes more than
-/// ten times as long.
-const LIMIT: u32 = 8;
+/// How many times as long a run may take when one dimension of the input
+/// doubles. Linear tracking takes about two times as long; a walk over the
+/// arguments of every include around (quadratic in the depth) or a scan of what
+/// an include saved for each argument (quadratic in the arguments) takes about
+/// four times as long. The ratio of two runs of the same code does not move
+/// when a faster path elsewhere changes the cost of an untracked run.
+const LIMIT: f64 = 3.0;
 
 /// `f0.i` to `f{depth-1}.i`, each passing `arguments` distinct named arguments
 /// to the next, and a root that references `f0.i` `roots` times.
@@ -33,48 +34,62 @@ fn chain(depth: usize, arguments: usize, roots: usize) -> (InMemoryFileSystem, S
     (fs, "{f0.i}\n".repeat(roots))
 }
 
-/// The best time of tracked and untracked runs, taken alternately so that a
-/// slow moment of the machine hits both.
-fn times(
+/// One tracked run: its time and its branch states.
+fn tracked_run(
     fs: &InMemoryFileSystem,
     root: &str,
     includer_unknown: bool,
-) -> (Duration, Duration, Vec<BranchState>) {
+) -> (Duration, Vec<BranchState>) {
     let paths = vec![PathBuf::from("/inc")];
-    let mut best = [Duration::MAX; 2];
-    let mut states = Vec::new();
-    for _ in 0..5 {
-        for (slot, tracking) in [false, true].into_iter().enumerate() {
-            let started = Instant::now();
-            let result = Preprocessor::new(fs, &paths)
-                .with_branch_tracking(tracking)
-                .with_includer_unknown(includer_unknown)
-                .process(FileId::new(1), root)
-                .unwrap();
-            best[slot] = best[slot].min(started.elapsed());
-            if tracking {
-                states = result.branches.iter().map(|b| b.state).collect();
-            }
-        }
-    }
-    (best[0], best[1], states)
+    let started = Instant::now();
+    let result = Preprocessor::new(fs, &paths)
+        .with_branch_tracking(true)
+        .with_includer_unknown(includer_unknown)
+        .process(FileId::new(1), root)
+        .unwrap();
+    let time = started.elapsed();
+    (time, result.branches.iter().map(|b| b.state).collect())
 }
 
+/// Times the shape, then the shape with twice the depth and with twice the
+/// arguments, and wants no ratio above [`LIMIT`]. The runs of the three shapes
+/// alternate and each keeps its best time, so that a slow moment of the machine
+/// hits all of them.
 fn check(includer_unknown: bool, expected: BranchState, shape: (usize, usize, usize)) {
     let (depth, arguments, roots) = shape;
-    let (fs, root) = chain(depth, arguments, roots);
-    let (without, with, states) = times(&fs, &root, includer_unknown);
-    assert_eq!(states, vec![expected; roots]);
-    assert!(
-        with < without * LIMIT,
-        "tracking {depth} includes of {arguments} arguments, {roots} times (includer unknown: {includer_unknown}), took {with:?}, more than {LIMIT} times the {without:?} without tracking"
-    );
+    let shapes = [
+        ("base", (depth, arguments, roots)),
+        ("depth", (depth * 2, arguments, roots)),
+        ("arguments", (depth, arguments * 2, roots)),
+    ];
+    let inputs: Vec<_> = shapes
+        .iter()
+        .map(|&(_, (d, a, r))| chain(d, a, r))
+        .collect();
+    let mut best = [Duration::MAX; 3];
+    for _ in 0..15 {
+        for (slot, (fs, root)) in inputs.iter().enumerate() {
+            let (time, states) = tracked_run(fs, root, includer_unknown);
+            assert_eq!(states, vec![expected; roots]);
+            best[slot] = best[slot].min(time);
+        }
+    }
+    for slot in 1..3 {
+        let ratio = best[slot].as_secs_f64() / best[0].as_secs_f64();
+        assert!(
+            ratio < LIMIT,
+            "tracking {depth} includes of {arguments} arguments, {roots} times (includer unknown: {includer_unknown}), took {:?}; with twice the {} it took {:?}, {ratio:.1} times as long",
+            best[0],
+            shapes[slot].0,
+            best[slot]
+        );
+    }
 }
 
 #[test]
 fn a_chain_of_includes_with_many_named_arguments_costs_about_what_the_arguments_cost() {
     // `a0_0` is no argument of any include here, so the condition is decided.
-    check(false, BranchState::NotTaken, (60, 400, 4));
+    check(false, BranchState::NotTaken, (30, 200, 4));
 }
 
 #[test]
@@ -82,5 +97,5 @@ fn the_same_chain_costs_the_same_without_the_includer() {
     // The includer may define `a0_0`, so the condition is not decided. Every
     // argument is saved in each include, so a scan of what an include saved
     // for each argument shows in the cost of one include with many arguments.
-    check(true, BranchState::Undecided, (10, 3000, 2));
+    check(true, BranchState::Undecided, (10, 1500, 2));
 }
