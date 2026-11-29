@@ -41,15 +41,13 @@ pub(crate) fn block_children<'a>(
                     .skip_while(|s| matches!(s.kind, StatementKind::DefineParameter { .. })),
             );
         }
-        StatementKind::Property {
-            get_body, set_body, ..
-        } => {
+        StatementKind::Property(def) => {
             let mut any = false;
-            if let Some(b) = get_body {
+            if let Some(b) = &def.get_body {
                 any = true;
                 out.extend(pools.stmt_iter(*b));
             }
-            if let Some(b) = set_body {
+            if let Some(b) = &def.set_body {
                 any = true;
                 out.extend(pools.stmt_iter(*b));
             }
@@ -244,15 +242,13 @@ pub(crate) fn property_accessors(
     stmt: &Statement,
     toks: &[Token],
 ) -> Vec<Accessor> {
-    let StatementKind::Property {
-        get_body, set_body, ..
-    } = &stmt.kind
-    else {
+    let StatementKind::Property(def) = &stmt.kind else {
         return Vec::new();
     };
-    let mut bodies: Vec<Span> = get_body
+    let mut bodies: Vec<Span> = def
+        .get_body
         .iter()
-        .chain(set_body.iter())
+        .chain(def.set_body.iter())
         .flat_map(|b| pools.stmt_iter(*b))
         .map(|s| s.span)
         .filter(|s| *s != Span::DUMMY)
