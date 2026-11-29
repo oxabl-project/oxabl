@@ -100,15 +100,15 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
   tests assert against a bare `...Kind` value. No compare-ignoring helper is required at call
   sites.
 - **Two non-wrapper nodes also carry a NodeId: `StatementKind::Using` and `RunTarget::Literal`.**
-  Both name a cross-file target as a bare `String`, and workspace resolution records such a
-  target as an entry in the `NodeId`-keyed `references` side table — so the target needs its own
+  Both name a cross-file target (`Using` as a `String`, `RunTarget::Literal` as an interned
+  `NameId`), and workspace resolution records such a target as an entry in the `NodeId`-keyed `references` side table — so the target needs its own
   identity, distinct from the enclosing statement's. Ids come from the same parser allocator
   (`Parser::node_id()`), so the id space stays one dense range. `RunTarget::Dynamic` gets no id:
   it names nothing at parse time. **`Identifier` is deliberately id-free** — giving every
   identifier a NodeId would inflate the id space and the per-keystroke `NodeIndexVec`
   allocations to buy a uniformity no consumer needs.
-- **A property's accessor spans are inline fields.** `StatementKind::Property` carries
-  `get_span` and `set_span`: each covers `GET` or `SET` up to the period after its own `END`
+- **A property's accessor spans are inline fields.** The `PropertyDef` of `StatementKind::Property`
+  carries `get_span` and `set_span`: each covers `GET` or `SET` up to the period after its own `END`
   (or after `GET.`/`SET.`), with no access modifier, in expanded-text offsets. Like
   `name_span`, they take part in the derived `PartialEq`, so two parses of a property that
   differ only in whitespace are not equal.
@@ -365,7 +365,7 @@ kind.
 
 ## 9. Property body distinguishes absence from emptiness
 
-`Statement::Property` represents the three GET/SET accessor shapes with
+`Statement::Property` (its `PropertyDef`) represents the three GET/SET accessor shapes with
 `Option<StmtList>`:
 
 - `get_body: None` — no `GET` accessor.
@@ -429,7 +429,8 @@ A `TempTableField` has a `span` too: from `FIELD` to its last option.
 
 ## 12. SHARED / NEW SHARED declaration flags
 
-`VariableDeclaration`, `DefineTempTable`, `DefineBuffer`, and `DefineDataset` each carry
+`VariableDeclaration`, `DefineTempTable` (in its `TempTableDef`), `DefineBuffer`, and
+`DefineDataset` (in its `DatasetDef`) each carry
 `is_shared`, `is_new_shared`, and `is_new_global_shared` booleans capturing the
 `[NEW [GLOBAL]] SHARED` prefix of the originating `DEFINE`. All four variants carry the
 identical triple — there is no longer a two-flag odd-one-out.
@@ -533,6 +534,27 @@ statement node of one parse. The tree holds only handles into it.
   accessor, each `parameters` list and each `PreprocIf` branch. Read it with
   `pools.stmts(list)`, or with `pools.stmt_iter(list)` for the nodes. An empty list is
   `StmtList::EMPTY` and holds no storage.
+- **`AssignList`** and **`RunArgList`** (8 bytes each, a start and a length) are runs in two
+  flat vectors of `StmtPool`: the `AssignPair`s of an `ASSIGN` or `BUFFER-COPY ... ASSIGN`
+  (`Assign`, `BufferCopy`) and the `RunArgument`s of a `RUN` or `PUBLISH` (`Run`, `Publish`).
+  Read them with `pools.assigns(list)` and `pools.run_args(list)`. An empty list is
+  `AssignList::EMPTY` or `RunArgList::EMPTY` and holds no storage, and a file with no `ASSIGN`
+  or `RUN` allocates neither vector. The parser collects the items on its stack and stores
+  them once, so a statement that fails midway stores nothing. A list that does not belong to
+  the pool panics, as `StmtPool::get` and `StmtPool::list` do.
+- **`RunTarget::Literal` and `StatementKind::IncludeReference` hold a `NameId`** for the
+  target and for the text between the braces (as `ExpressionKind::IncludeReference` does), so
+  the same name written twice is stored once. `RunTarget::literal_name()` gives the `NameId`;
+  read its text with `pools.name(id)`.
+- **The wide `DEFINE` statements are boxed.** `DefineTempTable`, `DefineDataset`,
+  `TriggerProcedure` and `Property` hold a `Box` of `TempTableDef`, `DatasetDef`,
+  `TriggerProcedureDef` and `PropertyDef`: they are rare, and each one set the size of every
+  statement. `xml_options` of these two definitions and of `DefineBuffer` is an
+  `Option<Box<XmlSerializeOptions>>`: `None` means that no option took effect. The default
+  value is never stored, so there is one representation of "no options".
+- **Size guards.** `StatementKind` is at most 88 bytes (`On` sets it, then `Create` 81,
+  `Display` 80 and `Method` 76) and `Statement` at most 112; a `const` assertion fails when
+  a variant makes either larger.
 - **Pool order is not source order.** The parser stores a statement when it is done, so a
   child comes before its parent. A pass must follow the lists to read statements in source
   order, never walk `StmtPool` by index. A rewind of the parser can leave a node that no list
@@ -553,7 +575,8 @@ statement node of one parse. The tree holds only handles into it.
 - **Hand-built trees** (unit tests) put their names and expressions in an `AstPools` of
   their own and give that pool to the analysis. `AstPools::new()` makes no allocation.
 - **Sibling order.** The ids of an `ExprList` or a `StmtList` are in source order (§1); a
-  debug build asserts this for each list the parser stores.
+  debug build asserts this for each list the parser stores. The check for a block body runs
+  over the ids above the base of that block, never over a statement of the block around it.
 - **The parser's scratch stack.** A block collects the ids of its statements on one stack of
   the parser and moves them into the pool as one list when it ends, so a block body owns no
   `Vec`. A parse that fails inside a block leaves nothing on the stack: a debug build

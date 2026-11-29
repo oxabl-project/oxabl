@@ -7,16 +7,18 @@
 //! LEAVE, NEXT, and RETURN statements.
 
 use oxabl_ast::{
-    AccessModifier, Annotation, AnnotationAttribute, AnnotationValue, AssignPair, BufferTarget,
-    CloseKind, CreateAssignment, CreateConnect, CreateTarget, CreateTargetKind, DataRelation,
-    DataSourceBuffer, DataSourceKeys, DbTriggerEvent, DeleteObjectKind, DisplayItem, ExprId,
-    ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
-    HandlePassingOptions, Identifier, IndexField, Literal, LockType, OnAction, OnEventClause,
-    OnKind, ParameterDirection, ParameterType, ParentIdRelation, PersistentRunTarget, PreprocIf,
-    RunArgument, RunTarget, SkippedTail, SortDirection, Span, StatementKind, StmtId, StmtList,
-    StreamDirection, StreamOperation, StreamTarget, StringLiteral, SubscribeTarget, TempTableField,
-    TempTableIndex, TriggerAssignParam, TriggerReferencing, TypeSource, UnknownLiteral, UseIndex,
-    UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
+    AccessModifier, Annotation, AnnotationAttribute, AnnotationValue, AssignList, AssignPair,
+    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateTarget, CreateTargetKind,
+    DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent, DeleteObjectKind,
+    DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
+    HandlePassingOptions, Identifier, IndexField, Literal, LockType, NameId, OnAction,
+    OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
+    PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
+    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
+    StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
+    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UnknownLiteral,
+    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
+    XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -83,8 +85,16 @@ pub(crate) fn can_start_statement(kind: Kind) -> bool {
     )
 }
 
+/// The pairs of an `ASSIGN` while they are collected, before they move into
+/// the pool as one list. Sixteen pairs stay on the stack.
+type PairScratch = SmallVec<[AssignPair; 16]>;
+
+/// The arguments of a `RUN` or `PUBLISH` while they are collected, before they
+/// move into the pool as one list. Eight arguments stay on the stack.
+type ArgScratch = SmallVec<[RunArgument; 8]>;
+
 /// The pairs of an `ASSIGN`, and the tail a missing `=` made the parser skip.
-type AssignPairs = (SmallVec<[AssignPair; 4]>, Option<Box<SkippedTail>>);
+type AssignPairs = (AssignList, Option<Box<SkippedTail>>);
 
 /// The `var = from TO to [BY by]` part of a `DO` header.
 struct DoCountingLoop {
@@ -1003,7 +1013,7 @@ impl Parser<'_> {
         first_target: ExprId,
         first_value: ExprId,
     ) -> ParseResult<StmtId> {
-        let mut assignments = SmallVec::new();
+        let mut assignments = PairScratch::new();
         assignments.push(AssignPair {
             target: first_target,
             value: first_value,
@@ -1030,6 +1040,7 @@ impl Parser<'_> {
         }
         self.parse_no_error();
         self.expect_period("Expected '.' to end statement")?;
+        let assignments = self.stmts.push_assigns(&assignments);
         Ok(self.stmt(StatementKind::Assign { assignments }))
     }
 
@@ -1743,7 +1754,10 @@ impl Parser<'_> {
     /// Consumes NAMESPACE-URI, NAMESPACE-PREFIX, XML-NODE-NAME, XML-NODE-TYPE,
     /// SERIALIZE-NAME (all take a string literal or identifier value),
     /// and SERIALIZE-HIDDEN (flag, no value).
-    fn parse_xml_serialize_options(&mut self) -> XmlSerializeOptions {
+    ///
+    /// Gives `None` when no option took effect, so the default value has one
+    /// representation and a definition with no options allocates nothing.
+    fn parse_xml_serialize_options(&mut self) -> Option<Box<XmlSerializeOptions>> {
         let mut opts = XmlSerializeOptions::default();
         loop {
             match self.peek().kind {
@@ -1784,7 +1798,7 @@ impl Parser<'_> {
                 _ => break,
             }
         }
-        opts
+        (opts != XmlSerializeOptions::default()).then(|| Box::new(opts))
     }
 
     /// Parse a string literal as an Identifier (for XML/serialize option values).
@@ -1852,21 +1866,23 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after DEFINE TEMP-TABLE")?;
 
-        Ok(self.stmt(StatementKind::DefineTempTable {
-            name,
-            no_undo,
-            like_table,
-            validate,
-            access: modifiers.access,
-            is_static: modifiers.is_static,
-            use_indexes,
-            fields,
-            indexes,
-            xml_options,
-            is_new_shared: modifiers.is_new_shared,
-            is_shared: modifiers.is_shared,
-            is_new_global_shared: modifiers.is_new_global_shared,
-        }))
+        Ok(
+            self.stmt(StatementKind::DefineTempTable(Box::new(TempTableDef {
+                name,
+                no_undo,
+                like_table,
+                validate,
+                access: modifiers.access,
+                is_static: modifiers.is_static,
+                use_indexes,
+                fields,
+                indexes,
+                xml_options,
+                is_new_shared: modifiers.is_new_shared,
+                is_shared: modifiers.is_shared,
+                is_new_global_shared: modifiers.is_new_global_shared,
+            }))),
+        )
     }
 
     /// Optional `LIKE [SEQUENTIAL] table [VALIDATE] [USE-INDEX idx [AS PRIMARY]]...`.
@@ -2210,7 +2226,7 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after DEFINE DATASET")?;
 
-        Ok(self.stmt(StatementKind::DefineDataset {
+        Ok(self.stmt(StatementKind::DefineDataset(Box::new(DatasetDef {
             name,
             access: modifiers.access,
             is_static: modifiers.is_static,
@@ -2224,7 +2240,7 @@ impl Parser<'_> {
             buffers,
             data_relations,
             parent_id_relations,
-        }))
+        }))))
     }
 
     // Parse a DATA-RELATION clause.
@@ -3887,7 +3903,7 @@ impl Parser<'_> {
         let mut arguments = if self.check(Kind::LeftParen) {
             self.parse_run_stmt_arguments(true)?
         } else {
-            Vec::new()
+            RunArgList::EMPTY
         };
 
         let mut mods = self.parse_run_modifiers()?;
@@ -3944,10 +3960,11 @@ impl Parser<'_> {
             // re-slicing between the quotes: an ABL literal may carry a
             // translation/width suffix (`RUN "my-proc.p":U.`), whose bytes fall
             // inside the token extent, so a raw slice would yield `my-proc.p":`.
-            let name = match token.text(self.source) {
-                Some(text) => text.to_string(),
-                None => self.slice(token.start + 1, token.end - 1).to_string(),
+            let text = match token.text(self.source) {
+                Some(text) => text,
+                None => self.slice(token.start + 1, token.end - 1),
             };
+            let name = self.names.intern(text);
             // The span keeps the quotes (and any suffix) the name drops, so a
             // diagnostic underlines the literal exactly as it was written.
             return Ok(RunTarget::Literal {
@@ -3966,9 +3983,9 @@ impl Parser<'_> {
     }
 
     /// Parenthesized argument list of a `RUN` statement.
-    fn parse_run_stmt_arguments(&mut self, allow_in_frame: bool) -> ParseResult<Vec<RunArgument>> {
+    fn parse_run_stmt_arguments(&mut self, allow_in_frame: bool) -> ParseResult<RunArgList> {
         self.advance(); // consume '('
-        let mut args = Vec::new();
+        let mut args = ArgScratch::new();
         if !self.check(Kind::RightParen) {
             loop {
                 let direction = match self.peek().kind {
@@ -4031,7 +4048,7 @@ impl Parser<'_> {
             }
         }
         self.expect_kind(Kind::RightParen, "Expected ')' after RUN arguments")?;
-        Ok(args)
+        Ok(self.stmts.push_run_args(&args))
     }
 
     /// Optional `IN`, `ON [SERVER]`, `PERSISTENT [SET]`, `ASYNCHRONOUS [...]`, `SET` on `RUN`.
@@ -5722,7 +5739,7 @@ impl Parser<'_> {
             let tail = self.skipped_tail(range);
             return Ok(self.stmt_with_tail(
                 StatementKind::Assign {
-                    assignments: SmallVec::new(),
+                    assignments: AssignList::EMPTY,
                 },
                 tail,
             ));
@@ -5746,7 +5763,8 @@ impl Parser<'_> {
     /// The tail is what a missing `=` made it skip, if anything; the caller
     /// attaches it to its statement.
     fn parse_assign_pairs(&mut self) -> ParseResult<AssignPairs> {
-        let mut assignments = SmallVec::new();
+        let mut assignments = PairScratch::new();
+        let mut tail = None;
         while !self.check(Kind::Period) && !self.check(Kind::NoError) && !self.at_end() {
             let pair_start = self.current;
             let target = self.parse_additive()?;
@@ -5763,8 +5781,8 @@ impl Parser<'_> {
             // The dropped target is part of the tail.
             if !self.check(Kind::Equals) {
                 let (_, hi) = self.skip_to_statement_end();
-                let tail = self.skipped_tail((pair_start, hi));
-                return Ok((assignments, tail));
+                tail = self.skipped_tail((pair_start, hi));
+                break;
             }
             self.advance(); // consume '='
             // Handle "ASSIGN x = ." — assignment with no value, period terminates.
@@ -5802,7 +5820,7 @@ impl Parser<'_> {
             }
             assignments.push(AssignPair { target, value });
         }
-        Ok((assignments, None))
+        Ok((self.stmts.push_assigns(&assignments), tail))
     }
 
     /// Parse the RHS of `target = value` for ASSIGN and bare assignment.
@@ -6260,7 +6278,7 @@ impl Parser<'_> {
     /// ABL procedure names can contain hyphens (e.g., `calculate-total`) and may have
     /// file extensions (e.g., `my-proc.p`). The name ends at the first whitespace or
     /// comment, so a period followed by whitespace is the statement terminator.
-    fn parse_procedure_name(&mut self) -> ParseResult<(String, Span)> {
+    fn parse_procedure_name(&mut self) -> ParseResult<(NameId, Span)> {
         let (valid, numeric_start) = self.can_start_procedure_name();
         if !valid {
             return Err(ParseError {
@@ -6303,7 +6321,8 @@ impl Parser<'_> {
                 span,
             });
         }
-        Ok((self.slice(start, end).to_string(), span))
+        let name = self.names.intern(self.slice(start, end));
+        Ok((name, span))
     }
 
     /// Whether the current token can start a `RUN` procedure path, and whether it is numeric.
@@ -6423,13 +6442,11 @@ impl Parser<'_> {
     /// Parse an include file reference as a statement: {file.i} or {file.i args}
     fn parse_include_reference_statement(&mut self) -> ParseResult<StmtId> {
         let token = *self.advance();
-        let path_and_args = match token.text(self.source) {
-            Some(text) => text.to_string(),
-            None => self
-                .slice(token.start + 1, token.end - 1)
-                .trim()
-                .to_string(),
+        let text = match token.text(self.source) {
+            Some(text) => text,
+            None => self.slice(token.start + 1, token.end - 1).trim(),
         };
+        let path_and_args = self.names.intern(text);
         let span = tok_span(&token);
 
         // Include references don't require a period terminator since they are
@@ -6796,7 +6813,7 @@ impl Parser<'_> {
         let (get_body, get_span) = self.parse_property_getter()?;
         let setter = self.parse_property_setter()?;
 
-        Ok(self.stmt(StatementKind::Property {
+        Ok(self.stmt(StatementKind::Property(Box::new(PropertyDef {
             access,
             is_static,
             name,
@@ -6808,7 +6825,7 @@ impl Parser<'_> {
             set_parameters: setter.parameters,
             get_span,
             set_span: setter.span,
-        }))
+        }))))
     }
 
     /// Consume `NO-UNDO` and `INITIAL [expr]` options on `DEFINE PROPERTY`.
@@ -7665,7 +7682,7 @@ impl Parser<'_> {
             self.advance(); // consume ASSIGN
             self.parse_assign_pairs()?
         } else {
-            (SmallVec::new(), None)
+            (AssignList::EMPTY, None)
         };
 
         let no_error = self.parse_no_error();
@@ -7767,13 +7784,13 @@ impl Parser<'_> {
     }
 
     /// Parse RUN-style parenthesized arguments: `(INPUT x, OUTPUT y, ...)`.
-    fn parse_run_arguments(&mut self) -> ParseResult<Vec<RunArgument>> {
+    fn parse_run_arguments(&mut self) -> ParseResult<RunArgList> {
         if !self.check(Kind::LeftParen) {
-            return Ok(Vec::new());
+            return Ok(RunArgList::EMPTY);
         }
         self.advance(); // consume (
 
-        let mut args = Vec::new();
+        let mut args = ArgScratch::new();
         if !self.check(Kind::RightParen) {
             loop {
                 let direction = match self.peek().kind {
@@ -7824,7 +7841,7 @@ impl Parser<'_> {
         }
 
         self.expect_kind(Kind::RightParen, "Expected ')' after arguments")?;
-        Ok(args)
+        Ok(self.stmts.push_run_args(&args))
     }
 
     /// PUBLISH event-name [FROM publisher-handle] [(args...)].
@@ -8639,7 +8656,6 @@ impl Parser<'_> {
                 PersistentRunTarget::Value(expression)
             } else {
                 let (name, span) = self.parse_procedure_name()?;
-                let name = self.names.intern(&name);
                 PersistentRunTarget::Name(Identifier { span, name })
             };
             let in_handle = if self.check(Kind::KwIn) {
@@ -9103,13 +9119,15 @@ impl Parser<'_> {
         }
 
         self.expect_period("Expected '.' after TRIGGER PROCEDURE")?;
-        Ok(self.stmt(StatementKind::TriggerProcedure {
-            event,
-            target,
-            referencing,
-            new_value: None,
-            old_value_param: None,
-        }))
+        Ok(self.stmt(StatementKind::TriggerProcedure(Box::new(
+            TriggerProcedureDef {
+                event,
+                target,
+                referencing,
+                new_value: None,
+                old_value_param: None,
+            },
+        ))))
     }
 
     /// Event keyword of `TRIGGER PROCEDURE FOR <event>`, including `REPLICATION-*`.
@@ -9140,13 +9158,15 @@ impl Parser<'_> {
             self.advance();
             let target = self.parse_dotted_name()?;
             self.expect_period("Expected '.' after TRIGGER PROCEDURE")?;
-            return Ok(self.stmt(StatementKind::TriggerProcedure {
-                event: DbTriggerEvent::Assign,
-                target,
-                referencing: TriggerReferencing::default(),
-                new_value: None,
-                old_value_param: None,
-            }));
+            return Ok(self.stmt(StatementKind::TriggerProcedure(Box::new(
+                TriggerProcedureDef {
+                    event: DbTriggerEvent::Assign,
+                    target,
+                    referencing: TriggerReferencing::default(),
+                    new_value: None,
+                    old_value_param: None,
+                },
+            ))));
         }
         // NEW VALUE form
         self.expect_kind(Kind::New, "Expected NEW or OF after ASSIGN")?;
@@ -9169,13 +9189,15 @@ impl Parser<'_> {
             name: self.names.intern(""),
             span: self.current_span(),
         };
-        Ok(self.stmt(StatementKind::TriggerProcedure {
-            event: DbTriggerEvent::Assign,
-            target,
-            referencing: TriggerReferencing::default(),
-            new_value: Some(new_value),
-            old_value_param,
-        }))
+        Ok(self.stmt(StatementKind::TriggerProcedure(Box::new(
+            TriggerProcedureDef {
+                event: DbTriggerEvent::Assign,
+                target,
+                referencing: TriggerReferencing::default(),
+                new_value: Some(new_value),
+                old_value_param,
+            },
+        ))))
     }
 
     /// Parse a TRIGGER PROCEDURE ASSIGN parameter: name AS type.

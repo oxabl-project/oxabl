@@ -1,12 +1,13 @@
 use super::*;
 use oxabl_ast::{
-    AccessModifier, BooleanLiteral, BufferTarget, CloseKind, CommentKind, CreateTarget,
-    CreateTargetKind, DataSourceKeys, DataType, DbTriggerEvent, DecimalLiteral, DeleteObjectKind,
-    ExpressionKind, FindType, FrameField, HandleParamKind, Identifier, IntegerLiteral, Literal,
-    LockType, NodeId, OnAction, OnKind, ParameterDirection, ParameterType, PersistentRunTarget,
-    RunTarget, SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection,
-    StreamOperation, StreamTarget, SubscribeTarget, TypeSource, UnknownLiteral, UsingSource,
-    WidgetQualifier,
+    AccessModifier, AssignList, AssignPair, BooleanLiteral, BufferTarget, CloseKind, CommentKind,
+    CreateTarget, CreateTargetKind, DataSourceKeys, DataType, DatasetDef, DbTriggerEvent,
+    DecimalLiteral, DeleteObjectKind, ExpressionKind, FindType, FrameField, HandleParamKind,
+    Identifier, IntegerLiteral, Literal, LockType, NodeId, OnAction, OnKind, ParameterDirection,
+    ParameterType, PersistentRunTarget, PropertyDef, RunArgList, RunArgument, RunTarget,
+    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
+    StreamTarget, SubscribeTarget, TempTableDef, TriggerProcedureDef, TypeSource, UnknownLiteral,
+    UsingSource, WidgetQualifier, XmlSerializeOptions,
 };
 use oxabl_lexer::tokenize;
 
@@ -103,7 +104,19 @@ impl Parsed {
     }
 }
 
+/// Owned copies of the `RUN` arguments of `list`.
+fn run_args_of(ctx: &impl HasPools, list: RunArgList) -> Vec<RunArgument> {
+    ctx.pools_run_args(list).to_vec()
+}
+
+/// Owned copies of the `ASSIGN` pairs of `list`.
+fn assigns_of(ctx: &impl HasPools, list: AssignList) -> Vec<AssignPair> {
+    ctx.pools_assigns(list).to_vec()
+}
+
 trait HasPools {
+    fn pools_run_args(&self, list: RunArgList) -> &[RunArgument];
+    fn pools_assigns(&self, list: AssignList) -> &[AssignPair];
     fn pools_ident(&self, ident: Identifier) -> &str;
     fn pools_expr(&self, id: ExprId) -> &Expression;
     fn pools_stmt(&self, id: StmtId) -> &Statement;
@@ -111,6 +124,14 @@ trait HasPools {
 }
 
 impl HasPools for Parser<'_> {
+    fn pools_run_args(&self, list: RunArgList) -> &[RunArgument] {
+        self.run_arg_list(list)
+    }
+
+    fn pools_assigns(&self, list: AssignList) -> &[AssignPair] {
+        self.assign_list(list)
+    }
+
     fn pools_ident(&self, ident: Identifier) -> &str {
         self.ident(ident)
     }
@@ -132,6 +153,14 @@ impl HasPools for Parser<'_> {
 }
 
 impl HasPools for Program {
+    fn pools_run_args(&self, list: RunArgList) -> &[RunArgument] {
+        self.run_args(list)
+    }
+
+    fn pools_assigns(&self, list: AssignList) -> &[AssignPair] {
+        self.assigns(list)
+    }
+
     fn pools_ident(&self, ident: Identifier) -> &str {
         self.ident(ident)
     }
@@ -150,6 +179,14 @@ impl HasPools for Program {
 }
 
 impl HasPools for Parsed {
+    fn pools_run_args(&self, list: RunArgList) -> &[RunArgument] {
+        self.0.run_args(list)
+    }
+
+    fn pools_assigns(&self, list: AssignList) -> &[AssignPair] {
+        self.0.assigns(list)
+    }
+
     fn pools_ident(&self, ident: Identifier) -> &str {
         self.ident(ident)
     }
@@ -3144,7 +3181,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 1);
             assert!(
                 matches!(&fields[0].type_source, TypeSource::Like { .. }),
@@ -3621,7 +3659,7 @@ fn run_target_stops_at_whitespace_and_comments() {
             StatementKind::Run {
                 target: RunTarget::Literal { name, .. },
                 ..
-            } => assert_eq!(name, expected, "{source}"),
+            } => assert_eq!(parser.name(name), expected, "{source}"),
             other => panic!("{source}: {other:?}"),
         }
     }
@@ -5373,7 +5411,10 @@ fn parse_run_simple_procedure() {
             no_error,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("simple-proc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("simple-proc")
+            );
             assert!(arguments.is_empty());
             assert!(in_handle.is_none());
             assert!(!no_error);
@@ -5392,11 +5433,23 @@ fn parse_run_with_mixed_direction_args() {
         StatementKind::Run {
             target, arguments, ..
         } => {
-            assert_eq!(target.literal_name(), Some("calculate-total"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("calculate-total")
+            );
             assert_eq!(arguments.len(), 3);
-            assert_eq!(arguments[0].direction, ParameterDirection::Input);
-            assert_eq!(arguments[1].direction, ParameterDirection::Input);
-            assert_eq!(arguments[2].direction, ParameterDirection::Output);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Input
+            );
+            assert_eq!(
+                run_args_of(&parser, arguments)[1].direction,
+                ParameterDirection::Input
+            );
+            assert_eq!(
+                run_args_of(&parser, arguments)[2].direction,
+                ParameterDirection::Output
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5432,7 +5485,7 @@ fn parse_run_literal_target_records_node_id_and_name_span() {
                 name,
                 name_span,
             } => {
-                assert_eq!(name, "my-proc.p");
+                assert_eq!(parser.name(name), "my-proc.p");
                 assert_ne!(id, NodeId::DUMMY);
                 assert_ne!(id, stmt.id);
                 assert_span_covers(source, name_span, "my-proc.p");
@@ -5454,13 +5507,13 @@ fn parse_run_target_stops_at_the_period_before_another_statement() {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let names: Vec<String> = stmts_of(&program, program.statements)
+    let names: Vec<&str> = stmts_of(&program, program.statements)
         .iter()
         .filter_map(|s| match &s.kind {
             StatementKind::Run {
                 target: RunTarget::Literal { name, .. },
                 ..
-            } => Some(name.clone()),
+            } => Some(program.name(*name)),
             _ => None,
         })
         .collect();
@@ -5479,7 +5532,7 @@ fn parse_run_dotted_method_name_on_one_line_still_parses() {
         StatementKind::Run {
             target: RunTarget::Literal { name, .. },
             ..
-        } => assert_eq!(name, "Dataset.Fill"),
+        } => assert_eq!(parser.name(name), "Dataset.Fill"),
         _ => panic!("Expected a literal Run target"),
     }
 }
@@ -5499,7 +5552,7 @@ fn parse_run_quoted_target_name_span_includes_the_quotes() {
             } => {
                 // `name` drops the quotes; the span keeps them so a diagnostic
                 // underlines the literal exactly as written.
-                assert_eq!(name, "sub/dir/thing.p");
+                assert_eq!(parser.name(name), "sub/dir/thing.p");
                 assert_ne!(id, NodeId::DUMMY);
                 assert_span_covers(source, name_span, r#""sub/dir/thing.p""#);
             }
@@ -5521,7 +5574,10 @@ fn parse_run_quoted_target_with_translation_suffix_keeps_the_name_clean() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
-            assert_eq!(target.literal_name(), Some("my-proc.p"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("my-proc.p")
+            );
             match target {
                 RunTarget::Literal { name_span, .. } => {
                     assert_span_covers(source, name_span, r#""my-proc.p":U"#);
@@ -5576,9 +5632,15 @@ fn parse_run_dotted_filename_with_args() {
         StatementKind::Run {
             target, arguments, ..
         } => {
-            assert_eq!(target.literal_name(), Some("external-prog.p"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("external-prog.p")
+            );
             assert_eq!(arguments.len(), 1);
-            assert_eq!(arguments[0].direction, ParameterDirection::Input);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Input
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5592,7 +5654,10 @@ fn parse_run_hyphenated_name() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
-            assert_eq!(target.literal_name(), Some("my-proc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("my-proc")
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5608,15 +5673,26 @@ fn parse_run_with_expression_args() {
         StatementKind::Run {
             target, arguments, ..
         } => {
-            assert_eq!(target.literal_name(), Some("some-proc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("some-proc")
+            );
             assert_eq!(arguments.len(), 2);
-            assert_eq!(arguments[0].direction, ParameterDirection::Input);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Input
+            );
             // First arg should be an Add expression
             assert!(matches!(
-                parser.expr_node(arguments[0].expression).kind,
+                parser
+                    .expr_node(run_args_of(&parser, arguments)[0].expression)
+                    .kind,
                 ExpressionKind::Add(_, _)
             ));
-            assert_eq!(arguments[1].direction, ParameterDirection::Output);
+            assert_eq!(
+                run_args_of(&parser, arguments)[1].direction,
+                ParameterDirection::Output
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5630,7 +5706,10 @@ fn parse_run_string_literal_target() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
-            assert_eq!(target.literal_name(), Some("my-proc.p"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("my-proc.p")
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5649,7 +5728,10 @@ fn parse_run_in_handle() {
             no_error,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("myProc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("myProc")
+            );
             assert!(in_handle.is_some());
             assert!(!no_error);
         }
@@ -5667,7 +5749,10 @@ fn parse_run_no_error() {
         StatementKind::Run {
             target, no_error, ..
         } => {
-            assert_eq!(target.literal_name(), Some("myProc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("myProc")
+            );
             assert!(no_error);
         }
         _ => panic!("Expected Run statement"),
@@ -5687,9 +5772,15 @@ fn parse_run_with_args_and_no_error() {
             no_error,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("myProc"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("myProc")
+            );
             assert_eq!(arguments.len(), 1);
-            assert_eq!(arguments[0].direction, ParameterDirection::Output);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Output
+            );
             assert!(no_error);
         }
         _ => panic!("Expected Run statement"),
@@ -5715,7 +5806,10 @@ fn parse_run_input_output_arg() {
     match stmt.kind {
         StatementKind::Run { arguments, .. } => {
             assert_eq!(arguments.len(), 1);
-            assert_eq!(arguments[0].direction, ParameterDirection::InputOutput);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::InputOutput
+            );
         }
         _ => panic!("Expected Run statement"),
     }
@@ -5731,7 +5825,10 @@ fn parse_run_in_super() {
         StatementKind::Run {
             target, in_handle, ..
         } => {
-            assert_eq!(target.literal_name(), Some("myMethod"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("myMethod")
+            );
             assert!(in_handle.is_some());
         }
         _ => panic!("Expected Run statement"),
@@ -5751,7 +5848,10 @@ fn parse_run_persistent_no_handle() {
             persistent_handle,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("proc.p"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("proc.p")
+            );
             assert!(persistent);
             assert!(persistent_handle.is_none());
         }
@@ -5772,7 +5872,10 @@ fn parse_run_persistent_set_handle() {
             persistent_handle,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("proc.p"));
+            assert_eq!(
+                target.literal_name().map(|n| parser.name(n)),
+                Some("proc.p")
+            );
             assert!(persistent);
             assert!(persistent_handle.is_some());
         }
@@ -5794,7 +5897,7 @@ fn parse_run_asynchronous_no_handle() {
             event_procedure,
             ..
         } => {
-            assert_eq!(target.literal_name(), Some("proc"));
+            assert_eq!(target.literal_name().map(|n| parser.name(n)), Some("proc"));
             assert!(asynchronous);
             assert!(async_handle.is_none());
             assert!(event_procedure.is_none());
@@ -5859,13 +5962,14 @@ DEFINE TEMP-TABLE ttCustomer NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            name,
-            no_undo,
-            fields,
-            indexes,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                name,
+                no_undo,
+                fields,
+                indexes,
+                ..
+            } = *def;
             assert_eq!(parser.name(name.name), "ttCustomer");
             assert!(no_undo);
             assert_eq!(fields.len(), 3);
@@ -5903,9 +6007,10 @@ DEFINE TEMP-TABLE ttOrder NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            fields, indexes, ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                fields, indexes, ..
+            } = *def;
             assert_eq!(fields.len(), 2);
             assert_eq!(indexes.len(), 2);
             assert_eq!(parser.name(indexes[0].name.name), "idx1");
@@ -5931,7 +6036,8 @@ DEFINE TEMP-TABLE ttSimple
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { name, no_undo, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { name, no_undo, .. } = *def;
             assert_eq!(parser.name(name.name), "ttSimple");
             assert!(!no_undo);
         }
@@ -6029,13 +6135,14 @@ fn parse_define_temp_table_empty() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            name,
-            no_undo,
-            fields,
-            indexes,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                name,
+                no_undo,
+                fields,
+                indexes,
+                ..
+            } = *def;
             assert_eq!(parser.name(name.name), "ttEmpty");
             assert!(no_undo);
             assert!(fields.is_empty());
@@ -6052,11 +6159,12 @@ fn parse_define_temp_table_like() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            like_table,
-            validate,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                like_table,
+                validate,
+                ..
+            } = *def;
             assert!(like_table.is_some());
             assert_eq!(parser.name(like_table.unwrap().name), "Customer");
             assert!(!validate);
@@ -6072,11 +6180,12 @@ fn parse_define_temp_table_like_validate() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            like_table,
-            validate,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                like_table,
+                validate,
+                ..
+            } = *def;
             assert!(like_table.is_some());
             assert!(validate);
         }
@@ -6092,7 +6201,8 @@ fn parse_define_temp_table_like_use_index() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { use_indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { use_indexes, .. } = *def;
             assert_eq!(use_indexes.len(), 2);
             assert_eq!(parser.name(use_indexes[0].name.name), "CustNum");
             assert!(!use_indexes[0].as_primary);
@@ -6113,9 +6223,10 @@ DEFINE TEMP-TABLE tt LIKE Customer
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            like_table, fields, ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                like_table, fields, ..
+            } = *def;
             assert!(like_table.is_some());
             assert_eq!(fields.len(), 1);
             assert_eq!(parser.name(fields[0].name.name), "extraField");
@@ -6134,7 +6245,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 1);
             assert_eq!(parser.name(fields[0].name.name), "cust-num");
             match &fields[0].type_source {
@@ -6161,9 +6273,9 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => match &fields[0].type_source {
+        StatementKind::DefineTempTable(def) => match &def.fields[0].type_source {
             TypeSource::Like { .. } => {
-                assert!(fields[0].validate);
+                assert!(def.fields[0].validate);
             }
             _ => panic!("Expected Like type source"),
         },
@@ -6182,7 +6294,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 2);
             assert!(fields[0].initial_value.is_some());
             assert_eq!(fields[0].initial_value.as_ref().unwrap().len(), 1);
@@ -6203,7 +6316,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields[0].extent, Some(5));
         }
         _ => panic!("Expected DefineTempTable statement"),
@@ -6220,7 +6334,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 1);
             assert_eq!(parser.name(fields[0].name.name), "x");
             // FORMAT is skipped, not stored
@@ -6239,7 +6354,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 1);
             // Labels are skipped, not stored
         }
@@ -6261,7 +6377,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert_eq!(indexes.len(), 1);
             assert_eq!(indexes[0].fields.len(), 2);
             assert_eq!(
@@ -6290,7 +6407,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert_eq!(indexes[0].fields.len(), 3);
             assert_eq!(
                 indexes[0].fields[0].direction,
@@ -6314,7 +6432,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert!(indexes[0].is_word_index);
             assert_eq!(indexes[0].fields.len(), 1);
         }
@@ -6333,7 +6452,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert!(indexes[0].is_unique);
             assert!(indexes[0].is_primary);
         }
@@ -6352,7 +6472,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert!(indexes[0].is_primary);
             assert!(indexes[0].is_unique);
         }
@@ -6371,7 +6492,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable { indexes, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { indexes, .. } = *def;
             assert!(indexes[0].is_unique);
             assert!(indexes[0].is_primary);
         }
@@ -6405,7 +6527,8 @@ DEFINE TEMP-TABLE tt NO-UNDO
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Should parse despite XML attrs");
     match stmt.kind {
-        StatementKind::DefineTempTable { fields, .. } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef { fields, .. } = *def;
             assert_eq!(fields.len(), 1);
             assert_eq!(parser.name(fields[0].name.name), "x");
         }
@@ -6707,7 +6830,9 @@ fn parse_assign_field_access() {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
             assert!(matches!(
-                parser.expr_node(assignments[0].target).kind,
+                parser
+                    .expr_node(assigns_of(&parser, assignments)[0].target)
+                    .kind,
                 ExpressionKind::FieldAccess { .. }
             ));
         }
@@ -6725,7 +6850,9 @@ fn parse_assign_with_expression() {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
             assert!(matches!(
-                parser.expr_node(assignments[0].value).kind,
+                parser
+                    .expr_node(assigns_of(&parser, assignments)[0].value)
+                    .kind,
                 ExpressionKind::Multiply(_, _)
             ));
         }
@@ -7821,19 +7948,20 @@ fn parse_property_auto_get_set() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
-        StatementKind::Property {
-            extent: _,
-            access,
-            is_static,
-            name,
-            data_type,
-            no_undo,
-            get_body,
-            set_body,
-            set_parameters,
-            get_span: _,
-            set_span: _,
-        } => {
+        StatementKind::Property(def) => {
+            let PropertyDef {
+                extent: _,
+                access,
+                is_static,
+                name,
+                data_type,
+                no_undo,
+                get_body,
+                set_body,
+                set_parameters,
+                get_span: _,
+                set_span: _,
+            } = *def;
             assert_eq!(access, AccessModifier::Public);
             assert!(!is_static);
             assert_eq!(parser.name(name.name), "Name");
@@ -7860,12 +7988,13 @@ fn parse_property_computed_get_set() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
-        StatementKind::Property {
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
+        StatementKind::Property(def) => {
+            let PropertyDef {
+                get_body,
+                set_body,
+                set_parameters,
+                ..
+            } = *def;
             let get = get_body.unwrap();
             assert_eq!(get.len(), 1); // RETURN "hello".
             let set = set_body.unwrap();
@@ -7883,12 +8012,13 @@ fn parse_property_read_only() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
-        StatementKind::Property {
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
+        StatementKind::Property(def) => {
+            let PropertyDef {
+                get_body,
+                set_body,
+                set_parameters,
+                ..
+            } = *def;
             assert_eq!(get_body, Some(StmtList::EMPTY)); // has getter
             assert!(set_body.is_none()); // no setter — read-only
             assert!(set_parameters.is_empty());
@@ -8135,7 +8265,7 @@ fn parse_full_class_with_mixed_members() {
             // Property + Constructor + 2 Methods = 4 members
             assert_eq!(body.len(), 4);
             let body = stmts_of(&parser, body);
-            assert!(matches!(body[0].kind, StatementKind::Property { .. }));
+            assert!(matches!(body[0].kind, StatementKind::Property(_)));
             assert!(matches!(body[1].kind, StatementKind::Constructor { .. }));
             assert!(matches!(body[2].kind, StatementKind::Method { .. }));
             assert!(matches!(body[3].kind, StatementKind::Method { .. }));
@@ -8437,7 +8567,10 @@ fn parse_buffer_copy_with_assign() {
             assert_eq!(parser.name(source.name), "bSource");
             assert_eq!(parser.name(target.name), "bTarget");
             assert_eq!(assignments.len(), 1);
-            match &parser.expr_node(assignments[0].target).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].target)
+                .kind
+            {
                 ExpressionKind::Identifier(ident) => assert_eq!(parser.name(ident.name), "field1"),
                 _ => panic!("Expected identifier target"),
             }
@@ -8460,11 +8593,17 @@ fn parse_buffer_copy_with_multiple_assigns() {
             ..
         } => {
             assert_eq!(assignments.len(), 2);
-            match &parser.expr_node(assignments[0].target).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].target)
+                .kind
+            {
                 ExpressionKind::Identifier(ident) => assert_eq!(parser.name(ident.name), "field1"),
                 _ => panic!("Expected identifier target"),
             }
-            match &parser.expr_node(assignments[1].target).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[1].target)
+                .kind
+            {
                 ExpressionKind::Identifier(ident) => assert_eq!(parser.name(ident.name), "field2"),
                 _ => panic!("Expected identifier target"),
             }
@@ -9690,13 +9829,14 @@ fn parse_define_dataset_basic() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset {
-            name,
-            buffers,
-            data_relations,
-            parent_id_relations,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                name,
+                buffers,
+                data_relations,
+                parent_id_relations,
+                ..
+            } = *def;
             assert_eq!(parser.name(name.name), "ds");
             assert_eq!(buffers.len(), 1);
             assert_eq!(parser.name(buffers[0].name), "ttA");
@@ -9714,7 +9854,8 @@ fn parse_define_dataset_multiple_buffers() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { buffers, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { buffers, .. } = *def;
             assert_eq!(buffers.len(), 3);
             assert_eq!(parser.name(buffers[0].name), "ttA");
             assert_eq!(parser.name(buffers[1].name), "ttB");
@@ -9733,7 +9874,8 @@ fn parse_define_dataset_data_relation() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { data_relations, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { data_relations, .. } = *def;
             assert_eq!(data_relations.len(), 1);
             let rel = &data_relations[0];
             assert_eq!(parser.name(rel.name.as_ref().unwrap().name), "drPersonAddr");
@@ -9758,7 +9900,8 @@ fn parse_define_dataset_multiple_relations() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { data_relations, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { data_relations, .. } = *def;
             assert_eq!(data_relations.len(), 2);
             assert_eq!(
                 parser.name(data_relations[0].name.as_ref().unwrap().name),
@@ -9783,7 +9926,8 @@ fn parse_define_dataset_relation_flags() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { data_relations, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { data_relations, .. } = *def;
             let rel = &data_relations[0];
             assert!(rel.name.is_none()); // unnamed relation
             assert!(rel.reposition);
@@ -9807,10 +9951,11 @@ fn parse_define_dataset_parent_id_relation() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset {
-            parent_id_relations,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                parent_id_relations,
+                ..
+            } = *def;
             assert_eq!(parent_id_relations.len(), 1);
             let rel = &parent_id_relations[0];
             assert_eq!(parser.name(rel.name.as_ref().unwrap().name), "pidRel");
@@ -9837,11 +9982,12 @@ fn parse_define_dataset_mixed_relations() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset {
-            data_relations,
-            parent_id_relations,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                data_relations,
+                parent_id_relations,
+                ..
+            } = *def;
             assert_eq!(data_relations.len(), 1);
             assert_eq!(parent_id_relations.len(), 1);
         }
@@ -9862,7 +10008,9 @@ fn parse_define_dataset_xml_serialize_options() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { xml_options, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { xml_options, .. } = *def;
+            let xml_options = xml_options.expect("the options that were written");
             assert_eq!(
                 parser.name(xml_options.namespace_uri.as_ref().unwrap().name),
                 "urn:example"
@@ -9892,7 +10040,8 @@ fn parse_define_dataset_reference_only() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset { reference_only, .. } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef { reference_only, .. } = *def;
             assert!(reference_only);
         }
         _ => panic!("Expected DefineDataset"),
@@ -9907,11 +10056,12 @@ fn parse_define_dataset_modifiers() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset {
-            is_new_shared,
-            is_shared,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                is_new_shared,
+                is_shared,
+                ..
+            } = *def;
             assert!(is_new_shared);
             assert!(!is_shared);
         }
@@ -9924,13 +10074,14 @@ fn parse_define_dataset_modifiers() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineDataset {
-            access,
-            is_static,
-            serializable,
-            non_serializable,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                access,
+                is_static,
+                serializable,
+                non_serializable,
+                ..
+            } = *def;
             assert_eq!(access, Some(AccessModifier::Private));
             assert!(is_static);
             assert!(serializable);
@@ -10002,12 +10153,13 @@ fn parse_new_global_shared_variable_sets_global() {
 #[test]
 fn parse_shared_temp_table_and_buffer() {
     match parse_one("DEFINE SHARED TEMP-TABLE tt FIELD f AS INTEGER.") {
-        StatementKind::DefineTempTable {
-            is_shared,
-            is_new_shared,
-            is_new_global_shared,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                is_shared,
+                is_new_shared,
+                is_new_global_shared,
+                ..
+            } = *def;
             assert!(is_shared);
             assert!(!is_new_shared);
             assert!(!is_new_global_shared);
@@ -10033,12 +10185,13 @@ fn parse_shared_temp_table_and_buffer() {
 #[test]
 fn parse_new_global_shared_dataset_sets_global() {
     match parse_one("DEFINE NEW GLOBAL SHARED DATASET ds FOR ttA.") {
-        StatementKind::DefineDataset {
-            is_shared,
-            is_new_shared,
-            is_new_global_shared,
-            ..
-        } => {
+        StatementKind::DefineDataset(def) => {
+            let DatasetDef {
+                is_shared,
+                is_new_shared,
+                is_new_global_shared,
+                ..
+            } = *def;
             assert!(!is_shared);
             assert!(!is_new_shared);
             assert!(is_new_global_shared);
@@ -10436,11 +10589,13 @@ fn parse_define_temp_table_xml_options() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::DefineTempTable {
-            xml_options,
-            fields,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let TempTableDef {
+                xml_options,
+                fields,
+                ..
+            } = *def;
+            let xml_options = xml_options.expect("the options that were written");
             assert_eq!(
                 parser.name(xml_options.namespace_uri.as_ref().unwrap().name),
                 "urn:test"
@@ -10455,6 +10610,66 @@ fn parse_define_temp_table_xml_options() {
     }
 }
 
+/// The XML options of a definition, whatever its kind.
+fn xml_options_of(kind: &StatementKind) -> &Option<Box<XmlSerializeOptions>> {
+    match kind {
+        StatementKind::DefineTempTable(def) => &def.xml_options,
+        StatementKind::DefineDataset(def) => &def.xml_options,
+        StatementKind::DefineBuffer { xml_options, .. } => xml_options,
+        other => panic!("expected a definition with XML options, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_definition_with_no_xml_option_stores_none() {
+    for source in [
+        "DEFINE TEMP-TABLE tt NO-UNDO FIELD x AS INTEGER.",
+        "DEFINE DATASET ds FOR tt.",
+        "DEFINE BUFFER b FOR Customer.",
+    ] {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect(source);
+        assert_eq!(xml_options_of(&stmt.kind), &None, "{source}");
+    }
+}
+
+#[test]
+fn an_xml_option_without_a_usable_value_is_the_same_as_none() {
+    // The keyword is read and it has no operand, so no option takes effect. The default value has one representation: `None`.
+    for source in [
+        "DEFINE TEMP-TABLE tt NO-UNDO NAMESPACE-URI.",
+        "DEFINE BUFFER b FOR Customer XML-NODE-NAME.",
+    ] {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect(source);
+        assert_eq!(xml_options_of(&stmt.kind), &None, "{source}");
+    }
+}
+
+#[test]
+fn a_written_xml_option_is_stored_whatever_the_definition() {
+    for source in [
+        "DEFINE TEMP-TABLE tt NO-UNDO SERIALIZE-HIDDEN FIELD x AS INTEGER.",
+        "DEFINE DATASET ds SERIALIZE-HIDDEN FOR tt.",
+        "DEFINE BUFFER b FOR Customer SERIALIZE-HIDDEN.",
+    ] {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect(source);
+        let options = xml_options_of(&stmt.kind).as_deref();
+        assert_eq!(
+            options,
+            Some(&XmlSerializeOptions {
+                serialize_hidden: true,
+                ..XmlSerializeOptions::default()
+            }),
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn parse_define_buffer_xml_options() {
     let source =
@@ -10464,6 +10679,7 @@ fn parse_define_buffer_xml_options() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { xml_options, .. } => {
+            let xml_options = xml_options.expect("the options that were written");
             assert_eq!(
                 parser.name(xml_options.namespace_uri.as_ref().unwrap().name),
                 "urn:foo"
@@ -10535,7 +10751,10 @@ fn parse_publish_with_params() {
         } => {
             assert!(from_handle.is_none());
             assert_eq!(arguments.len(), 1);
-            assert_eq!(arguments[0].direction, ParameterDirection::Input);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Input
+            );
         }
         _ => panic!("Expected Publish statement"),
     }
@@ -10872,7 +11091,10 @@ fn parse_publish_event_name_not_function_call() {
             }
             // Arguments should be parsed as PUBLISH arguments
             assert_eq!(arguments.len(), 1);
-            assert_eq!(arguments[0].direction, ParameterDirection::Input);
+            assert_eq!(
+                run_args_of(&parser, arguments)[0].direction,
+                ParameterDirection::Input
+            );
         }
         _ => panic!("Expected Publish statement"),
     }
@@ -11288,7 +11510,8 @@ fn parse_trigger_procedure_create() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure { event, target, .. } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef { event, target, .. } = *def;
             assert_eq!(event, DbTriggerEvent::Create);
             assert_eq!(parser.name(target.name), "Customer");
         }
@@ -11303,9 +11526,10 @@ fn parse_trigger_procedure_write() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure {
-            event, referencing, ..
-        } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef {
+                event, referencing, ..
+            } = *def;
             assert_eq!(event, DbTriggerEvent::Write);
             assert_eq!(
                 parser.name(referencing.new_buffer.as_ref().unwrap().name),
@@ -11327,7 +11551,8 @@ fn parse_trigger_procedure_write_no_buffer_keyword() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure { referencing, .. } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef { referencing, .. } = *def;
             assert_eq!(
                 parser.name(referencing.new_buffer.as_ref().unwrap().name),
                 "bNew"
@@ -11348,12 +11573,13 @@ fn parse_trigger_procedure_assign_of() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure {
-            event,
-            target,
-            new_value,
-            ..
-        } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef {
+                event,
+                target,
+                new_value,
+                ..
+            } = *def;
             assert_eq!(event, DbTriggerEvent::Assign);
             assert_eq!(parser.name(target.name), "Customer.Name");
             assert!(new_value.is_none());
@@ -11369,12 +11595,13 @@ fn parse_trigger_procedure_assign_new_value() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure {
-            event,
-            new_value,
-            old_value_param,
-            ..
-        } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef {
+                event,
+                new_value,
+                old_value_param,
+                ..
+            } = *def;
             assert_eq!(event, DbTriggerEvent::Assign);
             let nv = new_value.unwrap();
             assert_eq!(parser.name(nv.name.name), "newVal");
@@ -11393,11 +11620,12 @@ fn parse_trigger_procedure_assign_new_old_value() {
     let mut parser = Parser::new(&tokens, source);
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::TriggerProcedure {
-            new_value,
-            old_value_param,
-            ..
-        } => {
+        StatementKind::TriggerProcedure(def) => {
+            let TriggerProcedureDef {
+                new_value,
+                old_value_param,
+                ..
+            } = *def;
             let nv = new_value.unwrap();
             assert_eq!(parser.name(nv.name.name), "newVal");
             assert_eq!(nv.data_type, DataType::Character);
@@ -11485,7 +11713,7 @@ fn parse_include_reference_statement() {
             path_and_args,
             span,
         } => {
-            assert_eq!(path_and_args, "file.i");
+            assert_eq!(parser.name(path_and_args), "file.i");
             assert_eq!(span.start, 0);
             assert_eq!(span.end, 8);
         }
@@ -11501,7 +11729,7 @@ fn parse_include_reference_with_path() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
-            assert_eq!(path_and_args, "globals/globals.i");
+            assert_eq!(parser.name(path_and_args), "globals/globals.i");
         }
         _ => panic!("Expected IncludeReference statement, got {:?}", stmt),
     }
@@ -11515,7 +11743,7 @@ fn parse_include_reference_with_args() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
-            assert_eq!(path_and_args, "file.i NEW shared");
+            assert_eq!(parser.name(path_and_args), "file.i NEW shared");
         }
         _ => panic!("Expected IncludeReference statement, got {:?}", stmt),
     }
@@ -11660,7 +11888,7 @@ fn parse_include_with_named_args() {
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
             assert_eq!(
-                path_and_args,
+                parser.name(path_and_args),
                 r#"inc/report.i &event="start" &stream-name="s-device""#
             );
         }
@@ -11833,7 +12061,10 @@ fn buffer_value_unquoted_comma_list_under_assign() {
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
-            match &parser.expr_node(assignments[0].value).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].value)
+                .kind
+            {
                 ExpressionKind::Literal(Literal::String(s)) => {
                     assert_eq!(
                         parser.name(s.value),
@@ -11890,7 +12121,10 @@ fn comma_list_then_no_error_under_assign() {
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
-            match &parser.expr_node(assignments[0].value).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].value)
+                .kind
+            {
                 ExpressionKind::Literal(Literal::String(s)) => {
                     assert_eq!(parser.name(s.value), "a,b,c")
                 }
@@ -11911,13 +12145,19 @@ fn comma_list_then_second_assign_pair() {
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
-            match &parser.expr_node(assignments[0].value).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].value)
+                .kind
+            {
                 ExpressionKind::Literal(Literal::String(s)) => {
                     assert_eq!(parser.name(s.value), "a,b")
                 }
                 other => panic!("expected folded list for t1, got {other:?}"),
             }
-            match &parser.expr_node(assignments[1].value).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[1].value)
+                .kind
+            {
                 ExpressionKind::Identifier(id) => assert_eq!(parser.name(id.name), "c"),
                 other => panic!("expected identifier c for t2, got {other:?}"),
             }
@@ -11938,7 +12178,10 @@ ghProp:BUFFER-FIELD('ObjectType':U):BUFFER-VALUE = 'Procedure':U.";
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
-            match &parser.expr_node(assignments[0].value).kind {
+            match &parser
+                .expr_node(assigns_of(&parser, assignments)[0].value)
+                .kind
+            {
                 ExpressionKind::Literal(Literal::String(s)) => {
                     assert_eq!(parser.name(s.value), "dataAvailable,confirmContinue");
                 }
@@ -13075,16 +13318,15 @@ fn define_workfile_declares_a_temp_table() {
     ] {
         let program = Parser::new(&tokenize(source), source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-        let StatementKind::DefineTempTable { name, fields, .. } =
-            &stmts_of(&program, program.statements)[0].kind
+        let StatementKind::DefineTempTable(def) = &stmts_of(&program, program.statements)[0].kind
         else {
             panic!(
                 "expected DefineTempTable, got {:?}",
                 stmts_of(&program, program.statements)[0].kind
             );
         };
-        assert_eq!(program.name(name.name), "wt");
-        assert_eq!(fields.len(), 2);
+        assert_eq!(program.name(def.name.name), "wt");
+        assert_eq!(def.fields.len(), 2);
     }
 }
 
@@ -13216,7 +13458,7 @@ fn run_target_takes_every_path_shape_the_avm_accepts() {
                 stmts_of(&program, program.statements)[0].kind
             );
         };
-        assert_eq!(name, expected, "{source}");
+        assert_eq!(program.name(*name), expected, "{source}");
         assert_eq!(
             &source[name_span.start as usize..name_span.end as usize],
             expected,
@@ -13509,7 +13751,7 @@ fn an_override_property_with_a_computed_getter_is_a_property_statement() {
         assert!(
             matches!(
                 stmts_of(&program, program.statements)[0].kind,
-                StatementKind::Property { .. }
+                StatementKind::Property(_)
             ),
             "{source}: {:?}",
             stmts_of(&program, program.statements)[0].kind
@@ -14063,7 +14305,7 @@ fn override_and_abstract_on_a_property_come_in_either_order() {
         let stmts = assert_parses_clean(source);
         assert_eq!(stmts.len(), 1, "{source}");
         assert!(
-            matches!(stmts[0].kind, StatementKind::Property { .. }),
+            matches!(stmts[0].kind, StatementKind::Property(_)),
             "{source}: {:?}",
             stmts[0].kind
         );
@@ -14602,11 +14844,11 @@ fn buffer_parameters_and_like_take_a_database_qualified_table() {
 
     let source = "DEFINE TEMP-TABLE tt NO-UNDO LIKE sports.Customer.";
     let stmts = assert_parses_clean(source);
-    let StatementKind::DefineTempTable { like_table, .. } = &stmts[0].kind else {
+    let StatementKind::DefineTempTable(def) = &stmts[0].kind else {
         panic!("expected DefineTempTable, got {:?}", stmts[0].kind);
     };
     assert_eq!(
-        like_table.as_ref().map(|t| stmts.ident(*t)),
+        def.like_table.as_ref().map(|t| stmts.ident(*t)),
         Some("sports.Customer")
     );
 }
@@ -14771,7 +15013,7 @@ fn comment_lookahead_preserves_run_target_boundaries() {
         else {
             panic!("{source}: {:?}", stmt.kind);
         };
-        assert_eq!(name, target, "{source}");
+        assert_eq!(parser.name(name), target, "{source}");
     }
 }
 
@@ -15727,13 +15969,10 @@ fn temp_table_like_takes_a_database_qualified_table() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 1);
     match &stmts_of(&program, program.statements)[0].kind {
-        StatementKind::DefineTempTable {
-            like_table: Some(like),
-            fields,
-            ..
-        } => {
+        StatementKind::DefineTempTable(def) => {
+            let like = def.like_table.as_ref().expect("a LIKE table");
             assert_eq!(program.name(like.name), "sports.customer");
-            assert_eq!(fields.len(), 1);
+            assert_eq!(def.fields.len(), 1);
         }
         other => panic!("{other:?}"),
     }
@@ -15792,7 +16031,7 @@ fn interface_members_are_flat_siblings_with_empty_bodies() {
     }
     assert!(matches!(body[0].kind, StatementKind::Method { .. }));
     assert!(matches!(body[1].kind, StatementKind::Method { .. }));
-    assert!(matches!(body[2].kind, StatementKind::Property { .. }));
+    assert!(matches!(body[2].kind, StatementKind::Property(_)));
     assert!(matches!(body[3].kind, StatementKind::DefineEvent { .. }));
     assert!(matches!(body[4].kind, StatementKind::Method { .. }));
 }
@@ -16212,7 +16451,8 @@ fn property_and_method_keep_their_extent_clause() {
         let mut parser = Parser::new(&tokens, source);
         let stmt = parse_stmt(&mut parser).unwrap();
         let extent = match stmt.kind {
-            StatementKind::Property { extent, .. } | StatementKind::Method { extent, .. } => extent,
+            StatementKind::Property(def) => def.extent,
+            StatementKind::Method { extent, .. } => extent,
             other => panic!("{source}: unexpected {other:?}"),
         };
         assert_eq!(extent, want, "{source}");
@@ -16345,15 +16585,13 @@ fn nested_unclosed_blocks_are_each_unclosed() {
 fn a_property_records_the_text_of_each_accessor() {
     let spans = |source: &str| {
         let program = parse_with_errors(source);
-        let StatementKind::Property {
-            get_span, set_span, ..
-        } = &stmts_of(&program, program.statements)[0].kind
-        else {
+        let StatementKind::Property(def) = &stmts_of(&program, program.statements)[0].kind else {
             panic!(
                 "a property: {:?}",
                 stmts_of(&program, program.statements)[0].kind
             );
         };
+        let (get_span, set_span) = (&def.get_span, &def.set_span);
         let text = |span: &Option<Span>| {
             span.map(|span| source[span.start as usize..span.end as usize].to_string())
         };
@@ -16672,4 +16910,58 @@ fn var_statement_in_a_class_keeps_its_modifiers() {
             ..
         }
     ));
+}
+
+/// Store an empty statement with `span` in the pool and on the scratch stack,
+/// as a block that is still open holds its finished statements.
+fn push_open_statement(parser: &mut Parser<'_>, start: u32, end: u32) -> StmtId {
+    let id = parser.stmt(StatementKind::Empty);
+    parser.stmt_mut(id).span = Span { start, end };
+    parser.scratch.push(id);
+    id
+}
+
+// The sibling-order check of a block body runs in `finish_stmts` over the ids
+// above the base of that block. `parse_block_statement` once also compared the
+// statement it pushed with the entry below it on the shared scratch stack,
+// which for the first statement of an inner block is a statement of the outer
+// block, not a sibling.
+#[test]
+#[cfg(debug_assertions)]
+fn the_first_statement_of_a_block_is_not_compared_with_the_outer_block() {
+    let source = "a = 1.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    // A statement of the outer block that, by its span, ends after the first
+    // statement of the block that opens next.
+    push_open_statement(&mut parser, 50, 60);
+    assert!(parser.parse_block_statement());
+    assert_eq!(parser.scratch.len(), 2);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "sibling statement spans out of source order")]
+fn a_block_with_overlapping_statements_fails_the_check_when_it_ends() {
+    let source = "a = 1.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let base = parser.stmt_base();
+    push_open_statement(&mut parser, 10, 20);
+    push_open_statement(&mut parser, 15, 25);
+    parser.finish_stmts(base);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn finish_stmts_checks_only_the_statements_above_its_base() {
+    let source = "a = 1.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    push_open_statement(&mut parser, 50, 60);
+    let base = parser.stmt_base();
+    let inner = push_open_statement(&mut parser, 0, 6);
+    let list = parser.finish_stmts(base);
+    assert_eq!(parser.stmt_list(list), &[inner]);
+    assert_eq!(parser.scratch.len(), 1);
 }
