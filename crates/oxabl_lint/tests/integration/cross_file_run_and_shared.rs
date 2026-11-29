@@ -40,7 +40,7 @@ use crate::support;
 
 use oxabl_lint::LINT0001;
 
-use oxabl_ast::{RunTarget, Statement, StatementKind};
+use oxabl_ast::{AstPools, RunTarget, StatementKind, StmtList};
 use oxabl_common::FileId;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::Schema;
@@ -83,9 +83,9 @@ const WORKSPACE: [(&str, &str); 4] = [
 /// promotion bought), while a dynamic target has none — the expression inside it
 /// already owns its id and carries its *own* resolution — so the statement's id
 /// is the anchor there.
-fn run_resolution(stmts: &[Statement], sem: &Semantic) -> Option<Resolution> {
+fn run_resolution(stmts: StmtList, pools: &AstPools, sem: &Semantic) -> Option<Resolution> {
     let mut found = None;
-    for stmt in stmts {
+    for stmt in pools.stmt_iter(stmts) {
         let StatementKind::Run { target, .. } = &stmt.kind else {
             continue;
         };
@@ -144,10 +144,10 @@ fn run_value_records_unknowable_and_produces_no_undefined_symbol_finding() {
                   c-name = \"post-order.p\".\n\
                   RUN VALUE(c-name).\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let stmts = &program.statements;
+    let stmts = program.statements;
 
     assert_eq!(
-        run_resolution(stmts, &sem),
+        run_resolution(stmts, &program.pools, &sem),
         Some(Resolution::Unresolved {
             name: OxablAtom::from(""),
             reason: UnresolvedReason::Unknowable,
@@ -179,8 +179,8 @@ fn the_dynamic_arm_records_nothing_without_an_index() {
     // single-file analysis byte-for-byte what it is today.
     let source = "DEFINE VARIABLE c-name AS CHARACTER NO-UNDO.\nRUN VALUE(c-name).\n";
     let (program, sem) = without_index(source);
-    let stmts = &program.statements;
-    assert_eq!(run_resolution(stmts, &sem), None);
+    let stmts = program.statements;
+    assert_eq!(run_resolution(stmts, &program.pools, &sem), None);
 }
 
 // ---------------------------------------------------------------------------
@@ -191,9 +191,9 @@ fn the_dynamic_arm_records_nothing_without_an_index() {
 fn a_literal_target_with_exactly_one_matching_file_resolves() {
     let source = "RUN post-order.p (INPUT 1).\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let stmts = &program.statements;
+    let stmts = program.statements;
 
-    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &sem) else {
+    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &program.pools, &sem) else {
         panic!("exactly one file on the paths matches");
     };
     let symbol = sem.symbols.get(sym);
@@ -232,9 +232,9 @@ fn a_quoted_relative_literal_target_resolves() {
     // without the quotes, and whose path is relative to a search-path entry.
     let source = "RUN \"orders/recalc-total.p\" (INPUT 1).\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let stmts = &program.statements;
+    let stmts = program.statements;
 
-    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &sem) else {
+    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &program.pools, &sem) else {
         panic!("the quoted relative literal has exactly one match");
     };
     assert_eq!(
@@ -256,10 +256,10 @@ fn one_name_on_two_path_entries_is_unknowable_not_the_first_match() {
     ];
     let source = "RUN post-order.p (INPUT 1).\n";
     let (program, sem) = with_paths(source, &workspace, &["/first", "/second"]);
-    let stmts = &program.statements;
+    let stmts = program.statements;
 
     assert_eq!(
-        run_resolution(stmts, &sem),
+        run_resolution(stmts, &program.pools, &sem),
         Some(Resolution::Unresolved {
             name: OxablAtom::from("post-order.p"),
             reason: UnresolvedReason::Unknowable,
@@ -268,9 +268,9 @@ fn one_name_on_two_path_entries_is_unknowable_not_the_first_match() {
     // And the one-entry search over the same tree does resolve, so the decline
     // above is the ambiguity's doing and not a broken search.
     let (program, sem) = with_paths(source, &workspace, &["/first"]);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     assert!(matches!(
-        run_resolution(stmts, &sem),
+        run_resolution(stmts, &program.pools, &sem),
         Some(Resolution::Resolved(_))
     ));
 }
@@ -279,10 +279,10 @@ fn one_name_on_two_path_entries_is_unknowable_not_the_first_match() {
 fn a_name_no_file_on_the_paths_matches_is_absent_from_the_workspace() {
     let source = "RUN never-shipped.p.\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let stmts = &program.statements;
+    let stmts = program.statements;
 
     assert_eq!(
-        run_resolution(stmts, &sem),
+        run_resolution(stmts, &program.pools, &sem),
         Some(Resolution::Unresolved {
             name: OxablAtom::from("never-shipped.p"),
             reason: UnresolvedReason::AbsentFromWorkspace,
@@ -316,9 +316,9 @@ fn a_target_that_climbs_out_with_dot_dot_is_inconclusive_not_absent() {
     for target in ["../sub/thing.p", "./../sub/thing.p", "..\\sub\\thing.p"] {
         let source = format!("RUN {target}.\n");
         let (program, sem) = with_index(&source, &WORKSPACE);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         assert_eq!(
-            run_resolution(stmts, &sem),
+            run_resolution(stmts, &program.pools, &sem),
             Some(Resolution::Unresolved {
                 name: OxablAtom::from(target),
                 reason: UnresolvedReason::External,
@@ -344,12 +344,12 @@ fn an_internal_procedure_resolves_locally_and_the_index_is_not_consulted() {
     let schema = Schema::empty();
     let index = RunHostileIndex;
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
 
-    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &sem) else {
+    let Some(Resolution::Resolved(sym)) = run_resolution(stmts, &program.pools, &sem) else {
         panic!("an internal procedure declared in this file resolves locally");
     };
     let symbol = sem.symbols.get(sym);
@@ -374,9 +374,9 @@ fn a_literal_target_records_nothing_without_an_index() {
         "PROCEDURE post-order:\nMESSAGE \"local\".\nEND PROCEDURE.\nRUN post-order.\n",
     ] {
         let (program, sem) = without_index(source);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         assert_eq!(
-            run_resolution(stmts, &sem),
+            run_resolution(stmts, &program.pools, &sem),
             None,
             "no index means no cross-file question was asked: {source}"
         );
@@ -396,7 +396,7 @@ const SHARED_CONSUMER: &str = "DEFINE SHARED VARIABLE v-site-code AS CHARACTER N
 #[test]
 fn a_shared_consumer_links_to_the_new_shared_producer_the_run_pulled_in() {
     let (program, sem) = with_index(SHARED_CONSUMER, &WORKSPACE);
-    let _ = &program.statements;
+    let _ = program.statements;
     let consumer = sole_symbol(&sem, "v-site-code");
     assert!(
         sem.symbols
@@ -412,7 +412,7 @@ fn a_shared_consumer_links_to_the_new_shared_producer_the_run_pulled_in() {
 
     // The link names the same indexed file the `RUN` resolved to — one file, one
     // id, which is what makes the two facts composable downstream.
-    let run_sym = match run_resolution(&parse(SHARED_CONSUMER).statements, &sem) {
+    let run_sym = match run_resolution(program.statements, &program.pools, &sem) {
         Some(Resolution::Resolved(sym)) => sym,
         other => panic!("the RUN target resolves: {other:?}"),
     };
@@ -429,7 +429,7 @@ fn a_new_global_shared_producer_links_the_same_way() {
                   RUN init-region.p.\n\
                   MESSAGE v-region-code.\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let _ = &program.statements;
+    let _ = program.statements;
     let consumer = sole_symbol(&sem, "v-region-code");
     assert!(
         sem.symbols.shared_producer(consumer).is_some(),
@@ -448,7 +448,7 @@ fn a_consumer_whose_type_differs_from_the_producer_keeps_its_own_type() {
                   RUN init-globals.p.\n\
                   v-site-code = 5.\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let _ = &program.statements;
+    let _ = program.statements;
     let consumer = sole_symbol(&sem, "v-site-code");
     assert!(
         sem.symbols.shared_producer(consumer).is_some(),
@@ -480,7 +480,7 @@ fn a_shared_consumer_with_no_producer_anywhere_links_to_nothing() {
     let source = "DEFINE SHARED VARIABLE v-orphan-code AS CHARACTER NO-UNDO.\n\
                   MESSAGE v-orphan-code.\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let _ = &program.statements;
+    let _ = program.statements;
     let consumer = sole_symbol(&sem, "v-orphan-code");
     assert!(sem.symbols.shared_producer(consumer).is_none());
     assert!(
@@ -501,7 +501,7 @@ fn a_producer_is_never_linked_as_its_own_consumer() {
     let source = "DEFINE NEW SHARED VARIABLE v-site-code AS CHARACTER NO-UNDO.\n\
                   RUN init-globals.p.\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let _ = &program.statements;
+    let _ = program.statements;
     let producer = sole_symbol(&sem, "v-site-code");
     assert!(sem.symbols.shared_producer(producer).is_none());
 }
@@ -513,7 +513,7 @@ fn the_shared_link_is_absent_without_an_index() {
         "DEFINE SHARED VARIABLE v-x AS INTEGER NO-UNDO.\n",
     ] {
         let (program, sem) = without_index(source);
-        let _ = &program.statements;
+        let _ = program.statements;
         for (sid, _) in sem.symbols.iter() {
             assert!(
                 sem.symbols.shared_producer(sid).is_none(),
@@ -535,9 +535,12 @@ fn a_resolved_target_called_with_the_wrong_argument_count_produces_no_finding() 
     // check later is a failing test rather than a surprise in a dogfood run.
     let source = "RUN post-order.p (INPUT 1, INPUT 2, INPUT 3).\n";
     let (program, sem) = with_index(source, &WORKSPACE);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     assert!(
-        matches!(run_resolution(stmts, &sem), Some(Resolution::Resolved(_))),
+        matches!(
+            run_resolution(stmts, &program.pools, &sem),
+            Some(Resolution::Resolved(_))
+        ),
         "the target resolves, which is what makes the silence meaningful"
     );
     assert!(lint0001_with_index(source, &WORKSPACE).is_empty());
@@ -585,9 +588,9 @@ fn attaching_an_index_adds_exactly_the_enumerated_diagnostics() {
             "the findings an index adds for: {source}"
         );
         let (program, with) = with_index(source, &WORKSPACE);
-        let _ = &program.statements;
+        let _ = program.statements;
         let (program, without) = without_index(source);
-        let _ = &program.statements;
+        let _ = program.statements;
         assert_eq!(
             with.diagnostics, without.diagnostics,
             "semantic diagnostics differ for: {source}"

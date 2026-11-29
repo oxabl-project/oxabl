@@ -37,8 +37,8 @@ fn lint_all(source: &str, severities: LintSeverityMap) -> Vec<(String, String, u
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_lint_severities(severities);
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| (d.code.0.to_string(), d.message, d.span.span.start))
         .collect()
@@ -55,7 +55,7 @@ fn flagged_variables(source: &str) -> Vec<String> {
     let program = parser.parse_program();
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     sem.symbols
         .iter()
         .filter(|(_, s)| {
@@ -139,7 +139,7 @@ fn ae3_fixture_is_non_vacuous() {
     let program = parser.parse_program();
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, AE3_SRC, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     let (_, sym) = sem
         .symbols
         .iter()

@@ -17,7 +17,7 @@
 
 use std::path::PathBuf;
 
-use oxabl_ast::{NodeId, Statement};
+use oxabl_ast::{NodeId, StmtList};
 use oxabl_common::{Diagnostic, FileId, FileSpan};
 use oxabl_index::BatchIndex;
 use oxabl_lexer::oxabl_atom::OxablAtom;
@@ -60,7 +60,7 @@ pub fn with_paths(
     let index = BatchIndex::new(&fs, &dirs);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -76,7 +76,7 @@ pub fn with_index(source: &str, workspace: &[(&str, &str)]) -> (oxabl_parser::Pr
 pub fn without_index(source: &str) -> (oxabl_parser::Program, Semantic) {
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
     (program, sem)
@@ -87,7 +87,7 @@ pub fn without_index(source: &str) -> (oxabl_parser::Program, Semantic) {
 // ---------------------------------------------------------------------------
 
 /// A single lint rule's entry point.
-type Rule = fn(&[Statement], &Semantic, &AnalysisContext) -> Vec<Diagnostic>;
+type Rule = fn(StmtList, &Semantic, &AnalysisContext) -> Vec<Diagnostic>;
 
 /// Findings under `code` that `rule` produces for `source`, with a batch index
 /// over `workspace` rooted at `/src`.
@@ -105,7 +105,7 @@ fn findings_with_index(
     let index = BatchIndex::new(&fs, &dirs);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -119,7 +119,7 @@ fn findings_with_index(
 fn findings_without_index(source: &str, code: &str, rule: Rule) -> Vec<Diagnostic> {
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
     rule(stmts, &sem, &ctx)
@@ -185,7 +185,7 @@ pub fn all_lints_with_index(source: &str, workspace: &[(&str, &str)]) -> Vec<Dia
     let index = BatchIndex::new(&fs, &dirs);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -197,7 +197,7 @@ pub fn all_lints_with_index(source: &str, workspace: &[(&str, &str)]) -> Vec<Dia
 pub fn all_lints_without_index(source: &str) -> Vec<DiagnosticShape> {
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
     shapes(lint_file(stmts, &sem, &ctx))
@@ -225,9 +225,9 @@ pub fn all_lints_without_index(source: &str) -> Vec<DiagnosticShape> {
 /// a behavior change worth catching.
 pub fn assert_index_adds_no_diagnostic(source: &str, workspace: &[(&str, &str)]) {
     let (program, with) = with_index(source, workspace);
-    let _ = &program.statements;
+    let _ = program.statements;
     let (program, without) = without_index(source);
-    let _ = &program.statements;
+    let _ = program.statements;
     assert_eq!(
         with.diagnostics, without.diagnostics,
         "semantic diagnostics differ for:\n{source}"

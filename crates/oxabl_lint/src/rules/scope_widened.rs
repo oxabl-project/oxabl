@@ -70,7 +70,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, UnitId};
 use oxabl_scope::{
@@ -95,7 +95,7 @@ pub const DESCRIPTION: &str =
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
-    program: &[Statement],
+    program: StmtList,
     _sem: &oxabl_semantic::Semantic,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
@@ -103,7 +103,7 @@ pub fn run(
 }
 
 /// The findings over an analysed file.
-pub fn check(scopes: &FileScopes, program: &[Statement], ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     reported_scopes(scopes, program, ctx)
         .iter()
         .map(|w| finding(scopes, ctx, w))
@@ -124,7 +124,7 @@ pub(crate) struct Widened<'s> {
 /// raise them. The inlay hints show the same.
 pub(crate) fn reported_scopes<'s>(
     scopes: &'s FileScopes,
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Widened<'s>> {
     if not_judged(scopes) || is_class(scopes) {
@@ -283,7 +283,7 @@ fn in_header(source: &str, unit: &UnitScopes, block: BlockId, at: Span) -> bool 
 
 /// The statements the parser skips. A reference in one is a free reference by
 /// an inferred rule (S3): `DISABLE TRIGGERS FOR LOAD OF t` names a table.
-pub(crate) fn skipped_statements(program: &[Statement], pools: &AstPools) -> Vec<Span> {
+pub(crate) fn skipped_statements(program: StmtList, pools: &AstPools) -> Vec<Span> {
     struct Skipped(Vec<Span>);
     impl Visitor for Skipped {
         fn statement(&mut self, stmt: &Statement) -> bool {

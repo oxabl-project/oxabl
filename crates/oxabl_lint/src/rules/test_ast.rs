@@ -1,10 +1,10 @@
-//! Hand-built ASTs for the rule tests. Names and expressions go into one
-//! pool for each test thread, and [`with_ctx`] lends that pool to the
+//! Hand-built ASTs for the rule tests. Names, expressions and statements go into
+//! one pool for each test thread, and [`with_ctx`] lends that pool to the
 //! analysis, as `oxabl_parser::Program::pools` does for a parsed file.
 
 use std::cell::RefCell;
 
-use oxabl_ast::{AstPools, ExprId, ExprList, Expression, NameId};
+use oxabl_ast::{AstPools, ExprId, ExprList, Expression, NameId, Statement, StmtId, StmtList};
 use oxabl_common::FileId;
 use oxabl_schema::Schema;
 use oxabl_semantic::AnalysisContext;
@@ -28,8 +28,26 @@ pub(crate) fn list(items: &[ExprId]) -> ExprList {
     POOLS.with(|pools| pools.borrow_mut().exprs.push_list(items))
 }
 
+/// Store `statement` and return its handle.
+pub(crate) fn stmt(statement: Statement) -> StmtId {
+    POOLS.with(|pools| pools.borrow_mut().stmts.push(statement))
+}
+
+/// Store `statements` and one list of them, and return the list. Children of
+/// a statement must be stored first.
+pub(crate) fn stmts(statements: &[Statement]) -> StmtList {
+    POOLS.with(|pools| {
+        let mut pools = pools.borrow_mut();
+        let ids: Vec<StmtId> = statements
+            .iter()
+            .map(|s| pools.stmts.push(s.clone()))
+            .collect();
+        pools.stmts.push_list(&ids)
+    })
+}
+
 /// Run `f` with a context over `source` and `schema` that reads this thread's
-/// pool. Build the tree first: `f` cannot store names or expressions.
+/// pool. Build the tree first: `f` cannot store names, expressions or statements.
 pub(crate) fn with_ctx<R>(
     source: &str,
     schema: &Schema,

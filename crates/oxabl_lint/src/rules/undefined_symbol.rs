@@ -24,8 +24,8 @@
 //! rule reports a situation is a decision that belongs in the rule.
 
 use oxabl_ast::{
-    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StreamOperation,
-    SubscribeTarget,
+    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StmtList,
+    StreamOperation, SubscribeTarget,
 };
 use oxabl_common::{Diagnostic, FileSpan};
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
@@ -34,7 +34,7 @@ use super::LINT0001;
 
 /// Entry point for the rule — returns every `undefined-symbol` diagnostic
 /// produced by walking `program` against the resolved [`Semantic`].
-pub fn run(program: &[Statement], sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = Visitor {
         sem,
         ctx,
@@ -51,8 +51,9 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn walk_block(&mut self, stmts: &[Statement]) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList) {
+        let pools = self.ctx.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.walk_statement(stmt);
         }
     }
@@ -71,16 +72,16 @@ impl Visitor<'_> {
                 }
             }
             StatementKind::DefineEvent { parameters, .. } => {
-                self.walk_block(parameters);
+                self.walk_block(*parameters);
             }
             StatementKind::Property {
                 get_body, set_body, ..
             } => {
                 if let Some(b) = get_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
                 if let Some(b) = set_body {
-                    self.walk_block(b);
+                    self.walk_block(*b);
                 }
             }
 
@@ -90,17 +91,17 @@ impl Visitor<'_> {
             | StatementKind::Class { body, .. }
             | StatementKind::Interface { body, .. }
             | StatementKind::Destructor { body }
-            | StatementKind::Finally { body } => self.walk_block(body),
+            | StatementKind::Finally { body } => self.walk_block(*body),
             StatementKind::Method {
                 parameters, body, ..
             }
             | StatementKind::Constructor {
                 parameters, body, ..
             } => {
-                self.walk_block(parameters);
-                self.walk_block(body);
+                self.walk_block(*parameters);
+                self.walk_block(*body);
             }
-            StatementKind::Catch { body, .. } => self.walk_block(body),
+            StatementKind::Catch { body, .. } => self.walk_block(*body),
 
             // ---- Control flow -------------------------------------------
             StatementKind::Do {
@@ -116,7 +117,7 @@ impl Visitor<'_> {
                     self.walk_expression(*e);
                 }
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -125,7 +126,7 @@ impl Visitor<'_> {
             } => {
                 self.walk_opt_expr(*while_condition);
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::ForEach {
                 where_clause,
@@ -135,7 +136,7 @@ impl Visitor<'_> {
             } => {
                 self.walk_opt_expr(*where_clause);
                 self.walk_exprs(*on_actions);
-                self.walk_block(body);
+                self.walk_block(*body);
             }
             StatementKind::Find {
                 key_value,
@@ -151,9 +152,9 @@ impl Visitor<'_> {
                 else_branch,
             } => {
                 self.walk_expression(*condition);
-                self.walk_statement(then_branch);
+                self.walk_statement(self.ctx.pools.stmt(*then_branch));
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb);
+                    self.walk_statement(self.ctx.pools.stmt(*eb));
                 }
             }
             StatementKind::Case {
@@ -164,19 +165,19 @@ impl Visitor<'_> {
                 self.walk_expression(*expression);
                 for wb in when_branches {
                     self.walk_exprs(wb.values);
-                    self.walk_block(&wb.body);
+                    self.walk_block(wb.body);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o);
+                    self.walk_block(*o);
                 }
             }
-            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => self.walk_block(body),
-            StatementKind::Label { body, .. } => self.walk_statement(body),
+            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => self.walk_block(*body),
+            StatementKind::Label { body, .. } => self.walk_statement(self.ctx.pools.stmt(*body)),
 
             // ---- Trigger / preprocessor ---------------------------------
             StatementKind::On { kind } => match kind {
                 OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => match action {
-                    OnAction::Block(body) => self.walk_statement(body),
+                    OnAction::Block(body) => self.walk_statement(self.ctx.pools.stmt(*body)),
                     OnAction::PersistentRun { procedure, in_handle, arguments } => {
                         self.walk_opt_expr(procedure.expression());
                         self.walk_opt_expr(*in_handle);
@@ -188,13 +189,13 @@ impl Visitor<'_> {
             },
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition);
-                self.walk_block(&pif.then_branch);
+                self.walk_block(pif.then_branch);
                 for (c, br) in &pif.elseif_branches {
                     self.walk_expression(*c);
-                    self.walk_block(br);
+                    self.walk_block(*br);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb);
+                    self.walk_block(*eb);
                 }
             }
             StatementKind::PreprocMessage { expression } => self.walk_expression(*expression),
@@ -451,7 +452,7 @@ impl Visitor<'_> {
                     }
                     for t in triggers {
                         match &t.action {
-                            OnAction::Block(body) => self.walk_statement(body),
+                            OnAction::Block(body) => self.walk_statement(self.ctx.pools.stmt(*body)),
                             OnAction::PersistentRun { procedure, in_handle, arguments } => {
                                 self.walk_opt_expr(procedure.expression());
                                 self.walk_opt_expr(*in_handle);
@@ -715,9 +716,10 @@ mod tests {
     }
     fn analyze_and_lint(stmts: Vec<Statement>) -> Vec<Diagnostic> {
         let schema = Schema::empty();
+        let stmts = test_ast::stmts(&stmts);
         test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         })
     }
 
@@ -795,10 +797,10 @@ mod tests {
         });
         let diags = analyze_and_lint(vec![
             stmt_n(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("calc"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             stmt_n(StatementKind::ExpressionStatement(test_ast::expr(call))),
         ]);
@@ -824,9 +826,9 @@ mod tests {
         let body_use = id_expr("outer");
         let proc = stmt_n(StatementKind::Procedure {
             name: id("p"),
-            body: vec![stmt_n(StatementKind::ExpressionStatement(test_ast::expr(
+            body: test_ast::stmts(&[stmt_n(StatementKind::ExpressionStatement(test_ast::expr(
                 body_use,
-            )))],
+            )))]),
             is_prototype: false,
             is_external: false,
         });
@@ -846,10 +848,10 @@ mod tests {
             is_override: false,
             return_type: None,
             name: id("m"),
-            parameters: vec![],
-            body: vec![stmt_n(StatementKind::ExpressionStatement(test_ast::expr(
+            parameters: StmtList::EMPTY,
+            body: test_ast::stmts(&[stmt_n(StatementKind::ExpressionStatement(test_ast::expr(
                 body_use,
-            )))],
+            )))]),
         });
         let diags = analyze_and_lint(vec![stmt_n(StatementKind::Class {
             name: id("C"),
@@ -858,7 +860,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![method],
+            body: test_ast::stmts(&[method]),
         })]);
         assert_eq!(diags.len(), 1);
     }
@@ -1028,9 +1030,10 @@ mod tests {
             }),
             stmt_n(StatementKind::ExpressionStatement(test_ast::expr(fa))),
         ];
+        let stmts = test_ast::stmts(&stmts);
         let diags = test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         });
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
     }
@@ -1048,9 +1051,10 @@ mod tests {
         let stmts = vec![stmt_n(StatementKind::ExpressionStatement(test_ast::expr(
             fa,
         )))];
+        let stmts = test_ast::stmts(&stmts);
         let diags = test_ast::with_ctx("", &schema, |ctx| {
-            let sem = analyze_file(&stmts, ctx);
-            run(&stmts, &sem, ctx)
+            let sem = analyze_file(stmts, ctx);
+            run(stmts, &sem, ctx)
         });
         assert!(diags.is_empty(), "unexpected diags: {diags:?}");
     }

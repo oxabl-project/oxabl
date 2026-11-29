@@ -90,7 +90,7 @@ fn bench_source(
     let parsed = Parser::new(&tokens, source)
         .parse_statements()
         .expect("parse fixture");
-    let program = parsed.statements.as_slice();
+    let program = parsed.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
     let sem = analyze_file(program, &ctx);
@@ -143,18 +143,18 @@ fn bench_realistic(c: &mut Criterion, name: &str, fixture: &str, expected: &[&st
     let strict_ctx = AnalysisContext::new(FileId::new(1), &source, &schema, &program.pools)
         .with_tokens(&tokens)
         .with_lint_severities(strict);
-    let sem = analyze_file(&program.statements, &default_ctx);
+    let sem = analyze_file(program.statements, &default_ctx);
 
     let registry = Registry::builtin();
-    let found = registry.run(&program.statements, &sem, &strict_ctx);
+    let found = registry.run(program.statements, &sem, &strict_ctx);
     for code in expected {
         assert!(
             found.iter().any(|d| d.code.0 == *code),
             "{fixture} must trigger {code}"
         );
     }
-    let default_count = registry.run(&program.statements, &sem, &default_ctx).len();
-    let strict_count = registry.run(&program.statements, &sem, &strict_ctx).len();
+    let default_count = registry.run(program.statements, &sem, &default_ctx).len();
+    let strict_count = registry.run(program.statements, &sem, &strict_ctx).len();
     assert!(default_count > 0, "the fixture must trigger default rules");
     assert!(
         strict_count > default_count,
@@ -164,13 +164,13 @@ fn bench_realistic(c: &mut Criterion, name: &str, fixture: &str, expected: &[&st
     let mut group = c.benchmark_group(format!("lint_realistic/{name}"));
     group.throughput(Throughput::Bytes(source.len() as u64));
     group.bench_function("lint_file", |b| {
-        b.iter(|| black_box(lint_file(&program.statements, &sem, &default_ctx)))
+        b.iter(|| black_box(lint_file(program.statements, &sem, &default_ctx)))
     });
     group.bench_function("registry_default", |b| {
-        b.iter(|| black_box(registry.run(&program.statements, &sem, &default_ctx)))
+        b.iter(|| black_box(registry.run(program.statements, &sem, &default_ctx)))
     });
     group.bench_function("registry_strict", |b| {
-        b.iter(|| black_box(registry.run(&program.statements, &sem, &strict_ctx)))
+        b.iter(|| black_box(registry.run(program.statements, &sem, &strict_ctx)))
     });
     group.finish();
 }

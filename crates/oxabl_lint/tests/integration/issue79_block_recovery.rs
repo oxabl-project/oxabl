@@ -30,8 +30,8 @@ fn unused(source: &str) -> (Vec<String>, usize) {
     let nerr = program.errors.len();
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
-    let msgs = unused_variable::run(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    let msgs = unused_variable::run(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| d.message)
         .collect();

@@ -11,7 +11,7 @@
 //! "not statically knowable", and "we did not look" cannot quietly collapse into
 //! each other.
 
-use oxabl_ast::{AstPools, NodeId, Statement, StatementKind};
+use oxabl_ast::{AstPools, NodeId, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, FileId};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{
@@ -73,13 +73,13 @@ fn retag_not_in_scope(sem: &mut Semantic, reason: UnresolvedReason) -> usize {
 }
 
 /// NodeId of the value expression of the first `target = value` statement.
-fn first_assignment_value_id(stmts: &[Statement], pools: &AstPools) -> NodeId {
-    fn find(stmts: &[Statement], pools: &AstPools) -> Option<NodeId> {
-        for s in stmts {
+fn first_assignment_value_id(stmts: StmtList, pools: &AstPools) -> NodeId {
+    fn find(stmts: StmtList, pools: &AstPools) -> Option<NodeId> {
+        for s in pools.stmt_iter(stmts) {
             match &s.kind {
                 StatementKind::Assignment { value, .. } => return Some(pools.expr(*value).id),
                 StatementKind::Procedure { body, .. } | StatementKind::Block(body) => {
-                    if let Some(id) = find(body, pools) {
+                    if let Some(id) = find(*body, pools) {
                         return Some(id);
                     }
                 }
@@ -107,7 +107,7 @@ PROCEDURE p:
 END PROCEDURE.
 ";
     let program = parse(src);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools);
 
@@ -142,7 +142,7 @@ PROCEDURE p:
 END PROCEDURE.
 ";
     let program = parse(src);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools);
     let mut sem = analyze_file(stmts, &ctx);
@@ -191,7 +191,7 @@ PROCEDURE p:
 END PROCEDURE.
 ";
     let program = parse(src);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = customer_schema();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools);
 
@@ -229,7 +229,7 @@ DISPLAY Customer.CustNum.
 RUN some-external.p.
 ";
     let program = parse(src);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools);
     let (scope_tree, mut symbols, _diags, rev) = oxabl_semantic::declare_pass(stmts, &ctx);
@@ -259,7 +259,7 @@ fn with_index(source: &str, workspace: &[(&str, &str)]) -> (oxabl_parser::Progra
     let index = oxabl_index::BatchIndex::new(&fs, &dirs);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -283,7 +283,7 @@ fn a_name_no_configured_path_provides_is_absent_from_the_workspace() {
     // The genuine path-search miss: an index is attached, every configured path
     // was searched, and no file spells the name.
     let (program, sem) = with_index("RUN never-shipped.p.\n", &[]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         reasons_for(&sem, "never-shipped.p"),
         vec![UnresolvedReason::AbsentFromWorkspace]
@@ -296,7 +296,7 @@ fn a_runtime_computed_target_is_unknowable() {
     // distinction this reason carries.
     let source = "DEFINE VARIABLE c-name AS CHARACTER NO-UNDO.\nRUN VALUE(c-name).\n";
     let (program, sem) = with_index(source, &[]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     let unknowable = sem.references.iter().any(|(_, res)| {
         matches!(
             res,
@@ -318,7 +318,7 @@ fn the_same_name_records_no_reason_at_all_when_no_index_is_attached() {
     // rule cannot see it either way.
     let source = "RUN never-shipped.p.\n";
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
@@ -337,7 +337,7 @@ fn a_class_name_only_the_workspace_could_provide_is_external_without_an_index() 
     let source = "DEFINE VARIABLE v-cache AS CLASS myapp.cache NO-UNDO.\n\
                   v-cache = NEW myapp.cache().\n";
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
@@ -359,7 +359,7 @@ fn with_index_searching_nothing(source: &str, workspace: &[(&str, &str)]) -> Sem
     let index = oxabl_index::BatchIndex::new(&fs, &[]);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     analyze_file(stmts, &ctx)
@@ -382,7 +382,7 @@ fn an_inaccessible_inherited_member_is_present_but_unusable() {
                      END METHOD.\n\
                  END CLASS.\n";
     let (program, sem) = with_index(child, &[("/src/orders/calc-base.cls", base)]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         reasons_for(&sem, "calc-secret"),
         vec![UnresolvedReason::PresentButUnusable]
@@ -403,7 +403,7 @@ fn a_protected_member_reached_from_an_unrelated_class_is_present_but_unusable() 
                   DEFINE VARIABLE v-n AS INTEGER NO-UNDO.\n\
                   v-n = v-calc:calc-rate().\n";
     let (program, sem) = with_index(caller, &[("/src/orders/calc-base.cls", base)]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         reasons_for(&sem, "calc-rate"),
         vec![UnresolvedReason::PresentButUnusable]
@@ -418,7 +418,7 @@ fn a_located_but_unparseable_dependency_is_present_but_unusable() {
     let broken = "DEFINE VARIABLE .\n";
     let source = "RUN post-order.p.\n";
     let (program, sem) = with_index(source, &[("/src/post-order.p", broken)]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         reasons_for(&sem, "post-order.p"),
         vec![UnresolvedReason::PresentButUnusable],
@@ -447,7 +447,7 @@ fn an_index_with_no_search_path_reports_external_not_absent() {
     // The contrast, on the same source: give the index a path to search and the
     // same miss becomes a claim about the workspace.
     let (program, searched) = with_index(using, &[]);
-    let _stmts = &program.statements;
+    let _stmts = program.statements;
     assert_eq!(
         reasons_for(&searched, "myapp.cache"),
         vec![UnresolvedReason::AbsentFromWorkspace]
@@ -485,7 +485,7 @@ fn every_rule_is_silent_for_both_new_reasons() {
     ];
     for (source, path, sibling) in sources {
         let program = parse(source);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         let schema = customer_schema();
         let mut fs = oxabl_workspace::InMemoryFileSystem::new();
         fs.insert(std::path::PathBuf::from(path), sibling);
@@ -525,7 +525,7 @@ fn lint0001_for(source: &str, workspace: &[(&str, &str)]) -> Vec<Diagnostic> {
     let index = oxabl_index::BatchIndex::new(&fs, &dirs);
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx =
         AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools).with_index(&index);
     let sem = analyze_file(stmts, &ctx);
@@ -538,7 +538,7 @@ fn lint0001_for(source: &str, workspace: &[(&str, &str)]) -> Vec<Diagnostic> {
 fn lint0001_without_any_index(source: &str) -> Vec<Diagnostic> {
     let schema = Schema::empty();
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
     let sem = analyze_file(stmts, &ctx);
     undefined_symbol::run(stmts, &sem, &ctx)
@@ -621,7 +621,7 @@ fn a_shipped_system_namespace_is_never_reported() {
     for source in shipped {
         let with_schema = {
             let program = parse(source);
-            let stmts = &program.statements;
+            let stmts = program.statements;
             let schema = customer_schema();
             let mut fs = oxabl_workspace::InMemoryFileSystem::new();
             fs.insert(
@@ -741,7 +741,7 @@ fn the_other_two_rules_stay_silent_for_every_cross_file_reason() {
     // and the two rules with their own skip-lists are untouched.
     for source in ABSENT_SPELLINGS {
         let program = parse(source);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         let schema = customer_schema();
         let mut fs = oxabl_workspace::InMemoryFileSystem::new();
         fs.insert(
@@ -774,7 +774,7 @@ fn shipped_dotted_static_receivers_are_external_with_or_without_an_index() {
                   MESSAGE System.Text.Encoding:UTF8.\n\
                   MESSAGE Ccs.Common.Application:Instance.\n";
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = customer_schema();
     let fs = oxabl_workspace::InMemoryFileSystem::new();
     let dirs = vec![std::path::PathBuf::from("/src")];
@@ -798,7 +798,7 @@ fn shipped_prefix_does_not_hide_a_local_buffer_field_error() {
                   MESSAGE Progress.Lang:SCREEN-VALUE.\n\
                   MESSAGE Progress.Missing.\n";
     let program = parse(source);
-    let stmts = &program.statements;
+    let stmts = program.statements;
     let schema = oxabl_schema::test_support::schema_from_df(
         "ADD TABLE \"Progress\"\nADD FIELD \"Lang\" OF \"Progress\" AS character\n",
     );

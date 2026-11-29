@@ -15,7 +15,7 @@
 //! follows an include that did not arrive. Spans are in the analysed
 //! (expanded) text.
 
-use oxabl_ast::{Span, Statement};
+use oxabl_ast::{Span, StmtList};
 use oxabl_effects::{Access, IndexReason};
 use oxabl_flow::BlockId;
 use oxabl_lexer::{Kind, Token};
@@ -87,7 +87,7 @@ pub enum DatabaseHint {
 
 /// The hints of `kinds` over an analysed file.
 pub fn database_hints(
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
     shared: &RunShared,
     kinds: HintKinds,

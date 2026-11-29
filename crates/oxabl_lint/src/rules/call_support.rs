@@ -1,7 +1,7 @@
 //! What the call rules (CL003 and CL004) share: the static `RUN` statements of
 //! a file with the call each one makes.
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
 use oxabl_index::calls::{CallSite, FileCalls};
 use oxabl_semantic::AnalysisContext;
 
@@ -10,7 +10,7 @@ use super::syntactic::{Visitor, walk_block};
 /// Call `f` for every `RUN` statement of `program` that the call graph lists,
 /// with its call.
 pub(super) fn for_each_run(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     calls: &FileCalls,
     f: impl FnMut(&Statement, &CallSite),

@@ -31,8 +31,8 @@ fn codes(severities: LintSeverityMap) -> Vec<&'static str> {
         .with_tokens(&tokens)
         .with_index(&index)
         .with_lint_severities(severities);
-    let sem = analyze_file(&program.statements, &ctx);
-    lint_file(&program.statements, &sem, &ctx)
+    let sem = analyze_file(program.statements, &ctx);
+    lint_file(program.statements, &sem, &ctx)
         .into_iter()
         .map(|d| d.code.0)
         .filter(|c| c.starts_with("CL"))

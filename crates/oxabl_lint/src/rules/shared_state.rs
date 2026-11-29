@@ -55,7 +55,7 @@
 //! hidden behind a comment or an unexpanded include argument is therefore not
 //! seen when it is one of those forms.
 
-use oxabl_ast::{Span, Statement, StatementKind};
+use oxabl_ast::{Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{AnalysisContext, Semantic};
@@ -73,7 +73,7 @@ pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 pub const DESCRIPTION: &str = "NEW SHARED and SHARED definitions pass state outside the signature";
 
 /// Entry point.
-pub fn run(program: &[Statement], _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, _sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut v = SharedDefinitions {
         ctx,
         diags: Vec::new(),
