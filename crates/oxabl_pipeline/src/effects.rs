@@ -213,7 +213,7 @@ fn direct(
         .with_index(index);
     ctx.schema_loaded = config.schema_loaded;
     let shared = oxabl_lint::RunShared::default();
-    let effects = shared.effects(&program.statements, &ctx).clone();
+    let effects = shared.effects(program.statements, &ctx).clone();
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
         .iter()

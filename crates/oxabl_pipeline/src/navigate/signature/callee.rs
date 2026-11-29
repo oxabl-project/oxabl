@@ -146,7 +146,11 @@ impl Navigation<'_, '_> {
             return None;
         }
         let parsed = self.parsed();
-        let found = find_declaration(&parsed.program.statements, symbol.name_span)?;
+        let found = find_declaration(
+            &parsed.program.pools,
+            parsed.program.statements,
+            symbol.name_span,
+        )?;
         let span = found.statement.span.start..found.statement.span.end;
         let sig = Resolver::new(self).unit_sig(symbol.name_span)?;
         Some((sig.callee()?, span))
@@ -181,7 +185,7 @@ impl Navigation<'_, '_> {
                         parsed.tokens,
                         &parsed.program.pools,
                     );
-                    class_of(&source, &parsed.program.statements).is_some()
+                    class_of(&source, parsed.program.statements).is_some()
                 }
             {
                 return None;

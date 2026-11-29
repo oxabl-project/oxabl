@@ -521,7 +521,7 @@ impl<'a> ReservedCheck<'a> {
             );
             let ctx =
                 AnalysisContext::new(FileId::new(0), &file.text, &empty_schema, &program.pools);
-            let (_tree, symbols, _diags, _rev) = declare_pass(&program.statements, &ctx);
+            let (_tree, symbols, _diags, _rev) = declare_pass(program.statements, &ctx);
             for (_id, sym) in symbols.iter() {
                 if sym.kind == SymbolKind::BuiltIn {
                     continue;

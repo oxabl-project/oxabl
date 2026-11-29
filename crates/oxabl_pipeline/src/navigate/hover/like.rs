@@ -137,7 +137,7 @@ impl Navigation<'_, '_> {
             Some(RecordSource::TempTable(source)) => {
                 let name_span = symbols.get(source).name_span;
                 let program = &self.parsed().program;
-                let found = find_declaration(&program.statements, name_span)
+                let found = find_declaration(&program.pools, program.statements, name_span)
                     .ok_or_else(|| gap("its declaration is not found"))?;
                 self.shape(found.statement, &program.pools, Some(source), depth + 1)?
             }
