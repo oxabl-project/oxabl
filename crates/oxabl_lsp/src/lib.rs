@@ -148,6 +148,7 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
     let mut notices = Vec::new();
     // One limit for every attempt below, so the wait for a daemon never exceeds it.
     let mut progress = StartProgress::new(connection, &init, start_limit(&workspace_root));
+    let initialize_limit = initialize_limit(&workspace_root);
     let ((daemon, daemon_threads, answer), daemon_pid) = loop {
         let registration = match find_or_start_daemon(&workspace_root, &mut notices, &mut progress)
         {
@@ -178,9 +179,12 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
                     },
                 )));
         }
-        match initialize_daemon(&registration, &first) {
+        match initialize_daemon(&registration, &first, initialize_limit) {
             Ok(joined) => break (joined, registration.pid),
-            Err(refusal) if attempt < ATTEMPTS => {
+            // A daemon that did not answer in time is hung, not exiting: asking
+            // again would wait the limit again.
+            Err(InitializeFailure::Silent(message)) => anyhow::bail!(message),
+            Err(InitializeFailure::Refused(refusal)) if attempt < ATTEMPTS => {
                 // A daemon that refused this client and stays is not exiting: asking it
                 // again gets the same answer.
                 if !wait_for_departure(&workspace_root, registration.pid) {
@@ -196,7 +200,9 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
                 );
                 attempt += 1;
             }
-            Err(refusal) => anyhow::bail!("{refusal} (attempt {attempt} of {ATTEMPTS})"),
+            Err(InitializeFailure::Refused(refusal)) => {
+                anyhow::bail!("{refusal} (attempt {attempt} of {ATTEMPTS})")
+            }
         }
     };
     drop(progress);
@@ -207,36 +213,62 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
     outcome
 }
 
+/// Why a daemon did not take this client at `initialize`.
+#[cfg(unix)]
+enum InitializeFailure {
+    /// It refused: the connect failed or the connection closed before an answer. A
+    /// daemon that is exiting does this, so the client may look again.
+    Refused(String),
+    /// It kept the connection and did not answer in time. It is not retried.
+    Silent(String),
+}
+
 /// Connect to the daemon a registration names, forward the editor's `initialize` and
-/// wait for the daemon's first frame. An error means the daemon did not take this
-/// client.
+/// wait for the daemon's first frame, for `limit` at most. An error means the daemon
+/// did not take this client.
 #[cfg(unix)]
 fn initialize_daemon(
     registration: &oxabl_daemon_protocol::Registration,
     initialize: &Message,
-) -> std::result::Result<(Connection, oxabl_daemon::listener::ClientThreads, Message), String> {
+    limit: std::time::Duration,
+) -> std::result::Result<
+    (Connection, oxabl_daemon::listener::ClientThreads, Message),
+    InitializeFailure,
+> {
+    use crossbeam_channel::RecvTimeoutError;
+
     let stream = UnixStream::connect(&registration.socket_path).map_err(|error| {
-        format!(
+        InitializeFailure::Refused(format!(
             "could not connect to the oxabl daemon (pid {}) at {}: {error}",
             registration.pid, registration.socket_path
-        )
+        ))
     })?;
     let (daemon, daemon_threads) = oxabl_daemon::connection_over(stream);
-    let answer = daemon
-        .sender
-        .send(initialize.clone())
-        .ok()
-        .and_then(|()| daemon.receiver.recv().ok());
+    let answer = match daemon.sender.send(initialize.clone()) {
+        Ok(()) => daemon.receiver.recv_timeout(limit),
+        Err(_) => Err(RecvTimeoutError::Disconnected),
+    };
     match answer {
-        Some(answer) => Ok((daemon, daemon_threads, answer)),
-        None => {
+        Ok(answer) => Ok((daemon, daemon_threads, answer)),
+        Err(error) => {
+            // Closing both socket directions ends the framing threads, so nothing of
+            // this attempt stays behind.
             drop(daemon);
             daemon_threads.shutdown();
-            Err(format!(
-                "the oxabl daemon (pid {}) closed the connection before it answered \
-                 `initialize`",
-                registration.pid
-            ))
+            Err(match error {
+                RecvTimeoutError::Disconnected => InitializeFailure::Refused(format!(
+                    "the oxabl daemon (pid {}) closed the connection before it answered \
+                     `initialize`",
+                    registration.pid
+                )),
+                RecvTimeoutError::Timeout => InitializeFailure::Silent(format!(
+                    "the oxabl daemon (pid {}) did not answer `initialize` within {} s. \
+                     It accepted the connection and is left running; stop it with `kill {}`",
+                    registration.pid,
+                    limit.as_secs(),
+                    registration.pid
+                )),
+            })
         }
     }
 }
@@ -575,6 +607,23 @@ const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 #[cfg(unix)]
 fn start_limit(root: &Path) -> std::time::Duration {
     oxabl_common::injected_limit(&root.to_string_lossy()).unwrap_or(START_LIMIT)
+}
+
+/// The longest wait for a daemon's answer to `initialize`, from the moment the
+/// request is sent. It is not the rest of [`START_LIMIT`]: a start that used most of
+/// that limit must not leave the answer no time.
+#[cfg(unix)]
+const INITIALIZE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`INITIALIZE_LIMIT`], or the shorter limit that a test build reads from the root's
+/// path (`OXABL-TEST-LIMIT:lsp.initialize@<ms>`).
+#[cfg(unix)]
+fn initialize_limit(root: &Path) -> std::time::Duration {
+    oxabl_common::injected_limit_at(
+        oxabl_common::panic_sites::LSP_INITIALIZE_LIMIT,
+        &root.to_string_lossy(),
+    )
+    .unwrap_or(INITIALIZE_LIMIT)
 }
 
 /// How long the wait goes on after the last sign that a daemon is starting.
@@ -972,6 +1021,11 @@ pub fn serve_with_first(
         serde_json::from_value(first.params.clone()).context("deserializing InitializeParams")?;
     let declared = declared_workspace_root(&init);
     let requested = anchor_or_current_dir(declared.clone());
+    // Test builds only: a root whose path names the site holds the answer.
+    oxabl_common::hold_if_injected(
+        oxabl_common::panic_sites::DAEMON_INITIALIZE,
+        &requested.to_string_lossy(),
+    );
 
     let mut workspace_root = declared;
     let session_root = match host.bound_root() {
