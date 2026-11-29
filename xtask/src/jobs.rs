@@ -767,6 +767,55 @@ mod tests {
         );
     }
 
+    /// A push to master runs no CI job: the merge group of that commit ran them all. The caches
+    /// of master are saved by `cache.yml` alone, and no CI job saves a cache.
+    #[test]
+    fn a_push_to_master_saves_caches_and_runs_no_ci() {
+        let ci = workflow("ci.yml");
+        let triggers = ci.split("\njobs:\n").next().expect("a header");
+        assert!(!triggers.contains("\n  push:"), "CI runs no job on a push");
+        assert!(
+            triggers.contains("\n  workflow_dispatch:"),
+            "CI runs on request"
+        );
+        assert!(
+            !ci.contains("save-registry"),
+            "no CI job saves the registry"
+        );
+        assert!(
+            !ci.contains("actions/cache/save"),
+            "no CI job saves a cache"
+        );
+
+        let cache = workflow("cache.yml");
+        assert!(
+            cache.contains("on:\n  push:\n    branches: [master]\n"),
+            "the caches are saved on a push to master"
+        );
+        assert!(
+            !cache.contains("pull_request"),
+            "a pull request saves no cache"
+        );
+        assert!(
+            !cache.contains("merge_group"),
+            "a merge group saves no cache"
+        );
+        let registry = job_block(&cache, "registry").join("\n");
+        assert!(
+            registry.contains("save-registry: true"),
+            "the registry is saved"
+        );
+        let musl = job_block(&cache, "musl").join("\n");
+        assert!(
+            musl.contains("actions/cache/save"),
+            "the musl cache is saved"
+        );
+        assert!(
+            musl.contains("cargo xtask ci musl-binary"),
+            "the musl cache holds what the musl-binary job builds"
+        );
+    }
+
     #[test]
     fn codspeed_runs_on_master_and_on_request_only() {
         let workflow = workflow("codspeed.yml");
