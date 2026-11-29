@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use oxabl_ast::{AstPools, Statement, StatementKind};
+use oxabl_ast::{AstPools, StatementKind, StmtList};
 
 use crate::resolve::{SupertypeLookup, lookup_supertype};
 use crate::{
@@ -72,11 +72,11 @@ pub(crate) enum ChainStart<'a> {
 /// `INHERITS` chain. Empty for a file with no class, or a class with no
 /// superclass.
 pub fn inherited_records(
-    program: &[Statement],
+    program: StmtList,
     pools: &AstPools,
     index: &dyn WorkspaceIndex,
 ) -> InheritedRecords {
-    let Some((own, Some(parent))) = program.iter().find_map(|s| match &s.kind {
+    let Some((own, Some(parent))) = pools.stmt_iter(program).find_map(|s| match &s.kind {
         StatementKind::Class { name, inherits, .. } => {
             Some((pools.ident(*name), inherits.as_ref()))
         }
@@ -88,7 +88,7 @@ pub fn inherited_records(
         index,
         Some(IndexName::new(own)),
         ChainStart::Parent {
-            imports: Arc::new(ImportContext::from_statements(program)),
+            imports: Arc::new(ImportContext::from_statements(program, pools)),
             raw: pools.ident(*parent),
         },
     )

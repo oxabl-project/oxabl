@@ -297,7 +297,7 @@ fn bench_fixture_with(
     index: Option<&dyn WorkspaceIndex>,
 ) {
     let parsed = parse_program(source);
-    let program = &parsed.statements;
+    let program = parsed.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
     let ctx = match index {
@@ -434,7 +434,7 @@ fn schema_heavy_source() -> String {
 fn bench_schema_heavy(group: &mut BenchmarkGroup<'_, criterion::measurement::WallTime>) {
     let source = schema_heavy_source();
     let parsed = parse_program(&source);
-    let program = &parsed.statements;
+    let program = parsed.statements;
 
     let schema = oxabl_schema::test_support::schema_from_df(&bench_df());
     let ctx = AnalysisContext::new(FileId::new(1), &source, &schema, &parsed.pools);

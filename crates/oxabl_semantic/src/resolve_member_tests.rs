@@ -15,7 +15,7 @@ fn analyze(source: &str) -> Semantic {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    analyze_file(&program.statements, &ctx)
+    analyze_file(program.statements, &ctx)
 }
 
 /// The method symbols named `name`, in declaration order.
@@ -81,7 +81,7 @@ fn a_local_method_records_its_parameter_list_with_class_names_resolved() {
 /// The resolution of each `MemberAccess` / `MethodCall` in walk order, as
 /// `(member name, resolved symbol name or None, untyped)`.
 fn member_refs(source: &str) -> Vec<(String, Option<String>, bool)> {
-    use oxabl_ast::{AstPools, ExprId, ExpressionKind, Statement, StatementKind};
+    use oxabl_ast::{AstPools, ExprId, ExpressionKind, StatementKind, StmtList};
     fn walk_expr(e_id: ExprId, pools: &AstPools, out: &mut Vec<(oxabl_ast::NodeId, String)>) {
         let e = pools.expr(e_id);
         match &e.kind {
@@ -104,11 +104,11 @@ fn member_refs(source: &str) -> Vec<(String, Option<String>, bool)> {
             _ => {}
         }
     }
-    fn walk(stmts: &[Statement], pools: &AstPools, out: &mut Vec<(oxabl_ast::NodeId, String)>) {
-        for s in stmts {
+    fn walk(stmts: StmtList, pools: &AstPools, out: &mut Vec<(oxabl_ast::NodeId, String)>) {
+        for s in pools.stmt_iter(stmts) {
             match &s.kind {
                 StatementKind::Class { body, .. } | StatementKind::Method { body, .. } => {
-                    walk(body, pools, out)
+                    walk(*body, pools, out)
                 }
                 StatementKind::Assignment { value, .. } => walk_expr(*value, pools, out),
                 _ => {}
@@ -120,9 +120,9 @@ fn member_refs(source: &str) -> Vec<(String, Option<String>, bool)> {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
     let mut nodes = Vec::new();
-    walk(&program.statements, &program.pools, &mut nodes);
+    walk(program.statements, &program.pools, &mut nodes);
     nodes
         .into_iter()
         .map(|(id, name)| {

@@ -25,7 +25,8 @@
 
 use oxabl_ast::{
     AssignPair, AstPools, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, Literal,
-    OnAction, OnKind, RunTarget, Statement, StatementKind, StreamOperation, SubscribeTarget,
+    OnAction, OnKind, RunTarget, Statement, StatementKind, StmtList, StreamOperation,
+    SubscribeTarget,
 };
 use oxabl_common::Diagnostic;
 use smallvec::SmallVec;
@@ -43,7 +44,7 @@ use crate::{
 /// Does not emit diagnostics. Evidence of type mismatches lives in the
 /// populated `types` table, ready for `LINT0004` to consume.
 pub fn check_pass(
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
     tree: &ScopeTree,
     symbols: &SymbolTable,
@@ -72,8 +73,9 @@ struct CheckWalker<'a> {
 }
 
 impl<'a> CheckWalker<'a> {
-    fn walk_block(&mut self, stmts: &[Statement], scope: ScopeId) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList, scope: ScopeId) {
+        let pools = self.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.index.checkpoint();
             self.walk_statement(stmt, scope);
         }
@@ -106,7 +108,7 @@ impl<'a> CheckWalker<'a> {
                 let s = self
                     .find_child_scope(scope, stmt, ScopeKind::Method)
                     .unwrap_or(scope);
-                self.walk_block(parameters, s);
+                self.walk_block(*parameters, s);
             }
             StatementKind::Property {
                 get_body, set_body, ..
@@ -114,65 +116,65 @@ impl<'a> CheckWalker<'a> {
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt, ScopeKind::PropertyGet)
                 {
-                    self.walk_block(body, gs);
+                    self.walk_block(*body, gs);
                 }
                 if let Some(body) = set_body
                     && let Some(ss) = self.find_child_scope(scope, stmt, ScopeKind::PropertySet)
                 {
-                    self.walk_block(body, ss);
+                    self.walk_block(*body, ss);
                 }
             }
 
             // ---- Scope-opening declarations ------------------------------
             StatementKind::Procedure { body, .. } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Procedure) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Function { body, .. } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Function) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Class { body, .. } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Class) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Interface { body, .. } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Interface) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Method {
                 parameters, body, ..
             } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Method) {
-                    self.walk_block(parameters, s);
-                    self.walk_block(body, s);
+                    self.walk_block(*parameters, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Constructor {
                 parameters, body, ..
             } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Constructor) {
-                    self.walk_block(parameters, s);
-                    self.walk_block(body, s);
+                    self.walk_block(*parameters, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Destructor { body } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Destructor) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Catch { body, .. } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Catch) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
             StatementKind::Finally { body } => {
                 if let Some(s) = self.find_child_scope(scope, stmt, ScopeKind::Finally) {
-                    self.walk_block(body, s);
+                    self.walk_block(*body, s);
                 }
             }
 
@@ -195,7 +197,7 @@ impl<'a> CheckWalker<'a> {
                 for &e in self.pools.exprs(*on_actions) {
                     self.check_expression(e, bs);
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -211,7 +213,7 @@ impl<'a> CheckWalker<'a> {
                 for &e in self.pools.exprs(*on_actions) {
                     self.check_expression(e, bs);
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::ForEach {
                 where_clause,
@@ -228,7 +230,7 @@ impl<'a> CheckWalker<'a> {
                 for &e in self.pools.exprs(*on_actions) {
                     self.check_expression(e, bs);
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Find {
                 key_value,
@@ -248,9 +250,9 @@ impl<'a> CheckWalker<'a> {
                 else_branch,
             } => {
                 self.check_expression(*condition, scope);
-                self.walk_statement(then_branch, scope);
+                self.walk_statement(self.pools.stmt(*then_branch), scope);
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb, scope);
+                    self.walk_statement(self.pools.stmt(*eb), scope);
                 }
             }
             StatementKind::Case {
@@ -263,14 +265,14 @@ impl<'a> CheckWalker<'a> {
                     for &v in self.pools.exprs(wb.values) {
                         self.check_expression(v, scope);
                     }
-                    self.walk_block(&wb.body, scope);
+                    self.walk_block(wb.body, scope);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o, scope);
+                    self.walk_block(*o, scope);
                 }
             }
-            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => self.walk_block(body, scope),
-            StatementKind::Label { body, .. } => self.walk_statement(body, scope),
+            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => self.walk_block(*body, scope),
+            StatementKind::Label { body, .. } => self.walk_statement(self.pools.stmt(*body), scope),
 
             // ---- Trigger / preprocessor ----------------------------------
             StatementKind::On { kind } => match kind {
@@ -279,7 +281,7 @@ impl<'a> CheckWalker<'a> {
                         let s = self
                             .find_child_scope(scope, stmt, ScopeKind::Trigger)
                             .unwrap_or(scope);
-                        self.walk_statement(body, s);
+                        self.walk_statement(self.pools.stmt(*body), s);
                     }
                     OnAction::PersistentRun { procedure, in_handle, arguments } => {
                         for arg in procedure
@@ -298,13 +300,13 @@ impl<'a> CheckWalker<'a> {
             StatementKind::TriggerProcedure { .. } => {}
             StatementKind::PreprocIf(pif) => {
                 self.check_expression(pif.condition, scope);
-                self.walk_block(&pif.then_branch, scope);
+                self.walk_block(pif.then_branch, scope);
                 for (c, br) in &pif.elseif_branches {
                     self.check_expression(*c, scope);
-                    self.walk_block(br, scope);
+                    self.walk_block(*br, scope);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb, scope);
+                    self.walk_block(*eb, scope);
                 }
             }
             StatementKind::PreprocDefine { .. } | StatementKind::PreprocUndefine { .. } => {}
@@ -545,7 +547,7 @@ impl<'a> CheckWalker<'a> {
                             .unwrap_or(scope);
                         for trigger in triggers {
                             match &trigger.action {
-                                OnAction::Block(body) => self.walk_statement(body, ts),
+                                OnAction::Block(body) => self.walk_statement(self.pools.stmt(*body), ts),
                                 OnAction::PersistentRun { procedure, in_handle, arguments } => {
                                     for arg in procedure
                                         .expression()
@@ -1013,8 +1015,8 @@ mod tests {
     use oxabl_ast::{
         AstPools, BooleanLiteral, BufferTarget, DataType, DecimalLiteral, ExprId, ExprList,
         Expression, ExpressionKind, Identifier, IntegerLiteral, NameId, NodeId, ParameterDirection,
-        ParameterType, Span, Statement, StatementKind, StringLiteral, TypeSource, UnknownLiteral,
-        XmlSerializeOptions,
+        ParameterType, Span, Statement, StatementKind, StmtList, StringLiteral, TypeSource,
+        UnknownLiteral, XmlSerializeOptions,
     };
     use oxabl_common::FileId;
     use oxabl_schema::Schema;
@@ -1119,10 +1121,19 @@ mod tests {
             })
         }
 
-        fn analyze(&self, stmts: Vec<Statement>) -> crate::Semantic {
+        fn list(&mut self, stmts: Vec<Statement>) -> StmtList {
+            let ids: Vec<_> = stmts
+                .into_iter()
+                .map(|s| self.pools.stmts.push(s))
+                .collect();
+            self.pools.stmts.push_list(&ids)
+        }
+
+        fn analyze(&mut self, stmts: Vec<Statement>) -> crate::Semantic {
+            let program = self.list(stmts);
             let schema = Schema::empty();
             let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &self.pools);
-            analyze_file(&stmts, &ctx)
+            analyze_file(program, &ctx)
         }
     }
 
@@ -1440,10 +1451,10 @@ mod tests {
         let fn_name = b.ident("calc");
         let sem = b.analyze(vec![
             stmt_n(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: fn_name,
                 return_type: DataType::Decimal,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             stmt_n(StatementKind::ExpressionStatement(call)),
         ]);
@@ -1554,7 +1565,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             decl,
             stmt_n(StatementKind::ExpressionStatement(mc)),
@@ -1594,7 +1605,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: StmtList::EMPTY,
             }),
             stmt_n(StatementKind::ExpressionStatement(new_e)),
         ]);
@@ -1664,11 +1675,12 @@ mod tests {
         });
         let pid = param.id;
         let f = b.ident("f");
+        let body = b.list(vec![param]);
         let func = stmt_n(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: f,
             return_type: DataType::Integer,
-            body: vec![param],
+            body,
         });
         let sem = b.analyze(vec![func]);
         assert_eq!(

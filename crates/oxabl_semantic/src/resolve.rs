@@ -30,8 +30,8 @@ use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, ExprId, ExprList, Expression,
     ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier, NodeId,
     OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, RunTarget, Span,
-    Statement, StatementKind, StreamOperation, SubscribeTarget, TypeArguments, TypeSource,
-    UsingSource,
+    Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TypeArguments,
+    TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -52,9 +52,9 @@ use crate::{
     WorkspaceIndex, builtins, diagnostics, resolve_span,
 };
 
-fn method_signature(parameters: &[Statement], pools: &AstPools) -> Vec<String> {
-    parameters
-        .iter()
+fn method_signature(parameters: StmtList, pools: &AstPools) -> Vec<String> {
+    pools
+        .stmt_iter(parameters)
         .filter_map(|parameter| {
             let StatementKind::DefineParameter {
                 direction,
@@ -263,7 +263,7 @@ fn is_bare_run_name(raw: &str) -> bool {
 /// staleness tripwire: `Symbol::table_id` values minted during declare are
 /// only valid under the same schema revision.
 pub fn declare_pass(
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
 ) -> (ScopeTree, SymbolTable, Vec<Diagnostic>, SchemaRevision) {
     let mut walker = Walker::new(ctx, program.len());
@@ -482,8 +482,9 @@ impl<'a> Walker<'a> {
             .is_some_and(|prior_path| exclusive(prior_path, &self.arm_path))
     }
 
-    fn walk_block(&mut self, stmts: &[Statement], scope: ScopeId) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList, scope: ScopeId) {
+        let pools = self.ctx.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.ctx.index.checkpoint();
             self.walk_statement(stmt, scope);
         }
@@ -572,7 +573,7 @@ impl<'a> Walker<'a> {
                     self.tree
                         .push(ScopeKind::Method, scope, stmt.id, self.scope_span(stmt));
                 let _ = sym;
-                self.walk_block(parameters, event_scope);
+                self.walk_block(*parameters, event_scope);
             }
 
             // ---- Property -------------------------------------------------
@@ -610,7 +611,7 @@ impl<'a> Walker<'a> {
                     let getter = self
                         .tree
                         .push(ScopeKind::PropertyGet, scope, stmt.id, get_span);
-                    self.walk_block(body, getter);
+                    self.walk_block(*body, getter);
                 }
                 if let Some(body) = set_body {
                     let setter = self
@@ -618,14 +619,14 @@ impl<'a> Walker<'a> {
                         .push(ScopeKind::PropertySet, scope, stmt.id, set_span);
                     // SET (INPUT pv AS TYPE) parameters bind in the setter scope
                     // so the body can reference them (#58 item B).
-                    self.walk_block(set_parameters, setter);
-                    self.walk_block(body, setter);
+                    self.walk_block(*set_parameters, setter);
+                    self.walk_block(*body, setter);
                 } else if !set_parameters.is_empty() {
                     // Defensive: params without a body still get a scope.
                     let setter = self
                         .tree
                         .push(ScopeKind::PropertySet, scope, stmt.id, set_span);
-                    self.walk_block(set_parameters, setter);
+                    self.walk_block(*set_parameters, setter);
                 }
             }
 
@@ -732,7 +733,7 @@ impl<'a> Walker<'a> {
                 let proc_scope =
                     self.tree
                         .push(ScopeKind::Procedure, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, proc_scope);
+                self.walk_block(*body, proc_scope);
             }
             StatementKind::Function {
                 name,
@@ -765,7 +766,7 @@ impl<'a> Walker<'a> {
                 let fn_scope =
                     self.tree
                         .push(ScopeKind::Function, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, fn_scope);
+                self.walk_block(*body, fn_scope);
             }
 
             // ---- Class / Method / Constructor / Destructor / Interface ----
@@ -806,7 +807,7 @@ impl<'a> Walker<'a> {
                 let class_scope =
                     self.tree
                         .push(ScopeKind::Class, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, class_scope);
+                self.walk_block(*body, class_scope);
             }
             StatementKind::Interface {
                 name,
@@ -835,7 +836,7 @@ impl<'a> Walker<'a> {
                 let iface_scope =
                     self.tree
                         .push(ScopeKind::Interface, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, iface_scope);
+                self.walk_block(*body, iface_scope);
             }
             StatementKind::Method {
                 access,
@@ -858,12 +859,12 @@ impl<'a> Walker<'a> {
                     }
                     ResolvedType::from_declared(dt, *extent)
                 });
-                self.declare_method(stmt, scope, name, parameters, ret, flags);
+                self.declare_method(stmt, scope, name, *parameters, ret, flags);
                 let method_scope =
                     self.tree
                         .push(ScopeKind::Method, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(parameters, method_scope);
-                self.walk_block(body, method_scope);
+                self.walk_block(*parameters, method_scope);
+                self.walk_block(*body, method_scope);
             }
             StatementKind::Constructor {
                 access,
@@ -881,14 +882,14 @@ impl<'a> Walker<'a> {
                     self.scope_span(stmt),
                 );
                 let _ = access;
-                self.walk_block(parameters, cs);
-                self.walk_block(body, cs);
+                self.walk_block(*parameters, cs);
+                self.walk_block(*body, cs);
             }
             StatementKind::Destructor { body } => {
                 let ds =
                     self.tree
                         .push(ScopeKind::Destructor, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, ds);
+                self.walk_block(*body, ds);
             }
 
             // ---- CATCH / FINALLY -----------------------------------------
@@ -913,13 +914,13 @@ impl<'a> Walker<'a> {
                     SymbolFlags::CATCH_VARIABLE,
                     None,
                 );
-                self.walk_block(body, cs);
+                self.walk_block(*body, cs);
             }
             StatementKind::Finally { body } => {
                 let fs = self
                     .tree
                     .push(ScopeKind::Finally, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, fs);
+                self.walk_block(*body, fs);
             }
 
             // ---- Block-introducing statements ----------------------------
@@ -952,13 +953,13 @@ impl<'a> Walker<'a> {
                         );
                     }
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Repeat { body, .. } => {
                 let bs = self
                     .tree
                     .push(ScopeKind::Block, scope, stmt.id, self.scope_span(stmt));
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::ForEach { buffer, body, .. } => {
                 let bs = self
@@ -992,19 +993,19 @@ impl<'a> Walker<'a> {
                         table_id,
                     );
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                self.walk_block(body, scope);
+                self.walk_block(*body, scope);
             }
             StatementKind::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.walk_statement(then_branch, scope);
+                self.walk_statement(self.ctx.pools.stmt(*then_branch), scope);
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb, scope);
+                    self.walk_statement(self.ctx.pools.stmt(*eb), scope);
                 }
             }
             StatementKind::Case {
@@ -1013,14 +1014,14 @@ impl<'a> Walker<'a> {
                 ..
             } => {
                 for branch in when_branches {
-                    self.walk_block(&branch.body, scope);
+                    self.walk_block(branch.body, scope);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o, scope);
+                    self.walk_block(*o, scope);
                 }
             }
             StatementKind::Label { body, .. } => {
-                self.walk_statement(body, scope);
+                self.walk_statement(self.ctx.pools.stmt(*body), scope);
             }
             StatementKind::On { kind } => {
                 use oxabl_ast::{OnAction, OnKind};
@@ -1033,7 +1034,7 @@ impl<'a> Walker<'a> {
                                 stmt.id,
                                 self.scope_span(stmt),
                             );
-                            self.walk_statement(body, ts);
+                            self.walk_statement(self.ctx.pools.stmt(*body), ts);
                         }
                     }
                     OnKind::KeyRemap { .. } => {}
@@ -1049,7 +1050,7 @@ impl<'a> Walker<'a> {
                     .push(ScopeKind::Trigger, scope, stmt.id, self.scope_span(stmt));
                 for trigger in triggers {
                     if let oxabl_ast::OnAction::Block(body) = &trigger.action {
-                        self.walk_statement(body, ts);
+                        self.walk_statement(self.ctx.pools.stmt(*body), ts);
                     }
                 }
             }
@@ -1090,7 +1091,7 @@ impl<'a> Walker<'a> {
                     .chain(pif.else_branch.as_ref());
                 for (arm, branch) in (0u32..).zip(arms) {
                     self.arm_path.push((stmt.id, arm));
-                    self.walk_block(branch, scope);
+                    self.walk_block(*branch, scope);
                     self.arm_path.pop();
                 }
             }
@@ -1533,7 +1534,7 @@ impl<'a> Walker<'a> {
         stmt: &Statement,
         scope: ScopeId,
         name: &Identifier,
-        parameters: &[Statement],
+        parameters: StmtList,
         data_type: Option<ResolvedType>,
         flags: SymbolFlags,
     ) -> Option<SymbolId> {
@@ -1733,7 +1734,7 @@ impl<'a> Walker<'a> {
 /// accumulator and written back at end-of-pass, so re-running the pass is a
 /// no-op. This is the Salsa-ready invariant called out in plan §C7.
 pub fn resolve_pass(
-    program: &[Statement],
+    program: StmtList,
     ctx: &AnalysisContext,
     tree: &ScopeTree,
     symbols: &mut SymbolTable,
@@ -2221,7 +2222,7 @@ impl<'a> ResolveWalker<'a> {
         ctx: &'a AnalysisContext<'a>,
         tree: &'a ScopeTree,
         symbols: &'a mut SymbolTable,
-        program: &[Statement],
+        program: StmtList,
     ) -> Self {
         ResolveWalker {
             ctx,
@@ -2229,8 +2230,8 @@ impl<'a> ResolveWalker<'a> {
             symbols,
             // Sized once: check_pass types nearly every expression, and a
             // table grown as higher ids appear reallocates on the way.
-            references: NodeIndexVec::for_program(program),
-            types: NodeIndexVec::for_program(program),
+            references: NodeIndexVec::for_program(program, ctx.pools),
+            types: NodeIndexVec::for_program(program, ctx.pools),
             diagnostics: Vec::new(),
             counts: FxHashMap::default(),
             block_var_outside: FxHashMap::default(),
@@ -2315,8 +2316,8 @@ impl<'a> ResolveWalker<'a> {
 
     /// Record the file's `USING` imports before anything tries to resolve a
     /// type name through them.
-    fn collect_using_imports(&mut self, program: &[Statement]) {
-        let imports = ImportContext::from_statements(program);
+    fn collect_using_imports(&mut self, program: StmtList) {
+        let imports = ImportContext::from_statements(program, self.ctx.pools);
         if !imports.is_empty() {
             let imports = Arc::new(imports);
             // The table keeps them for the surface walk, which needs an index.
@@ -2914,7 +2915,7 @@ impl<'a> ResolveWalker<'a> {
     /// `Types` namespace. Class names that don't resolve locally are
     /// `External` (cross-file or USING-imported) and stay `Unknown` — the
     /// type-check pass treats `Unknown` as the lattice bottom.
-    fn upgrade_class_types(&mut self, program: &[Statement]) {
+    fn upgrade_class_types(&mut self, program: StmtList) {
         self.upgrade_class_decls(program);
         self.resolve_local_method_params();
     }
@@ -2942,12 +2943,12 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    fn upgrade_class_decls(&mut self, program: &[Statement]) {
+    fn upgrade_class_decls(&mut self, program: StmtList) {
         if !self.symbols.has_class_typed_decl() {
             return;
         }
         let mut decls: Vec<ClassTypedDecl> = Vec::new();
-        self.collect_class_upgrades(program, ScopeId::ROOT, &mut decls);
+        self.collect_class_upgrades(self.ctx.pools.stmts(program), ScopeId::ROOT, &mut decls);
         for decl in decls {
             match decl {
                 ClassTypedDecl::Local(sid, rt) => self.symbols.get_mut(sid).data_type = Some(rt),
@@ -2978,11 +2979,13 @@ impl<'a> ResolveWalker<'a> {
 
     fn collect_class_upgrades(
         &self,
-        stmts: &[Statement],
+        stmts: &[StmtId],
         scope: ScopeId,
         out: &mut Vec<ClassTypedDecl>,
     ) {
-        for stmt in stmts {
+        let pools = self.ctx.pools;
+        for &id in stmts {
+            let stmt = pools.stmt(id);
             let upgrade = match &stmt.kind {
                 StatementKind::VariableDeclaration {
                     name,
@@ -3041,30 +3044,30 @@ impl<'a> ResolveWalker<'a> {
             match &stmt.kind {
                 StatementKind::Procedure { body, .. } => {
                     if let Some(ps) = self.find_child_scope(scope, stmt.id, ScopeKind::Procedure) {
-                        self.collect_class_upgrades(body, ps, out);
+                        self.collect_class_upgrades(pools.stmts(*body), ps, out);
                     }
                 }
                 StatementKind::Function { body, .. } => {
                     if let Some(fs) = self.find_child_scope(scope, stmt.id, ScopeKind::Function) {
-                        self.collect_class_upgrades(body, fs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), fs, out);
                     }
                 }
                 StatementKind::Class { body, .. } => {
                     if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Class) {
-                        self.collect_class_upgrades(body, cs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), cs, out);
                     }
                 }
                 StatementKind::Interface { body, .. } => {
                     if let Some(is_) = self.find_child_scope(scope, stmt.id, ScopeKind::Interface) {
-                        self.collect_class_upgrades(body, is_, out);
+                        self.collect_class_upgrades(pools.stmts(*body), is_, out);
                     }
                 }
                 StatementKind::Method {
                     parameters, body, ..
                 } => {
                     if let Some(ms) = self.find_child_scope(scope, stmt.id, ScopeKind::Method) {
-                        self.collect_class_upgrades(parameters, ms, out);
-                        self.collect_class_upgrades(body, ms, out);
+                        self.collect_class_upgrades(pools.stmts(*parameters), ms, out);
+                        self.collect_class_upgrades(pools.stmts(*body), ms, out);
                     }
                 }
                 StatementKind::Constructor {
@@ -3072,46 +3075,46 @@ impl<'a> ResolveWalker<'a> {
                 } => {
                     if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Constructor)
                     {
-                        self.collect_class_upgrades(parameters, cs, out);
-                        self.collect_class_upgrades(body, cs, out);
+                        self.collect_class_upgrades(pools.stmts(*parameters), cs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), cs, out);
                     }
                 }
                 StatementKind::Destructor { body } => {
                     if let Some(ds) = self.find_child_scope(scope, stmt.id, ScopeKind::Destructor) {
-                        self.collect_class_upgrades(body, ds, out);
+                        self.collect_class_upgrades(pools.stmts(*body), ds, out);
                     }
                 }
                 StatementKind::Do { body, .. } | StatementKind::Repeat { body, .. } => {
                     if let Some(bs) = self.find_child_scope(scope, stmt.id, ScopeKind::Block) {
-                        self.collect_class_upgrades(body, bs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), bs, out);
                     }
                 }
                 StatementKind::ForEach { body, .. } => {
                     if let Some(bs) = self.find_child_scope(scope, stmt.id, ScopeKind::Block) {
-                        self.collect_class_upgrades(body, bs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), bs, out);
                     }
                 }
                 StatementKind::Catch { body, .. } => {
                     if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Catch) {
-                        self.collect_class_upgrades(body, cs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), cs, out);
                     }
                 }
                 StatementKind::Finally { body } => {
                     if let Some(fs) = self.find_child_scope(scope, stmt.id, ScopeKind::Finally) {
-                        self.collect_class_upgrades(body, fs, out);
+                        self.collect_class_upgrades(pools.stmts(*body), fs, out);
                     }
                 }
                 StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                    self.collect_class_upgrades(body, scope, out);
+                    self.collect_class_upgrades(pools.stmts(*body), scope, out);
                 }
                 StatementKind::If {
                     then_branch,
                     else_branch,
                     ..
                 } => {
-                    self.collect_class_upgrades(std::slice::from_ref(&**then_branch), scope, out);
+                    self.collect_class_upgrades(std::slice::from_ref(then_branch), scope, out);
                     if let Some(eb) = else_branch {
-                        self.collect_class_upgrades(std::slice::from_ref(&**eb), scope, out);
+                        self.collect_class_upgrades(std::slice::from_ref(eb), scope, out);
                     }
                 }
                 StatementKind::Case {
@@ -3120,22 +3123,22 @@ impl<'a> ResolveWalker<'a> {
                     ..
                 } => {
                     for wb in when_branches {
-                        self.collect_class_upgrades(&wb.body, scope, out);
+                        self.collect_class_upgrades(pools.stmts(wb.body), scope, out);
                     }
                     if let Some(o) = otherwise {
-                        self.collect_class_upgrades(o, scope, out);
+                        self.collect_class_upgrades(pools.stmts(*o), scope, out);
                     }
                 }
                 StatementKind::Label { body, .. } => {
-                    self.collect_class_upgrades(std::slice::from_ref(&**body), scope, out);
+                    self.collect_class_upgrades(std::slice::from_ref(body), scope, out);
                 }
                 StatementKind::PreprocIf(pif) => {
-                    self.collect_class_upgrades(&pif.then_branch, scope, out);
+                    self.collect_class_upgrades(pools.stmts(pif.then_branch), scope, out);
                     for (_, br) in &pif.elseif_branches {
-                        self.collect_class_upgrades(br, scope, out);
+                        self.collect_class_upgrades(pools.stmts(*br), scope, out);
                     }
                     if let Some(eb) = &pif.else_branch {
-                        self.collect_class_upgrades(eb, scope, out);
+                        self.collect_class_upgrades(pools.stmts(*eb), scope, out);
                     }
                 }
                 _ => {}
@@ -3200,8 +3203,9 @@ impl<'a> ResolveWalker<'a> {
         })
     }
 
-    fn walk_block(&mut self, stmts: &[Statement], scope: ScopeId) {
-        for stmt in stmts {
+    fn walk_block(&mut self, stmts: StmtList, scope: ScopeId) {
+        let pools = self.ctx.pools;
+        for stmt in pools.stmt_iter(stmts) {
             self.ctx.index.checkpoint();
             self.walk_statement(stmt, scope);
         }
@@ -3336,9 +3340,9 @@ impl<'a> ResolveWalker<'a> {
             }
             StatementKind::DefineEvent { parameters, .. } => {
                 if let Some(ev) = self.find_child_scope(scope, stmt.id, ScopeKind::Method) {
-                    self.walk_block(parameters, ev);
+                    self.walk_block(*parameters, ev);
                 } else {
-                    self.walk_block(parameters, scope);
+                    self.walk_block(*parameters, scope);
                 }
             }
             StatementKind::Property {
@@ -3355,12 +3359,12 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertyGet)
                 {
-                    self.walk_block(body, gs);
+                    self.walk_block(*body, gs);
                 }
                 if let Some(ss) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertySet) {
-                    self.walk_block(set_parameters, ss);
+                    self.walk_block(*set_parameters, ss);
                     if let Some(body) = set_body {
-                        self.walk_block(body, ss);
+                        self.walk_block(*body, ss);
                     }
                 }
                 self.in_static = outer;
@@ -3369,7 +3373,7 @@ impl<'a> ResolveWalker<'a> {
             // ---- Scope-opening declarations ------------------------------
             StatementKind::Procedure { body, .. } => {
                 if let Some(ps) = self.find_child_scope(scope, stmt.id, ScopeKind::Procedure) {
-                    self.walk_block(body, ps);
+                    self.walk_block(*body, ps);
                 }
             }
             StatementKind::Function {
@@ -3381,7 +3385,7 @@ impl<'a> ResolveWalker<'a> {
                 self.note_data_type(return_type, scope, identifier_span(name));
                 // A prototype has no scope to bind them in, but the compiler
                 // resolves their types all the same.
-                for param in prototype_parameters {
+                for param in self.ctx.pools.stmt_iter(*prototype_parameters) {
                     let StatementKind::DefineParameter { param_type, .. } = &param.kind else {
                         continue;
                     };
@@ -3402,7 +3406,7 @@ impl<'a> ResolveWalker<'a> {
                     }
                 }
                 if let Some(fs) = self.find_child_scope(scope, stmt.id, ScopeKind::Function) {
-                    self.walk_block(body, fs);
+                    self.walk_block(*body, fs);
                 }
             }
             StatementKind::Class { name, body, .. } => {
@@ -3428,13 +3432,13 @@ impl<'a> ResolveWalker<'a> {
                     {
                         self.cross_file_mut().partial_local_classes.insert(class);
                     }
-                    self.walk_block(body, cs);
+                    self.walk_block(*body, cs);
                     self.current_class = outer;
                 }
             }
             StatementKind::Interface { body, .. } => {
                 if let Some(is_) = self.find_child_scope(scope, stmt.id, ScopeKind::Interface) {
-                    self.walk_block(body, is_);
+                    self.walk_block(*body, is_);
                 }
             }
             StatementKind::Method {
@@ -3450,8 +3454,8 @@ impl<'a> ResolveWalker<'a> {
                 }
                 if let Some(ms) = self.find_child_scope(scope, stmt.id, ScopeKind::Method) {
                     let outer = std::mem::replace(&mut self.in_static, *is_static);
-                    self.walk_block(parameters, ms);
-                    self.walk_block(body, ms);
+                    self.walk_block(*parameters, ms);
+                    self.walk_block(*body, ms);
                     self.in_static = outer;
                 }
             }
@@ -3463,14 +3467,14 @@ impl<'a> ResolveWalker<'a> {
             } => {
                 if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Constructor) {
                     let outer = std::mem::replace(&mut self.in_static, *is_static);
-                    self.walk_block(parameters, cs);
-                    self.walk_block(body, cs);
+                    self.walk_block(*parameters, cs);
+                    self.walk_block(*body, cs);
                     self.in_static = outer;
                 }
             }
             StatementKind::Destructor { body } => {
                 if let Some(ds) = self.find_child_scope(scope, stmt.id, ScopeKind::Destructor) {
-                    self.walk_block(body, ds);
+                    self.walk_block(*body, ds);
                 }
             }
             StatementKind::Catch {
@@ -3480,12 +3484,12 @@ impl<'a> ResolveWalker<'a> {
             } => {
                 self.note_class_name(error_type, scope, identifier_span(error_var));
                 if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Catch) {
-                    self.walk_block(body, cs);
+                    self.walk_block(*body, cs);
                 }
             }
             StatementKind::Finally { body } => {
                 if let Some(fs) = self.find_child_scope(scope, stmt.id, ScopeKind::Finally) {
-                    self.walk_block(body, fs);
+                    self.walk_block(*body, fs);
                 }
             }
 
@@ -3532,7 +3536,7 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*on_actions) {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Repeat {
                 while_condition,
@@ -3549,7 +3553,7 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*on_actions) {
                     self.walk_expression(e, bs, AccessMode::Read);
                 }
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::ForEach {
                 buffer,
@@ -3594,7 +3598,7 @@ impl<'a> ResolveWalker<'a> {
                     .max()
                     .unwrap_or(stmt.span.start);
                 self.note_unmodelled_text(after(stmt.span, first_end), bs);
-                self.walk_block(body, bs);
+                self.walk_block(*body, bs);
             }
             StatementKind::Find {
                 buffer,
@@ -3633,9 +3637,9 @@ impl<'a> ResolveWalker<'a> {
                 else_branch,
             } => {
                 self.walk_expression(*condition, scope, AccessMode::Read);
-                self.walk_statement(then_branch, scope);
+                self.walk_statement(self.ctx.pools.stmt(*then_branch), scope);
                 if let Some(eb) = else_branch {
-                    self.walk_statement(eb, scope);
+                    self.walk_statement(self.ctx.pools.stmt(*eb), scope);
                 }
             }
             StatementKind::Case {
@@ -3648,17 +3652,17 @@ impl<'a> ResolveWalker<'a> {
                     for &v in self.ctx.pools.exprs(wb.values) {
                         self.walk_expression(v, scope, AccessMode::Read);
                     }
-                    self.walk_block(&wb.body, scope);
+                    self.walk_block(wb.body, scope);
                 }
                 if let Some(o) = otherwise {
-                    self.walk_block(o, scope);
+                    self.walk_block(*o, scope);
                 }
             }
             StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
-                self.walk_block(body, scope);
+                self.walk_block(*body, scope);
             }
             StatementKind::Label { body, .. } => {
-                self.walk_statement(body, scope);
+                self.walk_statement(self.ctx.pools.stmt(*body), scope);
             }
 
             // ---- Trigger / preprocessor ---------------------------------
@@ -3687,7 +3691,7 @@ impl<'a> ResolveWalker<'a> {
                             let ts = self
                                 .find_child_scope(scope, stmt.id, ScopeKind::Trigger)
                                 .unwrap_or(scope);
-                            self.walk_statement(body, ts);
+                            self.walk_statement(self.ctx.pools.stmt(*body), ts);
                         }
                         OnAction::PersistentRun {
                             procedure,
@@ -3713,13 +3717,13 @@ impl<'a> ResolveWalker<'a> {
             }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
-                self.walk_block(&pif.then_branch, scope);
+                self.walk_block(pif.then_branch, scope);
                 for (c, br) in &pif.elseif_branches {
                     self.walk_expression(*c, scope, AccessMode::Read);
-                    self.walk_block(br, scope);
+                    self.walk_block(*br, scope);
                 }
                 if let Some(eb) = &pif.else_branch {
-                    self.walk_block(eb, scope);
+                    self.walk_block(*eb, scope);
                 }
             }
             StatementKind::PreprocDefine { .. } | StatementKind::PreprocUndefine { .. } => {}
@@ -4208,7 +4212,9 @@ impl<'a> ResolveWalker<'a> {
                             .unwrap_or(scope);
                         for trigger in triggers {
                             match &trigger.action {
-                                OnAction::Block(body) => self.walk_statement(body, ts),
+                                OnAction::Block(body) => {
+                                    self.walk_statement(self.ctx.pools.stmt(*body), ts)
+                                }
                                 OnAction::PersistentRun {
                                     procedure,
                                     in_handle,
@@ -8785,6 +8791,26 @@ mod tests {
         TEST_POOLS.with(|p| p.borrow_mut().exprs.push_list(items))
     }
 
+    /// Store a hand-built statement list in the thread's pools.
+    fn list(stmts: Vec<Statement>) -> StmtList {
+        TEST_POOLS.with(|p| {
+            let mut pools = p.borrow_mut();
+            let ids: Vec<_> = stmts.into_iter().map(|s| pools.stmts.push(s)).collect();
+            pools.stmts.push_list(&ids)
+        })
+    }
+
+    /// Store one hand-built statement in the thread's pools.
+    fn sid(stmt: Statement) -> StmtId {
+        TEST_POOLS.with(|p| p.borrow_mut().stmts.push(stmt))
+    }
+
+    /// The program that `stmts` makes. Call it before `with_ctx`, which holds
+    /// the pools.
+    fn prog(stmts: &[Statement]) -> StmtList {
+        list(stmts.to_vec())
+    }
+
     fn expr_nid(id: ExprId) -> NodeId {
         TEST_POOLS.with(|p| p.borrow().expr(id).id)
     }
@@ -8813,8 +8839,9 @@ mod tests {
 
     fn run(stmts: Vec<Statement>) -> (ScopeTree, SymbolTable, Vec<Diagnostic>) {
         let schema = Schema::empty();
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, symbols, diags, _rev) = declare_pass(&stmts, ctx);
+            let (tree, symbols, diags, _rev) = declare_pass(program, ctx);
             (tree, symbols, diags)
         })
     }
@@ -9185,7 +9212,7 @@ mod tests {
             is_static: false,
             is_abstract: false,
             name: id("myEvent"),
-            parameters: vec![],
+            parameters: list(vec![]),
         })]);
         let s = find_symbol(&tree, &symbols, NamespaceId::Events, "myEvent").unwrap();
         assert_eq!(s.kind, SymbolKind::Event);
@@ -9195,7 +9222,7 @@ mod tests {
     fn procedure_declares_name_and_opens_scope() {
         let (tree, symbols, diags) = run(vec![stmt(StatementKind::Procedure {
             name: id("doThing"),
-            body: vec![var_stmt("local", DataType::Integer)],
+            body: list(vec![var_stmt("local", DataType::Integer)]),
             is_prototype: false,
             is_external: false,
         })]);
@@ -9215,10 +9242,10 @@ mod tests {
     #[test]
     fn function_declares_return_type() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("sum"),
             return_type: DataType::Integer,
-            body: vec![],
+            body: list(vec![]),
         })]);
         let f = find_symbol(&tree, &symbols, NamespaceId::Functions, "sum").unwrap();
         assert_eq!(
@@ -9236,7 +9263,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![],
+            body: list(vec![]),
         })]);
         let c = find_symbol(&tree, &symbols, NamespaceId::Types, "Foo").unwrap();
         assert_eq!(c.kind, SymbolKind::Class);
@@ -9252,7 +9279,7 @@ mod tests {
             is_abstract: true,
             is_final: true,
             use_widget_pool: false,
-            body: vec![],
+            body: list(vec![]),
         })]);
         let c = find_symbol(&tree, &symbols, NamespaceId::Types, "Base").unwrap();
         assert!(c.flags.contains(SymbolFlags::ABSTRACT));
@@ -9264,7 +9291,7 @@ mod tests {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Interface {
             name: id("IFoo"),
             inherits: vec![],
-            body: vec![],
+            body: list(vec![]),
         })]);
         let i = find_symbol(&tree, &symbols, NamespaceId::Types, "IFoo").unwrap();
         assert_eq!(i.kind, SymbolKind::Interface);
@@ -9279,7 +9306,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: list(vec![stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -9287,9 +9314,9 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("doIt"),
-                parameters: vec![],
-                body: vec![],
-            })],
+                parameters: StmtList::EMPTY,
+                body: StmtList::EMPTY,
+            })]),
         })]);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::Method));
     }
@@ -9303,12 +9330,12 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Constructor {
+            body: list(vec![stmt(StatementKind::Constructor {
                 access: AccessModifier::Public,
                 is_static: false,
-                parameters: vec![],
-                body: vec![],
-            })],
+                parameters: StmtList::EMPTY,
+                body: StmtList::EMPTY,
+            })]),
         })]);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::Constructor));
     }
@@ -9322,7 +9349,9 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Destructor { body: vec![] })],
+            body: list(vec![stmt(StatementKind::Destructor {
+                body: StmtList::EMPTY,
+            })]),
         })]);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::Destructor));
     }
@@ -9336,9 +9365,9 @@ mod tests {
             name: id("Name"),
             data_type: DataType::Character,
             no_undo: false,
-            get_body: Some(vec![]),
-            set_body: Some(vec![]),
-            set_parameters: vec![],
+            get_body: Some(StmtList::EMPTY),
+            set_body: Some(StmtList::EMPTY),
+            set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
         })]);
@@ -9357,9 +9386,9 @@ mod tests {
             name: id("X"),
             data_type: DataType::Integer,
             no_undo: false,
-            get_body: Some(vec![]),
+            get_body: Some(StmtList::EMPTY),
             set_body: None,
-            set_parameters: vec![],
+            set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
         })]);
@@ -9372,7 +9401,7 @@ mod tests {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Catch {
             error_var: id("e"),
             error_type: "Progress.Lang.Error".into(),
-            body: vec![],
+            body: list(vec![]),
         })]);
         let catch_scope = tree
             .iter()
@@ -9406,7 +9435,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
-            body: vec![],
+            body: list(vec![]),
         })]);
         // Counter must not leak into file scope.
         assert!(find_symbol(&tree, &symbols, NamespaceId::Values, "i").is_none());
@@ -9450,7 +9479,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: ExprList::EMPTY,
-                body: vec![],
+                body: list(vec![]),
             }),
         ];
         let (tree, symbols, _refs, _types) = run_full(&stmts);
@@ -9491,7 +9520,7 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
-            body: vec![],
+            body: list(vec![]),
         })]);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Buffers, "Customer").is_none());
         let block = tree
@@ -9521,7 +9550,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: ExprList::EMPTY,
-                body: vec![var_stmt("x", DataType::Character)],
+                body: list(vec![var_stmt("x", DataType::Character)]),
             }),
         ]);
         // ABL scopes `DEFINE VARIABLE` to the routine, not the block. The
@@ -9571,7 +9600,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
-            body: vec![var_stmt("x", DataType::Integer)],
+            body: list(vec![var_stmt("x", DataType::Integer)]),
         });
         let b_block = stmt(StatementKind::Do {
             loop_var: None,
@@ -9581,18 +9610,18 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
-            body: vec![var_stmt("x", DataType::Integer)],
+            body: list(vec![var_stmt("x", DataType::Integer)]),
         });
         let (_tree, _symbols, diags) = run(vec![
             stmt(StatementKind::Procedure {
                 name: id("a"),
-                body: vec![a_block],
+                body: list(vec![a_block]),
                 is_prototype: false,
                 is_external: false,
             }),
             stmt(StatementKind::Procedure {
                 name: id("b"),
-                body: vec![b_block],
+                body: list(vec![b_block]),
                 is_prototype: false,
                 is_external: false,
             }),
@@ -9606,13 +9635,13 @@ mod tests {
     #[test]
     fn multiple_params_ordered_in_scope() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("calc"),
             return_type: DataType::Integer,
-            body: vec![
+            body: list(vec![
                 param_stmt("a", ParameterDirection::Input, DataType::Integer),
                 param_stmt("b", ParameterDirection::Input, DataType::Integer),
-            ],
+            ]),
         })]);
         let fn_scope = tree
             .iter()
@@ -9644,13 +9673,13 @@ mod tests {
         let (_t, _s, diags) = run(vec![
             stmt(StatementKind::Procedure {
                 name: id("p"),
-                body: vec![],
+                body: list(vec![]),
                 is_prototype: false,
                 is_external: false,
             }),
             stmt(StatementKind::Procedure {
                 name: id("p"),
-                body: vec![],
+                body: list(vec![]),
                 is_prototype: false,
                 is_external: false,
             }),
@@ -9664,22 +9693,22 @@ mod tests {
     #[test]
     fn function_forward_then_definition_no_sem0001() {
         let def = stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("getVal"),
             return_type: DataType::Character,
-            body: vec![param_stmt(
+            body: list(vec![param_stmt(
                 "sValue",
                 ParameterDirection::Input,
                 DataType::Character,
-            )],
+            )]),
         });
         let def_id = def.id;
         let (tree, symbols, diags) = run(vec![
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("getVal"),
                 return_type: DataType::Character,
-                body: vec![], // FORWARD prototype
+                body: list(vec![]), // FORWARD prototype
             }),
             def,
         ]);
@@ -9699,20 +9728,20 @@ mod tests {
     fn function_in_super_then_definition_no_sem0001() {
         let (_t, _s, diags) = run(vec![
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("getVal"),
                 return_type: DataType::Character,
-                body: vec![], // IN SUPER prototype
+                body: list(vec![]), // IN SUPER prototype
             }),
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("getVal"),
                 return_type: DataType::Character,
-                body: vec![param_stmt(
+                body: list(vec![param_stmt(
                     "s",
                     ParameterDirection::Input,
                     DataType::Character,
-                )],
+                )]),
             }),
         ]);
         assert!(
@@ -9724,10 +9753,10 @@ mod tests {
     #[test]
     fn function_prototype_only_no_sem0001() {
         let (tree, symbols, diags) = run(vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("get-value"),
             return_type: DataType::Character,
-            body: vec![], // IN hMisc — external only
+            body: list(vec![]), // IN hMisc — external only
         })]);
         assert!(diags.is_empty(), "{diags:?}");
         let s = find_symbol(&tree, &symbols, NamespaceId::Functions, "get-value").unwrap();
@@ -9737,10 +9766,10 @@ mod tests {
     #[test]
     fn function_map_to_prototype_only_no_sem0001() {
         let (tree, symbols, diags) = run(vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("mappedFn"),
             return_type: DataType::Integer,
-            body: vec![], // MAP TO … IN handle
+            body: list(vec![]), // MAP TO … IN handle
         })]);
         assert!(diags.is_empty(), "{diags:?}");
         let s = find_symbol(&tree, &symbols, NamespaceId::Functions, "mappedfn").unwrap();
@@ -9751,16 +9780,16 @@ mod tests {
     fn function_two_full_definitions_still_sem0001() {
         let (_t, _s, diags) = run(vec![
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f"),
                 return_type: DataType::Integer,
-                body: vec![var_stmt("x", DataType::Integer)],
+                body: list(vec![var_stmt("x", DataType::Integer)]),
             }),
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f"),
                 return_type: DataType::Integer,
-                body: vec![var_stmt("y", DataType::Integer)],
+                body: list(vec![var_stmt("y", DataType::Integer)]),
             }),
         ]);
         assert_eq!(diags.len(), 1, "{diags:?}");
@@ -9770,19 +9799,19 @@ mod tests {
     #[test]
     fn function_two_prototypes_no_sem0001() {
         let proto0 = stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![],
+            body: list(vec![]),
         });
         let proto0_id = proto0.id;
         let (tree, symbols, diags) = run(vec![
             proto0,
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: list(vec![]),
             }),
         ]);
         assert!(diags.is_empty(), "{diags:?}");
@@ -9800,19 +9829,19 @@ mod tests {
     #[test]
     fn function_definition_then_forward_no_sem0001() {
         let def = stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![var_stmt("x", DataType::Integer)],
+            body: list(vec![var_stmt("x", DataType::Integer)]),
         });
         let def_id = def.id;
         let (tree, symbols, diags) = run(vec![
             def,
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f"),
                 return_type: DataType::Integer,
-                body: vec![], // trailing FORWARD
+                body: list(vec![]), // trailing FORWARD
             }),
         ]);
         assert!(
@@ -9828,28 +9857,28 @@ mod tests {
     fn function_forward_and_in_super_then_definition_no_sem0001() {
         // WebSpeed/ADM common pattern: FORWARD + IN SUPER + definition.
         let def = stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("getVal"),
             return_type: DataType::Character,
-            body: vec![param_stmt(
+            body: list(vec![param_stmt(
                 "s",
                 ParameterDirection::Input,
                 DataType::Character,
-            )],
+            )]),
         });
         let def_id = def.id;
         let (tree, symbols, diags) = run(vec![
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("getVal"),
                 return_type: DataType::Character,
-                body: vec![], // FORWARD prototype
+                body: list(vec![]), // FORWARD prototype
             }),
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("getVal"),
                 return_type: DataType::Character,
-                body: vec![], // IN SUPER prototype
+                body: list(vec![]), // IN SUPER prototype
             }),
             def,
         ]);
@@ -9874,7 +9903,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![
+            body: list(vec![
                 stmt(StatementKind::Method {
                     extent: None,
                     access: AccessModifier::Private,
@@ -9883,8 +9912,8 @@ mod tests {
                     is_override: false,
                     return_type: Some(DataType::Character),
                     name: id("m"),
-                    parameters: vec![],
-                    body: vec![],
+                    parameters: StmtList::EMPTY,
+                    body: StmtList::EMPTY,
                 }),
                 stmt(StatementKind::Method {
                     extent: None,
@@ -9894,10 +9923,10 @@ mod tests {
                     is_override: false,
                     return_type: None,
                     name: id("m"),
-                    parameters: vec![],
-                    body: vec![],
+                    parameters: StmtList::EMPTY,
+                    body: StmtList::EMPTY,
                 }),
-            ],
+            ]),
         })]);
         assert!(
             diags.iter().any(|d| d.code.0 == diagnostics::SEM0001),
@@ -9914,7 +9943,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![
+            body: list(vec![
                 stmt(StatementKind::Method {
                     extent: None,
                     access: AccessModifier::Public,
@@ -9923,12 +9952,12 @@ mod tests {
                     is_override: false,
                     return_type: Some(DataType::Integer),
                     name: id("m"),
-                    parameters: vec![param_stmt(
+                    parameters: list(vec![param_stmt(
                         "value",
                         ParameterDirection::Input,
                         DataType::Integer,
-                    )],
-                    body: vec![],
+                    )]),
+                    body: StmtList::EMPTY,
                 }),
                 stmt(StatementKind::Method {
                     extent: None,
@@ -9938,14 +9967,14 @@ mod tests {
                     is_override: false,
                     return_type: Some(DataType::Character),
                     name: id("m"),
-                    parameters: vec![param_stmt(
+                    parameters: list(vec![param_stmt(
                         "value",
                         ParameterDirection::Input,
                         DataType::Character,
-                    )],
-                    body: vec![],
+                    )]),
+                    body: StmtList::EMPTY,
                 }),
-            ],
+            ]),
         })]);
         assert!(
             diags.iter().all(|d| d.code.0 != diagnostics::SEM0001),
@@ -10161,9 +10190,9 @@ mod tests {
                     value: true,
                 },
             )))),
-            then_branch: vec![var_stmt("x", DataType::Integer)],
+            then_branch: list(vec![var_stmt("x", DataType::Integer)]),
             elseif_branches: vec![],
-            else_branch: Some(vec![var_stmt("y", DataType::Character)]),
+            else_branch: Some(list(vec![var_stmt("y", DataType::Character)])),
         }))];
         let (tree, symbols, _) = run(stmts);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Values, "x").is_some());
@@ -10180,7 +10209,7 @@ mod tests {
                     widgets: vec![],
                 }],
                 anywhere: false,
-                action: OnAction::Block(Box::new(stmt(StatementKind::Block(vec![])))),
+                action: OnAction::Block(sid(stmt(StatementKind::Block(StmtList::EMPTY)))),
             },
         })]);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::Trigger));
@@ -10214,8 +10243,8 @@ mod tests {
                     value: true,
                 },
             )))),
-            then_branch: Box::new(var_stmt("in_then", DataType::Integer)),
-            else_branch: Some(Box::new(var_stmt("in_else", DataType::Integer))),
+            then_branch: sid(var_stmt("in_then", DataType::Integer)),
+            else_branch: Some(sid(var_stmt("in_else", DataType::Integer))),
         })]);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Values, "in_then").is_some());
         assert!(find_symbol(&tree, &symbols, NamespaceId::Values, "in_else").is_some());
@@ -10226,10 +10255,10 @@ mod tests {
     #[test]
     fn function_symbol_and_body_scope_distinct() {
         let (tree, _s, _d) = run(vec![stmt(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("f"),
             return_type: DataType::Integer,
-            body: vec![var_stmt("local", DataType::Integer)],
+            body: list(vec![var_stmt("local", DataType::Integer)]),
         })]);
         // Function scope exists; `local` must be inside it.
         let fn_scope = tree
@@ -10251,16 +10280,16 @@ mod tests {
     fn two_functions_distinct_symbols() {
         let (tree, symbols, _) = run(vec![
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f1"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: list(vec![]),
             }),
             stmt(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("f2"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: list(vec![]),
             }),
         ]);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Functions, "f1").is_some());
@@ -10286,7 +10315,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: list(vec![stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -10294,13 +10323,13 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![param_stmt(
+                parameters: list(vec![param_stmt(
                     "arg",
                     ParameterDirection::Input,
                     DataType::Integer,
-                )],
-                body: vec![var_stmt("local", DataType::Character)],
-            })],
+                )]),
+                body: list(vec![var_stmt("local", DataType::Character)]),
+            })]),
         })]);
         // Method scope holds both the parameter and the local.
         let method = tree
@@ -10335,7 +10364,7 @@ mod tests {
             is_abstract: true,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: list(vec![stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -10343,9 +10372,9 @@ mod tests {
                 is_override: false,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![],
-                body: vec![],
-            })],
+                parameters: StmtList::EMPTY,
+                body: StmtList::EMPTY,
+            })]),
         })]);
         let class_scope = tree
             .iter()
@@ -10370,7 +10399,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Method {
+            body: list(vec![stmt(StatementKind::Method {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: false,
@@ -10378,9 +10407,9 @@ mod tests {
                 is_override: true,
                 return_type: None,
                 name: id("m"),
-                parameters: vec![],
-                body: vec![],
-            })],
+                parameters: StmtList::EMPTY,
+                body: StmtList::EMPTY,
+            })]),
         })]);
         let class_scope = tree
             .iter()
@@ -10405,19 +10434,19 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![stmt(StatementKind::Property {
+            body: list(vec![stmt(StatementKind::Property {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: true,
                 name: id("Count"),
                 data_type: DataType::Integer,
                 no_undo: true,
-                get_body: Some(vec![]),
-                set_body: Some(vec![]),
-                set_parameters: vec![],
+                get_body: Some(StmtList::EMPTY),
+                set_body: Some(StmtList::EMPTY),
+                set_parameters: StmtList::EMPTY,
                 get_span: None,
                 set_span: None,
-            })],
+            })]),
         })]);
         let class_scope = tree
             .iter()
@@ -10643,9 +10672,10 @@ mod tests {
         NodeIndexVec<ResolvedType>,
     ) {
         let schema = Schema::empty();
+        let program = prog(stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, mut symbols, _diags, rev) = declare_pass(stmts, ctx);
-            let (refs, types, _rd) = resolve_pass(stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _diags, rev) = declare_pass(program, ctx);
+            let (refs, types, _rd) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -10660,12 +10690,13 @@ mod tests {
         NodeIndexVec<ResolvedType>,
     ) {
         let schema = Schema::empty();
+        let program = prog(stmts);
         TEST_POOLS.with(|p| {
             let pools = p.borrow();
             let mut ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
             ctx.schema_loaded = schema_loaded;
-            let (tree, mut symbols, _diags, rev) = declare_pass(stmts, &ctx);
-            let (refs, types, _rd) = resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _diags, rev) = declare_pass(program, &ctx);
+            let (refs, types, _rd) = resolve_pass(program, &ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -10685,9 +10716,10 @@ mod tests {
         NodeIndexVec<Resolution>,
         NodeIndexVec<ResolvedType>,
     ) {
+        let program = prog(stmts);
         with_ctx("", schema, |ctx| {
-            let (tree, mut symbols, _diags, rev) = declare_pass(stmts, ctx);
-            let (refs, types, _rd) = resolve_pass(stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _diags, rev) = declare_pass(program, ctx);
+            let (refs, types, _rd) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -10695,7 +10727,8 @@ mod tests {
     /// Full `analyze_file` (declare + resolve + check) against a loaded
     /// schema — used when a test asserts on check-pass expression types.
     fn run_analyze_with_schema(stmts: &[Statement], schema: &Schema) -> crate::Semantic {
-        with_ctx("", schema, |ctx| crate::analyze_file(stmts, ctx))
+        let program = prog(stmts);
+        with_ctx("", schema, |ctx| crate::analyze_file(program, ctx))
     }
 
     fn resolution_of(refs: &NodeIndexVec<Resolution>, id: NodeId) -> &Resolution {
@@ -10768,7 +10801,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
-            body: vec![stmt_n(StatementKind::ExpressionStatement(inner_use))],
+            body: list(vec![stmt_n(StatementKind::ExpressionStatement(inner_use))]),
         });
         let stmts = vec![var_stmt_n("outer", DataType::Integer), do_block];
         let (_tree, symbols, refs, _) = run_full(&stmts);
@@ -10799,7 +10832,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
-            body: vec![stmt_n(StatementKind::ExpressionStatement(block_use))],
+            body: list(vec![stmt_n(StatementKind::ExpressionStatement(block_use))]),
         });
         let stmts = vec![var_stmt_n("x", DataType::Character), do_block];
         let (tree, symbols, refs, _) = run_full(&stmts);
@@ -10873,10 +10906,10 @@ mod tests {
         let call_id = expr_nid(call);
         let stmts = vec![
             stmt_n(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("calc"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: list(vec![]),
             }),
             stmt_n(StatementKind::ExpressionStatement(call)),
         ];
@@ -10915,10 +10948,10 @@ mod tests {
         });
         let stmts = vec![
             stmt_n(StatementKind::Function {
-                prototype_parameters: Vec::new(),
+                prototype_parameters: StmtList::EMPTY,
                 name: id("calc"),
                 return_type: DataType::Integer,
-                body: vec![],
+                body: list(vec![]),
             }),
             var_stmt_n("a", DataType::Integer),
             stmt_n(StatementKind::ExpressionStatement(call)),
@@ -10954,7 +10987,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: list(vec![]),
             }),
             stmt_n(StatementKind::ExpressionStatement(new_expr)),
         ];
@@ -11184,7 +11217,8 @@ mod tests {
     fn declare_buffer_links_schema_table_id() {
         let schema = test_schema();
         let (stmts, _, _) = buffer_customer_stmts("CustNum");
-        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(&stmts, ctx));
+        let program = prog(&stmts);
+        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(program, ctx));
         let bsym = tree
             .resolve_name(ScopeId::ROOT, NamespaceId::Buffers, "bcust")
             .expect("buffer declared");
@@ -11209,7 +11243,8 @@ mod tests {
             is_shared: false,
             is_new_global_shared: false,
         })];
-        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(&stmts, ctx));
+        let program = prog(&stmts);
+        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(program, ctx));
         let bsym = tree
             .resolve_name(ScopeId::ROOT, NamespaceId::Buffers, "b")
             .expect("buffer declared");
@@ -11231,7 +11266,8 @@ mod tests {
             is_shared: false,
             is_new_global_shared: false,
         })];
-        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(&stmts, ctx));
+        let program = prog(&stmts);
+        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(program, ctx));
         let bsym = tree
             .resolve_name(ScopeId::ROOT, NamespaceId::Buffers, "b")
             .expect("buffer declared");
@@ -11247,9 +11283,10 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
-            body: vec![],
+            body: list(vec![]),
         })];
-        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(&stmts, ctx));
+        let program = prog(&stmts);
+        let (tree, symbols, _d, _rev) = with_ctx("", &schema, |ctx| declare_pass(program, ctx));
         let block = tree
             .iter()
             .find(|(_, s)| s.kind() == ScopeKind::Block)
@@ -11535,13 +11572,14 @@ mod tests {
         // between a revision mismatch and a silently-wrong resolution.
         let schema_a = test_schema();
         let stmts = vec![stmt_n(StatementKind::ExpressionStatement(id_expr("x")))];
+        let program = prog(&stmts);
         let (tree, mut symbols, _d, declare_revision) =
-            with_ctx("", &schema_a, |ctx_a| declare_pass(&stmts, ctx_a));
+            with_ctx("", &schema_a, |ctx_a| declare_pass(program, ctx_a));
 
         let schema_b = Schema::empty();
         assert_ne!(declare_revision, schema_b.revision());
         with_ctx("", &schema_b, |ctx_b| {
-            let _ = resolve_pass(&stmts, ctx_b, &tree, &mut symbols, declare_revision);
+            let _ = resolve_pass(program, ctx_b, &tree, &mut symbols, declare_revision);
         });
     }
 
@@ -11865,11 +11903,15 @@ mod tests {
         ];
 
         let schema = Schema::empty();
+        let baseline_program = prog(&baseline);
+        let with_skip_program = prog(&with_skip);
         with_ctx("", &schema, |ctx| {
-            let (tree_a, mut sym_a, _d, rev_a) = declare_pass(&baseline, ctx);
-            let (refs_a, _t, diags_a) = resolve_pass(&baseline, ctx, &tree_a, &mut sym_a, rev_a);
-            let (tree_b, mut sym_b, _d, rev_b) = declare_pass(&with_skip, ctx);
-            let (refs_b, _t, diags_b) = resolve_pass(&with_skip, ctx, &tree_b, &mut sym_b, rev_b);
+            let (tree_a, mut sym_a, _d, rev_a) = declare_pass(baseline_program, ctx);
+            let (refs_a, _t, diags_a) =
+                resolve_pass(baseline_program, ctx, &tree_a, &mut sym_a, rev_a);
+            let (tree_b, mut sym_b, _d, rev_b) = declare_pass(with_skip_program, ctx);
+            let (refs_b, _t, diags_b) =
+                resolve_pass(with_skip_program, ctx, &tree_b, &mut sym_b, rev_b);
 
             assert_eq!(refs_a.iter().count(), refs_b.iter().count());
             assert_eq!(refs_b.iter().count(), 0);
@@ -11928,14 +11970,15 @@ mod tests {
     fn unmodelled_touch_flush_is_idempotent() {
         let stmts = vec![var_stmt_n("x", DataType::Integer), skipped_stmt_n(&["x"])];
         let schema = Schema::empty();
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, mut symbols, _d, rev) = declare_pass(&stmts, ctx);
-            let _ = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
+            let _ = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             let first: Vec<_> = symbols
                 .iter()
                 .map(|(_, s)| (s.flags, s.read_count, s.write_count))
                 .collect();
-            let _ = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
+            let _ = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             let second: Vec<_> = symbols
                 .iter()
                 .map(|(_, s)| (s.flags, s.read_count, s.write_count))
@@ -11954,10 +11997,11 @@ mod tests {
             stmt_n(StatementKind::ExpressionStatement(use_x)),
         ];
         let schema = Schema::empty();
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, mut symbols, _d, rev) = declare_pass(&stmts, ctx);
-            let _ = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
-            let _ = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
+            let _ = resolve_pass(program, ctx, &tree, &mut symbols, rev);
+            let _ = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             let x = symbols
                 .iter()
                 .find(|(_, s)| s.name == fold_atom("x") && s.kind == SymbolKind::Variable)
@@ -12007,7 +12051,7 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
-            body: vec![],
+            body: list(vec![]),
         })];
         let (_t, symbols, _r, _) = run_full(&stmts);
         let b = symbols
@@ -12228,10 +12272,10 @@ mod tests {
     #[test]
     fn resolve_types_side_table_contains_function_return_type() {
         let fdecl = stmt_n(StatementKind::Function {
-            prototype_parameters: Vec::new(),
+            prototype_parameters: StmtList::EMPTY,
             name: id("sum"),
             return_type: DataType::Decimal,
-            body: vec![],
+            body: list(vec![]),
         });
         let fid = fdecl.id;
         let stmts = vec![fdecl];
@@ -12251,9 +12295,9 @@ mod tests {
             name: id("Name"),
             data_type: DataType::Character,
             no_undo: false,
-            get_body: Some(vec![]),
-            set_body: Some(vec![]),
-            set_parameters: vec![],
+            get_body: Some(StmtList::EMPTY),
+            set_body: Some(StmtList::EMPTY),
+            set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
         });
@@ -12265,7 +12309,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![pdecl],
+            body: list(vec![pdecl]),
         })];
         let (_t, _s, _r, types) = run_full(&stmts);
         assert_eq!(
@@ -12303,7 +12347,7 @@ mod tests {
                 is_abstract: false,
                 is_final: false,
                 use_widget_pool: false,
-                body: vec![],
+                body: list(vec![]),
             }),
             var_stmt_n("svc", DataType::Class("Foo".into())),
         ];
@@ -12347,7 +12391,7 @@ mod tests {
         let then_id = expr_nid(then_use);
         let if_stmt = stmt_n(StatementKind::If {
             condition: cond,
-            then_branch: Box::new(stmt_n(StatementKind::ExpressionStatement(then_use))),
+            then_branch: sid(stmt_n(StatementKind::ExpressionStatement(then_use))),
             else_branch: None,
         });
         let stmts = vec![
@@ -12377,7 +12421,7 @@ mod tests {
             expression: discr,
             when_branches: vec![oxabl_ast::WhenBranch {
                 values: push_list(&[matcher]),
-                body: vec![stmt_n(StatementKind::ExpressionStatement(body_use))],
+                body: list(vec![stmt_n(StatementKind::ExpressionStatement(body_use))]),
             }],
             otherwise: None,
         });
@@ -12409,9 +12453,11 @@ mod tests {
         })));
         let pif = stmt_n(StatementKind::PreprocIf(PreprocIf {
             condition: cond,
-            then_branch: vec![stmt_n(StatementKind::ExpressionStatement(then_use))],
+            then_branch: list(vec![stmt_n(StatementKind::ExpressionStatement(then_use))]),
             elseif_branches: vec![],
-            else_branch: Some(vec![stmt_n(StatementKind::ExpressionStatement(else_use))]),
+            else_branch: Some(list(vec![stmt_n(StatementKind::ExpressionStatement(
+                else_use,
+            ))])),
         }));
         let stmts = vec![
             var_stmt_n("x", DataType::Integer),
@@ -12437,7 +12483,7 @@ mod tests {
         let use_id = expr_nid(body_use);
         let proc = stmt_n(StatementKind::Procedure {
             name: id("p"),
-            body: vec![stmt_n(StatementKind::ExpressionStatement(body_use))],
+            body: list(vec![stmt_n(StatementKind::ExpressionStatement(body_use))]),
             is_prototype: false,
             is_external: false,
         });
@@ -12461,12 +12507,12 @@ mod tests {
             is_override: false,
             return_type: None,
             name: id("m"),
-            parameters: vec![param_stmt(
+            parameters: list(vec![param_stmt(
                 "arg",
                 ParameterDirection::Input,
                 DataType::Integer,
-            )],
-            body: vec![stmt_n(StatementKind::ExpressionStatement(body_use))],
+            )]),
+            body: list(vec![stmt_n(StatementKind::ExpressionStatement(body_use))]),
         });
         let stmts = vec![stmt_n(StatementKind::Class {
             name: id("C"),
@@ -12475,7 +12521,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: vec![method],
+            body: list(vec![method]),
         })];
         let (_t, _s, refs, _) = run_full(&stmts);
         assert!(matches!(
@@ -12548,9 +12594,9 @@ mod tests {
                     widgets: vec![],
                 }],
                 anywhere: false,
-                action: OnAction::Block(Box::new(stmt_n(StatementKind::Block(vec![stmt_n(
+                action: OnAction::Block(sid(stmt_n(StatementKind::Block(list(vec![stmt_n(
                     StatementKind::ExpressionStatement(body_use),
-                )])))),
+                )]))))),
             },
         });
         let stmts = vec![var_stmt_n("x", DataType::Integer), on];
@@ -12569,7 +12615,7 @@ mod tests {
         let use_id = expr_nid(use_s);
         let proc = stmt_n(StatementKind::Procedure {
             name: id("p"),
-            body: vec![stmt_n(StatementKind::ExpressionStatement(use_s))],
+            body: list(vec![stmt_n(StatementKind::ExpressionStatement(use_s))]),
             is_prototype: false,
             is_external: false,
         });
@@ -12711,8 +12757,9 @@ mod tests {
                 target: id("Customer"),
             },
         })];
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, symbols, _d, _rev) = declare_pass(&stmts, ctx);
+            let (tree, symbols, _d, _rev) = declare_pass(program, ctx);
             let bsym = tree
                 .resolve_name(ScopeId::ROOT, NamespaceId::Buffers, "bcust")
                 .expect("buffer declared");
@@ -12768,9 +12815,10 @@ mod tests {
             buffer_stmt_n("bMacro", BufferTarget::TempTable(id("{&tt-name}"))),
         ];
         let schema = Schema::empty();
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, mut symbols, _d, rev) = declare_pass(&stmts, ctx);
-            let (refs, _t, diags) = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
+            let (refs, _t, diags) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             assert_eq!(refs.iter().count(), 0);
             assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         });
@@ -12826,9 +12874,10 @@ mod tests {
             skipped_table_stmt_n(&["no-such-name", "another-ghost"]),
         ];
         let schema = Schema::empty();
+        let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
-            let (tree, mut symbols, _d, rev) = declare_pass(&stmts, ctx);
-            let (refs, _t, diags) = resolve_pass(&stmts, ctx, &tree, &mut symbols, rev);
+            let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
+            let (refs, _t, diags) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             assert_eq!(refs.iter().count(), 0);
             assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         });
@@ -12944,7 +12993,7 @@ mod tests {
         );
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
             .with_index(&index);
-        let stmts = &program.statements;
+        let stmts = program.statements;
         let (tree, mut symbols, _d, rev) = declare_pass(stmts, &ctx);
         let (refs, _t, _diags) = resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
 
@@ -12952,7 +13001,7 @@ mod tests {
         // the answers come back in the order the file wrote the two `NEW`s — which
         // is the whole variable under test.
         let mut out = Vec::new();
-        for stmt in stmts {
+        for stmt in program.stmt_iter(stmts) {
             let StatementKind::Assignment { value, .. } = &stmt.kind else {
                 continue;
             };
@@ -13043,8 +13092,8 @@ mod class_site_guard_tests {
         let ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &program.pools)
             .with_index(&EmptyIndex);
         let stmts = program.statements;
-        let (tree, mut symbols, _d, rev) = declare_pass(&stmts, &ctx);
-        resolve_pass(&stmts, &ctx, &tree, &mut symbols, rev);
+        let (tree, mut symbols, _d, rev) = declare_pass(stmts, &ctx);
+        resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
         let mut names: Vec<String> = symbols
             .class_lookups()
             .map(|(name, _)| name.as_ref().to_string())
@@ -13067,9 +13116,9 @@ mod class_site_guard_tests {
             } else {
                 ctx
             };
-            let (tree, mut symbols, _, _) = declare_pass(&program.statements, &ctx);
-            let mut walker = ResolveWalker::new(&ctx, &tree, &mut symbols, &program.statements);
-            walker.collect_using_imports(&program.statements);
+            let (tree, mut symbols, _, _) = declare_pass(program.statements, &ctx);
+            let mut walker = ResolveWalker::new(&ctx, &tree, &mut symbols, program.statements);
+            walker.collect_using_imports(program.statements);
             for raw in [
                 "String",
                 "Progress.Lang.AppError",
@@ -13112,7 +13161,7 @@ mod class_site_guard_tests {
             } else {
                 ctx
             };
-            let sem = crate::analyze_file(&program.statements, &ctx);
+            let sem = crate::analyze_file(program.statements, &ctx);
             assert!(sem.symbols.class_sites().is_empty());
             assert_eq!(sem.symbols.class_lookups().count(), 0);
             assert!(
@@ -13212,7 +13261,7 @@ mod preproc_arm_tests {
             "fixture must parse cleanly: {:?}",
             program.errors
         );
-        let (_, _, diags, _) = declare_pass(&program.statements, &ctx);
+        let (_, _, diags, _) = declare_pass(program.statements, &ctx);
         diags
             .into_iter()
             .filter(|d| d.code.0 == diagnostics::SEM0001)
@@ -13406,7 +13455,7 @@ mod block_definition_tests {
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
         let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools);
         assert!(program.errors.is_empty(), "{:?}", program.errors);
-        let (tree, symbols, _, _) = declare_pass(&program.statements, &ctx);
+        let (tree, symbols, _, _) = declare_pass(program.statements, &ctx);
         let mut found: Vec<(String, ScopeKind)> = symbols
             .iter()
             .filter(|(_, sym)| kinds.contains(&sym.kind))

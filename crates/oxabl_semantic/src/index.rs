@@ -53,7 +53,7 @@
 
 use std::sync::Arc;
 
-use oxabl_ast::{AccessModifier, Statement, StatementKind, UsingSource};
+use oxabl_ast::{AccessModifier, AstPools, StatementKind, StmtList, UsingSource};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use crate::resolve::fold_atom;
@@ -368,9 +368,9 @@ impl ImportContext {
     ///
     /// Only top-level statements are read: ABL puts `USING` at file scope, ahead
     /// of the class or procedure body, and an import is legal nowhere else.
-    pub fn from_statements(program: &[Statement]) -> Self {
+    pub fn from_statements(program: StmtList, pools: &AstPools) -> Self {
         let mut imports = Self::new();
-        for stmt in program {
+        for stmt in pools.stmt_iter(program) {
             let StatementKind::Using {
                 type_name, source, ..
             } = &stmt.kind
@@ -1028,7 +1028,7 @@ mod tests {
         let tokens = oxabl_lexer::tokenize(source);
         let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
-        ImportContext::from_statements(&program.statements)
+        ImportContext::from_statements(program.statements, &program.pools)
     }
 
     fn spellings(imports: &ImportContext, raw: &str) -> Vec<String> {

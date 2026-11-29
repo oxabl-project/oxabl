@@ -19,7 +19,8 @@
 
 use oxabl_ast::{
     AstPools, DataType, ExprId, Expression, ExpressionKind, OnAction, OnKind, ParameterDirection,
-    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, TypeSource,
+    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtList,
+    TypeSource,
 };
 use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{IndexAnswer, IndexName, IndexedFileId, WorkspaceIndex};
@@ -201,20 +202,22 @@ impl FileCalls {
     /// The calls of a parsed file. `tokens` are the tokens `program` was
     /// parsed from (`oxabl_lexer::tokenize(source)`).
     pub fn extract(
-        program: &[Statement],
+        program: StmtList,
         pools: &AstPools,
         source: &str,
         tokens: &[Token],
     ) -> FileCalls {
         let mut decls = Decls::default();
-        walk(program, &mut |s| decls.statement(s, pools, source, tokens));
+        walk(program, pools, &mut |s| {
+            decls.statement(s, pools, source, tokens)
+        });
         let mut out = FileCalls {
             procedures: decls.procedures.clone(),
             functions: decls.functions.clone(),
             ..FileCalls::default()
         };
         let mut dynamic = DynamicCalls::default();
-        walk(program, &mut |s| {
+        walk(program, pools, &mut |s| {
             // `ON ... PERSISTENT RUN VALUE(expr)` runs a program by a
             // computed name.
             if let StatementKind::On {
@@ -911,13 +914,13 @@ fn expression_calls(
 }
 
 /// Visit every statement, nested bodies included, in source order.
-fn walk(stmts: &[Statement], f: &mut impl FnMut(&Statement)) {
-    for s in stmts {
-        walk_one(s, f);
+fn walk(stmts: StmtList, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
+    for s in pools.stmt_iter(stmts) {
+        walk_one(s, pools, f);
     }
 }
 
-fn walk_one(s: &Statement, f: &mut impl FnMut(&Statement)) {
+fn walk_one(s: &Statement, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
     f(s);
     match &s.kind {
         StatementKind::Procedure { body, .. }
@@ -933,12 +936,12 @@ fn walk_one(s: &Statement, f: &mut impl FnMut(&Statement)) {
         | StatementKind::Constructor { body, .. }
         | StatementKind::Do { body, .. }
         | StatementKind::Repeat { body, .. }
-        | StatementKind::ForEach { body, .. } => walk(body, f),
+        | StatementKind::ForEach { body, .. } => walk(*body, pools, f),
         StatementKind::Property {
             get_body, set_body, ..
         } => {
             for body in [get_body, set_body].into_iter().flatten() {
-                walk(body, f);
+                walk(*body, pools, f);
             }
         }
         StatementKind::If {
@@ -946,9 +949,9 @@ fn walk_one(s: &Statement, f: &mut impl FnMut(&Statement)) {
             else_branch,
             ..
         } => {
-            walk_one(then_branch, f);
+            walk_one(pools.stmt(*then_branch), pools, f);
             if let Some(e) = else_branch {
-                walk_one(e, f);
+                walk_one(pools.stmt(*e), pools, f);
             }
         }
         StatementKind::Case {
@@ -957,13 +960,13 @@ fn walk_one(s: &Statement, f: &mut impl FnMut(&Statement)) {
             ..
         } => {
             for wb in when_branches {
-                walk(&wb.body, f);
+                walk(wb.body, pools, f);
             }
             if let Some(o) = otherwise {
-                walk(o, f);
+                walk(*o, pools, f);
             }
         }
-        StatementKind::Label { body, .. } => walk_one(body, f),
+        StatementKind::Label { body, .. } => walk_one(pools.stmt(*body), pools, f),
         StatementKind::On {
             kind:
                 OnKind::UiEvent {
@@ -974,14 +977,14 @@ fn walk_one(s: &Statement, f: &mut impl FnMut(&Statement)) {
                     action: OnAction::Block(body),
                     ..
                 },
-        } => walk_one(body, f),
+        } => walk_one(pools.stmt(*body), pools, f),
         StatementKind::PreprocIf(pif) => {
-            walk(&pif.then_branch, f);
+            walk(pif.then_branch, pools, f);
             for (_, b) in &pif.elseif_branches {
-                walk(b, f);
+                walk(*b, pools, f);
             }
             if let Some(b) = &pif.else_branch {
-                walk(b, f);
+                walk(*b, pools, f);
             }
         }
         _ => {}
