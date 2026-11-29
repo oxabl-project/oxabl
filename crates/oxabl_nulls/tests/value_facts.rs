@@ -12,14 +12,14 @@ MESSAGE n.\n";
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty());
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
         &flow,
         &NullOptions::default(),
     );
@@ -65,14 +65,14 @@ MESSAGE 0.";
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty());
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
         &flow,
         &NullOptions::default(),
     );
@@ -115,14 +115,14 @@ END.";
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty());
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
         &flow,
         &NullOptions::default(),
     );
@@ -158,14 +158,14 @@ END.
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty());
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
         &flow,
         &NullOptions::default(),
     );
@@ -190,7 +190,7 @@ fn uses(source: &str) -> Vec<String> {
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
@@ -198,7 +198,7 @@ fn uses(source: &str) -> Vec<String> {
     );
     FileNulls::default()
         .with_values(
-            oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+            oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
             &flow,
             &NullOptions::default(),
         )
@@ -309,14 +309,14 @@ fn first_sources(source: &str) -> Vec<(String, Sources)> {
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
         &flow,
         &NullOptions::default(),
     );
@@ -401,14 +401,14 @@ MESSAGE Order-Total {long}.\n",
     let program = oxabl_parser::Parser::new(&tokens, &source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let flow = oxabl_flow::build_file_tokens(
-        &program.statements,
+        program.statements,
         &program.pools,
         &source,
         &tokens,
         &Default::default(),
     );
     let nulls = FileNulls::default().with_values(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, &source, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, &source, &tokens),
         &flow,
         &NullOptions::default(),
     );

@@ -22,7 +22,7 @@ use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use oxabl_ast::{OnAction, OnKind, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, OnAction, OnKind, Span, Statement, StatementKind};
 use oxabl_formatter::{RangeBail, RangeEdit, format_ranges, try_format_source};
 use oxabl_lexer::{Kind, tokenize};
 use oxabl_parser::{Parser, Program};
@@ -258,8 +258,7 @@ fn allowed(src: &str, program: &Program, ranges: &[Range<usize>]) -> Vec<Range<u
             (r.start, r.end)
         };
         let touched = program
-            .statements
-            .iter()
+            .top_level()
             .map(|s| (s.span.start as usize, s.span.end as usize))
             .chain(
                 program
@@ -284,7 +283,7 @@ fn allowed(src: &str, program: &Program, ranges: &[Range<usize>]) -> Vec<Range<u
 
 /// The statements a body holds, as the printer nests them. A function's
 /// parameters belong to its header.
-fn children(kind: &StatementKind) -> Vec<&Statement> {
+fn children<'a>(pools: &'a AstPools, kind: &'a StatementKind) -> Vec<&'a Statement> {
     let mut out: Vec<&Statement> = Vec::new();
     match kind {
         StatementKind::Block(body)
@@ -298,42 +297,52 @@ fn children(kind: &StatementKind) -> Vec<&Statement> {
         | StatementKind::Finally { body }
         | StatementKind::Destructor { body }
         | StatementKind::Method { body, .. }
-        | StatementKind::Constructor { body, .. } => out.extend(body),
+        | StatementKind::Constructor { body, .. } => out.extend(pools.stmt_iter(*body)),
         StatementKind::Function { body, .. } => out.extend(
-            body.iter()
+            pools
+                .stmt_iter(*body)
                 .skip_while(|s| matches!(s.kind, StatementKind::DefineParameter { .. })),
         ),
         StatementKind::Property {
             get_body, set_body, ..
-        } => out.extend(get_body.iter().chain(set_body.iter()).flatten()),
+        } => out.extend(
+            get_body
+                .iter()
+                .chain(set_body.iter())
+                .flat_map(|b| pools.stmt_iter(*b)),
+        ),
         StatementKind::If {
             then_branch,
             else_branch,
             ..
         } => {
-            out.push(then_branch);
-            out.extend(else_branch.as_deref());
+            out.push(pools.stmt(*then_branch));
+            out.extend(else_branch.map(|e| pools.stmt(e)));
         }
         StatementKind::Case {
             when_branches,
             otherwise,
             ..
         } => {
-            out.extend(when_branches.iter().flat_map(|w| &w.body));
-            out.extend(otherwise.iter().flatten());
+            out.extend(when_branches.iter().flat_map(|w| pools.stmt_iter(w.body)));
+            out.extend(otherwise.iter().flat_map(|o| pools.stmt_iter(*o)));
         }
-        StatementKind::Label { body, .. } => out.push(body),
+        StatementKind::Label { body, .. } => out.push(pools.stmt(*body)),
         StatementKind::On {
             kind: OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. },
         } => {
             if let OnAction::Block(stmt) = action {
-                out.push(stmt);
+                out.push(pools.stmt(*stmt));
             }
         }
         StatementKind::PreprocIf(p) => {
-            out.extend(&p.then_branch);
-            out.extend(p.elseif_branches.iter().flat_map(|(_, b)| b));
-            out.extend(p.else_branch.iter().flatten());
+            out.extend(pools.stmt_iter(p.then_branch));
+            out.extend(
+                p.elseif_branches
+                    .iter()
+                    .flat_map(|(_, b)| pools.stmt_iter(*b)),
+            );
+            out.extend(p.else_branch.iter().flat_map(|e| pools.stmt_iter(*e)));
         }
         _ => {}
     }
@@ -344,15 +353,15 @@ fn children(kind: &StatementKind) -> Vec<&Statement> {
 
 /// Every statement, at any depth, in source order.
 fn all_statements(program: &Program) -> Vec<&Statement> {
-    fn walk<'a>(stmt: &'a Statement, out: &mut Vec<&'a Statement>) {
+    fn walk<'a>(pools: &'a AstPools, stmt: &'a Statement, out: &mut Vec<&'a Statement>) {
         out.push(stmt);
-        for child in children(&stmt.kind) {
-            walk(child, out);
+        for child in children(pools, &stmt.kind) {
+            walk(pools, child, out);
         }
     }
     let mut out = Vec::new();
-    for stmt in program.statements.iter().filter(|s| s.span != Span::DUMMY) {
-        walk(stmt, &mut out);
+    for stmt in program.top_level().filter(|s| s.span != Span::DUMMY) {
+        walk(&program.pools, stmt, &mut out);
     }
     out
 }
@@ -393,6 +402,7 @@ fn content_lines<'a>(
 /// body touches only the statements of that body. An empty range stands for its
 /// line.
 fn overlapped(
+    pools: &AstPools,
     src: &str,
     code: &[(usize, usize)],
     statements: &[&Statement],
@@ -422,7 +432,7 @@ fn overlapped(
         let hits = |s: &Statement| (s.span.start as usize) < re && rs < s.span.end as usize;
         for (i, s) in statements.iter().enumerate() {
             let inside = rs <= s.span.start as usize && s.span.end as usize <= re;
-            let innermost = !children(&s.kind).into_iter().any(hits);
+            let innermost = !children(pools, &s.kind).into_iter().any(hits);
             if hits(s) && (inside || innermost) {
                 out.push(i);
             }
@@ -486,7 +496,7 @@ fn check_style(style_name: &str, style: &StyleGuide) {
                 let edits = match format_ranges(&text, &program, &style, &ranges) {
                     Ok(edits) => edits,
                     Err(RangeBail::NoStatement) => {
-                        let missed = overlapped(&text, &code, &statements, &ranges);
+                        let missed = overlapped(&program.pools, &text, &code, &statements, &ranges);
                         assert!(
                             missed.is_empty(),
                             "{label} {ranges:?}: no statement, but the range covers code of statements {missed:?}"
@@ -517,7 +527,7 @@ fn check_style(style_name: &str, style: &StyleGuide) {
                 // Completeness: every content line of every statement the range
                 // touches is the whole-file line, but for the tail of a comment
                 // that starts before the statement.
-                let wanted = overlapped(&text, &code, &statements, &ranges);
+                let wanted = overlapped(&program.pools, &text, &code, &statements, &ranges);
                 if !wanted.is_empty() {
                     let applied_program = parse(&applied);
                     let applied_statements = all_statements(&applied_program);

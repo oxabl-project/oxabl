@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 
 use oxabl_ast::{
     AccessModifier, AstPools, DataType, Identifier, NodeId, OnAction, OnKind, ParameterDirection,
-    ParameterType, Statement, StatementKind as SK, TypeSource,
+    ParameterType, Statement, StatementKind as SK, StmtId, StmtList, TypeSource,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -213,7 +213,7 @@ pub(crate) struct FileIndex<'a> {
 }
 
 impl<'a> FileIndex<'a> {
-    pub(crate) fn build(program: &'a [Statement], pools: &'a AstPools, src: &str) -> Self {
+    pub(crate) fn build(program: StmtList, pools: &'a AstPools, src: &str) -> Self {
         let mut ix = FileIndex {
             pools,
             units: FxHashMap::default(),
@@ -602,8 +602,9 @@ impl<'a> FileIndex<'a> {
         }
     }
 
-    fn walk(&mut self, stmts: &'a [Statement], unit: NodeId, member: bool, src: &str) {
-        for s in stmts {
+    fn walk(&mut self, stmts: StmtList, unit: NodeId, member: bool, src: &str) {
+        let pools = self.pools;
+        for s in pools.stmt_iter(stmts) {
             self.visit(s, unit, member, src);
         }
     }
@@ -691,10 +692,10 @@ impl<'a> FileIndex<'a> {
                 } else if !is_prototype {
                     self.callable(name, CallableKind::Procedure, s.id, Runs::Body);
                 }
-                self.unit(s.id, unit, |ix| ix.walk(body, s.id, false, src));
+                self.unit(s.id, unit, |ix| ix.walk(*body, s.id, false, src));
             }
             SK::Destructor { body } => {
-                self.unit(s.id, unit, |ix| ix.walk(body, s.id, false, src));
+                self.unit(s.id, unit, |ix| ix.walk(*body, s.id, false, src));
             }
             SK::Function {
                 name,
@@ -708,8 +709,8 @@ impl<'a> FileIndex<'a> {
                     self.callable(name, CallableKind::Function, s.id, Runs::Body);
                 }
                 self.unit(s.id, unit, |ix| {
-                    ix.walk(prototype_parameters, s.id, false, src);
-                    ix.walk(body, s.id, false, src);
+                    ix.walk(*prototype_parameters, s.id, false, src);
+                    ix.walk(*body, s.id, false, src);
                 });
             }
             SK::Method {
@@ -730,16 +731,16 @@ impl<'a> FileIndex<'a> {
                 };
                 self.callable(name, CallableKind::Method, s.id, runs);
                 self.unit(s.id, unit, |ix| {
-                    ix.walk(parameters, s.id, false, src);
-                    ix.walk(body, s.id, false, src);
+                    ix.walk(*parameters, s.id, false, src);
+                    ix.walk(*body, s.id, false, src);
                 });
             }
             SK::Constructor {
                 parameters, body, ..
             } => {
                 self.unit(s.id, unit, |ix| {
-                    ix.walk(parameters, s.id, false, src);
-                    ix.walk(body, s.id, false, src);
+                    ix.walk(*parameters, s.id, false, src);
+                    ix.walk(*body, s.id, false, src);
                 });
             }
             SK::Property {
@@ -759,9 +760,9 @@ impl<'a> FileIndex<'a> {
                     );
                 }
                 self.unit(s.id, unit, |ix| {
-                    ix.walk(set_parameters, s.id, false, src);
+                    ix.walk(*set_parameters, s.id, false, src);
                     for body in [get_body, set_body].into_iter().flatten() {
-                        ix.walk(body, s.id, false, src);
+                        ix.walk(*body, s.id, false, src);
                     }
                 });
             }
@@ -775,13 +776,14 @@ impl<'a> FileIndex<'a> {
                 self.class_name = Some(self.pools.ident(*name));
                 self.class_final = *is_final;
                 self.class_pool |= *use_widget_pool;
-                self.walk(body, unit, true, src)
+                self.walk(*body, unit, true, src)
             }
             SK::Interface { .. } => {}
             SK::On { kind } => {
-                if let Some(action) = trigger_block(kind) {
+                if let Some(&action) = trigger_block(kind) {
+                    let action = self.pools.stmt(action);
                     self.unit(s.id, unit, |ix| match &action.kind {
-                        SK::Do { body, .. } => ix.walk(body, s.id, false, src),
+                        SK::Do { body, .. } => ix.walk(*body, s.id, false, src),
                         _ => ix.visit(action, s.id, false, src),
                     });
                 }
@@ -792,16 +794,16 @@ impl<'a> FileIndex<'a> {
             | SK::Catch { body, .. }
             | SK::Finally { body }
             | SK::Block(body)
-            | SK::VariableDeclarationList(body) => self.walk(body, unit, member, src),
-            SK::Label { body, .. } => self.visit(body, unit, member, src),
+            | SK::VariableDeclarationList(body) => self.walk(*body, unit, member, src),
+            SK::Label { body, .. } => self.visit(self.pools.stmt(*body), unit, member, src),
             SK::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                self.visit(then_branch, unit, member, src);
+                self.visit(self.pools.stmt(*then_branch), unit, member, src);
                 if let Some(e) = else_branch {
-                    self.visit(e, unit, member, src);
+                    self.visit(self.pools.stmt(*e), unit, member, src);
                 }
             }
             SK::Case {
@@ -810,19 +812,19 @@ impl<'a> FileIndex<'a> {
                 ..
             } => {
                 for w in when_branches {
-                    self.walk(&w.body, unit, member, src);
+                    self.walk(w.body, unit, member, src);
                 }
                 if let Some(o) = otherwise {
-                    self.walk(o, unit, member, src);
+                    self.walk(*o, unit, member, src);
                 }
             }
             SK::PreprocIf(p) => {
-                self.walk(&p.then_branch, unit, member, src);
+                self.walk(p.then_branch, unit, member, src);
                 for (_, b) in &p.elseif_branches {
-                    self.walk(b, unit, member, src);
+                    self.walk(*b, unit, member, src);
                 }
                 if let Some(e) = &p.else_branch {
-                    self.walk(e, unit, member, src);
+                    self.walk(*e, unit, member, src);
                 }
             }
             _ => {}
@@ -890,7 +892,7 @@ fn data_var_type(d: &DataType) -> VarType<'_> {
     }
 }
 
-fn trigger_block(kind: &OnKind) -> Option<&Statement> {
+fn trigger_block(kind: &OnKind) -> Option<&StmtId> {
     match kind {
         OnKind::UiEvent {
             action: OnAction::Block(b),

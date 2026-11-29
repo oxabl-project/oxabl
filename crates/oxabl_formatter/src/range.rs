@@ -24,7 +24,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use oxabl_ast::{Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind};
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::Token;
 use oxabl_parser::Program;
@@ -160,7 +160,7 @@ fn format_ranges_with_tokens(
 
     // Top-level statements and comments are in source order and do not
     // overlap, so each range looks only at those near it.
-    let top: Vec<&Statement> = live(program.statements.iter().collect());
+    let top: Vec<&Statement> = live(program.top_level().collect());
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut ranges: Vec<(usize, usize)> = ranges.iter().map(|r| (r.start, r.end)).collect();
     ranges.sort_unstable();
@@ -196,7 +196,7 @@ fn format_ranges_with_tokens(
         let from = top.partition_point(|s| (s.span.end as usize) <= start);
         let to = top.partition_point(|s| (s.span.start as usize) < end);
         let near = top[from..to.max(from)].to_vec();
-        for stmt in select(near, start, end, &code) {
+        for stmt in select(&program.pools, near, start, end, &code) {
             touch(
                 lines.index_of(stmt.span.start as usize),
                 lines.index_of((stmt.span.end as usize).saturating_sub(1)),
@@ -234,8 +234,8 @@ fn format_ranges_with_tokens(
     // A line moves with the first line of the statement that covers it, so a
     // statement that starts on a line of the group goes to its end.
     let mut reach = vec![0usize; lines.starts.len() - 1];
-    for stmt in &program.statements {
-        note_reach(stmt, &lines, &mut reach);
+    for stmt in program.top_level() {
+        note_reach(&program.pools, stmt, &lines, &mut reach);
     }
     for (first, last) in &mut spans {
         let mut line = *first;
@@ -413,7 +413,7 @@ impl Lines {
 }
 
 /// Record for each line the last line of the longest statement that starts on it.
-fn note_reach(stmt: &Statement, lines: &Lines, reach: &mut [usize]) {
+fn note_reach(pools: &AstPools, stmt: &Statement, lines: &Lines, reach: &mut [usize]) {
     if stmt.span == Span::DUMMY {
         return;
     }
@@ -421,11 +421,14 @@ fn note_reach(stmt: &Statement, lines: &Lines, reach: &mut [usize]) {
     let last = lines.index_of((stmt.span.end as usize).saturating_sub(1));
     reach[first] = reach[first].max(last);
     let children = match &stmt.kind {
-        StatementKind::Function { body, .. } => body.iter().collect(),
-        kind => child_lists(kind).into_iter().flatten().collect::<Vec<_>>(),
+        StatementKind::Function { body, .. } => pools.stmt_iter(*body).collect(),
+        kind => child_lists(pools, kind)
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>(),
     };
     for child in children {
-        note_reach(child, lines, reach);
+        note_reach(pools, child, lines, reach);
     }
 }
 
@@ -471,6 +474,7 @@ fn overlaps(stmt: &Statement, start: usize, end: usize) -> bool {
 /// statement (the `:` of a header, `THEN`, `ELSE`) to the start of the code after
 /// its last one (`END`, `ELSE`) or the end of the statement that owns it.
 fn select<'a>(
+    pools: &'a AstPools,
     list: Vec<&'a Statement>,
     start: usize,
     end: usize,
@@ -481,7 +485,7 @@ fn select<'a>(
         .filter(|s| s.span != Span::DUMMY && overlaps(s, start, end))
         .collect();
     if let [only] = hit.as_slice() {
-        for body in child_lists(&only.kind) {
+        for body in child_lists(pools, &only.kind) {
             if let (Some(first), Some(last)) = (body.first(), body.last())
                 && code.end_before(first.span.start as usize) <= start
                 && end
@@ -489,7 +493,7 @@ fn select<'a>(
                         .start_after(last.span.end as usize)
                         .min(only.span.end as usize)
             {
-                return select(body, start, end, code);
+                return select(pools, body, start, end, code);
             }
         }
     }
@@ -503,16 +507,16 @@ fn live(list: Vec<&Statement>) -> Vec<&Statement> {
 /// The statement lists a range may lie inside, one per body. The words between
 /// two bodies (`ELSE`, `WHEN ... THEN`) belong to the statement, so a range that
 /// reaches one is not inside a body.
-fn child_lists(kind: &StatementKind) -> Vec<Vec<&Statement>> {
+fn child_lists<'a>(pools: &'a AstPools, kind: &'a StatementKind) -> Vec<Vec<&'a Statement>> {
     match kind {
         StatementKind::If {
             then_branch,
             else_branch,
             ..
         } => {
-            let mut lists = vec![live(vec![&**then_branch])];
+            let mut lists = vec![live(vec![pools.stmt(*then_branch)])];
             if let Some(else_branch) = else_branch {
-                lists.push(live(vec![&**else_branch]));
+                lists.push(live(vec![pools.stmt(*else_branch)]));
             }
             lists
         }
@@ -522,25 +526,31 @@ fn child_lists(kind: &StatementKind) -> Vec<Vec<&Statement>> {
             ..
         } => when_branches
             .iter()
-            .map(|w| live(w.body.iter().collect()))
-            .chain(otherwise.iter().map(|o| live(o.iter().collect())))
+            .map(|w| live(pools.stmt_iter(w.body).collect()))
+            .chain(
+                otherwise
+                    .iter()
+                    .map(|o| live(pools.stmt_iter(*o).collect())),
+            )
             .collect(),
         StatementKind::Property {
             get_body, set_body, ..
         } => get_body
             .iter()
             .chain(set_body.iter())
-            .map(|b| live(b.iter().collect()))
+            .map(|b| live(pools.stmt_iter(*b).collect()))
             .collect(),
         StatementKind::PreprocIf(p) => std::iter::once(&p.then_branch)
             .chain(p.elseif_branches.iter().map(|(_, b)| b))
             .chain(p.else_branch.iter())
-            .map(|b| live(b.iter().collect()))
+            .map(|b| live(pools.stmt_iter(*b).collect()))
             .collect(),
-        StatementKind::Label { body, .. } => vec![live(vec![&**body])],
-        StatementKind::On { kind: on_kind } => on_action(on_kind)
+        StatementKind::Label { body, .. } => vec![live(vec![pools.stmt(*body)])],
+        StatementKind::On { kind: on_kind } => on_action(pools, on_kind)
             .map(|action| vec![live(vec![action])])
             .unwrap_or_default(),
-        other => block_children(other).map(|c| vec![c]).unwrap_or_default(),
+        other => block_children(pools, other)
+            .map(|c| vec![c])
+            .unwrap_or_default(),
     }
 }
