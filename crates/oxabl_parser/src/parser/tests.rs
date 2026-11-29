@@ -4,8 +4,9 @@ use oxabl_ast::{
     CreateTargetKind, DataSourceKeys, DataType, DbTriggerEvent, DecimalLiteral, DeleteObjectKind,
     ExpressionKind, FindType, FrameField, HandleParamKind, Identifier, IntegerLiteral, Literal,
     LockType, NodeId, OnAction, OnKind, ParameterDirection, ParameterType, PersistentRunTarget,
-    RunTarget, SortDirection, Span, StatementKind, StreamDirection, StreamOperation, StreamTarget,
-    SubscribeTarget, TypeSource, UnknownLiteral, UsingSource, WidgetQualifier,
+    RunTarget, SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection,
+    StreamOperation, StreamTarget, SubscribeTarget, TypeSource, UnknownLiteral, UsingSource,
+    WidgetQualifier,
 };
 use oxabl_lexer::tokenize;
 
@@ -27,28 +28,55 @@ fn skipped_names<'a>(parser: &'a Parser<'_>, stmt: &Statement) -> Vec<&'a str> {
 fn harvest(source: &str) -> Vec<String> {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("statement should parse");
+    let stmt = parse_stmt(&mut parser).expect("statement should parse");
     skipped_names(&parser, &stmt)
         .into_iter()
         .map(str::to_string)
         .collect()
 }
 
-/// Test-only wrapper around [`Program`] that derefs to `&[Statement]` while
-/// keeping `pools` accessible for name and expression lookups.
-struct Parsed(Program);
+/// Parse one statement and give an owned copy of its node. The tests compare
+/// the node with `StatementKind` values; the children of the node stay in the
+/// parser's pool, so read them with [`stmts_of`].
+#[track_caller]
+fn parse_stmt(parser: &mut Parser<'_>) -> ParseResult<Statement> {
+    let id = parser.parse_statement()?;
+    Ok(parser.stmt_node(id).clone())
+}
+
+/// An owned copy of the statement `id`.
+fn stmt_of(ctx: &impl HasPools, id: StmtId) -> Statement {
+    ctx.pools_stmt(id).clone()
+}
+
+/// Owned copies of the statements of `list`, in source order.
+fn stmts_of(ctx: &impl HasPools, list: StmtList) -> Vec<Statement> {
+    ctx.pools_stmts(list).into_iter().cloned().collect()
+}
+
+/// Test-only wrapper around [`Program`] that derefs to its top-level
+/// statements while keeping `pools` accessible for name and expression
+/// lookups.
+struct Parsed(Program, Vec<Statement>);
+
+impl Parsed {
+    fn new(program: Program) -> Self {
+        let top = program.top_level().cloned().collect();
+        Parsed(program, top)
+    }
+}
 
 impl std::ops::Deref for Parsed {
     type Target = [Statement];
 
     fn deref(&self) -> &[Statement] {
-        &self.0.statements
+        &self.1
     }
 }
 
 impl std::fmt::Debug for Parsed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.statements.fmt(f)
+        self.1.fmt(f)
     }
 }
 
@@ -57,7 +85,7 @@ impl<'a> IntoIterator for &'a Parsed {
     type IntoIter = std::slice::Iter<'a, Statement>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.statements.iter()
+        self.1.iter()
     }
 }
 
@@ -78,6 +106,8 @@ impl Parsed {
 trait HasPools {
     fn pools_ident(&self, ident: Identifier) -> &str;
     fn pools_expr(&self, id: ExprId) -> &Expression;
+    fn pools_stmt(&self, id: StmtId) -> &Statement;
+    fn pools_stmts(&self, list: StmtList) -> Vec<&Statement>;
 }
 
 impl HasPools for Parser<'_> {
@@ -87,6 +117,17 @@ impl HasPools for Parser<'_> {
 
     fn pools_expr(&self, id: ExprId) -> &Expression {
         self.expr_node(id)
+    }
+
+    fn pools_stmt(&self, id: StmtId) -> &Statement {
+        self.stmt_node(id)
+    }
+
+    fn pools_stmts(&self, list: StmtList) -> Vec<&Statement> {
+        self.stmt_list(list)
+            .iter()
+            .map(|&id| self.stmt_node(id))
+            .collect()
     }
 }
 
@@ -98,6 +139,14 @@ impl HasPools for Program {
     fn pools_expr(&self, id: ExprId) -> &Expression {
         self.expr(id)
     }
+
+    fn pools_stmt(&self, id: StmtId) -> &Statement {
+        self.stmt(id)
+    }
+
+    fn pools_stmts(&self, list: StmtList) -> Vec<&Statement> {
+        self.stmt_iter(list).collect()
+    }
 }
 
 impl HasPools for Parsed {
@@ -107,6 +156,14 @@ impl HasPools for Parsed {
 
     fn pools_expr(&self, id: ExprId) -> &Expression {
         self.expr(id)
+    }
+
+    fn pools_stmt(&self, id: StmtId) -> &Statement {
+        self.0.stmt(id)
+    }
+
+    fn pools_stmts(&self, list: StmtList) -> Vec<&Statement> {
+        self.0.stmt_iter(list).collect()
     }
 }
 
@@ -323,7 +380,7 @@ mod tree {
 fn marks_tables(source: &str) -> bool {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("statement should parse");
+    let stmt = parse_stmt(&mut parser).expect("statement should parse");
     match &stmt.kind {
         StatementKind::Skipped {
             may_reference_tables,
@@ -2544,7 +2601,7 @@ fn parse_simple_assignment() {
     let source = "x = 5.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Assignment { target, value } = stmt.kind else {
         panic!("Expected Assignment, got {:?}", stmt.kind);
     };
@@ -2569,7 +2626,7 @@ fn parse_assignment_with_expression() {
     let source = "total = price * quantity.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Assignment { target, value } = stmt.kind else {
         panic!("Expected Assignment, got {:?}", stmt.kind);
     };
@@ -2606,7 +2663,7 @@ fn parse_array_assignment() {
     let source = "arr[1] = 10.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Assignment { target, value } = stmt.kind else {
         panic!("Expected Assignment, got {:?}", stmt.kind);
     };
@@ -2643,7 +2700,7 @@ fn parse_field_assignment() {
     let source = "Customer.Name = \"John\".";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Assignment { target, value } = stmt.kind else {
         panic!("Expected Assignment, got {:?}", stmt.kind);
     };
@@ -2677,7 +2734,7 @@ fn parse_expression_statement() {
     let source = "calculateTotals().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::ExpressionStatement(expr) = stmt.kind else {
         panic!("Expected ExpressionStatement, got {:?}", stmt.kind);
     };
@@ -2698,7 +2755,7 @@ fn parse_method_call_statement() {
     let source = "buffer:save-row-changes().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::ExpressionStatement(expr) = stmt.kind else {
         panic!("Expected ExpressionStatement, got {:?}", stmt.kind);
     };
@@ -2726,7 +2783,7 @@ fn parse_empty_statement() {
     let source = ".";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt, StatementKind::Empty);
 }
 
@@ -2744,7 +2801,7 @@ fn parse_define_variable_simple() {
     let source = "DEFINE VARIABLE myVar AS INTEGER NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let expected_name = parser.intern("myVar");
     assert_eq!(
         stmt,
@@ -2771,7 +2828,7 @@ fn parse_define_variable_with_initial() {
     let source = "DEFINE VARIABLE counter AS INTEGER INITIAL 0.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::VariableDeclaration {
         access,
         is_static,
@@ -2811,7 +2868,7 @@ fn parse_define_variable_character() {
     let source = "DEFINE VARIABLE name AS CHARACTER NO-UNDO INITIAL \"unknown\".";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             type_source,
@@ -2832,7 +2889,7 @@ fn parse_var_statement_simple() {
     let source = "VAR INTEGER myCount.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let expected_name = parser.intern("myCount");
     assert_eq!(
         stmt,
@@ -2859,7 +2916,7 @@ fn parse_var_statement_with_initial() {
     let source = "VAR DECIMAL total = 100.50.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name,
@@ -2882,7 +2939,7 @@ fn parse_var_logical() {
     let source = "VAR LOGICAL isActive = TRUE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             type_source,
@@ -2906,7 +2963,7 @@ fn parse_define_variable_like() {
     let source = "DEFINE VARIABLE v LIKE Customer.CustName NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name,
@@ -2936,7 +2993,7 @@ fn parse_define_variable_like_simple_name() {
     let source = "DEFINE VARIABLE v LIKE iVar NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration { type_source, .. } => match type_source {
             TypeSource::Like { source } => assert_eq!(parser.name(source.name), "iVar"),
@@ -2952,7 +3009,7 @@ fn parse_define_variable_like_with_initial() {
     let source = "DEFINE VARIABLE v LIKE Customer.Balance INITIAL 0 NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             type_source,
@@ -2973,7 +3030,7 @@ fn parse_define_variable_decimal_decimals_extent() {
     let source = "Def var rate-adj as decimal decimals 2 extent 5.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name,
@@ -2997,7 +3054,7 @@ fn parse_var_like() {
     let source = "VAR LIKE Customer.CustName vCust.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             type_source,
@@ -3018,7 +3075,7 @@ fn parse_define_input_parameter_like() {
     let source = "DEFINE INPUT PARAMETER p LIKE Customer.CustName NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -3044,7 +3101,7 @@ fn parse_define_output_parameter_like() {
     let source = "DEFINE OUTPUT PARAMETER p LIKE Order.Amount NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -3062,7 +3119,7 @@ fn parse_define_input_output_parameter_like() {
     let source = "DEFINE INPUT-OUTPUT PARAMETER p LIKE Invoice.InvNum NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -3085,7 +3142,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 1);
@@ -3104,7 +3161,7 @@ fn parse_simple_do_block() {
     let source = "DO: x = 1. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, loop_var, .. } => {
             assert!(loop_var.is_none());
@@ -3119,7 +3176,7 @@ fn parse_do_counting_loop() {
     let source = "DO i = 1 TO 10: x = i. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do {
             loop_var,
@@ -3143,7 +3200,7 @@ fn parse_do_with_by() {
     let source = "DO i = 0 TO 100 BY 10: total = total + i. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { by, .. } => {
             assert!(by.is_some());
@@ -3157,7 +3214,7 @@ fn parse_do_while() {
     let source = "DO WHILE x < 10: x = x + 1. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do {
             while_condition, ..
@@ -3173,10 +3230,11 @@ fn parse_nested_do_blocks() {
     let source = "DO i = 1 TO 3: DO j = 1 TO 3: x = i * j. END. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::Do { .. }));
         }
         _ => panic!("Expected Do statement"),
@@ -3188,7 +3246,7 @@ fn parse_if_then_simple() {
     let source = "IF x > 0 THEN y = 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If {
             condition,
@@ -3199,6 +3257,7 @@ fn parse_if_then_simple() {
                 parser.expr_node(condition).kind,
                 ExpressionKind::GreaterThan(_, _)
             ));
+            let then_branch = stmt_of(&parser, then_branch);
             assert!(matches!(then_branch.kind, StatementKind::Assignment { .. }));
             assert!(else_branch.is_none());
         }
@@ -3211,7 +3270,7 @@ fn parse_if_then_else() {
     let source = "IF x > 0 THEN y = 1. ELSE y = 0.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If { else_branch, .. } => {
             assert!(else_branch.is_some());
@@ -3225,9 +3284,10 @@ fn parse_if_then_do_block() {
     let source = "IF x > 0 THEN DO: y = 1. z = 2. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If { then_branch, .. } => {
+            let then_branch = stmt_of(&parser, then_branch);
             assert!(matches!(then_branch.kind, StatementKind::Do { .. }));
         }
         _ => panic!("Expected If statement"),
@@ -3241,15 +3301,17 @@ fn parse_if_then_do_end_else_do_end() {
     let source = "IF x > 0 THEN DO: y = 1. END. ELSE DO: y = 0. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If {
             then_branch,
             else_branch,
             ..
         } => {
+            let then_branch = stmt_of(&parser, then_branch);
             assert!(matches!(then_branch.kind, StatementKind::Do { .. }));
             let else_stmt = else_branch.expect("Should have else");
+            let else_stmt = stmt_of(&parser, else_stmt);
             assert!(matches!(else_stmt.kind, StatementKind::Do { .. }));
         }
         _ => panic!("Expected If statement"),
@@ -3266,7 +3328,7 @@ fn if_do_branch_spans_are_full_extent_not_dummy() {
     let source = "IF x THEN DO: y = 1. END. ELSE DO: y = 0. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::If {
         then_branch,
         else_branch,
@@ -3277,6 +3339,7 @@ fn if_do_branch_spans_are_full_extent_not_dummy() {
     };
 
     // THEN branch: `DO: y = 1. END.`
+    let then_branch = stmt_of(&parser, then_branch);
     assert!(matches!(then_branch.kind, StatementKind::Do { .. }));
     assert_ne!(
         (then_branch.span.start, then_branch.span.end),
@@ -3291,6 +3354,7 @@ fn if_do_branch_spans_are_full_extent_not_dummy() {
 
     // ELSE branch: `DO: y = 0. END.`
     let else_stmt = else_branch.expect("Should have else");
+    let else_stmt = stmt_of(&parser, else_stmt);
     assert!(matches!(else_stmt.kind, StatementKind::Do { .. }));
     assert_ne!(
         (else_stmt.span.start, else_stmt.span.end),
@@ -3309,9 +3373,8 @@ fn parse_next_prompt_statement() {
     let source = "NEXT-PROMPT ord-proc.hold-flag WITH FRAME shared/order-entry.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("NEXT-PROMPT should parse as a skipped legacy UI statement");
+    let stmt =
+        parse_stmt(&mut parser).expect("NEXT-PROMPT should parse as a skipped legacy UI statement");
     // Recognized-but-unmodelled, so `Skipped` rather than a recovery `Empty`.
     // Both halves of the adjacency filter are exercised here: the field half of
     // `ord-proc.hold-flag` and the tail of the `shared/order-entry` path drop
@@ -3335,7 +3398,7 @@ fn parse_if_then_do_else_with_preproc_placeholder() {
         ELSE DO: x = 2. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If { else_branch, .. } => {
             assert!(
@@ -3361,10 +3424,11 @@ fn parse_if_then_do_end_else_do_end_nested_in_procedure() {
         END PROCEDURE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Procedure { body, .. } => {
             assert_eq!(body.len(), 1, "procedure body: {:?}", body);
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::If { else_branch, .. } => {
                     assert!(else_branch.is_some(), "else arm must bind to IF");
@@ -3381,10 +3445,11 @@ fn parse_if_else_if_chain() {
     let source = "IF x > 10 THEN y = 3. ELSE IF x > 5 THEN y = 2. ELSE y = 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If { else_branch, .. } => {
             let else_stmt = else_branch.expect("Should have else");
+            let else_stmt = stmt_of(&parser, else_stmt);
             assert!(matches!(else_stmt.kind, StatementKind::If { .. }));
         }
         _ => panic!("Expected If statement"),
@@ -3396,9 +3461,10 @@ fn parse_nested_if() {
     let source = "IF a THEN IF b THEN x = 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::If { then_branch, .. } => {
+            let then_branch = stmt_of(&parser, then_branch);
             assert!(matches!(then_branch.kind, StatementKind::If { .. }));
         }
         _ => panic!("Expected If statement"),
@@ -3410,7 +3476,7 @@ fn parse_simple_repeat() {
     let source = "REPEAT: x = x + 1. IF x > 10 THEN LEAVE. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Repeat {
             body,
@@ -3429,7 +3495,7 @@ fn parse_repeat_while() {
     let source = "REPEAT WHILE x < 100: x = x * 2. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Repeat {
             while_condition, ..
@@ -3445,7 +3511,7 @@ fn parse_leave_statement() {
     let source = "LEAVE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt, StatementKind::Leave(None));
 }
 
@@ -3454,7 +3520,7 @@ fn parse_next_statement() {
     let source = "NEXT.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt, StatementKind::Next(None));
 }
 
@@ -3463,7 +3529,7 @@ fn parse_return_no_value() {
     let source = "RETURN.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt, StatementKind::Return(None));
 }
 
@@ -3472,7 +3538,7 @@ fn parse_return_with_value() {
     let source = "RETURN x + 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Return(Some(expr)) => {
             assert!(matches!(
@@ -3495,7 +3561,7 @@ fn parse_return_no_apply() {
         tokens.iter().map(|t| t.kind).collect::<Vec<_>>()
     );
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt.kind, StatementKind::Return(None));
 }
 
@@ -3520,7 +3586,7 @@ fn parse_throw_forms_keep_the_thrown_expression() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect("Expected a statement");
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
         assert!(
             matches!(&stmt.kind, StatementKind::Throw(e) if matches!(parser.expr_node(*e).kind, ExpressionKind::New { .. })),
             "{source}: {:?}",
@@ -3534,7 +3600,7 @@ fn parse_return_error_without_value_is_a_bare_return() {
     let source = "RETURN ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert_eq!(stmt.kind, StatementKind::Return(None));
 }
 
@@ -3550,7 +3616,7 @@ fn run_target_stops_at_whitespace_and_comments() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect("Expected a statement");
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
         match stmt.kind {
             StatementKind::Run {
                 target: RunTarget::Literal { name, .. },
@@ -3566,7 +3632,7 @@ fn a_keyword_segment_is_a_field_access() {
     let source = "x = pkg.Color:Red.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Assignment { value, .. } = stmt.kind else {
         panic!("{:?}", stmt.kind);
     };
@@ -3584,7 +3650,7 @@ fn parse_loop_with_leave_and_next() {
     let source = "DO i = 1 TO 100: IF l_done THEN LEAVE. IF l_skip THEN NEXT. l_process(i). END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 3);
@@ -3600,7 +3666,7 @@ fn parse_simple_for_each() {
     let source = "FOR EACH Customer NO-LOCK: x = Customer.Name. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach {
             buffer,
@@ -3625,7 +3691,7 @@ fn parse_for_each_with_where() {
     let source = "FOR EACH Customer WHERE Customer.Balance > 1000 NO-LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach {
             buffer,
@@ -3650,7 +3716,7 @@ fn parse_for_each_with_of() {
     let source = "FOR EACH Order OF Customer NO-LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach {
             buffer,
@@ -3672,7 +3738,7 @@ fn parse_for_each_share_lock() {
     let source = "FOR EACH Customer SHARE-LOCK: x = 1. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { lock_type, .. } => {
             assert_eq!(lock_type, LockType::ShareLock);
@@ -3686,7 +3752,7 @@ fn parse_for_each_exclusive_lock() {
     let source = "FOR EACH Customer EXCLUSIVE-LOCK: Customer.Balance = 0. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach {
             lock_type, body, ..
@@ -3704,7 +3770,7 @@ fn parse_for_each_default_lock() {
     let source = "FOR EACH Customer: x = 1. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { lock_type, .. } => {
             assert_eq!(lock_type, LockType::ShareLock);
@@ -3718,7 +3784,7 @@ fn parse_for_each_with_of_and_where() {
     let source = "FOR EACH OrderLine OF Order WHERE OrderLine.Qty > 0 NO-LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach {
             buffer,
@@ -3743,7 +3809,7 @@ fn parse_for_each_with_complex_where() {
         "FOR EACH Customer WHERE Customer.Balance > 1000 AND Customer.Active NO-LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { where_clause, .. } => {
             assert!(where_clause.is_some());
@@ -3762,7 +3828,7 @@ fn parse_for_each_with_multiple_statements() {
     let source = "FOR EACH Customer NO-LOCK: x = 1. y = 2. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { body, .. } => {
             assert_eq!(body.len(), 2);
@@ -3776,10 +3842,11 @@ fn parse_nested_for_each() {
     let source = "FOR EACH Customer NO-LOCK: FOR EACH Order OF Customer NO-LOCK: END. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::ForEach { .. }));
         }
         _ => panic!("Expected ForEach statement"),
@@ -3791,10 +3858,11 @@ fn parse_for_each_with_leave() {
     let source = "FOR EACH Customer NO-LOCK: IF Customer.Balance < 0 THEN LEAVE. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::If { .. }));
         }
         _ => panic!("Expected ForEach statement"),
@@ -3807,10 +3875,11 @@ fn parse_for_each_with_field_access_in_expression() {
     let source = "FOR EACH Customer NO-LOCK: total = total + Customer.Balance. END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::ForEach { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::Assignment { value, .. } => {
                     assert!(matches!(
@@ -3831,7 +3900,7 @@ fn parse_simple_for_each_no_lock_space() {
     let source = "FOR EACH Customer NO LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let customer = parser.intern("Customer");
     assert_eq!(
         stmt,
@@ -3844,7 +3913,7 @@ fn parse_simple_for_each_no_lock_space() {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
-            body: vec![]
+            body: StmtList::EMPTY
         }
     );
 }
@@ -3855,7 +3924,7 @@ fn parse_simple_for_each_share_lock_space() {
     let source = "FOR EACH Customer SHARE LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let customer = parser.intern("Customer");
     assert_eq!(
         stmt,
@@ -3868,7 +3937,7 @@ fn parse_simple_for_each_share_lock_space() {
             where_clause: None,
             lock_type: LockType::ShareLock,
             on_actions: ExprList::EMPTY,
-            body: vec![]
+            body: StmtList::EMPTY
         }
     );
 }
@@ -3879,7 +3948,7 @@ fn parse_simple_for_each_exclusive_lock_space() {
     let source = "FOR EACH Customer EXCLUSIVE LOCK: END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let customer = parser.intern("Customer");
     assert_eq!(
         stmt,
@@ -3892,7 +3961,7 @@ fn parse_simple_for_each_exclusive_lock_space() {
             where_clause: None,
             lock_type: LockType::ExclusiveLock,
             on_actions: ExprList::EMPTY,
-            body: vec![]
+            body: StmtList::EMPTY
         }
     );
 }
@@ -3902,7 +3971,7 @@ fn parse_find_first_with_where() {
     let source = "find first Customer where Customer.CustNum = 1 no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Find {
         find_type,
         buffer,
@@ -3955,7 +4024,7 @@ fn parse_find_by_integer_key() {
     let source = "find Customer 1 no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Find {
         find_type,
         buffer,
@@ -3987,7 +4056,7 @@ fn parse_find_by_string_key() {
     let source = r#"find Customer "ACME" no-lock."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Find {
         find_type,
         buffer,
@@ -4019,7 +4088,7 @@ fn parse_find_by_variable_key() {
     let source = "find Customer custId no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Find {
         find_type,
         buffer,
@@ -4051,7 +4120,7 @@ fn parse_find_with_no_error() {
     let source = "find first Customer where active = true no-lock no-error.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Find {
         find_type,
         buffer,
@@ -4095,7 +4164,7 @@ fn parse_find_last() {
     let source = "find last Order no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find {
             find_type, buffer, ..
@@ -4112,7 +4181,7 @@ fn parse_find_next() {
     let source = "find next Customer no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find {
             find_type, buffer, ..
@@ -4129,7 +4198,7 @@ fn parse_find_prev() {
     let source = "find prev Customer no-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find {
             find_type, buffer, ..
@@ -4146,7 +4215,7 @@ fn parse_find_exclusive_lock() {
     let source = "find first Customer exclusive-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find { lock_type, .. } => {
             assert_eq!(lock_type, LockType::ExclusiveLock);
@@ -4160,7 +4229,7 @@ fn parse_find_share_lock() {
     let source = "find first Customer share-lock.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find { lock_type, .. } => {
             assert_eq!(lock_type, LockType::ShareLock);
@@ -4175,7 +4244,7 @@ fn parse_find_default_lock() {
     let source = "find first Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find { lock_type, .. } => {
             assert_eq!(lock_type, LockType::ShareLock);
@@ -4190,7 +4259,7 @@ fn parse_find_where_rowid() {
     let source = "find order where rowid(order) eq v-rowid no-lock no-error.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Find { where_clause, .. } => {
             assert!(where_clause.is_some(), "Expected where clause");
@@ -4206,7 +4275,7 @@ fn parse_simple_case_statement() {
     let source = "CASE x: WHEN 1 THEN y = 1. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case {
             expression,
@@ -4232,7 +4301,7 @@ fn parse_case_with_multiple_when_branches() {
         "CASE myStatus: WHEN 1 THEN x = 1. WHEN 2 THEN x = 2. WHEN 3 THEN x = 3. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case {
             when_branches,
@@ -4251,7 +4320,7 @@ fn parse_case_with_otherwise() {
     let source = "CASE x: WHEN 1 THEN y = 1. OTHERWISE y = 0. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case {
             when_branches,
@@ -4272,7 +4341,7 @@ fn parse_case_with_or_when() {
     let source = r#"CASE letter: WHEN "a" OR WHEN "b" THEN x = 1. END CASE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 1);
@@ -4288,7 +4357,7 @@ fn parse_case_with_string_values() {
     let source = r#"CASE name: WHEN "John" THEN x = 1. WHEN "Jane" THEN x = 2. END CASE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 2);
@@ -4308,7 +4377,7 @@ fn parse_case_with_multiple_statements_in_when() {
     let source = "CASE x: WHEN 1 THEN a = 1. b = 2. c = 3. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 1);
@@ -4323,7 +4392,7 @@ fn parse_case_with_multiple_statements_in_otherwise() {
     let source = "CASE x: WHEN 1 THEN y = 1. OTHERWISE a = 0. b = 0. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { otherwise, .. } => {
             assert!(otherwise.is_some());
@@ -4338,7 +4407,7 @@ fn parse_case_with_expression_condition() {
     let source = "CASE x + 1: WHEN 2 THEN y = 1. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { expression, .. } => {
             assert!(matches!(
@@ -4355,7 +4424,7 @@ fn parse_case_full_structure() {
     let source = "CASE myVal: WHEN 1 THEN x = 1. WHEN 2 THEN x = 2. OTHERWISE x = 0. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let StatementKind::Case {
         expression,
         when_branches,
@@ -4370,7 +4439,8 @@ fn parse_case_full_structure() {
             value,
         }))
     };
-    let check_assign_x = |stmt: &Statement, xs, xe, vs, ve, val| {
+    let check_assign_x = |list: StmtList, (xs, xe), (vs, ve), val| {
+        let stmt = parser.stmt_node(parser.stmt_list(list)[0]);
         let StatementKind::Assignment { target, value } = stmt.kind else {
             panic!("Expected Assignment, got {:?}", stmt.kind);
         };
@@ -4400,7 +4470,7 @@ fn parse_case_full_structure() {
         vec![tree::Expression::from(int_lit(17, 18, 1))]
     );
     assert_eq!(when_branches[0].body.len(), 1);
-    check_assign_x(&when_branches[0].body[0], 24, 25, 28, 29, 1);
+    check_assign_x(when_branches[0].body, (24, 25), (28, 29), 1);
     assert_eq!(
         parser
             .expr_list(when_branches[1].values)
@@ -4410,9 +4480,9 @@ fn parse_case_full_structure() {
         vec![tree::Expression::from(int_lit(36, 37, 2))]
     );
     assert_eq!(when_branches[1].body.len(), 1);
-    check_assign_x(&when_branches[1].body[0], 43, 44, 47, 48, 2);
+    check_assign_x(when_branches[1].body, (43, 44), (47, 48), 2);
     assert_eq!(otherwise_stmts.len(), 1);
-    check_assign_x(&otherwise_stmts[0], 60, 61, 64, 65, 0);
+    check_assign_x(otherwise_stmts, (60, 61), (64, 65), 0);
 }
 
 #[test]
@@ -4420,12 +4490,12 @@ fn parse_case_with_nested_if() {
     let source = "CASE x: WHEN 1 THEN IF y > 0 THEN z = 1. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 1);
             assert!(matches!(
-                when_branches[0].body[0].kind,
+                stmts_of(&parser, when_branches[0].body)[0].kind,
                 StatementKind::If { .. }
             ));
         }
@@ -4438,7 +4508,7 @@ fn parse_case_boolean_values() {
     let source = "CASE isActive: WHEN TRUE THEN x = 1. WHEN FALSE THEN x = 0. END CASE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 2);
@@ -4465,7 +4535,7 @@ fn parse_case_with_triple_or_when() {
     let source = r#"CASE grade: WHEN "A" OR WHEN "B" OR WHEN "C" THEN passed = TRUE. END CASE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Case { when_branches, .. } => {
             assert_eq!(when_branches.len(), 1);
@@ -4480,7 +4550,7 @@ fn parse_define_input_parameter() {
     let source = "DEFINE INPUT PARAMETER name AS CHARACTER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -4506,7 +4576,7 @@ fn parse_define_output_parameter() {
     let source = "DEFINE OUTPUT PARAMETER result AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -4532,7 +4602,7 @@ fn parse_define_output_parameter_with_format() {
     let source = r#"def output parameter v-message as character format "x(125)":U no-undo."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -4558,7 +4628,7 @@ fn parse_define_input_output_parameter() {
     let source = "DEFINE INPUT-OUTPUT PARAMETER data AS LOGICAL.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -4584,7 +4654,7 @@ fn parse_define_parameter_with_no_undo() {
     let source = "DEFINE INPUT PARAMETER name AS CHARACTER NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -4616,12 +4686,13 @@ END PROCEDURE.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "my-proc");
             assert_eq!(body.len(), 3);
             // First statement should be input parameter
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::DefineParameter {
                     direction,
@@ -4668,13 +4739,12 @@ END PROCEDURE.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("PROCEDURE … IN SUPER: must parse");
+    let stmt = parse_stmt(&mut parser).expect("PROCEDURE … IN SUPER: must parse");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "assignDBRow");
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::DefineParameter { direction, .. } => {
                     assert_eq!(*direction, ParameterDirection::Input);
@@ -4704,7 +4774,7 @@ fn procedure_external_is_marked_external() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect(source);
+        let stmt = parse_stmt(&mut parser).expect(source);
         match stmt.kind {
             StatementKind::Procedure {
                 is_prototype,
@@ -4724,9 +4794,7 @@ fn parse_procedure_in_super_period_only_empty_body() {
     let source = "PROCEDURE assignDBRow IN SUPER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("PROCEDURE … IN SUPER. must parse");
+    let stmt = parse_stmt(&mut parser).expect("PROCEDURE … IN SUPER. must parse");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "assignDBRow");
@@ -4744,9 +4812,7 @@ END PROCEDURE.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("PROCEDURE … IN THIS-PROCEDURE: must parse");
+    let stmt = parse_stmt(&mut parser).expect("PROCEDURE … IN THIS-PROCEDURE: must parse");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "local-hook");
@@ -4764,9 +4830,7 @@ END PROCEDURE.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("PROCEDURE … IN hSuper: must parse");
+    let stmt = parse_stmt(&mut parser).expect("PROCEDURE … IN hSuper: must parse");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "doWork");
@@ -4794,14 +4858,14 @@ END PROCEDURE.
         program.errors
     );
     assert_eq!(program.statements.len(), 2);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(program.name(name.name), "a");
             assert!(body.is_empty());
         }
         _ => panic!("Expected first Procedure"),
     }
-    match &program.statements[1].kind {
+    match &stmts_of(&program, program.statements)[1].kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(program.name(name.name), "b");
             assert_eq!(body.len(), 1);
@@ -4814,7 +4878,7 @@ END PROCEDURE.
 fn prototype_parameter_types(source: &str) -> (Vec<DataType>, bool) {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("prototype must parse");
+    let stmt = parse_stmt(&mut parser).expect("prototype must parse");
     let StatementKind::Function {
         body,
         prototype_parameters,
@@ -4823,6 +4887,7 @@ fn prototype_parameter_types(source: &str) -> (Vec<DataType>, bool) {
     else {
         panic!("Expected Function statement");
     };
+    let prototype_parameters = stmts_of(&parser, prototype_parameters);
     let types = prototype_parameters
         .iter()
         .map(|param| match &param.kind {
@@ -4870,9 +4935,7 @@ fn parse_function_in_super_still_works() {
     let source = "FUNCTION getX RETURNS CHARACTER IN SUPER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("FUNCTION … IN SUPER. must parse");
+    let stmt = parse_stmt(&mut parser).expect("FUNCTION … IN SUPER. must parse");
     match stmt.kind {
         StatementKind::Function {
             name,
@@ -4895,7 +4958,7 @@ fn parse_display_simple_field_access() {
     let source = "DISPLAY Customer.Name Customer.Balance.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display {
             items,
@@ -4918,7 +4981,7 @@ fn parse_display_with_frame() {
     let source = r#"DISPLAY "Total:" total WITH FRAME f1."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, frame, .. } => {
             assert_eq!(items.len(), 2);
@@ -4949,9 +5012,12 @@ fn a_same_line_statement_after_a_frame_phrase_is_its_own_statement() {
         );
         assert_eq!(program.statements.len(), 2, "for {source:?}");
         assert!(
-            matches!(program.statements[1].kind, StatementKind::Assignment { .. }),
+            matches!(
+                stmts_of(&program, program.statements)[1].kind,
+                StatementKind::Assignment { .. }
+            ),
             "for {source:?}: {:?}",
-            program.statements[1].kind
+            stmts_of(&program, program.statements)[1].kind
         );
     }
 }
@@ -4970,7 +5036,7 @@ fn parse_display_with_frame_columns() {
     let source = "DISPLAY x y z WITH FRAME results 2 COLUMNS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, frame, .. } => {
             assert_eq!(items.len(), 3);
@@ -4986,7 +5052,7 @@ fn parse_display_except_with_frame() {
     let source = "DISPLAY Customer EXCEPT CustNum WITH FRAME cust-frame.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display {
             items,
@@ -5009,7 +5075,7 @@ fn parse_display_expression() {
     let source = "DISPLAY 1 + 2.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, .. } => {
             assert_eq!(items.len(), 1);
@@ -5027,7 +5093,7 @@ fn parse_display_with_when() {
     let source = "DISPLAY x WHEN showIt.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, .. } => {
             assert_eq!(items.len(), 1);
@@ -5042,7 +5108,7 @@ fn parse_display_with_format() {
     let source = r#"DISPLAY x FORMAT "x(20)" y FORMAT "9(5)"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, .. } => {
             assert_eq!(items.len(), 2);
@@ -5056,7 +5122,7 @@ fn parse_display_with_column_label() {
     let source = r#"DISPLAY x COLUMN-LABEL "Name" y COLUMN-LABEL "Balance"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, .. } => {
             assert_eq!(items.len(), 2);
@@ -5070,7 +5136,7 @@ fn parse_display_with_format_and_column_label() {
     let source = r#"DISPLAY x FORMAT "x(20)" COLUMN-LABEL "Name"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Display { items, .. } => {
             assert_eq!(items.len(), 1);
@@ -5086,7 +5152,7 @@ fn parse_message_simple() {
     let source = r#"MESSAGE "Hello, World!"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             items, set_targets, ..
@@ -5103,7 +5169,7 @@ fn parse_message_view_as_alert_box() {
     let source = r#"MESSAGE "Error:" errMsg VIEW-AS ALERT-BOX ERROR."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             items, set_targets, ..
@@ -5120,7 +5186,7 @@ fn parse_message_with_update() {
     let source = r#"MESSAGE "Confirm?" VIEW-AS ALERT-BOX QUESTION BUTTONS YES-NO UPDATE lChoice."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             items, set_targets, ..
@@ -5138,7 +5204,7 @@ fn parse_message_with_skip() {
     let source = "MESSAGE Customer.Name SKIP Customer.Balance.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message { items, .. } => {
             assert_eq!(items.len(), 2); // Customer.Name and Customer.Balance (SKIP is skipped)
@@ -5152,7 +5218,7 @@ fn parse_message_with_skip_count() {
     let source = r#"MESSAGE "Line 1" SKIP(2) "Line 4"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message { items, .. } => {
             assert_eq!(items.len(), 2); // "Line 1" and "Line 4" (SKIP(2) is skipped)
@@ -5166,7 +5232,7 @@ fn parse_message_update_without_view_as() {
     let source = r#"MESSAGE "Enter name:" UPDATE cName."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             items, set_targets, ..
@@ -5185,7 +5251,7 @@ fn parse_message_update_as_declares_field() {
         r#"MESSAGE "Fix?" VIEW-AS ALERT-BOX QUESTION BUTTONS YES-NO UPDATE v-fix AS LOGICAL."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             items,
@@ -5206,7 +5272,7 @@ fn parse_message_update_like_declares_field() {
     let source = r#"MESSAGE "Enter:" UPDATE v-copy LIKE item.descr."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Message {
             set_targets,
@@ -5228,7 +5294,7 @@ fn parse_run_simple_procedure() {
     let source = "RUN simple-proc.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5251,7 +5317,7 @@ fn parse_run_with_mixed_direction_args() {
     let source = "RUN calculate-total (INPUT 100, INPUT 5, OUTPUT result).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target, arguments, ..
@@ -5271,7 +5337,7 @@ fn parse_run_dynamic_value() {
     let source = "RUN VALUE(procName).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
             assert!(matches!(target, RunTarget::Dynamic(_)));
@@ -5288,7 +5354,7 @@ fn parse_run_literal_target_records_node_id_and_name_span() {
     let source = "RUN my-proc.p.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => match target {
             RunTarget::Literal {
@@ -5318,8 +5384,7 @@ fn parse_run_target_stops_at_the_period_before_another_statement() {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let names: Vec<String> = program
-        .statements
+    let names: Vec<String> = stmts_of(&program, program.statements)
         .iter()
         .filter_map(|s| match &s.kind {
             StatementKind::Run {
@@ -5339,7 +5404,7 @@ fn parse_run_dotted_method_name_on_one_line_still_parses() {
     let source = "RUN Dataset.Fill.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target: RunTarget::Literal { name, .. },
@@ -5354,7 +5419,7 @@ fn parse_run_quoted_target_name_span_includes_the_quotes() {
     let source = r#"RUN "sub/dir/thing.p"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => match target {
             RunTarget::Literal {
@@ -5383,7 +5448,7 @@ fn parse_run_quoted_target_with_translation_suffix_keeps_the_name_clean() {
     let source = r#"RUN "my-proc.p":U."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
             assert_eq!(target.literal_name(), Some("my-proc.p"));
@@ -5436,7 +5501,7 @@ fn parse_run_dotted_filename_with_args() {
     let source = r#"RUN external-prog.p (INPUT "data")."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target, arguments, ..
@@ -5454,7 +5519,7 @@ fn parse_run_hyphenated_name() {
     let source = "RUN my-proc.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
             assert_eq!(target.literal_name(), Some("my-proc"));
@@ -5468,7 +5533,7 @@ fn parse_run_with_expression_args() {
     let source = "RUN some-proc (INPUT 1 + 2, OUTPUT x).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target, arguments, ..
@@ -5492,7 +5557,7 @@ fn parse_run_string_literal_target() {
     let source = r#"RUN "my-proc.p"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { target, .. } => {
             assert_eq!(target.literal_name(), Some("my-proc.p"));
@@ -5506,7 +5571,7 @@ fn parse_run_in_handle() {
     let source = "RUN myProc IN hServer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5527,7 +5592,7 @@ fn parse_run_no_error() {
     let source = "RUN myProc NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target, no_error, ..
@@ -5544,7 +5609,7 @@ fn parse_run_with_args_and_no_error() {
     let source = "RUN myProc (OUTPUT result) NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5567,7 +5632,7 @@ fn parse_run_at_eof_no_period() {
     let source = "RUN myProc";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
 }
 
@@ -5576,7 +5641,7 @@ fn parse_run_input_output_arg() {
     let source = "RUN some-proc (INPUT-OUTPUT x).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run { arguments, .. } => {
             assert_eq!(arguments.len(), 1);
@@ -5591,7 +5656,7 @@ fn parse_run_in_super() {
     let source = "RUN myMethod IN SUPER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target, in_handle, ..
@@ -5608,7 +5673,7 @@ fn parse_run_persistent_no_handle() {
     let source = "RUN proc.p PERSISTENT.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5629,7 +5694,7 @@ fn parse_run_persistent_set_handle() {
     let source = "RUN proc.p PERSISTENT SET hServer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5650,7 +5715,7 @@ fn parse_run_asynchronous_no_handle() {
     let source = "RUN proc ASYNCHRONOUS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             target,
@@ -5673,7 +5738,7 @@ fn parse_run_asynchronous_set_handle() {
     let source = "RUN proc ASYNCHRONOUS SET hAsync.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             asynchronous,
@@ -5694,7 +5759,7 @@ fn parse_run_asynchronous_with_event_procedure() {
     let source = r#"RUN proc ASYNCHRONOUS SET hAsync EVENT-PROCEDURE "my-ep.p"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Run {
             asynchronous,
@@ -5722,7 +5787,7 @@ DEFINE TEMP-TABLE ttCustomer NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             name,
@@ -5766,7 +5831,7 @@ DEFINE TEMP-TABLE ttOrder NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             fields, indexes, ..
@@ -5794,7 +5859,7 @@ DEFINE TEMP-TABLE ttSimple
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { name, no_undo, .. } => {
             assert_eq!(parser.name(name.name), "ttSimple");
@@ -5811,7 +5876,7 @@ fn parse_define_buffer() {
     let source = "DEFINE BUFFER bCust FOR Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { name, target, .. } => {
             assert_eq!(parser.name(name.name), "bCust");
@@ -5829,7 +5894,7 @@ fn parse_define_buffer_for_temp_table() {
     let source = "DEFINE BUFFER bTT FOR TEMP-TABLE ttCustomer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { name, target, .. } => {
             assert_eq!(parser.name(name.name), "bTT");
@@ -5847,7 +5912,7 @@ fn parse_define_buffer_preselect() {
     let source = "DEFINE BUFFER bCust FOR Customer PRESELECT.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { preselect, .. } => {
             assert!(preselect);
@@ -5861,7 +5926,7 @@ fn parse_define_buffer_label() {
     let source = r#"DEFINE BUFFER bCust FOR Customer LABEL "Customer Buffer"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { label, .. } => {
             assert_eq!(label, Some("Customer Buffer".to_string()));
@@ -5876,7 +5941,7 @@ fn parse_define_buffer_xml_attrs_skipped() {
         r#"DEFINE BUFFER bCust FOR Customer NAMESPACE-URI "urn:foo" SERIALIZE-NAME "cust"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { name, .. } => {
             assert_eq!(parser.name(name.name), "bCust");
@@ -5892,7 +5957,7 @@ fn parse_define_temp_table_empty() {
     let source = "DEFINE TEMP-TABLE ttEmpty NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             name,
@@ -5915,7 +5980,7 @@ fn parse_define_temp_table_like() {
     let source = "DEFINE TEMP-TABLE tt LIKE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             like_table,
@@ -5935,7 +6000,7 @@ fn parse_define_temp_table_like_validate() {
     let source = "DEFINE TEMP-TABLE tt LIKE Customer VALIDATE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             like_table,
@@ -5955,7 +6020,7 @@ fn parse_define_temp_table_like_use_index() {
         "DEFINE TEMP-TABLE tt LIKE Customer USE-INDEX CustNum USE-INDEX CountryPost AS PRIMARY.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { use_indexes, .. } => {
             assert_eq!(use_indexes.len(), 2);
@@ -5976,7 +6041,7 @@ DEFINE TEMP-TABLE tt LIKE Customer
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             like_table, fields, ..
@@ -5997,7 +6062,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 1);
@@ -6024,7 +6089,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => match &fields[0].type_source {
             TypeSource::Like { .. } => {
@@ -6045,7 +6110,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 2);
@@ -6066,7 +6131,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields[0].extent, Some(5));
@@ -6083,7 +6148,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 1);
@@ -6102,7 +6167,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 1);
@@ -6124,7 +6189,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert_eq!(indexes.len(), 1);
@@ -6153,7 +6218,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert_eq!(indexes[0].fields.len(), 3);
@@ -6177,7 +6242,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert!(indexes[0].is_word_index);
@@ -6196,7 +6261,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert!(indexes[0].is_unique);
@@ -6215,7 +6280,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert!(indexes[0].is_primary);
@@ -6234,7 +6299,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable { indexes, .. } => {
             assert!(indexes[0].is_unique);
@@ -6252,7 +6317,7 @@ fn parse_temp_table_missing_period_detected() {
     let source = "DEFINE TEMP-TABLE tt FIELD x AS INTEGER DEFINE VARIABLE y AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert!(err.message.contains("Expected '.'"));
@@ -6268,9 +6333,7 @@ DEFINE TEMP-TABLE tt NO-UNDO
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser
-        .parse_statement()
-        .expect("Should parse despite XML attrs");
+    let stmt = parse_stmt(&mut parser).expect("Should parse despite XML attrs");
     match stmt.kind {
         StatementKind::DefineTempTable { fields, .. } => {
             assert_eq!(fields.len(), 1);
@@ -6285,7 +6348,7 @@ fn parse_temp_table_missing_name_error() {
     let source = "DEFINE TEMP-TABLE .";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -6294,7 +6357,7 @@ fn parse_temp_table_missing_field_name_error() {
     let source = "DEFINE TEMP-TABLE tt FIELD .";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -6303,7 +6366,7 @@ fn parse_temp_table_missing_data_type_error() {
     let source = "DEFINE TEMP-TABLE tt FIELD x AS .";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -6312,7 +6375,7 @@ fn parse_buffer_missing_name_error() {
     let source = "DEFINE BUFFER FOR Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -6321,7 +6384,7 @@ fn parse_buffer_missing_for_error() {
     let source = "DEFINE BUFFER bCust Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -6429,9 +6492,10 @@ END.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
+            let body = stmts_of(&parser, body);
             assert_eq!(body.len(), 2); // x = 1. and CATCH block
             match &body[1].kind {
                 StatementKind::Catch {
@@ -6462,10 +6526,11 @@ END.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 2);
+            let body = stmts_of(&parser, body);
             match &body[1].kind {
                 StatementKind::Finally { body } => {
                     assert_eq!(body.len(), 1);
@@ -6492,9 +6557,10 @@ END.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
+            let body = stmts_of(&parser, body);
             assert_eq!(body.len(), 3); // assignment, CATCH, FINALLY
             assert!(matches!(body[1].kind, StatementKind::Catch { .. }));
             assert!(matches!(body[2].kind, StatementKind::Finally { .. }));
@@ -6520,10 +6586,11 @@ END.
     // Our parser expects END CATCH. Let's test that END. without CATCH works
     // by treating the first END. as closing CATCH (the parser consumes END then
     // checks for optional "catch" keyword).
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 2);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[1].kind, StatementKind::Catch { .. }));
         }
         _ => panic!("Expected Do statement"),
@@ -6537,7 +6604,7 @@ fn parse_assign_single() {
     let source = "ASSIGN x = 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
@@ -6551,7 +6618,7 @@ fn parse_assign_multiple() {
     let source = r#"ASSIGN x = 1 y = 2 z = "hello"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 3);
@@ -6565,7 +6632,7 @@ fn parse_assign_field_access() {
     let source = "ASSIGN Customer.Name = cName Customer.Balance = 100.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
@@ -6583,7 +6650,7 @@ fn parse_assign_with_expression() {
     let source = "ASSIGN total = price * quantity.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
@@ -6607,7 +6674,7 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function {
             name,
@@ -6632,7 +6699,7 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function {
             name,
@@ -6644,6 +6711,7 @@ END FUNCTION.
             assert_eq!(return_type, DataType::Integer);
             // Signature params prepended as DefineParameter, then RETURN.
             assert_eq!(body.len(), 3, "expected 2 params + RETURN, got {body:?}");
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::DefineParameter {
                     direction,
@@ -6679,10 +6747,11 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::Return(_)));
         }
         _ => panic!("Expected Function statement"),
@@ -6694,7 +6763,7 @@ fn parse_function_forward_with_params_has_empty_body() {
     let source = "FUNCTION getVal RETURNS CHARACTER (INPUT sValue AS CHARACTER) FORWARD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function { name, body, .. } => {
             assert_eq!(parser.name(name.name), "getVal");
@@ -6709,7 +6778,7 @@ fn parse_function_in_super_with_params_has_empty_body() {
     let source = "FUNCTION getVal RETURNS CHARACTER (INPUT s AS CHARACTER) IN SUPER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function { name, body, .. } => {
             assert_eq!(parser.name(name.name), "getVal");
@@ -6728,10 +6797,11 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function { body, .. } => {
             assert_eq!(body.len(), 2);
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::DefineParameter {
                     param_type: ParameterType::Handle { kind, name, .. },
@@ -6758,8 +6828,7 @@ fn parse_function_type_only_params_forward() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser
-            .parse_statement()
+        let stmt = parse_stmt(&mut parser)
             .unwrap_or_else(|e| panic!("parse failed for {source:?}: {e:?}"));
         match stmt.kind {
             StatementKind::Function { body, .. } => {
@@ -6784,9 +6853,9 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::Function { body, .. } => match &body[0].kind {
+        StatementKind::Function { body, .. } => match &stmts_of(&parser, body)[0].kind {
             StatementKind::DefineParameter {
                 param_type: ParameterType::Variable { name, .. },
                 ..
@@ -6807,9 +6876,9 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
-        StatementKind::Function { body, .. } => match &body[0].kind {
+        StatementKind::Function { body, .. } => match &stmts_of(&parser, body)[0].kind {
             StatementKind::DefineParameter {
                 param_type: ParameterType::Variable { name, .. },
                 ..
@@ -6829,7 +6898,7 @@ END.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function {
             name, return_type, ..
@@ -6852,7 +6921,7 @@ END FUNCTION.
 "#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Function { body, .. } => {
             assert_eq!(body.len(), 3); // DEFINE, assignment, RETURN
@@ -6872,7 +6941,7 @@ fn parse_var_keyword_as_variable_name() {
     let source = "DEFINE VARIABLE var AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -6889,7 +6958,7 @@ fn parse_function_keyword_as_variable_name() {
     let source = "DEFINE VARIABLE function AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -6906,7 +6975,7 @@ fn parse_catch_keyword_as_variable_name() {
     let source = "DEFINE VARIABLE catch AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -6923,7 +6992,7 @@ fn parse_data_type_keyword_as_variable_name() {
     let source = "DEFINE VARIABLE integer AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -6940,7 +7009,7 @@ fn parse_date_keyword_as_variable_name() {
     let source = "DEFINE VARIABLE date AS DATE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -6958,7 +7027,7 @@ fn parse_variable_keyword_assignment_disambiguation() {
     let source = "variable = 5.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { target, .. } => match parser.expr_node(target).kind {
             ExpressionKind::Identifier(id) => assert_eq!(parser.name(id.name), "variable"),
@@ -6974,7 +7043,7 @@ fn parse_function_keyword_assignment_disambiguation() {
     let source = "function = 5.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { target, .. } => match parser.expr_node(target).kind {
             ExpressionKind::Identifier(id) => assert_eq!(parser.name(id.name), "function"),
@@ -6990,7 +7059,7 @@ fn parse_var_with_abbreviated_data_types() {
     let source = "VAR INT x.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration { type_source, .. } => {
             assert_eq!(type_source, TypeSource::Explicit(DataType::Integer));
@@ -7002,7 +7071,7 @@ fn parse_var_with_abbreviated_data_types() {
     let source = "VAR DEC x.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration { type_source, .. } => {
             assert_eq!(type_source, TypeSource::Explicit(DataType::Decimal));
@@ -7014,7 +7083,7 @@ fn parse_var_with_abbreviated_data_types() {
     let source = "VAR CHAR x.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration { type_source, .. } => {
             assert_eq!(type_source, TypeSource::Explicit(DataType::Character));
@@ -7026,7 +7095,7 @@ fn parse_var_with_abbreviated_data_types() {
     let source = "VAR LOG x.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration { type_source, .. } => {
             assert_eq!(type_source, TypeSource::Explicit(DataType::Logical));
@@ -7060,8 +7129,7 @@ fn parse_var_with_all_data_types() {
     for (source, expected_type) in cases {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser
-            .parse_statement()
+        let stmt = parse_stmt(&mut parser)
             .unwrap_or_else(|e| panic!("Failed to parse '{}': {}", source, e.message));
         match stmt.kind {
             StatementKind::VariableDeclaration { type_source, .. } => {
@@ -7084,7 +7152,7 @@ fn parse_simple_class() {
     let source = "CLASS MyClass: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class {
             name,
@@ -7112,7 +7180,7 @@ fn parse_class_use_widget_pool() {
     let source = "CLASS MyClass INHERITS Base USE-WIDGET-POOL: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class {
             inherits,
@@ -7131,7 +7199,7 @@ fn parse_class_with_inherits() {
     let source = "CLASS MyApp.CustomerService INHERITS BaseService: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class { name, inherits, .. } => {
             assert_eq!(parser.name(name.name), "MyApp.CustomerService");
@@ -7146,7 +7214,7 @@ fn parse_class_with_implements() {
     let source = "CLASS MyService IMPLEMENTS IService: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class { implements, .. } => {
             assert_eq!(implements.len(), 1);
@@ -7162,7 +7230,7 @@ fn parse_class_inherits_and_implements_multiple() {
         "CLASS MyService INHERITS BaseService IMPLEMENTS IService, IDisposable: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class {
             inherits,
@@ -7183,7 +7251,7 @@ fn parse_abstract_class() {
     let source = "CLASS ABSTRACT MyClass: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class {
             is_abstract,
@@ -7278,9 +7346,7 @@ fn parse_class_header_modifier_orders() {
     for (source, abs, fin, uwp, inh, imp) in CLASS_HEADER_MODIFIER_CASES {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser
-            .parse_statement()
-            .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let stmt = parse_stmt(&mut parser).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         let StatementKind::Class {
             inherits,
             implements,
@@ -7305,7 +7371,7 @@ fn parse_final_class() {
     let source = "CLASS FINAL MyClass: END CLASS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class { is_final, .. } => {
             assert!(is_final);
@@ -7319,7 +7385,7 @@ fn parse_method_public_void_no_params() {
     let source = "METHOD PUBLIC VOID DoSomething(): END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             extent: _,
@@ -7357,7 +7423,7 @@ fn parse_method_with_preproc_access_modifier() {
         "METHOD {&method-access-type} INTEGER Foo(INPUT x AS CHARACTER): RETURN 0. END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             access,
@@ -7381,7 +7447,7 @@ fn parse_generic_class_data_type() {
     let source = "DEF PUBLIC PROPERTY mode_list AS List<String> NO-UNDO GET. PRIVATE SET.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    parser.parse_statement().expect("expected property");
+    parse_stmt(&mut parser).expect("expected property");
 }
 
 #[test]
@@ -7390,7 +7456,7 @@ fn parse_new_with_generic_class() {
     let source = "x = NEW List<String>().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    parser.parse_statement().expect("expected assignment");
+    parse_stmt(&mut parser).expect("expected assignment");
 }
 
 /// The type arguments written back out, nested ones in their own brackets.
@@ -7415,7 +7481,7 @@ fn declared_generic(ty: &str) -> (String, String) {
     let source = format!("DEFINE VARIABLE v AS {ty} NO-UNDO.");
     let tokens = tokenize(&source);
     let mut parser = Parser::new(&tokens, &source);
-    let stmt = parser.parse_statement().expect("expected a declaration");
+    let stmt = parse_stmt(&mut parser).expect("expected a declaration");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             type_source: TypeSource::Explicit(DataType::Generic(generic)),
@@ -7458,7 +7524,7 @@ fn a_built_in_type_argument_is_dropped() {
     let source = "DEFINE VARIABLE v AS HashMap<INT64, CHARACTER> NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("expected a declaration");
+    let stmt = parse_stmt(&mut parser).expect("expected a declaration");
     assert!(matches!(
         stmt.kind,
         StatementKind::VariableDeclaration {
@@ -7473,7 +7539,7 @@ fn a_type_argument_carries_the_span_of_its_name() {
     let source = "DEFINE VARIABLE v AS List<pkg.Thing> NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("expected a declaration");
+    let stmt = parse_stmt(&mut parser).expect("expected a declaration");
     let StatementKind::VariableDeclaration {
         type_source: TypeSource::Explicit(DataType::Generic(generic)),
         ..
@@ -7490,7 +7556,7 @@ fn a_class_with_no_type_arguments_is_not_generic() {
     let source = "DEFINE VARIABLE v AS pkg.Thing NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("expected a declaration");
+    let stmt = parse_stmt(&mut parser).expect("expected a declaration");
     assert!(matches!(
         stmt.kind,
         StatementKind::VariableDeclaration {
@@ -7505,7 +7571,7 @@ fn a_new_expression_keeps_its_type_arguments() {
     let new_of = |source: &str| {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect("expected an assignment");
+        let stmt = parse_stmt(&mut parser).expect("expected an assignment");
         let StatementKind::Assignment { value, .. } = stmt.kind else {
             panic!("Expected Assignment");
         };
@@ -7540,7 +7606,7 @@ fn parse_method_call_on_keyword_member_names() {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
     for _ in 0..4 {
-        parser.parse_statement().expect("expected assignment");
+        parse_stmt(&mut parser).expect("expected assignment");
     }
 }
 
@@ -7550,7 +7616,7 @@ fn parse_chained_colon_postfix() {
     let source = "valid = mode_iter:Current:ToString().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    parser.parse_statement().expect("expected assignment");
+    parse_stmt(&mut parser).expect("expected assignment");
 }
 
 #[test]
@@ -7561,7 +7627,7 @@ fn parse_method_forward_declaration() {
     let source = "METHOD PRIVATE LOGICAL DoThing(INPUT x AS CHARACTER) FORWARD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             access,
@@ -7588,7 +7654,7 @@ fn parse_method_forward_with_preproc_access() {
     let source = "METHOD {&method-access-type} LOGICAL GetErrors(OUTPUT hError AS HANDLE) FORWARD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             access, name, body, ..
@@ -7606,7 +7672,7 @@ fn parse_method_private_with_return_and_params() {
     let source = "METHOD PRIVATE INTEGER Calculate(INPUT x AS INTEGER, INPUT y AS INTEGER): RETURN x + y. END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             access,
@@ -7631,7 +7697,7 @@ fn parse_static_method() {
     let source = "METHOD PUBLIC STATIC VOID Initialize(): END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             is_static, name, ..
@@ -7648,7 +7714,7 @@ fn parse_abstract_method() {
     let source = "METHOD PUBLIC ABSTRACT VOID Run().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method {
             is_abstract,
@@ -7669,7 +7735,7 @@ fn parse_override_method() {
     let source = "METHOD PUBLIC OVERRIDE VOID ToString(): RETURN. END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method { is_override, .. } => {
             assert!(is_override);
@@ -7683,7 +7749,7 @@ fn parse_property_auto_get_set() {
     let source = "DEFINE PUBLIC PROPERTY Name AS CHARACTER NO-UNDO GET. SET.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Property {
             extent: _,
@@ -7703,8 +7769,8 @@ fn parse_property_auto_get_set() {
             assert_eq!(parser.name(name.name), "Name");
             assert_eq!(data_type, DataType::Character);
             assert!(no_undo);
-            assert_eq!(get_body, Some(Vec::new())); // auto-getter
-            assert_eq!(set_body, Some(Vec::new())); // auto-setter
+            assert_eq!(get_body, Some(StmtList::EMPTY)); // auto-getter
+            assert_eq!(set_body, Some(StmtList::EMPTY)); // auto-setter
             assert!(set_parameters.is_empty());
         }
         _ => panic!("Expected Property statement"),
@@ -7722,7 +7788,7 @@ fn parse_property_computed_get_set() {
         END SET."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Property {
             get_body,
@@ -7745,7 +7811,7 @@ fn parse_property_read_only() {
     let source = "DEFINE PUBLIC PROPERTY Count AS INTEGER NO-UNDO GET.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Property {
             get_body,
@@ -7753,7 +7819,7 @@ fn parse_property_read_only() {
             set_parameters,
             ..
         } => {
-            assert_eq!(get_body, Some(Vec::new())); // has getter
+            assert_eq!(get_body, Some(StmtList::EMPTY)); // has getter
             assert!(set_body.is_none()); // no setter — read-only
             assert!(set_parameters.is_empty());
         }
@@ -7766,7 +7832,7 @@ fn parse_constructor_with_params() {
     let source = "CONSTRUCTOR PUBLIC MyClass(INPUT name AS CHARACTER): DEFINE VARIABLE x AS INTEGER. END CONSTRUCTOR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Constructor {
             access,
@@ -7788,7 +7854,7 @@ fn parse_static_constructor() {
     let source = "CONSTRUCTOR STATIC MyClass(): END CONSTRUCTOR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     assert!(matches!(
         stmt.kind,
         StatementKind::Constructor {
@@ -7803,7 +7869,7 @@ fn parse_destructor() {
     let source = "DESTRUCTOR PUBLIC MyClass(): END DESTRUCTOR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Destructor { body } => {
             assert!(body.is_empty());
@@ -7817,7 +7883,7 @@ fn parse_interface_with_method_signatures() {
     let source = "INTERFACE IService: METHOD PUBLIC ABSTRACT VOID Run(). END INTERFACE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Interface {
             name,
@@ -7827,6 +7893,7 @@ fn parse_interface_with_method_signatures() {
             assert_eq!(parser.name(name.name), "IService");
             assert!(inherits.is_empty());
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             match &body[0].kind {
                 StatementKind::Method { is_abstract, .. } => assert!(is_abstract),
                 _ => panic!("Expected Method in interface body"),
@@ -7841,7 +7908,7 @@ fn parse_interface_with_inherits() {
     let source = "INTERFACE ISpecialService INHERITS IService: END INTERFACE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Interface { inherits, .. } => {
             assert_eq!(inherits.len(), 1);
@@ -7856,7 +7923,7 @@ fn parse_using_qualified_name() {
     let source = "USING Progress.Lang.Object.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using { type_name, .. } => {
             assert_eq!(type_name, "Progress.Lang.Object");
@@ -7870,7 +7937,7 @@ fn parse_using_records_node_id_and_name_span() {
     let source = "USING MyApp.Services.Foo.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using {
             id,
@@ -7894,7 +7961,7 @@ fn parse_using_wildcard_name_span_includes_the_star() {
     let source = "USING MyApp.Services.*.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using {
             id,
@@ -7915,7 +7982,7 @@ fn parse_using_from_propath_name_span_excludes_the_source_clause() {
     let source = "USING MyApp.Services.Foo FROM PROPATH.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using {
             name_span,
@@ -7934,7 +8001,7 @@ fn parse_using_from_assembly_preserves_the_source_clause() {
     let source = "USING Acme.Widget FROM ASSEMBLY.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using { source, .. } => assert_eq!(source, UsingSource::Assembly),
         _ => panic!("Expected Using statement"),
@@ -7951,7 +8018,7 @@ fn parse_unix_backslash_escapes_before_whitespace_and_inside_names() {
         "unexpected errors: {:?}",
         program.errors
     );
-    match &program.statements[1].kind {
+    match &stmts_of(&program, program.statements)[1].kind {
         StatementKind::VariableDeclaration { name, .. } => {
             assert_eq!(program.name(name.name), "abcd")
         }
@@ -7964,7 +8031,7 @@ fn parse_using_wildcard() {
     let source = "USING MyApp.Services.*.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Using { type_name, .. } => {
             assert_eq!(type_name, "MyApp.Services.*");
@@ -7991,12 +8058,13 @@ fn parse_full_class_with_mixed_members() {
     END CLASS."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Class { name, body, .. } => {
             assert_eq!(parser.name(name.name), "MyApp.CustomerService");
             // Property + Constructor + 2 Methods = 4 members
             assert_eq!(body.len(), 4);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::Property { .. }));
             assert!(matches!(body[1].kind, StatementKind::Constructor { .. }));
             assert!(matches!(body[2].kind, StatementKind::Method { .. }));
@@ -8012,7 +8080,7 @@ fn parse_define_public_variable_in_class() {
     let source = "DEFINE PUBLIC VARIABLE x AS INTEGER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::VariableDeclaration { name, .. } => {
             assert_eq!(parser.name(name.name), "x");
@@ -8026,7 +8094,7 @@ fn parse_method_with_class_return_type() {
     let source = "METHOD PUBLIC CLASS Progress.Lang.Object GetObj(): RETURN. END METHOD.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().unwrap();
+    let stmt = parse_stmt(&mut parser).unwrap();
     match stmt.kind {
         StatementKind::Method { return_type, .. } => {
             assert_eq!(
@@ -8055,7 +8123,7 @@ fn parse_create_basic() {
     let source = "CREATE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Name(name),
@@ -8073,7 +8141,7 @@ fn parse_create_no_error() {
     let source = "CREATE Customer NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Name(name),
@@ -8095,7 +8163,7 @@ fn compile_is_a_skipped_node_with_no_harvested_names() {
     let source = "COMPILE some/path.p SAVE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match &stmt.kind {
         StatementKind::Skipped {
             names,
@@ -8115,7 +8183,7 @@ fn parse_delete_object_holds_the_operand_as_an_expression() {
     let source = "DELETE OBJECT h NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match &stmt.kind {
         StatementKind::DeleteObject {
             target, no_error, ..
@@ -8144,9 +8212,7 @@ fn parse_delete_object_accepts_a_complex_operand() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser
-            .parse_statement()
-            .unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let stmt = parse_stmt(&mut parser).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         match &stmt.kind {
             StatementKind::DeleteObject { target, .. } => {
                 assert!(
@@ -8167,7 +8233,7 @@ fn parse_delete_buffer_form_is_unchanged() {
     let source = "DELETE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    match &parser.parse_statement().expect("statement").kind {
+    match &parse_stmt(&mut parser).expect("statement").kind {
         StatementKind::Delete { buffer, .. } => assert_eq!(parser.name(buffer.name), "Customer"),
         other => panic!("expected Delete, got {other:?}"),
     }
@@ -8178,7 +8244,7 @@ fn parse_delete_basic() {
     let source = "DELETE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Delete { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8193,7 +8259,7 @@ fn parse_delete_no_error() {
     let source = "DELETE Customer NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Delete { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8208,7 +8274,7 @@ fn parse_release_basic() {
     let source = "RELEASE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Release { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8223,7 +8289,7 @@ fn parse_release_no_error() {
     let source = "RELEASE Customer NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Release { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8238,7 +8304,7 @@ fn parse_validate_basic() {
     let source = "VALIDATE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Validate { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8253,7 +8319,7 @@ fn parse_validate_no_error() {
     let source = "VALIDATE Customer NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Validate { buffer, no_error } => {
             assert_eq!(parser.name(buffer.name), "Customer");
@@ -8268,7 +8334,7 @@ fn parse_buffer_copy_basic() {
     let source = "BUFFER-COPY bSource TO bTarget.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCopy {
             source,
@@ -8290,7 +8356,7 @@ fn parse_buffer_copy_with_assign() {
     let source = "BUFFER-COPY bSource TO bTarget ASSIGN field1 = 1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCopy {
             source,
@@ -8316,7 +8382,7 @@ fn parse_buffer_copy_with_multiple_assigns() {
     let source = "BUFFER-COPY bSource TO bTarget ASSIGN field1 = 1 field2 = 2.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCopy {
             assignments,
@@ -8343,7 +8409,7 @@ fn parse_buffer_copy_with_assign_and_no_error() {
     let source = "BUFFER-COPY bSource TO bTarget ASSIGN field1 = 1 NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCopy {
             assignments,
@@ -8362,7 +8428,7 @@ fn parse_buffer_copy_no_error() {
     let source = "BUFFER-COPY bSource TO bTarget NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCopy {
             assignments,
@@ -8381,7 +8447,7 @@ fn parse_buffer_compare_basic() {
     let source = "BUFFER-COMPARE bSource TO bTarget.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCompare {
             source,
@@ -8403,7 +8469,7 @@ fn parse_buffer_compare_save_result_in() {
     let source = "BUFFER-COMPARE bSource TO bTarget SAVE RESULT IN lResult.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCompare {
             result_var,
@@ -8422,7 +8488,7 @@ fn parse_buffer_compare_save_result_in_no_error() {
     let source = "BUFFER-COMPARE bSource TO bTarget SAVE RESULT IN lResult NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCompare {
             result_var,
@@ -8441,7 +8507,7 @@ fn parse_buffer_compare_no_error() {
     let source = "BUFFER-COMPARE bSource TO bTarget NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::BufferCompare {
             result_var,
@@ -8460,7 +8526,7 @@ fn parse_create_case_insensitive() {
     let source = "create customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Name(name),
@@ -8484,19 +8550,19 @@ VALIDATE Customer NO-ERROR."#;
     assert!(program.is_ok());
     assert_eq!(program.statements.len(), 4);
     assert!(matches!(
-        program.statements[0].kind,
+        stmts_of(&program, program.statements)[0].kind,
         StatementKind::Create { .. }
     ));
     assert!(matches!(
-        program.statements[1].kind,
+        stmts_of(&program, program.statements)[1].kind,
         StatementKind::Delete { .. }
     ));
     assert!(matches!(
-        program.statements[2].kind,
+        stmts_of(&program, program.statements)[2].kind,
         StatementKind::Release { .. }
     ));
     assert!(matches!(
-        program.statements[3].kind,
+        stmts_of(&program, program.statements)[3].kind,
         StatementKind::Validate { .. }
     ));
 }
@@ -8508,7 +8574,7 @@ fn preproc_if_then_endif() {
     let source = "&IF TRUE &THEN\nDISPLAY \"hello\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert!(matches!(
@@ -8528,7 +8594,7 @@ fn preproc_if_then_else_endif() {
     let source = "&IF TRUE &THEN\nDISPLAY \"a\".\n&ELSE\nDISPLAY \"b\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert_eq!(preproc.then_branch.len(), 1);
@@ -8544,7 +8610,7 @@ fn preproc_if_elseif_endif() {
     let source = "&IF 1 = 1 &THEN\nDISPLAY \"a\".\n&ELSEIF 2 = 2 &THEN\nDISPLAY \"b\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert_eq!(preproc.then_branch.len(), 1);
@@ -8560,7 +8626,7 @@ fn preproc_if_elseif_else_endif() {
     let source = "&IF 1 = 1 &THEN\nDISPLAY \"a\".\n&ELSEIF 2 = 2 &THEN\nDISPLAY \"b\".\n&ELSE\nDISPLAY \"c\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert_eq!(preproc.then_branch.len(), 1);
@@ -8577,12 +8643,12 @@ fn preproc_nested_if() {
     let source = "&IF TRUE &THEN\n&IF FALSE &THEN\nDISPLAY \"inner\".\n&ENDIF\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(outer) => {
             assert_eq!(outer.then_branch.len(), 1);
             assert!(matches!(
-                outer.then_branch[0].kind,
+                stmts_of(&parser, outer.then_branch)[0].kind,
                 StatementKind::PreprocIf(_)
             ));
         }
@@ -8598,7 +8664,7 @@ fn preproc_scoped_define_with_value() {
     let program = parser.parse_program();
     assert!(program.is_ok());
     assert_eq!(program.statements.len(), 2);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::PreprocDefine {
             name,
             value_span,
@@ -8622,7 +8688,7 @@ fn preproc_scoped_define_no_value() {
     let program = parser.parse_program();
     assert!(program.is_ok());
     assert_eq!(program.statements.len(), 2);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::PreprocDefine {
             name,
             value_span,
@@ -8643,7 +8709,7 @@ fn preproc_global_define() {
     let mut parser = Parser::new(&tokens, source);
     let program = parser.parse_program();
     assert!(program.is_ok());
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::PreprocDefine {
             name,
             value_span,
@@ -8664,7 +8730,7 @@ fn preproc_define_complex_value() {
     let mut parser = Parser::new(&tokens, source);
     let program = parser.parse_program();
     assert!(program.is_ok());
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::PreprocDefine {
             name, value_span, ..
         } => {
@@ -8681,7 +8747,7 @@ fn preproc_undefine() {
     let source = "&UNDEFINE FOO";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocUndefine { name } => {
             assert_eq!(parser.name(name.name), "FOO");
@@ -8695,7 +8761,7 @@ fn preproc_message() {
     let source = "&MESSAGE \"compile-time warning\"";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocMessage { expression } => {
             assert!(matches!(
@@ -8787,7 +8853,7 @@ fn preproc_if_data_type() {
     let source = "DEFINE VARIABLE x AS &IF TRUE &THEN INTEGER &ELSE CHARACTER &ENDIF NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::VariableDeclaration {
             name, type_source, ..
@@ -8813,7 +8879,7 @@ fn preproc_if_data_type_missing_else_is_error() {
     let source = "DEFINE VARIABLE x AS &IF TRUE &THEN INTEGER &ENDIF NO-UNDO.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     assert!(result.is_err());
 }
 
@@ -8824,7 +8890,7 @@ fn preproc_if_statement_with_multiple_stmts_per_branch() {
     let source = "&IF TRUE &THEN\nDISPLAY \"a\".\nDISPLAY \"b\".\n&ELSE\nDISPLAY \"c\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert_eq!(preproc.then_branch.len(), 2);
@@ -8839,7 +8905,7 @@ fn preproc_if_with_defined_condition() {
     let source = "&IF DEFINED(use-widget) &THEN\nDISPLAY \"yes\".\n&ENDIF";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::PreprocIf(preproc) => {
             assert!(matches!(
@@ -8857,7 +8923,7 @@ fn preproc_reference_in_assignment() {
     let source = "x = {&default-value}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { value, .. } => {
             assert!(matches!(
@@ -8874,7 +8940,7 @@ fn preproc_case_insensitive() {
     let source = "&if true &then\ndisplay \"x\".\n&endif";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert!(matches!(stmt.kind, StatementKind::PreprocIf(_)));
 }
 
@@ -8888,15 +8954,15 @@ fn preproc_program_with_mixed_statements() {
     assert!(program.is_ok(), "Errors: {:?}", program.errors);
     assert_eq!(program.statements.len(), 3);
     assert!(matches!(
-        program.statements[0].kind,
+        stmts_of(&program, program.statements)[0].kind,
         StatementKind::PreprocDefine { .. }
     ));
     assert!(matches!(
-        program.statements[1].kind,
+        stmts_of(&program, program.statements)[1].kind,
         StatementKind::PreprocIf(_)
     ));
     assert!(matches!(
-        program.statements[2].kind,
+        stmts_of(&program, program.statements)[2].kind,
         StatementKind::Display { .. }
     ));
 }
@@ -8926,7 +8992,7 @@ fn preproc_define_at_eof() {
     let program = parser.parse_program();
     assert!(program.is_ok(), "Errors: {:?}", program.errors);
     assert_eq!(program.statements.len(), 1);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::PreprocDefine {
             name, value_span, ..
         } => {
@@ -8945,7 +9011,7 @@ fn define_stream_basic() {
     let source = "DEFINE STREAM s1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::DefineStream { name } => {
             assert_eq!(parser.name(name.name), "s1");
@@ -8959,7 +9025,7 @@ fn define_stream_case_insensitive() {
     let source = "define stream MyStream.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::DefineStream { name } => {
             assert_eq!(parser.name(name.name), "MyStream");
@@ -8973,7 +9039,7 @@ fn define_frame_basic() {
     let source = "DEFINE FRAME f1.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::DefineFrame { name, .. } => {
             assert_eq!(parser.name(name.name), "f1");
@@ -8987,7 +9053,7 @@ fn define_frame_with_content() {
     let source = "DEFINE FRAME cust-frame x y WITH 2 COLUMNS.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::DefineFrame { name, raw_span, .. } => {
             assert_eq!(parser.name(name.name), "cust-frame");
@@ -9004,7 +9070,7 @@ fn input_from_string_literal() {
     let source = r#"INPUT FROM "data.txt"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9024,7 +9090,7 @@ fn input_from_identifier() {
     let source = "INPUT FROM cFile.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9043,7 +9109,7 @@ fn input_through() {
     let source = r#"INPUT THROUGH "sort -r"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9062,7 +9128,7 @@ fn input_thru_abbreviation() {
     let source = r#"INPUT THRU "sort -r"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9081,7 +9147,7 @@ fn input_close() {
     let source = "INPUT CLOSE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9101,7 +9167,7 @@ fn input_stream_named_from() {
     let source = r#"INPUT STREAM s1 FROM "data.txt"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9121,7 +9187,7 @@ fn output_to_basic() {
     let source = r#"OUTPUT TO "report.txt"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9143,7 +9209,7 @@ fn output_to_with_append() {
     let source = r#"OUTPUT TO "report.txt" APPEND."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9183,7 +9249,7 @@ fn output_to_unquoted_file_name() {
     let source = "OUTPUT TO report.txt.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9209,7 +9275,7 @@ fn output_stream_to_unquoted_path_with_append() {
     let source = "OUTPUT STREAM s-output TO data/out.d APPEND.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             stream_name,
@@ -9235,7 +9301,7 @@ fn input_from_unquoted_drive_path() {
     let source = "INPUT FROM c:/tmp/in.csv.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo { operation, .. } => match operation {
             StreamOperation::From(target) => assert_file_name(source, target, "c:/tmp/in.csv"),
@@ -9251,7 +9317,7 @@ fn output_to_unquoted_name_without_extension() {
     let source = "OUTPUT TO report.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo { operation, .. } => match operation {
             StreamOperation::To { target, .. } => assert_file_name(source, target, "report"),
@@ -9267,7 +9333,7 @@ fn output_to_value_is_an_expression() {
     let source = "OUTPUT TO VALUE(v-file).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo { operation, .. } => match operation {
             StreamOperation::To { target, .. } => match target {
@@ -9297,7 +9363,7 @@ fn output_to_terminal_is_not_a_file_name() {
     let source = "OUTPUT TO TERMINAL.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo { operation, .. } => match operation {
             StreamOperation::To { target, .. } => {
@@ -9316,7 +9382,7 @@ fn output_to_printer_is_not_a_file_name() {
     let source = "OUTPUT TO PRINTER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo { operation, .. } => match operation {
             StreamOperation::To { target, .. } => {
@@ -9333,7 +9399,7 @@ fn output_through() {
     let source = r#"OUTPUT THROUGH "lpr"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9352,7 +9418,7 @@ fn output_close() {
     let source = "OUTPUT CLOSE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9371,7 +9437,7 @@ fn output_stream_named_to() {
     let source = r#"OUTPUT STREAM s-report TO "report.txt"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9394,7 +9460,7 @@ fn input_output_through() {
     let source = r#"INPUT-OUTPUT THROUGH "terminal"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9413,7 +9479,7 @@ fn input_output_close() {
     let source = "INPUT-OUTPUT CLOSE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9432,7 +9498,7 @@ fn input_output_stream_named() {
     let source = r#"INPUT-OUTPUT STREAM sIO THROUGH "pipe"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9452,7 +9518,7 @@ fn display_with_stream() {
     let source = "DISPLAY STREAM s1 x y.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::Display {
             stream_name, items, ..
@@ -9469,7 +9535,7 @@ fn display_without_stream() {
     let source = "DISPLAY x y.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::Display { stream_name, .. } => {
             assert!(stream_name.is_none());
@@ -9483,7 +9549,7 @@ fn stream_io_case_insensitive() {
     let source = r#"input from "data.txt"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("should parse");
+    let stmt = parse_stmt(&mut parser).expect("should parse");
     match stmt.kind {
         StatementKind::StreamIo {
             direction,
@@ -9503,7 +9569,7 @@ fn input_does_not_support_to() {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
     // INPUT TO should not be parsed as stream I/O (TO isn't in the lookahead)
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     if matches!(&result, Ok(s) if matches!(s.kind, StatementKind::StreamIo { .. })) {
         panic!("INPUT should not support TO");
     }
@@ -9515,7 +9581,7 @@ fn output_does_not_support_from() {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
     // OUTPUT FROM should not be parsed as stream I/O (FROM isn't in the lookahead)
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     if matches!(&result, Ok(s) if matches!(s.kind, StatementKind::StreamIo { .. })) {
         panic!("OUTPUT should not support FROM");
     }
@@ -9527,7 +9593,7 @@ fn input_output_does_not_support_from() {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
     // INPUT-OUTPUT FROM should not be parsed as stream I/O
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     if matches!(&result, Ok(s) if matches!(s.kind, StatementKind::StreamIo { .. })) {
         panic!("INPUT-OUTPUT should not support FROM");
     }
@@ -9539,7 +9605,7 @@ fn input_as_expression_not_stream() {
     let source = "INPUT iParam.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let result = parser.parse_statement();
+    let result = parse_stmt(&mut parser);
     if matches!(&result, Ok(s) if matches!(s.kind, StatementKind::StreamIo { .. })) {
         panic!("INPUT(identifier) should not be StreamIo");
     }
@@ -9552,7 +9618,7 @@ fn parse_define_dataset_basic() {
     let source = "DEFINE DATASET ds FOR ttA.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset {
             name,
@@ -9576,7 +9642,7 @@ fn parse_define_dataset_multiple_buffers() {
     let source = "DEFINE DATASET ds FOR ttA, ttB, ttC.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { buffers, .. } => {
             assert_eq!(buffers.len(), 3);
@@ -9595,7 +9661,7 @@ fn parse_define_dataset_data_relation() {
         RELATION-FIELDS (personId, personId)."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { data_relations, .. } => {
             assert_eq!(data_relations.len(), 1);
@@ -9620,7 +9686,7 @@ fn parse_define_dataset_multiple_relations() {
         RELATION-FIELDS (itemId, itemId)."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { data_relations, .. } => {
             assert_eq!(data_relations.len(), 2);
@@ -9645,7 +9711,7 @@ fn parse_define_dataset_relation_flags() {
         REPOSITION NESTED FOREIGN-KEY-HIDDEN NOT-ACTIVE RECURSIVE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { data_relations, .. } => {
             let rel = &data_relations[0];
@@ -9669,7 +9735,7 @@ fn parse_define_dataset_parent_id_relation() {
         PARENT-FIELDS-AFTER (field3)."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset {
             parent_id_relations,
@@ -9699,7 +9765,7 @@ fn parse_define_dataset_mixed_relations() {
         PARENT-ID-FIELD recid-field."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset {
             data_relations,
@@ -9724,7 +9790,7 @@ fn parse_define_dataset_xml_serialize_options() {
         FOR ttA."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { xml_options, .. } => {
             assert_eq!(
@@ -9754,7 +9820,7 @@ fn parse_define_dataset_reference_only() {
     let source = "DEFINE DATASET ds REFERENCE-ONLY FOR ttA.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset { reference_only, .. } => {
             assert!(reference_only);
@@ -9769,7 +9835,7 @@ fn parse_define_dataset_modifiers() {
     let source = "DEFINE NEW SHARED DATASET ds1 FOR ttA.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset {
             is_new_shared,
@@ -9786,7 +9852,7 @@ fn parse_define_dataset_modifiers() {
     let source = "DEFINE PRIVATE STATIC SERIALIZABLE DATASET ds2 FOR ttA.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataset {
             access,
@@ -9809,7 +9875,7 @@ fn parse_define_dataset_modifiers() {
 fn parse_one(source: &str) -> StatementKind {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    parser.parse_statement().expect("Expected a statement").kind
+    parse_stmt(&mut parser).expect("Expected a statement").kind
 }
 
 #[test]
@@ -9935,7 +10001,7 @@ fn parse_define_data_source_basic() {
     let source = "DEFINE DATA-SOURCE dsSrc FOR Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource {
             name,
@@ -9958,7 +10024,7 @@ fn parse_define_data_source_with_query() {
     let source = "DEFINE DATA-SOURCE dsSrc FOR QUERY qCust Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource {
             query,
@@ -9978,7 +10044,7 @@ fn parse_define_data_source_multiple_buffers() {
     let source = "DEFINE DATA-SOURCE dsSrc FOR Customer, Order.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource { source_buffers, .. } => {
             assert_eq!(source_buffers.len(), 2);
@@ -9994,7 +10060,7 @@ fn parse_define_data_source_with_keys() {
     let source = "DEFINE DATA-SOURCE dsSrc FOR Customer KEYS (CustNum, Region).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource { source_buffers, .. } => match &source_buffers[0].keys {
             Some(DataSourceKeys::Fields(fields)) => {
@@ -10013,7 +10079,7 @@ fn parse_define_data_source_with_rowid_key() {
     let source = "DEFINE DATA-SOURCE dsSrc FOR Customer KEYS (ROWID).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource { source_buffers, .. } => {
             assert!(matches!(
@@ -10030,7 +10096,7 @@ fn parse_define_data_source_access_static() {
     let source = "DEFINE PRIVATE STATIC DATA-SOURCE dsSrc FOR Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineDataSource {
             access, is_static, ..
@@ -10049,7 +10115,7 @@ fn parse_create_dataset() {
     let source = "CREATE DATASET hDs.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target:
@@ -10072,7 +10138,7 @@ fn parse_create_dataset() {
     let source = r#"CREATE DATASET hDs IN WIDGET-POOL "myPool"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Handle {
@@ -10092,7 +10158,7 @@ fn parse_create_data_source() {
     let source = "CREATE DATA-SOURCE hDs.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Handle { kind, handle, .. },
@@ -10110,7 +10176,7 @@ fn parse_create_temp_table() {
     let source = "CREATE TEMP-TABLE hTt.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Handle { kind, handle, .. },
@@ -10129,7 +10195,7 @@ fn parse_create_name() {
     let source = "CREATE Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
             target: CreateTarget::Name(name),
@@ -10149,7 +10215,7 @@ fn parse_define_parameter_dataset() {
     let source = "DEFINE INPUT PARAMETER DATASET FOR dsName.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -10175,7 +10241,7 @@ fn parse_define_parameter_dataset_handle() {
     let source = "DEFINE OUTPUT PARAMETER DATASET-HANDLE hDs.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             direction,
@@ -10194,7 +10260,7 @@ fn parse_define_parameter_table_for() {
     let source = "DEFINE INPUT PARAMETER TABLE FOR ttName.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             param_type: ParameterType::Handle { kind, name, .. },
@@ -10212,7 +10278,7 @@ fn parse_define_parameter_table_handle() {
     let source = "DEFINE OUTPUT PARAMETER TABLE-HANDLE hTt.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             param_type: ParameterType::Handle { kind, name, .. },
@@ -10230,7 +10296,7 @@ fn parse_define_parameter_buffer() {
     let source = "DEFINE INPUT PARAMETER BUFFER bCust FOR Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             param_type: ParameterType::Buffer { name, target },
@@ -10258,7 +10324,7 @@ fn parse_define_parameter_buffer_without_direction() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect("Expected a statement");
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
         match stmt.kind {
             StatementKind::DefineParameter {
                 param_type: ParameterType::Buffer { target, .. },
@@ -10274,7 +10340,7 @@ fn parse_define_parameter_bind_append() {
     let source = "DEFINE INPUT PARAMETER DATASET FOR dsName BIND APPEND.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineParameter {
             param_type: ParameterType::Handle { passing, .. },
@@ -10298,7 +10364,7 @@ fn parse_define_temp_table_xml_options() {
         FIELD x AS INTEGER."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineTempTable {
             xml_options,
@@ -10325,7 +10391,7 @@ fn parse_define_buffer_xml_options() {
         r#"DEFINE BUFFER bCust FOR Customer NAMESPACE-URI "urn:foo" SERIALIZE-NAME "cust"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { xml_options, .. } => {
             assert_eq!(
@@ -10348,7 +10414,7 @@ fn parse_publish_string_literal() {
     let source = r#"PUBLISH "NewCustomer"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Publish {
             event_name,
@@ -10371,7 +10437,7 @@ fn parse_publish_with_from() {
     let source = r#"PUBLISH "NewCustomer" FROM hProc."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Publish {
             from_handle,
@@ -10390,7 +10456,7 @@ fn parse_publish_with_params() {
     let source = r#"PUBLISH "NewCustomer" (INPUT cName)."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Publish {
             arguments,
@@ -10410,7 +10476,7 @@ fn parse_publish_expression_event() {
     let source = "PUBLISH cEventName.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Publish {
             event_name,
@@ -10434,7 +10500,7 @@ fn parse_subscribe_anywhere() {
     let source = r#"SUBSCRIBE TO "NewCustomer" ANYWHERE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Subscribe {
             subscriber,
@@ -10457,7 +10523,7 @@ fn parse_subscribe_in_handle() {
     let source = r#"SUBSCRIBE TO "NewCustomer" IN hPub."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Subscribe { target, .. } => {
             assert!(matches!(target, SubscribeTarget::InHandle(_)));
@@ -10471,7 +10537,7 @@ fn parse_subscribe_with_procedure() {
     let source = r#"SUBSCRIBE PROCEDURE hSub TO "NewCustomer" IN hPub."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Subscribe {
             subscriber, target, ..
@@ -10488,7 +10554,7 @@ fn parse_subscribe_with_run_procedure() {
     let source = r#"SUBSCRIBE TO "NewCustomer" IN hPub RUN-PROCEDURE MyHandler."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Subscribe { run_procedure, .. } => {
             assert_eq!(
@@ -10505,7 +10571,7 @@ fn parse_subscribe_no_to() {
     let source = r#"SUBSCRIBE "NewCustomer" ANYWHERE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Subscribe { target, .. } => {
             assert_eq!(target, SubscribeTarget::Anywhere);
@@ -10521,7 +10587,7 @@ fn parse_unsubscribe_event() {
     let source = r#"UNSUBSCRIBE TO "NewCustomer"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Unsubscribe {
             subscriber,
@@ -10541,7 +10607,7 @@ fn parse_unsubscribe_all() {
     let source = "UNSUBSCRIBE TO ALL.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Unsubscribe {
             event_name,
@@ -10560,7 +10626,7 @@ fn parse_unsubscribe_with_procedure() {
     let source = r#"UNSUBSCRIBE PROCEDURE hSub TO "NewCustomer"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Unsubscribe { subscriber, .. } => {
             assert!(subscriber.is_some());
@@ -10574,7 +10640,7 @@ fn parse_unsubscribe_with_in_handle() {
     let source = r#"UNSUBSCRIBE TO "NewCustomer" IN hPub."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Unsubscribe { in_handle, .. } => {
             assert!(in_handle.is_some());
@@ -10590,7 +10656,7 @@ fn parse_define_event_minimal() {
     let source = "DEFINE EVENT MyEvent SIGNATURE VOID ().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineEvent {
             access,
@@ -10614,7 +10680,7 @@ fn parse_define_event_abstract() {
     let source = "DEFINE PROTECTED ABSTRACT EVENT MyEvent SIGNATURE VOID ().";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineEvent {
             access,
@@ -10635,7 +10701,7 @@ fn parse_define_event_multiple_params() {
     let source = "DEFINE PUBLIC EVENT MyEvent SIGNATURE VOID (INPUT p1 AS INTEGER, INPUT p2 AS CHARACTER, OUTPUT p3 AS LOGICAL).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineEvent {
             parameters, name, ..
@@ -10643,6 +10709,7 @@ fn parse_define_event_multiple_params() {
             assert_eq!(parser.name(name.name), "MyEvent");
             assert_eq!(parameters.len(), 3);
             // Verify first param
+            let parameters = stmts_of(&parser, parameters);
             match &parameters[0].kind {
                 StatementKind::DefineParameter {
                     direction,
@@ -10682,10 +10749,11 @@ fn parse_publish_in_do_block() {
 END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::Publish { .. }));
         }
         _ => panic!("Expected Do statement"),
@@ -10699,11 +10767,12 @@ fn parse_define_event_in_interface() {
 END INTERFACE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Interface { body, name, .. } => {
             assert_eq!(parser.name(name.name), "IObservable");
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::DefineEvent { .. }));
         }
         _ => panic!("Expected Interface statement"),
@@ -10719,7 +10788,7 @@ fn parse_publish_event_name_not_function_call() {
     let source = "PUBLISH myEvent (INPUT x).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Publish {
             event_name,
@@ -10746,7 +10815,7 @@ fn parse_on_choose_of_button() {
     let source = r#"ON CHOOSE OF btnOk DO: MESSAGE "clicked". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind:
@@ -10774,7 +10843,7 @@ fn parse_on_multiple_events() {
     let source = r#"ON CHOOSE, ENTRY OF btnOk DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { clauses, .. },
@@ -10792,7 +10861,7 @@ fn parse_on_multiple_widgets() {
     let source = r#"ON CHOOSE OF btn1, btn2 DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { clauses, .. },
@@ -10810,7 +10879,7 @@ fn parse_on_widget_in_frame() {
     let source = r#"ON CHOOSE OF btnOk IN FRAME main-frame DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { clauses, .. },
@@ -10833,7 +10902,7 @@ fn parse_on_or_clause() {
     let source = r#"ON CHOOSE OF btn1 OR ENTRY OF fill1 DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { clauses, .. },
@@ -10853,7 +10922,7 @@ fn parse_on_anywhere() {
     let source = r#"ON CHOOSE ANYWHERE DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent {
@@ -10872,7 +10941,7 @@ fn parse_on_anywhere_with_widgets() {
     let source = r#"ON CHOOSE OF btn1 ANYWHERE DO: MESSAGE "hi". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent {
@@ -10892,7 +10961,7 @@ fn parse_on_single_statement() {
     let source = r#"ON CHOOSE OF btnOk MESSAGE "clicked"."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { action, .. },
@@ -10908,7 +10977,7 @@ fn parse_on_revert() {
     let source = "ON CHOOSE OF btnOk REVERT.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { action, .. },
@@ -10924,7 +10993,7 @@ fn parse_on_persistent_run() {
     let source = "ON CHOOSE OF btnOk PERSISTENT RUN myProc.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { action, .. },
@@ -10950,7 +11019,7 @@ fn parse_on_persistent_run_with_args() {
     let source = "ON CHOOSE OF btnOk PERSISTENT RUN myProc (INPUT x).";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { action, .. },
@@ -10969,7 +11038,7 @@ fn parse_on_leave_event_name() {
     let source = r#"ON LEAVE OF fill1 DO: MESSAGE "left". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { clauses, .. },
@@ -10985,7 +11054,7 @@ fn parse_on_web_notify() {
     let source = r#"ON "WEB-NOTIFY" ANYWHERE DO: MESSAGE "notify". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::UiEvent { anywhere, .. },
@@ -11003,7 +11072,7 @@ fn parse_on_create_of_table() {
     let source = r#"ON CREATE OF Customer DO: MESSAGE "created". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind:
@@ -11028,7 +11097,7 @@ fn parse_on_write_with_buffers() {
         r#"ON WRITE OF Customer NEW BUFFER bNew OLD BUFFER bOld DO: MESSAGE "wrote". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::DbEvent {
@@ -11054,7 +11123,7 @@ fn parse_on_assign_of_field() {
     let source = r#"ON ASSIGN OF Customer.Name DO: MESSAGE "assigned". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::DbEvent { event, target, .. },
@@ -11071,7 +11140,7 @@ fn parse_on_assign_old_value() {
     let source = r#"ON ASSIGN OF Customer.Name OLD VALUE oldName DO: MESSAGE "changed". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::DbEvent { referencing, .. },
@@ -11090,7 +11159,7 @@ fn parse_on_write_override() {
     let source = r#"ON WRITE OF Customer OVERRIDE DO: MESSAGE "overridden". END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::DbEvent { is_override, .. },
@@ -11106,7 +11175,7 @@ fn parse_on_db_revert() {
     let source = "ON WRITE OF Customer REVERT.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind: OnKind::DbEvent { action, .. },
@@ -11124,7 +11193,7 @@ fn parse_on_key_remap() {
     let source = "ON F1 HELP.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::On {
             kind:
@@ -11147,7 +11216,7 @@ fn parse_trigger_procedure_create() {
     let source = "TRIGGER PROCEDURE FOR CREATE OF Customer.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure { event, target, .. } => {
             assert_eq!(event, DbTriggerEvent::Create);
@@ -11162,7 +11231,7 @@ fn parse_trigger_procedure_write() {
     let source = "TRIGGER PROCEDURE FOR WRITE OF Customer NEW BUFFER bNew OLD BUFFER bOld.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure {
             event, referencing, ..
@@ -11186,7 +11255,7 @@ fn parse_trigger_procedure_write_no_buffer_keyword() {
     let source = "TRIGGER PROCEDURE FOR WRITE OF Customer NEW bNew OLD bOld.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure { referencing, .. } => {
             assert_eq!(
@@ -11207,7 +11276,7 @@ fn parse_trigger_procedure_assign_of() {
     let source = "TRIGGER PROCEDURE FOR ASSIGN OF Customer.Name.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure {
             event,
@@ -11228,7 +11297,7 @@ fn parse_trigger_procedure_assign_new_value() {
     let source = "TRIGGER PROCEDURE FOR ASSIGN NEW VALUE newVal AS CHARACTER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure {
             event,
@@ -11252,7 +11321,7 @@ fn parse_trigger_procedure_assign_new_old_value() {
         "TRIGGER PROCEDURE FOR ASSIGN NEW VALUE newVal AS CHARACTER OLD VALUE oldVal AS CHARACTER.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::TriggerProcedure {
             new_value,
@@ -11281,11 +11350,12 @@ fn parse_on_trigger_in_procedure() {
 END PROCEDURE."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "myProc");
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::On { .. }));
         }
         _ => panic!("Expected Procedure statement"),
@@ -11301,10 +11371,11 @@ fn parse_on_trigger_inside_do_block() {
 END."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::On { .. }));
         }
         _ => panic!("Expected Do statement"),
@@ -11320,10 +11391,11 @@ fn parse_on_trigger_in_class_body() {
 END CLASS."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Class { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(body[0].kind, StatementKind::On { .. }));
         }
         _ => panic!("Expected Class statement"),
@@ -11337,7 +11409,7 @@ fn parse_include_reference_statement() {
     let source = "{file.i}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference {
             path_and_args,
@@ -11356,7 +11428,7 @@ fn parse_include_reference_with_path() {
     let source = "{globals/globals.i}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
             assert_eq!(path_and_args, "globals/globals.i");
@@ -11370,7 +11442,7 @@ fn parse_include_reference_with_args() {
     let source = "{file.i NEW shared}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
             assert_eq!(path_and_args, "file.i NEW shared");
@@ -11386,7 +11458,7 @@ fn parse_include_reference_no_period() {
     let source = "{file.i}";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     assert!(matches!(stmt.kind, StatementKind::IncludeReference { .. }));
 }
 
@@ -11395,7 +11467,7 @@ fn parse_include_arg_reference_statement() {
     let source = "{1}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeArgReference { index, span } => {
             assert_eq!(index, 1);
@@ -11412,7 +11484,7 @@ fn parse_include_reference_as_expression() {
     let source = "x = {file.i}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { target, value } => {
             assert!(matches!(
@@ -11436,7 +11508,7 @@ fn parse_include_arg_reference_as_expression() {
     let source = "x = {1}.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { target, value } => {
             assert!(matches!(
@@ -11459,10 +11531,11 @@ fn parse_include_inside_do_block() {
     let source = "DO: {body.i} END.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Do { body, .. } => {
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(
                 body[0].kind,
                 StatementKind::IncludeReference { .. }
@@ -11477,11 +11550,12 @@ fn parse_include_inside_procedure() {
     let source = "PROCEDURE my-proc: {proc-body.i} END PROCEDURE.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Procedure { name, body, .. } => {
             assert_eq!(parser.name(name.name), "my-proc");
             assert_eq!(body.len(), 1);
+            let body = stmts_of(&parser, body);
             assert!(matches!(
                 body[0].kind,
                 StatementKind::IncludeReference { .. }
@@ -11497,13 +11571,13 @@ fn parse_multiple_includes() {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
 
-    let stmt1 = parser.parse_statement().expect("Expected first statement");
+    let stmt1 = parse_stmt(&mut parser).expect("Expected first statement");
     assert!(matches!(stmt1.kind, StatementKind::IncludeReference { .. }));
 
-    let stmt2 = parser.parse_statement().expect("Expected second statement");
+    let stmt2 = parse_stmt(&mut parser).expect("Expected second statement");
     assert!(matches!(stmt2.kind, StatementKind::IncludeReference { .. }));
 
-    let stmt3 = parser.parse_statement().expect("Expected third statement");
+    let stmt3 = parse_stmt(&mut parser).expect("Expected third statement");
     assert!(matches!(stmt3.kind, StatementKind::IncludeReference { .. }));
 }
 
@@ -11512,7 +11586,7 @@ fn parse_include_with_named_args() {
     let source = r#"{inc/report.i &event="start" &stream-name="s-device"}."#;
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::IncludeReference { path_and_args, .. } => {
             assert_eq!(
@@ -11665,7 +11739,7 @@ fn buffer_value_unquoted_comma_list_standalone() {
     let source = "ghProp:BUFFER-FIELD('DataSourceEvents':U):BUFFER-VALUE = dataAvailable,confirmContinue,isUpdatePending,buildDataRequest.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { value, .. } => match &parser.expr_node(value).kind {
             ExpressionKind::Literal(Literal::String(s)) => {
@@ -11685,7 +11759,7 @@ fn buffer_value_unquoted_comma_list_under_assign() {
     let source = "ASSIGN ghProp:BUFFER-FIELD('DataSourceEvents':U):BUFFER-VALUE = dataAvailable,confirmContinue,isUpdatePending,buildDataRequest.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
@@ -11708,7 +11782,7 @@ fn buffer_field_chained_lvalue_quoted_still_works() {
     let source = "ghProp:BUFFER-FIELD('DataSourceEvents':U):BUFFER-VALUE = \"dataAvailable,confirmContinue\".";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assignment { value, .. } => match &parser.expr_node(value).kind {
             ExpressionKind::Literal(Literal::String(s)) => {
@@ -11728,7 +11802,7 @@ ghProp:BUFFER-FIELD('ObjectType':U):BUFFER-VALUE = 'Procedure':U
 ghProp:BUFFER-FIELD('ContainerType':U):BUFFER-VALUE = '':U.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2, "expected two bare assign pairs");
@@ -11742,7 +11816,7 @@ fn comma_list_then_no_error_under_assign() {
     let source = "ASSIGN ghProp:BUFFER-FIELD('x':U):BUFFER-VALUE = a,b,c NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 1);
@@ -11763,7 +11837,7 @@ fn comma_list_then_second_assign_pair() {
     let source = "ASSIGN t1 = a,b t2 = c.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
@@ -11790,7 +11864,7 @@ ghProp:BUFFER-FIELD('DataSourceEvents':U):BUFFER-VALUE = dataAvailable,confirmCo
 ghProp:BUFFER-FIELD('ObjectType':U):BUFFER-VALUE = 'Procedure':U.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Assign { assignments } => {
             assert_eq!(assignments.len(), 2);
@@ -11815,7 +11889,7 @@ fn bare_assign_does_not_swallow_run() {
     let result = parser.parse_program();
     // Either an error on the first statement, or recovery — but must not parse
     // the whole line as a single successful multi-assign with a RUN target.
-    let has_run_as_assign = result.statements.iter().any(|s| {
+    let has_run_as_assign = stmts_of(&result, result.statements).iter().any(|s| {
         matches!(
             &s.kind,
             StatementKind::Assign { assignments } if assignments.len() > 1
@@ -11829,8 +11903,7 @@ fn bare_assign_does_not_swallow_run() {
     // Primary expectation: parse error about missing period (or recovery Empty).
     assert!(
         !result.errors.is_empty()
-            || result
-                .statements
+            || stmts_of(&result, result.statements)
                 .iter()
                 .any(|s| matches!(s.kind, StatementKind::Empty)),
         "expected error or recovery for `x = 1 RUN foo.`, got stmts={:?} errs={:?}",
@@ -11860,7 +11933,7 @@ fn block_survives_in_body_error_keeping_header_and_statements() {
         "the in-body error must still be reported"
     );
     assert_eq!(program.statements.len(), 1, "the DO block must survive");
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::Do {
             while_condition,
             body,
@@ -11871,6 +11944,7 @@ fn block_survives_in_body_error_keeping_header_and_statements() {
                 "DO WHILE header condition must be preserved"
             );
             // Both well-formed assignments (`x = 1`, `y = 2`) survive recovery.
+            let body = stmts_of(&program, *body);
             let assigns = body
                 .iter()
                 .filter(|s| matches!(s.kind, StatementKind::Assignment { .. }))
@@ -11900,14 +11974,14 @@ fn unterminated_block_recovers_and_survives() {
     assert_eq!(program.statements.len(), 1, "the DO block must survive");
     assert!(
         matches!(
-            &program.statements[0].kind,
+            &stmts_of(&program, program.statements)[0].kind,
             StatementKind::Do {
                 while_condition: Some(_),
                 ..
             }
         ),
         "unterminated DO WHILE must survive with its header: {:?}",
-        program.statements[0].kind
+        stmts_of(&program, program.statements)[0].kind
     );
 }
 
@@ -11927,8 +12001,9 @@ fn nested_block_error_does_not_orphan_outer_block() {
 
     assert!(!program.errors.is_empty(), "inner error must be reported");
     assert_eq!(program.statements.len(), 1, "outer DO must survive");
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::Do { body, .. } => {
+            let body = stmts_of(&program, *body);
             // Inner DO survived as a nested statement, and `z = 1` after it too.
             assert!(
                 body.iter()
@@ -11955,7 +12030,7 @@ fn nested_block_error_does_not_orphan_outer_block() {
 fn parse_program_stmts(source: &str) -> Parsed {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    Parsed(parser.parse_program())
+    Parsed::new(parser.parse_program())
 }
 
 fn parse_one_expr(source: &str) -> (ExprId, AstPools) {
@@ -11965,6 +12040,7 @@ fn parse_one_expr(source: &str) -> (ExprId, AstPools) {
     let pools = AstPools {
         names: std::mem::take(&mut parser.names).finish(),
         exprs: std::mem::take(&mut parser.exprs),
+        stmts: std::mem::take(&mut parser.stmts),
     };
     (id, pools)
 }
@@ -11990,6 +12066,7 @@ fn stmt_span_do_block_covers_end_period_and_nests() {
     // The nested body statement carries its own correct sub-span.
     if let StatementKind::Do { body, .. } = &stmts[0].kind {
         assert_eq!(body.len(), 1);
+        let body = stmts_of(&stmts, *body);
         let disp = &body[0];
         let d_start = source.find("DISPLAY").unwrap();
         // "DISPLAY x." ends at the period after x.
@@ -12128,7 +12205,9 @@ fn u4_out_of_order_sibling_statements_trip_assert() {
     a.span = Span { start: 10, end: 20 };
     let mut b = Statement::new(StatementKind::Empty);
     b.span = Span { start: 5, end: 8 }; // starts before `a` ends → out of order
-    debug_assert_stmt_sibling_order(&[a, b]);
+    let mut pool = StmtPool::new();
+    let ids = [pool.push(a), pool.push(b)];
+    debug_assert_stmt_sibling_order(&pool, &ids);
 }
 
 #[test]
@@ -12140,7 +12219,9 @@ fn u4_zero_width_empty_between_reals_is_tolerated() {
     let mut b = Statement::new(StatementKind::Empty);
     b.span = Span { start: 5, end: 10 };
     // Must not panic — `<=` tolerates zero-width nodes abutting neighbours.
-    debug_assert_stmt_sibling_order(&[a, mid, b]);
+    let mut pool = StmtPool::new();
+    let ids = [pool.push(a), pool.push(mid), pool.push(b)];
+    debug_assert_stmt_sibling_order(&pool, &ids);
 }
 
 // ---------------------------------------------------------------------------
@@ -12213,7 +12294,7 @@ fn comments_between_and_trailing_statements_do_not_overlap_nodes() {
     let c = program.comments[0].span;
     assert_eq!(&source[c.start as usize..c.end as usize], "/* done */");
     // The trailing comment must start after the last statement's span ends.
-    let last = program.statements.last().expect("a statement");
+    let last = program.top_level().last().expect("a statement");
     assert!(last.span.end <= c.start, "comment overlaps statement span");
 }
 
@@ -12449,7 +12530,7 @@ fn display_with_frame_is_still_a_display_not_a_skipped() {
     let source = "DISPLAY v-name WITH FRAME f-main.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("statement should parse");
+    let stmt = parse_stmt(&mut parser).expect("statement should parse");
     assert!(
         matches!(stmt.kind, StatementKind::Display { .. }),
         "got {:?}",
@@ -12464,7 +12545,7 @@ fn skipped_span_covers_the_whole_statement() {
     let source = "PUT UNFORMATTED v-total SKIP.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("statement should parse");
+    let stmt = parse_stmt(&mut parser).expect("statement should parse");
     assert_eq!(stmt.span.start, 0);
     assert_eq!(stmt.span.end as usize, source.len());
 }
@@ -12542,7 +12623,7 @@ fn skipped_empty_temp_table_span_covers_the_whole_statement() {
     let source = "EMPTY TEMP-TABLE ttItem NO-ERROR.";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("statement should parse");
+    let stmt = parse_stmt(&mut parser).expect("statement should parse");
     assert_eq!(stmt.span.start, 0);
     assert_eq!(stmt.span.end as usize, source.len());
 }
@@ -12568,6 +12649,7 @@ fn for_each_fields_and_except_phrases_keep_where_and_body() {
                 assert!(where_clause.is_some(), "{source}");
                 assert_eq!(*lock_type, LockType::NoLock);
                 assert_eq!(body.len(), 1, "{source}");
+                let body = stmts_of(&stmts, *body);
                 assert!(matches!(body[0].kind, StatementKind::Message { .. }));
             }
             other => panic!("expected ForEach, got {other:?}"),
@@ -12596,20 +12678,20 @@ fn catch_and_finally_in_any_block_body_carry_real_spans() {
     ];
     for source in sources {
         let stmts = parse_program_stmts(source);
-        fn find<'a>(stmts: &'a [Statement], out: &mut Vec<&'a Statement>) {
-            for s in stmts {
+        fn find<'a>(pools: &'a AstPools, list: StmtList, out: &mut Vec<&'a Statement>) {
+            for s in pools.stmt_iter(list) {
                 match &s.kind {
                     StatementKind::Catch { .. } | StatementKind::Finally { .. } => out.push(s),
                     StatementKind::Procedure { body, .. }
                     | StatementKind::Class { body, .. }
                     | StatementKind::Method { body, .. }
-                    | StatementKind::Do { body, .. } => find(body, out),
+                    | StatementKind::Do { body, .. } => find(pools, *body, out),
                     _ => {}
                 }
             }
         }
         let mut found = Vec::new();
-        find(&stmts, &mut found);
+        find(&stmts.0.pools, stmts.0.statements, &mut found);
         assert_eq!(found.len(), 1, "{source}");
         let kw = if matches!(found[0].kind, StatementKind::Catch { .. }) {
             "CATCH e"
@@ -12631,6 +12713,7 @@ fn on_trigger_do_block_carries_its_real_span() {
             kind: OnKind::UiEvent { action, .. },
         } => match action {
             OnAction::Block(block) => {
+                let block = stmts.0.stmt(*block);
                 assert_eq!(block.span.start as usize, source.find("DO:").unwrap());
                 assert_eq!(block.span.end as usize, source.len());
             }
@@ -12652,7 +12735,7 @@ fn only_annotation(source: &str) -> (oxabl_ast::Annotation, Program) {
     let program = parse_with_errors(source);
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 1, "{source}");
-    let annotation = match &program.statements[0].kind {
+    let annotation = match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::Annotation(a) => a.clone(),
         other => panic!("expected an annotation, got {other:?}"),
     };
@@ -12776,11 +12859,11 @@ fn trailing_period_is_not_part_of_the_name() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 2);
     assert!(matches!(
-        &program.statements[0].kind,
+        &stmts_of(&program, program.statements)[0].kind,
         StatementKind::Annotation(a) if program.ident(a.name) == "Test"
     ));
     assert!(matches!(
-        program.statements[1].kind,
+        stmts_of(&program, program.statements)[1].kind,
         StatementKind::Procedure { .. }
     ));
 }
@@ -12791,10 +12874,10 @@ fn annotations_inside_a_class_body() {
                   @Test (expected=\"X\").\n  METHOD PUBLIC VOID Fails():\n  END METHOD.\nEND CLASS.";
     let program = parse_with_errors(source);
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let StatementKind::Class { body, .. } = &program.statements[0].kind else {
+    let StatementKind::Class { body, .. } = &stmts_of(&program, program.statements)[0].kind else {
         panic!("expected a class");
     };
-    let pairs = oxabl_ast::associate_annotations(body);
+    let pairs = oxabl_ast::associate_annotations(&program.pools.stmts, *body);
     assert_eq!(pairs.len(), 2);
     assert!(
         pairs
@@ -12828,8 +12911,7 @@ fn field_format_at_sign_is_unaffected() {
     let program = parse_with_errors("DISPLAY x @ y.");
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert!(
-        !program
-            .statements
+        !stmts_of(&program, program.statements)
             .iter()
             .any(|s| matches!(s.kind, StatementKind::Annotation(_)))
     );
@@ -12923,11 +13005,12 @@ fn define_workfile_declares_a_temp_table() {
     ] {
         let program = Parser::new(&tokenize(source), source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-        let StatementKind::DefineTempTable { name, fields, .. } = &program.statements[0].kind
+        let StatementKind::DefineTempTable { name, fields, .. } =
+            &stmts_of(&program, program.statements)[0].kind
         else {
             panic!(
                 "expected DefineTempTable, got {:?}",
-                program.statements[0].kind
+                stmts_of(&program, program.statements)[0].kind
             );
         };
         assert_eq!(program.name(name.name), "wt");
@@ -12948,10 +13031,10 @@ fn a_block_header_on_phrase_keeps_its_action_expression() {
     ] {
         let program = Parser::new(&tokenize(source), source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-        let on_actions = match &program.statements[0].kind {
+        let on_actions = match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::Do { on_actions, .. }
             | StatementKind::Repeat { on_actions, .. }
-            | StatementKind::ForEach { on_actions, .. } => on_actions,
+            | StatementKind::ForEach { on_actions, .. } => *on_actions,
             other => panic!("{source}: expected a block, got {other:?}"),
         };
         assert_eq!(on_actions.len(), 1, "{source}");
@@ -12969,10 +13052,10 @@ fn a_block_header_on_phrase_without_a_value_keeps_no_action_expression() {
     ] {
         let program = Parser::new(&tokenize(source), source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-        let on_actions = match &program.statements[0].kind {
+        let on_actions = match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::Do { on_actions, .. }
             | StatementKind::Repeat { on_actions, .. }
-            | StatementKind::ForEach { on_actions, .. } => on_actions,
+            | StatementKind::ForEach { on_actions, .. } => *on_actions,
             other => panic!("{source}: expected a block, got {other:?}"),
         };
         assert!(on_actions.is_empty(), "{source}");
@@ -12984,8 +13067,12 @@ fn accum_aggregate_word_is_not_an_argument() {
     let source = "DISPLAY ACCUM TOTAL BY t.cust t.amount.";
     let program = Parser::new(&tokenize(source), source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let StatementKind::Display { items, .. } = &program.statements[0].kind else {
-        panic!("expected DISPLAY, got {:?}", program.statements[0].kind);
+    let StatementKind::Display { items, .. } = &stmts_of(&program, program.statements)[0].kind
+    else {
+        panic!(
+            "expected DISPLAY, got {:?}",
+            stmts_of(&program, program.statements)[0].kind
+        );
     };
     let ExpressionKind::FunctionCall { arguments, .. } = &program.expr(items[0].expression).kind
     else {
@@ -13052,9 +13139,12 @@ fn run_target_takes_every_path_shape_the_avm_accepts() {
                 name, name_span, ..
             },
             ..
-        } = &program.statements[0].kind
+        } = &stmts_of(&program, program.statements)[0].kind
         else {
-            panic!("{source}: {:?}", program.statements[0].kind);
+            panic!(
+                "{source}: {:?}",
+                stmts_of(&program, program.statements)[0].kind
+            );
         };
         assert_eq!(name, expected, "{source}");
         assert_eq!(
@@ -13078,7 +13168,7 @@ fn a_bare_number_is_not_a_run_target() {
 fn parse_clean(source: &str) -> Parsed {
     let program = Parser::new(&tokenize(source), source).parse_program();
     assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-    Parsed(program)
+    Parsed::new(program)
 }
 
 #[test]
@@ -13137,6 +13227,7 @@ fn var_statement_comma_separated_names() {
     let StatementKind::VariableDeclarationList(decls) = &stmts[0].kind else {
         panic!("expected a list, got {:?}", stmts[0].kind);
     };
+    let decls = stmts_of(&stmts, *decls);
     let names: Vec<_> = decls
         .iter()
         .map(|d| match &d.kind {
@@ -13177,9 +13268,9 @@ fn var_statement_class_type() {
 fn first_param_type(source: &str) -> (ParameterType, AstPools) {
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
-    let stmt = parser.parse_statement().expect("Expected a statement");
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     let param = match stmt.kind {
-        StatementKind::Function { body, .. } => match &body[0].kind {
+        StatementKind::Function { body, .. } => match &stmts_of(&parser, body)[0].kind {
             StatementKind::DefineParameter { param_type, .. } => param_type.clone(),
             other => panic!("Expected DefineParameter, got {other:?}"),
         },
@@ -13188,6 +13279,7 @@ fn first_param_type(source: &str) -> (ParameterType, AstPools) {
     let pools = AstPools {
         names: std::mem::take(&mut parser.names).finish(),
         exprs: std::mem::take(&mut parser.exprs),
+        stmts: std::mem::take(&mut parser.stmts),
     };
     (param, pools)
 }
@@ -13239,7 +13331,7 @@ const KEYWORD_MEMBER_NAMES: &[&str] = &[
 fn assert_parses_clean(source: &str) -> Parsed {
     let program = Parser::new(&tokenize(source), source).parse_program();
     assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
-    Parsed(program)
+    Parsed::new(program)
 }
 
 #[test]
@@ -13345,9 +13437,12 @@ fn an_override_property_with_a_computed_getter_is_a_property_statement() {
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
         assert_eq!(program.statements.len(), 1, "{source}");
         assert!(
-            matches!(program.statements[0].kind, StatementKind::Property { .. }),
+            matches!(
+                stmts_of(&program, program.statements)[0].kind,
+                StatementKind::Property { .. }
+            ),
             "{source}: {:?}",
-            program.statements[0].kind
+            stmts_of(&program, program.statements)[0].kind
         );
     }
 }
@@ -13375,6 +13470,7 @@ fn a_do_block_accepts_transaction_after_its_on_phrases() {
         let StatementKind::Procedure { body, .. } = &stmts[0].kind else {
             panic!("expected a procedure, got {:?}", stmts[0].kind);
         };
+        let body = stmts_of(&stmts, *body);
         let StatementKind::Do { transaction, .. } = &body[0].kind else {
             panic!("expected DO, got {:?}", body[0].kind);
         };
@@ -13440,14 +13536,16 @@ fn an_option_keyword_of_an_external_procedure_is_still_a_name() {
     assert_parses_clean(source);
 }
 
-fn statements_in_first_method(stmts: &Parsed) -> &[Statement] {
+fn statements_in_first_method(stmts: &Parsed) -> Vec<Statement> {
     let StatementKind::Class { body, .. } = &stmts[0].kind else {
         panic!("expected a class, got {:?}", stmts[0].kind);
     };
-    body.iter()
+    stmts
+        .0
+        .stmt_iter(*body)
         .find_map(|s| match &s.kind {
             StatementKind::Method { name, body, .. } if stmts.ident(*name) == "Run1" => {
-                Some(body.as_slice())
+                Some(stmts_of(stmts, *body))
             }
             _ => None,
         })
@@ -13574,7 +13672,7 @@ fn put_is_head_parsed_with_stream_and_items() {
     let source = "PUT STREAM s1 UNFORMATTED a \"x\" SKIP b + 1 FORMAT \"x(5)\" AT 10 tail-var.";
     let program = Parser::new(&tokenize(source), source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let stmt = &program.statements[0];
+    let stmt = &stmts_of(&program, program.statements)[0];
     let StatementKind::Put { stream_name, items } = &stmt.kind else {
         panic!("expected Put, got {:?}", stmt.kind);
     };
@@ -13592,7 +13690,8 @@ fn put_is_head_parsed_with_stream_and_items() {
 fn os_file_statements_harvest_only_value_operands() {
     let source = "OS-DELETE VALUE(path-var) SAVE silent.";
     let program = Parser::new(&tokenize(source), source).parse_program();
-    let StatementKind::Skipped { names, .. } = &program.statements[0].kind else {
+    let StatementKind::Skipped { names, .. } = &stmts_of(&program, program.statements)[0].kind
+    else {
         panic!("expected Skipped");
     };
     let got: Vec<_> = names.iter().map(|n| program.ident(*n)).collect();
@@ -13600,7 +13699,8 @@ fn os_file_statements_harvest_only_value_operands() {
 
     let source = "OS-CREATE-DIR some-dir.";
     let program = Parser::new(&tokenize(source), source).parse_program();
-    let StatementKind::Skipped { names, .. } = &program.statements[0].kind else {
+    let StatementKind::Skipped { names, .. } = &stmts_of(&program, program.statements)[0].kind
+    else {
         panic!("expected Skipped");
     };
     assert!(names.is_empty());
@@ -13610,10 +13710,18 @@ fn os_file_statements_harvest_only_value_operands() {
 fn put_dynamic_function_item_is_an_expression() {
     let source = "PUT UNFORMATTED DYNAMIC-FUNCTION(\"f\") SKIP.";
     let program = Parser::new(&tokenize(source), source).parse_program();
-    let StatementKind::Put { items, .. } = &program.statements[0].kind else {
-        panic!("expected Put, got {:?}", program.statements[0].kind);
+    let StatementKind::Put { items, .. } = &stmts_of(&program, program.statements)[0].kind else {
+        panic!(
+            "expected Put, got {:?}",
+            stmts_of(&program, program.statements)[0].kind
+        );
     };
-    assert_eq!(items.len(), 1, "{:?}", program.statements[0]);
+    assert_eq!(
+        items.len(),
+        1,
+        "{:?}",
+        stmts_of(&program, program.statements)[0]
+    );
 }
 
 #[test]
@@ -13623,9 +13731,12 @@ fn put_with_a_digit_first_stream_name_keeps_its_items() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let StatementKind::Put {
         stream_name, items, ..
-    } = &program.statements[0].kind
+    } = &stmts_of(&program, program.statements)[0].kind
     else {
-        panic!("expected Put, got {:?}", program.statements[0].kind);
+        panic!(
+            "expected Put, got {:?}",
+            stmts_of(&program, program.statements)[0].kind
+        );
     };
     assert_eq!(
         stream_name.as_ref().map(|n| program.ident(*n)),
@@ -13639,7 +13750,7 @@ fn put_with_a_non_identifier_stream_name_still_parses() {
     let source = "PUT STREAM 2 UNFORMATTED apage.";
     let program = Parser::new(&tokenize(source), source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let stmt = &program.statements[0];
+    let stmt = &stmts_of(&program, program.statements)[0];
     assert!(matches!(stmt.kind, StatementKind::Put { .. }));
     let tail = stmt.skipped_tail.as_ref().expect("names kept as a tail");
     assert!(tail.names.iter().any(|n| program.name(n.name) == "apage"));
@@ -13652,7 +13763,7 @@ fn seek_statement_parses_with_end_operand() {
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 2);
     assert!(matches!(
-        program.statements[0].kind,
+        stmts_of(&program, program.statements)[0].kind,
         StatementKind::Skipped { .. }
     ));
 }
@@ -14416,6 +14527,7 @@ fn buffer_parameters_and_like_take_a_database_qualified_table() {
     let StatementKind::Function { body, .. } = &stmts[0].kind else {
         panic!("expected Function, got {:?}", stmts[0].kind);
     };
+    let body = stmts_of(&stmts, *body);
     assert_eq!(stmts.name(buffer_target(&body[0])), "sports.Customer");
 
     let source = "DEFINE TEMP-TABLE tt NO-UNDO LIKE sports.Customer.";
@@ -14533,10 +14645,13 @@ fn stop_statement_and_variable() {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    assert!(matches!(program.statements[0].kind, StatementKind::Empty));
+    assert!(matches!(
+        stmts_of(&program, program.statements)[0].kind,
+        StatementKind::Empty
+    ));
     assert_eq!(program.statements.len(), 4);
     assert!(matches!(
-        program.statements[2].kind,
+        stmts_of(&program, program.statements)[2].kind,
         StatementKind::Assignment { .. }
     ));
 }
@@ -14560,7 +14675,7 @@ fn comments_between_statement_keywords() {
         assert_eq!(program.statements.len(), 1, "{source}");
         assert!(
             !matches!(
-                program.statements[0].kind,
+                stmts_of(&program, program.statements)[0].kind,
                 StatementKind::ExpressionStatement(_)
             ),
             "{source}"
@@ -14578,7 +14693,7 @@ fn comment_lookahead_preserves_run_target_boundaries() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().expect(source);
+        let stmt = parse_stmt(&mut parser).expect(source);
         let StatementKind::Run {
             target: RunTarget::Literal { name, .. },
             ..
@@ -14852,7 +14967,7 @@ fn create_widget_keeps_its_triggers_phrase_as_statements() {
             assert_eq!(triggers.len(), 2);
             assert_eq!(stmts.name(triggers[0].events[0].name), "CHOOSE");
             match &triggers[0].action {
-                OnAction::Block(body) => match &body.kind {
+                OnAction::Block(body) => match &stmts.0.stmt(*body).kind {
                     StatementKind::Do { body, .. } => assert_eq!(body.len(), 1),
                     other => panic!("got {other:?}"),
                 },
@@ -15128,7 +15243,7 @@ fn unparsable_create_tail_is_skipped_with_an_error_and_without_swallowing_the_ne
         let full = format!("{source}{NEXT_STMT}");
         let program = Parser::new(&tokenize(&full), &full).parse_program();
         assert_eq!(program.errors.len(), 1, "{source}: {:?}", program.errors);
-        let stmts = program.statements;
+        let stmts = stmts_of(&program, program.statements);
         assert_next_stmt_survives(&stmts, &full);
         assert!(
             matches!(stmts[0].kind, StatementKind::Skipped { .. }),
@@ -15437,7 +15552,7 @@ fn strong_scope_headers_keep_their_bodies() {
         let program = parser.parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
         assert_eq!(program.statements.len(), 1, "{source}");
-        match &program.statements[0].kind {
+        match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::Do {
                 body,
                 transaction: t,
@@ -15459,7 +15574,7 @@ fn strong_scope_headers_keep_their_bodies() {
         let program = parser.parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
         assert_eq!(program.statements.len(), 1, "{source}");
-        match &program.statements[0].kind {
+        match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::Repeat { body, .. } => assert_eq!(body.len(), 1, "{source}"),
             other => panic!("{source}: expected REPEAT, got {other:?}"),
         }
@@ -15479,7 +15594,7 @@ fn record_statements_take_database_qualified_names() {
         let program = Parser::new(&tokens, source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
         assert_eq!(program.statements.len(), 1, "{source}");
-        let name = match &program.statements[0].kind {
+        let name = match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::Create {
                 target: CreateTarget::Name(n),
                 ..
@@ -15495,7 +15610,7 @@ fn record_statements_take_database_qualified_names() {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    match &program.statements[..] {
+    match &stmts_of(&program, program.statements)[..] {
         [s] => match &s.kind {
             StatementKind::BufferCopy { source, target, .. } => {
                 assert_eq!(program.name(source.name), "sports.customer");
@@ -15519,7 +15634,7 @@ fn buffer_definitions_take_database_qualified_tables() {
         let program = Parser::new(&tokens, source).parse_program();
         assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
         assert_eq!(program.statements.len(), 1, "{source}");
-        let target = match &program.statements[0].kind {
+        let target = match &stmts_of(&program, program.statements)[0].kind {
             StatementKind::DefineBuffer {
                 target: BufferTarget::Table(t),
                 ..
@@ -15541,7 +15656,7 @@ fn temp_table_like_takes_a_database_qualified_table() {
     let program = Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 1);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::DefineTempTable {
             like_table: Some(like),
             fields,
@@ -15580,9 +15695,9 @@ fn interface_body(source: &str) -> Vec<Statement> {
     let program = parse_with_errors(source);
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     assert_eq!(program.statements.len(), 1);
-    match program.statements.into_iter().next().unwrap().kind {
-        StatementKind::Interface { body, .. } => body,
-        other => panic!("Expected Interface statement, got {other:?}"),
+    match program.top_level().next().unwrap().kind {
+        StatementKind::Interface { body, .. } => stmts_of(&program, body),
+        ref other => panic!("Expected Interface statement, got {other:?}"),
     }
 }
 
@@ -15640,9 +15755,10 @@ fn abstract_class_method_does_not_swallow_the_next_method() {
          END CLASS.",
     );
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    match &program.statements[0].kind {
+    match &stmts_of(&program, program.statements)[0].kind {
         StatementKind::Class { body, .. } => {
             assert_eq!(body.len(), 2);
+            let body = stmts_of(&program, *body);
             match (&body[0].kind, &body[1].kind) {
                 (StatementKind::Method { body: x, .. }, StatementKind::Method { body: y, .. }) => {
                     assert!(x.is_empty());
@@ -15985,8 +16101,7 @@ fn the_query_lob_bench_fixture_holds_no_skipped_statement() {
     let source = std::fs::read_to_string(path).unwrap();
     let program = Parser::new(&tokenize(&source), &source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let skipped: Vec<_> = program
-        .statements
+    let skipped: Vec<_> = stmts_of(&program, program.statements)
         .iter()
         .filter(|s| matches!(s.kind, StatementKind::Skipped { .. }))
         .map(|s| &source[s.span.start as usize..s.span.end as usize])
@@ -16025,7 +16140,7 @@ fn property_and_method_keep_their_extent_clause() {
     for (source, want) in cases {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().unwrap();
+        let stmt = parse_stmt(&mut parser).unwrap();
         let extent = match stmt.kind {
             StatementKind::Property { extent, .. } | StatementKind::Method { extent, .. } => extent,
             other => panic!("{source}: unexpected {other:?}"),
@@ -16044,7 +16159,7 @@ fn define_variable_keeps_an_extent_right_after_its_type() {
     ] {
         let tokens = tokenize(source);
         let mut parser = Parser::new(&tokens, source);
-        let stmt = parser.parse_statement().unwrap();
+        let stmt = parse_stmt(&mut parser).unwrap();
         let StatementKind::VariableDeclaration { extent, .. } = stmt.kind else {
             panic!("{source}: not a variable declaration");
         };
@@ -16066,9 +16181,12 @@ fn a_using_read_in_a_rewound_create_does_not_reach_an_earlier_create() {
     parser.reread_failed_creates = true;
     let program = parser.parse_program();
     assert!(
-        matches!(program.statements[1].kind, StatementKind::Skipped { .. }),
+        matches!(
+            stmts_of(&program, program.statements)[1].kind,
+            StatementKind::Skipped { .. }
+        ),
         "the second CREATE must fail, `Method` is no type there: {:?}",
-        program.statements[1].kind
+        stmts_of(&program, program.statements)[1].kind
     );
 }
 
@@ -16076,25 +16194,35 @@ fn a_using_read_in_a_rewound_create_does_not_reach_an_earlier_create() {
 
 /// The kinds of the statements in `unclosed_blocks`, outermost last.
 fn unclosed_kinds(source: &str) -> Vec<&'static str> {
-    fn walk(stmts: &[Statement], ids: &[NodeId], out: &mut Vec<(NodeId, &'static str)>) {
-        for stmt in stmts {
-            let (name, body): (&'static str, &[Statement]) = match &stmt.kind {
-                StatementKind::Procedure { body, .. } => ("PROCEDURE", body),
-                StatementKind::Function { body, .. } => ("FUNCTION", body),
-                StatementKind::Class { body, .. } => ("CLASS", body),
-                StatementKind::Method { body, .. } => ("METHOD", body),
-                StatementKind::Do { body, .. } => ("DO", body),
-                _ => ("other", &[]),
+    fn walk(
+        pools: &AstPools,
+        stmts: StmtList,
+        ids: &[NodeId],
+        out: &mut Vec<(NodeId, &'static str)>,
+    ) {
+        for stmt in pools.stmt_iter(stmts) {
+            let (name, body): (&'static str, StmtList) = match &stmt.kind {
+                StatementKind::Procedure { body, .. } => ("PROCEDURE", *body),
+                StatementKind::Function { body, .. } => ("FUNCTION", *body),
+                StatementKind::Class { body, .. } => ("CLASS", *body),
+                StatementKind::Method { body, .. } => ("METHOD", *body),
+                StatementKind::Do { body, .. } => ("DO", *body),
+                _ => ("other", StmtList::EMPTY),
             };
             if ids.contains(&stmt.id) {
                 out.push((stmt.id, name));
             }
-            walk(body, ids, out);
+            walk(pools, body, ids, out);
         }
     }
     let program = parse_with_errors(source);
     let mut found = Vec::new();
-    walk(&program.statements, &program.unclosed_blocks, &mut found);
+    walk(
+        &program.pools,
+        program.statements,
+        &program.unclosed_blocks,
+        &mut found,
+    );
     assert_eq!(
         found.len(),
         program.unclosed_blocks.len(),
@@ -16149,9 +16277,12 @@ fn a_property_records_the_text_of_each_accessor() {
         let program = parse_with_errors(source);
         let StatementKind::Property {
             get_span, set_span, ..
-        } = &program.statements[0].kind
+        } = &stmts_of(&program, program.statements)[0].kind
         else {
-            panic!("a property: {:?}", program.statements[0].kind);
+            panic!(
+                "a property: {:?}",
+                stmts_of(&program, program.statements)[0].kind
+            );
         };
         let text = |span: &Option<Span>| {
             span.map(|span| source[span.start as usize..span.end as usize].to_string())
@@ -16176,4 +16307,100 @@ fn a_property_records_the_text_of_each_accessor() {
         spans(&format!("{head}PROTECTED GET():\nRETURN 1.\nEND GET.")),
         (Some("GET():\nRETURN 1.\nEND GET.".into()), None)
     );
+}
+
+// ---- the statement pool ----------------------------------------------------
+
+/// The source text of each statement of `list`.
+fn texts<'a>(program: &Program, list: StmtList, source: &'a str) -> Vec<&'a str> {
+    program
+        .stmt_iter(list)
+        .map(|s| &source[s.span.start as usize..s.span.end as usize])
+        .collect()
+}
+
+#[test]
+fn nested_blocks_keep_their_own_statements_in_order() {
+    let source = "DO:\n a = 1.\n DO:\n b = 2.\n c = 3.\n END.\n d = 4.\nEND.\ne = 5.";
+    let program = parse_with_errors(source);
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let top: Vec<_> = program.top_level().collect();
+    assert_eq!(top.len(), 2);
+    assert_eq!(program.stmts(program.statements).len(), 2);
+    assert_eq!(texts(&program, program.statements, source)[1], "e = 5.");
+    let StatementKind::Do { body: outer, .. } = &top[0].kind else {
+        panic!("expected DO, got {:?}", top[0].kind);
+    };
+    assert_eq!(
+        texts(&program, *outer, source),
+        ["a = 1.", "DO:\n b = 2.\n c = 3.\n END.", "d = 4."]
+    );
+    let StatementKind::Do { body: inner, .. } = &program.stmt(program.stmts(*outer)[1]).kind else {
+        panic!("expected the inner DO");
+    };
+    assert_eq!(texts(&program, *inner, source), ["b = 2.", "c = 3."]);
+}
+
+#[test]
+fn a_statement_that_fails_inside_a_block_leaves_no_ids_behind() {
+    // Each source fails in a construct that keeps the ids of its statements on
+    // the scratch stack while it parses them. A test build trips a
+    // `debug_assert` when an id is left, and the next statement must still be
+    // the one after the failure.
+    for source in [
+        "&IF TRUE &THEN\nx = 1.\nDEFINE VARIABLE .\n&ENDIF\ny = 2.",
+        "DO:\n&IF TRUE &THEN\nx = 1.\nDEFINE VARIABLE .\n&ENDIF\nEND.\ny = 2.",
+        "CLASS C:\nMETHOD PUBLIC VOID M():\n&IF TRUE &THEN\nx = 1.\nDEFINE VARIABLE .\n&ENDIF\nEND METHOD.\nEND CLASS.\ny = 2.",
+        "FUNCTION f RETURNS INTEGER (INPUT a AS INTEGER, INPUT AS ):\nRETURN 1.\nEND FUNCTION.\ny = 2.",
+        "VAR INTEGER a = 1, , b.\ny = 2.",
+    ] {
+        let program = parse_with_errors(source);
+        assert!(!program.errors.is_empty(), "{source}");
+        let last = program.top_level().last().expect("a statement");
+        assert!(
+            matches!(last.kind, StatementKind::Assignment { .. }),
+            "{source}: {:?}",
+            last.kind
+        );
+        assert_eq!(
+            &source[last.span.start as usize..last.span.end as usize],
+            "y = 2."
+        );
+        let texts = texts(&program, program.statements, source);
+        assert_eq!(
+            texts.iter().filter(|t| **t == "x = 1.").count(),
+            0,
+            "{source}: a statement of a failed block reached the top level: {texts:?}"
+        );
+    }
+}
+
+#[test]
+fn every_statement_of_a_list_is_a_node_of_the_pool() {
+    let source = "PROCEDURE p:\n  DEFINE INPUT PARAMETER a AS INTEGER.\n  IF a > 1 THEN DO:\n    a = 2.\n  END.\n  ELSE a = 3.\nEND PROCEDURE.\nRUN p (1).";
+    let program = parse_with_errors(source);
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    assert_eq!(program.top_level().len(), 2);
+    let StatementKind::Procedure { body, .. } = &program.top_level().next().unwrap().kind else {
+        panic!("expected a procedure");
+    };
+    let ids = program.stmts(*body);
+    assert_eq!(ids.len(), 2);
+    let StatementKind::If {
+        then_branch,
+        else_branch,
+        ..
+    } = &program.stmt(ids[1]).kind
+    else {
+        panic!("expected IF");
+    };
+    assert!(matches!(
+        program.stmt(*then_branch).kind,
+        StatementKind::Do { .. }
+    ));
+    let else_branch = else_branch.expect("an ELSE branch");
+    assert!(matches!(
+        program.stmt(else_branch).kind,
+        StatementKind::Assignment { .. }
+    ));
 }

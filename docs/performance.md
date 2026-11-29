@@ -193,7 +193,7 @@ length of the source asks for 34,174 bytes for the slice.
 
 A `const` assertion holds the size of each type that a file has many of:
 `Token` (12 bytes), `NameId` (4), `ExprId` (4), `ExprList`
-(8), `Identifier` (12), `Literal` (32), `Expression` (48), `Statement` (192),
+(8), `StmtId` (4), `StmtList` (8), `Identifier` (12), `Literal` (32), `Expression` (48), `Statement` (192),
 `Scope` (48), `BindingMap` (80) and `Symbol` (64), and `FoldedNameId` is 4. A type that grows does not
 compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
 variants:

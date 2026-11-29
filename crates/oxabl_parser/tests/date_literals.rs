@@ -2,8 +2,13 @@
 //! whitespace (`02/01/2026`, `2/1/26`, `10/2`) as one DATE constant, and digits
 //! with a spaced `/` as a division.
 
-use oxabl_ast::{Expression, ExpressionKind, Literal, StatementKind};
+use oxabl_ast::{Expression, ExpressionKind, Literal, Statement, StatementKind, StmtList};
 use oxabl_parser::{Program, try_parse};
+
+/// The statements of `list`, in source order.
+fn stmts(program: &Program, list: StmtList) -> Vec<&Statement> {
+    program.stmt_iter(list).collect()
+}
 
 #[track_caller]
 fn parse_clean(source: &str) -> Program {
@@ -22,7 +27,8 @@ fn parse_clean(source: &str) -> Program {
 /// The value of the single `name = value` assignment in `source`.
 #[track_caller]
 fn assigned_value(program: &Program) -> &Expression {
-    let [stmt] = program.statements.as_slice() else {
+    let top = stmts(program, program.statements);
+    let [stmt] = top.as_slice() else {
         panic!("expected one statement, got {}", program.statements.len());
     };
     let StatementKind::Assignment { value, .. } = &stmt.kind else {
@@ -107,7 +113,8 @@ fn a_run_path_ending_in_a_date_constant_is_one_target() {
         ("RUN 10/2.\n", "10/2"),
     ] {
         let program = parse_clean(source);
-        let [stmt] = program.statements.as_slice() else {
+        let top = stmts(&program, program.statements);
+        let [stmt] = top.as_slice() else {
             panic!("expected one statement for {source:?}");
         };
         let StatementKind::Run { target: run, .. } = &stmt.kind else {
@@ -120,7 +127,8 @@ fn a_run_path_ending_in_a_date_constant_is_one_target() {
 #[test]
 fn a_date_constant_in_an_initial_value() {
     let program = parse_clean("DEFINE VARIABLE d AS DATE NO-UNDO INITIAL 02/01/2026.");
-    let [stmt] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
         panic!("expected one statement");
     };
     let StatementKind::VariableDeclaration {

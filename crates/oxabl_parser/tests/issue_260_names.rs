@@ -4,8 +4,13 @@
 //! the `CALL` statement and `INPUT NOT expr` arguments. Each has a negative
 //! case that must stay an error.
 
-use oxabl_ast::{ExpressionKind, FindType, LockType, Statement, StatementKind};
+use oxabl_ast::{ExpressionKind, FindType, LockType, Statement, StatementKind, StmtList};
 use oxabl_parser::{Program, try_parse};
+
+/// The statements of `list`, in source order.
+fn stmts(program: &Program, list: StmtList) -> Vec<&Statement> {
+    program.stmt_iter(list).collect()
+}
 
 fn parse(source: &str) -> Program {
     match try_parse(source) {
@@ -33,12 +38,12 @@ fn assert_errors(source: &str) {
     );
 }
 
-fn method_names<'a>(program: &'a Program, stmts: &[Statement]) -> Vec<&'a str> {
+fn method_names(program: &Program, list: StmtList) -> Vec<&str> {
     let mut names = Vec::new();
-    for stmt in stmts {
+    for stmt in program.stmt_iter(list) {
         match &stmt.kind {
             StatementKind::Method { name, .. } => names.push(program.ident(*name)),
-            StatementKind::Class { body, .. } => names.extend(method_names(program, body)),
+            StatementKind::Class { body, .. } => names.extend(method_names(program, *body)),
             _ => {}
         }
     }
@@ -47,8 +52,7 @@ fn method_names<'a>(program: &'a Program, stmts: &[Statement]) -> Vec<&'a str> {
 
 fn procedure_names(program: &Program) -> Vec<&str> {
     program
-        .statements
-        .iter()
+        .top_level()
         .filter_map(|s| match &s.kind {
             StatementKind::Procedure { name, .. } => Some(program.ident(*name)),
             _ => None,
@@ -57,7 +61,7 @@ fn procedure_names(program: &Program) -> Vec<&str> {
 }
 
 fn kinds(program: &Program) -> Vec<&StatementKind> {
-    program.statements.iter().map(|s| &s.kind).collect()
+    program.top_level().map(|s| &s.kind).collect()
 }
 
 // ---- 8a. reserved keywords as method names ---------------------------------
@@ -81,7 +85,7 @@ fn reserved_keywords_are_method_names() {
          END CLASS.",
     );
     assert_eq!(
-        method_names(&program, &program.statements),
+        method_names(&program, program.statements),
         ["Clear", "View", "Any", "Check", "Add"]
     );
 }
@@ -95,17 +99,20 @@ fn a_method_named_like_a_keyword_keeps_its_parameters_and_body() {
            END METHOD.
          END CLASS.",
     );
-    let StatementKind::Class { body, .. } = &program.statements[0].kind else {
+    let StatementKind::Class { body, .. } = &stmts(&program, program.statements)[0].kind else {
         panic!("expected a class");
     };
     let StatementKind::Method {
         parameters, body, ..
-    } = &body[0].kind
+    } = &stmts(&program, *body)[0].kind
     else {
         panic!("expected a method");
     };
     assert_eq!(parameters.len(), 1);
-    assert!(matches!(body[0].kind, StatementKind::Return { .. }));
+    assert!(matches!(
+        stmts(&program, *body)[0].kind,
+        StatementKind::Return { .. }
+    ));
 }
 
 #[test]
@@ -177,7 +184,7 @@ fn find_takes_use_index_before_where() {
         lock_type,
         no_error,
         ..
-    } = &program.statements[0].kind
+    } = &stmts(&program, program.statements)[0].kind
     else {
         panic!("expected FIND");
     };
@@ -194,7 +201,7 @@ fn find_takes_a_lock_between_use_index_and_where() {
         where_clause,
         lock_type,
         ..
-    } = &program.statements[0].kind
+    } = &stmts(&program, program.statements)[0].kind
     else {
         panic!("expected FIND");
     };
@@ -212,7 +219,7 @@ fn for_each_takes_use_index_before_where() {
         where_clause,
         lock_type,
         ..
-    } = &program.statements[0].kind
+    } = &stmts(&program, program.statements)[0].kind
     else {
         panic!("expected FOR EACH");
     };
@@ -231,7 +238,7 @@ fn for_each_takes_a_lock_and_use_index_before_where() {
             where_clause,
             lock_type,
             ..
-        } = &program.statements[0].kind
+        } = &stmts(&program, program.statements)[0].kind
         else {
             panic!("expected FOR EACH");
         };
@@ -262,15 +269,17 @@ fn a_stream_name_may_start_with_a_digit() {
          PUT STREAM 2dstream UNFORMATTED \"x\" SKIP.
          OUTPUT STREAM 2dstream CLOSE.",
     );
-    let StatementKind::DefineStream { name } = &program.statements[0].kind else {
+    let StatementKind::DefineStream { name } = &stmts(&program, program.statements)[0].kind else {
         panic!("expected DEFINE STREAM");
     };
     assert_eq!(program.ident(*name), "2dstream");
-    let StatementKind::StreamIo { stream_name, .. } = &program.statements[1].kind else {
+    let StatementKind::StreamIo { stream_name, .. } = &stmts(&program, program.statements)[1].kind
+    else {
         panic!("expected a stream statement");
     };
     assert_eq!(program.ident(stream_name.unwrap()), "2dstream");
-    let StatementKind::Put { stream_name, items } = &program.statements[2].kind else {
+    let StatementKind::Put { stream_name, items } = &stmts(&program, program.statements)[2].kind
+    else {
         panic!("expected PUT");
     };
     assert_eq!(program.ident(stream_name.unwrap()), "2dstream");
@@ -307,15 +316,15 @@ fn the_call_statement_is_a_statement() {
          MESSAGE cArg.",
     );
     assert_eq!(program.statements.len(), 3);
-    let StatementKind::Skipped { names, .. } = &program.statements[1].kind else {
+    let StatementKind::Skipped { names, .. } = &stmts(&program, program.statements)[1].kind else {
         panic!(
             "expected the CALL statement, got {:?}",
-            program.statements[1].kind
+            stmts(&program, program.statements)[1].kind
         );
     };
     assert!(names.iter().any(|n| program.ident(*n) == "cArg"));
     assert!(matches!(
-        program.statements[2].kind,
+        stmts(&program, program.statements)[2].kind,
         StatementKind::Message { .. }
     ));
 }
@@ -342,10 +351,12 @@ fn input_not_is_an_argument_in_every_call_form() {
          x = f(INPUT NOT lActive).
          x = oObj:M(INPUT NOT lActive, OUTPUT y).",
     );
-    let ExpressionKind::FunctionCall { arguments, .. } = (match &program.statements[0].kind {
-        StatementKind::ExpressionStatement(e) => &program.expr(*e).kind,
-        other => panic!("expected an expression statement, got {other:?}"),
-    }) else {
+    let ExpressionKind::FunctionCall { arguments, .. } =
+        (match &stmts(&program, program.statements)[0].kind {
+            StatementKind::ExpressionStatement(e) => &program.expr(*e).kind,
+            other => panic!("expected an expression statement, got {other:?}"),
+        })
+    else {
         panic!("expected a call");
     };
     let args = program.exprs(*arguments);

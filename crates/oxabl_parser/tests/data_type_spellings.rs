@@ -1,7 +1,7 @@
 //! Every spelling the compiler accepts for a data type is that type in every
 //! position that takes one, and every spelling it rejects stays a class name.
 
-use oxabl_ast::{DataType, ParameterType, Statement, StatementKind, TypeSource};
+use oxabl_ast::{AstPools, DataType, ParameterType, StatementKind, StmtList, TypeSource};
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
 
@@ -106,11 +106,11 @@ const REJECTED: &[&str] = &[
 ];
 
 /// Every data type written in `statements`, in source order.
-fn data_types(statements: &[Statement], out: &mut Vec<DataType>) {
-    for statement in statements {
+fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
+    for statement in pools.stmt_iter(statements) {
         match &statement.kind {
             StatementKind::VariableDeclaration { type_source, .. } => explicit(type_source, out),
-            StatementKind::VariableDeclarationList(children) => data_types(children, out),
+            StatementKind::VariableDeclarationList(children) => data_types(pools, *children, out),
             StatementKind::DefineParameter {
                 param_type: ParameterType::Variable { type_source, .. },
                 ..
@@ -127,8 +127,8 @@ fn data_types(statements: &[Statement], out: &mut Vec<DataType>) {
                 ..
             } => {
                 out.push(return_type.clone());
-                data_types(prototype_parameters, out);
-                data_types(body, out);
+                data_types(pools, *prototype_parameters, out);
+                data_types(pools, *body, out);
             }
             StatementKind::Method {
                 return_type,
@@ -137,8 +137,8 @@ fn data_types(statements: &[Statement], out: &mut Vec<DataType>) {
                 ..
             } => {
                 out.extend(return_type.clone());
-                data_types(parameters, out);
-                data_types(body, out);
+                data_types(pools, *parameters, out);
+                data_types(pools, *body, out);
             }
             StatementKind::Property {
                 data_type,
@@ -146,13 +146,13 @@ fn data_types(statements: &[Statement], out: &mut Vec<DataType>) {
                 ..
             } => {
                 out.push(data_type.clone());
-                data_types(set_parameters, out);
+                data_types(pools, *set_parameters, out);
             }
             StatementKind::Constructor {
                 parameters, body, ..
             } => {
-                data_types(parameters, out);
-                data_types(body, out);
+                data_types(pools, *parameters, out);
+                data_types(pools, *body, out);
             }
             StatementKind::TriggerProcedure {
                 new_value,
@@ -163,7 +163,7 @@ fn data_types(statements: &[Statement], out: &mut Vec<DataType>) {
                     out.push(param.data_type.clone());
                 }
             }
-            StatementKind::Class { body, .. } => data_types(body, out),
+            StatementKind::Class { body, .. } => data_types(pools, *body, out),
             _ => {}
         }
     }
@@ -180,7 +180,7 @@ fn parse(source: &str) -> (Vec<DataType>, usize) {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     let mut types = Vec::new();
-    data_types(&program.statements, &mut types);
+    data_types(&program.pools, program.statements, &mut types);
     (types, program.errors.len())
 }
 
