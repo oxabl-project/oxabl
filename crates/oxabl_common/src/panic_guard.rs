@@ -230,6 +230,14 @@ pub mod panic_sites {
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the file.
     /// The pass has not counted the file as indexed yet.
     pub const PASS_FILE: &str = "daemon.pass-file";
+    /// The daemon's handling of `initialize`, before it reads the request, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
+    /// workspace root path, so the connection stays open and unanswered.
+    pub const DAEMON_INITIALIZE: &str = "daemon.initialize";
+    /// The longest wait of `oxabl lsp` for the daemon's answer to `initialize`, for
+    /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
+    /// workspace root path.
+    pub const LSP_INITIALIZE_LIMIT: &str = "lsp.initialize";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a
@@ -288,6 +296,31 @@ pub fn injected_limit(source: &str) -> Option<std::time::Duration> {
     #[cfg(not(feature = "test-panics"))]
     {
         let _ = source;
+        None
+    }
+}
+
+/// The limit that `source` asks this `site` for with
+/// `OXABL-TEST-LIMIT:<site>@<ms>`, in test builds only: a limit that a test moves
+/// without moving [`injected_limit`]'s. Always `None` unless the test-only
+/// `test-panics` feature is enabled.
+#[inline]
+pub fn injected_limit_at(site: &str, source: &str) -> Option<std::time::Duration> {
+    #[cfg(feature = "test-panics")]
+    {
+        let marker = format!("{TEST_LIMIT_MARKER}:{site}@");
+        let at = source.find(&marker)?;
+        let rest = &source[at + marker.len()..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        rest[..digits]
+            .parse::<u64>()
+            .ok()
+            .map(std::time::Duration::from_millis)
+    }
+
+    #[cfg(not(feature = "test-panics"))]
+    {
+        let _ = (site, source);
         None
     }
 }
