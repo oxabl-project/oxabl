@@ -105,6 +105,54 @@ fn collect_yaml(
     Ok(())
 }
 
+/// A merge or rebase that kept a conflict marker leaves the file half resolved. The pattern is
+/// the marker at the start of a line and then a space or the end of the line; `=======` alone is a
+/// Markdown heading line and is not checked.
+pub fn no_conflict_markers(context: &Context) -> Outcome {
+    let files = git(context, &["ls-files"])?;
+    if files.lines().next().is_none() {
+        return Err("git ls-files listed no file, so the check read nothing".into());
+    }
+    let output = Command::new("git")
+        .args(["grep", "-nIE", CONFLICT_MARKER])
+        .current_dir(&context.root)
+        .output()
+        .map_err(|error| format!("cannot run git grep: {error}"))?;
+    match output.status.code() {
+        Some(1) => Ok(format!(
+            "{} files, none with a conflict marker\n",
+            files.lines().count()
+        )),
+        Some(0) => Err(format!(
+            "conflict markers left in tracked files:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        )),
+        _ => Err(format!(
+            "git grep failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )),
+    }
+}
+
+const CONFLICT_MARKER: &str = r"^(<<<<<<<|\|\|\|\|\|\|\||>>>>>>>)( |$)";
+
+fn git(context: &Context, arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(&context.root)
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "git {} failed:\n{}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 /// The fake AVM stands in for Progress, so it must not share a codec with oxabl.
 pub fn fake_avm_has_no_oxabl_dependency(context: &Context) -> Outcome {
     let tree = cargo_tree(context, &["-p", "oxabl_fake_avm", "--prefix", "none"])?;
