@@ -572,6 +572,7 @@ impl ProjectState {
             stale: false,
             tokens: cached.raw_tokens.as_deref(),
             classes: Some(cached.class_memo.at(self.generation)),
+            callees: None,
         };
         let request = completion::CompletionRequest {
             text: &cached.source,
@@ -579,6 +580,7 @@ impl ProjectState {
             path: &abs_path,
             keyword_case: self.pipeline_config.style.keyword_case,
             snippets: true,
+            call_arguments: completion::CallArguments::None,
             trigger: trigger_char,
             config: &self.pipeline_config,
             listing: &listing,
