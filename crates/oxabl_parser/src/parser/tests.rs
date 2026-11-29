@@ -16404,3 +16404,202 @@ fn every_statement_of_a_list_is_a_node_of_the_pool() {
         StatementKind::Assignment { .. }
     ));
 }
+
+/// The access mode, `STATIC` and extent of each declarator of a one-line `VAR`.
+fn var_members(source: &str) -> Vec<(String, Option<AccessModifier>, bool, Option<u32>)> {
+    let stmts = parse_clean(source);
+    assert_eq!(stmts.len(), 1, "{source}");
+    let list = match &stmts[0].kind {
+        StatementKind::VariableDeclarationList(decls) => stmts_of(&stmts, *decls),
+        _ => vec![stmts[0].clone()],
+    };
+    list.iter()
+        .map(|d| match &d.kind {
+            StatementKind::VariableDeclaration {
+                name,
+                access,
+                is_static,
+                extent,
+                no_undo: true,
+                ..
+            } => (stmts.ident(*name).to_string(), *access, *is_static, *extent),
+            other => panic!("{source}: expected a declaration, got {other:?}"),
+        })
+        .collect()
+}
+
+/// One row of the accepted forms: the source, the name, access mode, `STATIC` and extent.
+type VarRow = (
+    &'static str,
+    &'static str,
+    Option<AccessModifier>,
+    bool,
+    Option<u32>,
+);
+
+const VAR_ROWS: [VarRow; 16] = {
+    use AccessModifier::{PackagePrivate, PackageProtected, Private, Protected, Public};
+    [
+        (
+            "VAR PUBLIC STATIC INTEGER v.",
+            "v",
+            Some(Public),
+            true,
+            None,
+        ),
+        (
+            "VAR STATIC PUBLIC INTEGER v.",
+            "v",
+            Some(Public),
+            true,
+            None,
+        ),
+        ("VAR STATIC INTEGER s.", "s", None, true, None),
+        (
+            "VAR PRIVATE CHARACTER c = \"a\".",
+            "c",
+            Some(Private),
+            false,
+            None,
+        ),
+        (
+            "VAR PROTECTED INTEGER[] d.",
+            "d",
+            Some(Protected),
+            false,
+            Some(0),
+        ),
+        (
+            "VAR PUBLIC STATIC INTEGER[3] a.",
+            "a",
+            Some(Public),
+            true,
+            Some(3),
+        ),
+        (
+            "VAR PUBLIC STATIC INTEGER[2] a = [1, 2].",
+            "a",
+            Some(Public),
+            true,
+            Some(2),
+        ),
+        (
+            "VAR PACKAGE-PRIVATE INTEGER p.",
+            "p",
+            Some(PackagePrivate),
+            false,
+            None,
+        ),
+        (
+            "VAR STATIC PACKAGE-PROTECTED INTEGER p.",
+            "p",
+            Some(PackageProtected),
+            true,
+            None,
+        ),
+        (
+            "VAR PUBLIC STATIC CLASS Progress.Lang.Object o.",
+            "o",
+            Some(Public),
+            true,
+            None,
+        ),
+        (
+            "VAR PUBLIC STATIC Progress.Lang.Object o.",
+            "o",
+            Some(Public),
+            true,
+            None,
+        ),
+        ("VAR SERIALIZABLE INTEGER s.", "s", None, false, None),
+        (
+            "VAR SERIALIZABLE PUBLIC INTEGER x.",
+            "x",
+            Some(Public),
+            false,
+            None,
+        ),
+        (
+            "VAR PRIVATE NON-SERIALIZABLE INTEGER x.",
+            "x",
+            Some(Private),
+            false,
+            None,
+        ),
+        (
+            "VAR NON-SERIALIZABLE PROTECTED INTEGER x.",
+            "x",
+            Some(Protected),
+            false,
+            None,
+        ),
+        (
+            "VAR PUBLIC SERIALIZABLE INTEGER[2] x = [1,2].",
+            "x",
+            Some(Public),
+            false,
+            Some(2),
+        ),
+    ]
+};
+
+#[test]
+fn var_statement_reads_access_mode_and_static_in_any_order() {
+    for (source, name, access, is_static, extent) in VAR_ROWS {
+        let expected = vec![(name.to_string(), access, is_static, extent)];
+        assert_eq!(var_members(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn var_statement_with_several_names_gives_each_the_modifiers() {
+    let public = Some(AccessModifier::Public);
+    assert_eq!(
+        var_members("VAR PUBLIC STATIC INTEGER a, b = 2."),
+        [
+            ("a".to_string(), public, true, None),
+            ("b".to_string(), public, true, None),
+        ]
+    );
+}
+
+#[test]
+fn var_statement_refuses_a_second_modifier_of_one_group() {
+    for source in [
+        "VAR PUBLIC PUBLIC INTEGER s.",
+        "VAR PUBLIC PRIVATE INTEGER s.",
+        "VAR STATIC STATIC INTEGER s.",
+        "VAR SERIALIZABLE NON-SERIALIZABLE INTEGER x.",
+    ] {
+        let program = parse_with_errors(source);
+        assert!(!program.errors.is_empty(), "{source} must not parse");
+    }
+}
+
+#[test]
+fn var_as_a_variable_name_is_still_an_assignment() {
+    for source in ["VAR = 1.", "var = 1.", "VAR = STATIC."] {
+        let stmts = parse_clean(source);
+        assert!(
+            matches!(stmts[0].kind, StatementKind::Assignment { .. }),
+            "{source}: {:?}",
+            stmts[0].kind
+        );
+    }
+}
+
+#[test]
+fn var_statement_in_a_class_keeps_its_modifiers() {
+    let stmts = parse_clean("CLASS Box:\n  VAR PUBLIC STATIC INTEGER v.\nEND CLASS.");
+    let StatementKind::Class { body, .. } = &stmts[0].kind else {
+        panic!("expected a class, got {:?}", stmts[0].kind);
+    };
+    assert!(matches!(
+        &stmts_of(&stmts, *body)[0].kind,
+        StatementKind::VariableDeclaration {
+            access: Some(AccessModifier::Public),
+            is_static: true,
+            ..
+        }
+    ));
+}

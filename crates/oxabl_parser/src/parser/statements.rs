@@ -105,6 +105,15 @@ struct DefineModifiers {
     is_new_global_shared: bool,
 }
 
+/// What the declarators of one `VAR` statement share.
+#[derive(Clone)]
+struct VarShape {
+    type_source: TypeSource,
+    extent: Option<u32>,
+    access: Option<AccessModifier>,
+    is_static: bool,
+}
+
 /// Serialization flags parsed before `DEFINE DATASET`.
 #[derive(Clone, Copy)]
 struct DatasetSerialFlags {
@@ -817,16 +826,92 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::Empty))
     }
 
-    /// Positive lookahead for `VAR type name ...` declarations.
+    /// Positive lookahead for `VAR [modifiers] type name ...` declarations.
     fn starts_var_statement(&self) -> bool {
-        Self::is_data_type_kind(self.peek_at(1).kind)
-            || self.short_data_type_at(1).is_some()
-            || self.check_at(1, Kind::Like)
-            || self.peek_at(1).kind == Kind::Identifier
-            || (self.check_at(1, Kind::Class) && Self::is_word_kind(self.peek_at(2).kind))
-            || (Self::is_word_kind(self.peek_at(1).kind)
-                && self.is_imported_class(self.peek_at(1))
-                && Self::can_be_identifier(self.peek_at(2).kind))
+        // Step over the access mode, STATIC and the serialization word, so
+        // that `VAR = 1.` stays an assignment to a variable named `var`.
+        let mut at = 1;
+        while at <= Self::VAR_MODIFIERS_MAX && Self::is_var_modifier_kind(self.peek_at(at).kind) {
+            at += 1;
+        }
+        Self::is_data_type_kind(self.peek_at(at).kind)
+            || self.short_data_type_at(at).is_some()
+            || self.check_at(at, Kind::Like)
+            || self.peek_at(at).kind == Kind::Identifier
+            || (self.check_at(at, Kind::Progress) && self.check_at(at + 1, Kind::Period))
+            || (self.check_at(at, Kind::Class) && Self::is_word_kind(self.peek_at(at + 1).kind))
+            || (Self::is_word_kind(self.peek_at(at).kind)
+                && self.is_imported_class(self.peek_at(at))
+                && Self::can_be_identifier(self.peek_at(at + 1).kind))
+    }
+
+    /// The most modifiers a `VAR` statement can hold: one for each group.
+    const VAR_MODIFIERS_MAX: usize = 3;
+
+    fn is_var_modifier_kind(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Public
+                | Kind::Private
+                | Kind::Protected
+                | Kind::PackagePrivate
+                | Kind::PackageProtected
+                | Kind::KwStatic
+                | Kind::Serializable
+                | Kind::NonSerializable
+        )
+    }
+
+    /// Parse the modifiers after `VAR`: an access mode, `STATIC` and
+    /// `SERIALIZABLE` or `NON-SERIALIZABLE`, in any order, each group at most
+    /// once. The serialization word is not kept, as for `DEFINE VARIABLE`.
+    fn parse_var_modifiers(&mut self) -> ParseResult<(Option<AccessModifier>, bool)> {
+        let mut access = None;
+        let mut is_static = false;
+        let mut serial = false;
+        while Self::is_var_modifier_kind(self.peek().kind) {
+            let kind = self.peek().kind;
+            let seen = match kind {
+                Kind::KwStatic => std::mem::replace(&mut is_static, true),
+                Kind::Serializable | Kind::NonSerializable => std::mem::replace(&mut serial, true),
+                _ => access.is_some(),
+            };
+            if seen {
+                return Err(ParseError {
+                    message: "VAR modifier conflicts with a previous modifier".to_string(),
+                    span: self.current_span(),
+                });
+            }
+            if matches!(
+                kind,
+                Kind::KwStatic | Kind::Serializable | Kind::NonSerializable
+            ) {
+                self.advance();
+            } else {
+                access = self.parse_access_modifier();
+            }
+        }
+        Ok((access, is_static))
+    }
+
+    /// Parse the optional `[n]` or `[]` after the type of a `VAR` statement.
+    /// `0` is a dynamic extent, as is a size the parser cannot read.
+    fn parse_var_extent(&mut self) -> ParseResult<Option<u32>> {
+        if !self.check(Kind::LeftBracket) {
+            return Ok(None);
+        }
+        self.advance(); // consume [
+        let extent = if self.check(Kind::IntegerLiteral) {
+            let tok = *self.advance();
+            tok.slice(self.source).parse::<u32>().unwrap_or(0)
+        } else {
+            if !self.check(Kind::RightBracket) {
+                self.parse_expression_dropped();
+            }
+            0
+        };
+        self.expect_kind(Kind::RightBracket, "Expected ']' after the extent")?;
+        Ok(Some(extent))
     }
 
     /// Unreserved statement keywords that lex as `Kind::Identifier`: `VMS`, `LOAD`,
@@ -1395,6 +1480,7 @@ impl Parser<'_> {
     /// Parse: VAR type name [= value] [, name [= value]]....
     fn parse_var_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume VAR
+        let (access, is_static) = self.parse_var_modifiers()?;
 
         // Parse type source (AS type | LIKE field).
         // VAR has no AS keyword — the type comes positionally after VAR.
@@ -1406,22 +1492,29 @@ impl Parser<'_> {
         } else {
             TypeSource::Explicit(self.parse_data_type()?)
         };
+        let extent = self.parse_var_extent()?;
+        let shape = VarShape {
+            type_source,
+            extent,
+            access,
+            is_static,
+        };
 
         // A single name, the common case, needs no list and no type clone.
         let first = self.parse_var_declarator()?;
         if !self.check(Kind::Comma) {
-            let stmt = self.var_declaration(first, type_source);
+            let stmt = self.var_declaration(first, shape);
             self.expect_period("Expected '.' to end statement")?;
             return Ok(stmt);
         }
 
         // A local list, not the scratch stack: a `?` below must not leave ids on it.
         let mut declarations: SmallVec<[StmtId; 8]> = SmallVec::new();
-        declarations.push(self.var_declaration(first, type_source.clone()));
+        declarations.push(self.var_declaration(first, shape.clone()));
         while self.check(Kind::Comma) {
             self.advance(); // consume ,
             let next = self.parse_var_declarator()?;
-            declarations.push(self.var_declaration(next, type_source.clone()));
+            declarations.push(self.var_declaration(next, shape.clone()));
         }
 
         self.expect_period("Expected '.' to end statement")?;
@@ -1447,7 +1540,13 @@ impl Parser<'_> {
 
         let initial_value = if self.check(Kind::Equals) {
             self.advance();
-            Some(self.parse_expression()?)
+            // `= [1, 2]` for an array, dropped as `INITIAL [..]` is.
+            if self.check(Kind::LeftBracket) {
+                self.skip_bracketed_initial();
+                None
+            } else {
+                Some(self.parse_expression()?)
+            }
         } else {
             None
         };
@@ -1463,16 +1562,16 @@ impl Parser<'_> {
     fn var_declaration(
         &mut self,
         (name, initial_value, span): (Identifier, Option<ExprId>, Span),
-        type_source: TypeSource,
+        shape: VarShape,
     ) -> StmtId {
         let id = self.stmt(StatementKind::VariableDeclaration {
             name,
-            type_source,
+            type_source: shape.type_source,
             initial_value,
             no_undo: true, // VAR implies NO-UNDO
-            extent: None,
-            access: None,
-            is_static: false,
+            extent: shape.extent,
+            access: shape.access,
+            is_static: shape.is_static,
             // VAR has no SHARED syntax.
             is_new_shared: false,
             is_shared: false,
