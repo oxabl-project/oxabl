@@ -4,8 +4,10 @@
 //!
 //! A workspace root whose path holds `OXABL-TEST-HOLD:daemon.ready@<ms>` makes the
 //! daemon wait before it registers, and `OXABL-TEST-PANIC:daemon.ready` makes it
-//! exit there, and `OXABL-TEST-LIMIT@<ms>` shortens the limit of the wait, in test
-//! builds only.
+//! exit there, `OXABL-TEST-HOLD:daemon.initialize@<ms>` makes it keep the connection
+//! and not answer `initialize`, `OXABL-TEST-LIMIT@<ms>` shortens the limit of the
+//! start wait, and `OXABL-TEST-LIMIT:lsp.initialize@<ms>` that of the wait for the
+//! answer to `initialize`, in test builds only.
 
 #![cfg(unix)]
 
@@ -23,6 +25,10 @@ const SLOW: &str = "OXABL-TEST-HOLD:daemon.ready@3500";
 
 /// A daemon that stays in its start for far longer than the limit below.
 const HUNG: &str = "OXABL-TEST-HOLD:daemon.ready@60000-OXABL-TEST-LIMIT@4000";
+
+/// A daemon that serves the root but does not answer `initialize` for far longer
+/// than the limit below.
+const SILENT: &str = "OXABL-TEST-HOLD:daemon.initialize@60000-OXABL-TEST-LIMIT:lsp.initialize@4000";
 
 const MAIN: &str = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\ncName = \"x\".\n";
 
@@ -258,6 +264,44 @@ fn a_daemon_that_never_serves_ends_the_wait_at_the_limit_and_is_named() {
     assert!(
         stderr.contains("still runs after 4 s") && stderr.contains(&format!("`kill {pid}`")),
         "the message names the daemon and how to stop it: {stderr}"
+    );
+    assert!(
+        alive(pid),
+        "the daemon is left running, as the message says"
+    );
+}
+
+/// A daemon that accepts the connection and never answers `initialize` ends the wait
+/// at the limit, with the daemon named, and is not asked again.
+#[test]
+fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_named() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = workspace(parent.path(), &format!("ws-{SILENT}"));
+    let mut session = Session::launch(&root, json!({}));
+    let started = Instant::now();
+    let status = session.wait_exit(Duration::from_secs(40));
+    let elapsed = started.elapsed();
+    let stderr = session.stderr();
+    let daemon = named_daemon(&stderr);
+
+    let status = status.unwrap_or_else(|| {
+        panic!("`oxabl lsp` is still waiting 40 s after a limit of 4 s: {stderr}")
+    });
+    assert!(!status.success(), "the wait failed: {stderr}");
+    assert!(
+        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(20),
+        "the wait ends soon after its limit, long before the hold of 60 s: {elapsed:?}"
+    );
+    let pid = daemon.as_ref().expect("the message names the daemon").0;
+    assert!(
+        stderr.contains("did not answer `initialize` within 4 s")
+            && stderr.contains(&format!("`kill {pid}`")),
+        "the message names the daemon and how to stop it: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("did not answer `initialize`").count(),
+        1,
+        "a daemon that did not answer is not asked again: {stderr}"
     );
     assert!(
         alive(pid),
