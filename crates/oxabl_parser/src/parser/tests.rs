@@ -4159,6 +4159,76 @@ fn parse_find_with_no_error() {
     assert!(no_error);
 }
 
+/// The compiler's results for `NO-PREFETCH` in `FIND`: (statement, lock, no_error).
+#[test]
+fn parse_find_no_prefetch_accepted_forms() {
+    let cases = [
+        ("FIND FIRST Order NO-PREFETCH.", LockType::ShareLock, false),
+        (
+            "FIND FIRST Order NO-LOCK NO-PREFETCH.",
+            LockType::NoLock,
+            false,
+        ),
+        (
+            "FIND FIRST Order NO-PREFETCH NO-LOCK.",
+            LockType::NoLock,
+            false,
+        ),
+        (
+            "FIND FIRST Order NO-PREFETCH NO-ERROR.",
+            LockType::ShareLock,
+            true,
+        ),
+        (
+            "FIND FIRST Order NO-LOCK USE-INDEX OrderNum NO-PREFETCH.",
+            LockType::NoLock,
+            false,
+        ),
+        (
+            "FIND FIRST Order WHERE Order.OrderNum = 1 NO-PREFETCH NO-LOCK NO-ERROR.",
+            LockType::NoLock,
+            true,
+        ),
+        (
+            "FIND FIRST Order EXCLUSIVE-LOCK NO-PREFETCH NO-WAIT NO-ERROR.",
+            LockType::ExclusiveLock,
+            true,
+        ),
+    ];
+    for (source, want_lock, want_no_error) in cases {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+        let StatementKind::Find {
+            lock_type,
+            no_error,
+            key_value,
+            ..
+        } = stmt.kind
+        else {
+            panic!("Expected Find for {source}, got {:?}", stmt.kind);
+        };
+        assert_eq!(lock_type, want_lock, "{source}");
+        assert_eq!(no_error, want_no_error, "{source}");
+        assert_eq!(key_value, None, "{source}");
+        assert!(parser.errors.is_empty(), "{source}: {:?}", parser.errors);
+    }
+}
+
+#[test]
+fn parse_find_no_prefetch_refused_forms() {
+    let cases = [
+        "FIND FIRST Order EXCLUSIVE-LOCK NO-WAIT NO-PREFETCH NO-ERROR.",
+        "FIND FIRST Order NO-ERROR NO-PREFETCH.",
+    ];
+    for source in cases {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let failed = parser.parse_statement().is_err() || !parser.errors.is_empty();
+        assert!(failed, "{source} must give a parse error");
+    }
+}
+
 #[test]
 fn parse_find_last() {
     let source = "find last Order no-lock.";
