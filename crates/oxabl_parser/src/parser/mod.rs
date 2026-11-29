@@ -945,14 +945,11 @@ impl<'a> Parser<'a> {
     }
 
     /// One statement of a block body, recovering as above; true when it parsed.
-    /// Out of line: any code after the match in the same function costs a
-    /// copy of every statement.
     #[inline(never)]
     fn parse_block_statement(&mut self) -> bool {
         let pos_before = self.current;
         let kept = self.scratch.len();
-        // One nesting level, counted here and not in `parse_statement`: code
-        // after the call there costs a copy of every statement.
+        // One nesting level for each statement of a block body.
         let parsed = if self.nesting >= Self::MAX_NESTING {
             Err(self.too_deep())
         } else {

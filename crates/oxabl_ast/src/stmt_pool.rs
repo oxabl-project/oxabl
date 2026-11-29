@@ -6,6 +6,10 @@
 //! ranges. A parent never owns its children: it holds their handles, so a
 //! statement is built once and never moved through the frames of the parser.
 //! The pool is part of [`AstPools`](crate::AstPools) and carries no lifetime.
+//!
+//! `==` and `Clone` on a [`Statement`] are shallow for its children: they
+//! compare and copy handles, which mean something only in their own pool.
+//! Compare subtrees through the pool.
 
 use std::fmt;
 use std::num::NonZeroU32;

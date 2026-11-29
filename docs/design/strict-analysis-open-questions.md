@@ -37,7 +37,7 @@ are legal ABL, so this adds no syntax.
   other, so the period that ends `@Test.` is never read as part of the name.
 - An attribute value is a quoted string. An unquoted value is kept verbatim as
   `AnnotationValue::Bare` instead of a parse error. Treat `Bare` as unverified.
-- `associate_annotations(&[Statement])` pairs each run of consecutive annotations with the next
+- `associate_annotations(&StmtPool, StmtList)` pairs each run of consecutive annotations with the next
   statement in the same list. Empty statements between them are skipped. A run at the end of the
   list has no target (a dangling annotation).
 - A lone `@` is still a parse error, reported at the `@`. The field-format `@` in `DISPLAY` is

@@ -174,8 +174,7 @@ impl Parser<'_> {
 
     /// The compiler tolerates one stray comma right after a statement's
     /// terminating period (`RUN a.p.,`); it belongs to no statement. Called
-    /// by the statement loops once the statement is stored: checking inside
-    /// `parse_statement` costs a copy of every statement it returns.
+    /// by the statement loops once the statement is stored.
     #[inline]
     pub(crate) fn skip_stray_comma(&mut self) {
         if self.check(Kind::Comma) {
