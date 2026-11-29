@@ -284,6 +284,10 @@ fn check_job() -> Job {
                 checks::workflows_use_allowed_actions,
             ),
             check(
+                "no conflict markers in tracked files",
+                checks::no_conflict_markers,
+            ),
+            check(
                 "fake AVM depends on no oxabl crate",
                 checks::fake_avm_has_no_oxabl_dependency,
             ),
@@ -814,6 +818,13 @@ mod tests {
             musl.contains("cargo xtask ci musl-binary"),
             "the musl cache holds what the musl-binary job builds"
         );
+    }
+
+    /// The check job fails on a conflict marker that a merge left in a tracked file.
+    #[test]
+    fn the_tree_has_no_conflict_markers() {
+        let outcome = checks::no_conflict_markers(&context());
+        assert!(outcome.is_ok(), "{outcome:?}");
     }
 
     #[test]
