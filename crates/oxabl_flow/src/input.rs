@@ -1,6 +1,6 @@
 //! [`FileInput`]: one parsed file as the analyses over its flow graphs read it.
 
-use oxabl_ast::{AstPools, Statement};
+use oxabl_ast::{AstPools, StmtList};
 use oxabl_lexer::Token;
 
 /// One parsed file: its statements, the pools that hold their names and
@@ -12,7 +12,7 @@ use oxabl_lexer::Token;
 /// point that accepts empty `tokens` says so.
 #[derive(Clone, Copy)]
 pub struct FileInput<'a> {
-    pub statements: &'a [Statement],
+    pub statements: StmtList,
     pub pools: &'a AstPools,
     pub source: &'a str,
     pub tokens: &'a [Token],
@@ -20,7 +20,7 @@ pub struct FileInput<'a> {
 
 impl<'a> FileInput<'a> {
     pub fn new(
-        statements: &'a [Statement],
+        statements: StmtList,
         pools: &'a AstPools,
         source: &'a str,
         tokens: &'a [Token],

@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use oxabl_ast::AstPools;
 use oxabl_ast::{Comment, NodeId, Span, Statement};
 use oxabl_common::SourceMap;
 use oxabl_parser::Program;
@@ -90,6 +91,7 @@ struct Owner {
 }
 
 struct Attacher<'a> {
+    pools: &'a AstPools,
     comments: &'a [Comment],
     cursor: usize,
     sm: &'a SourceMap,
@@ -173,7 +175,7 @@ impl Attacher<'_> {
             }
 
             // Comments inside this sibling.
-            match block_children(&s.kind) {
+            match block_children(self.pools, &s.kind) {
                 Some(children) => {
                     // Block: descend. Header/footer/dangling comments resolve
                     // against the children and the block owner.
@@ -225,12 +227,13 @@ impl Attacher<'_> {
 /// comment in `O(n)` after the walk, `O(n log n)` including the tree traversal.
 pub fn attach(program: &Program, sm: &SourceMap) -> CommentMap {
     let mut attacher = Attacher {
+        pools: &program.pools,
         comments: &program.comments,
         cursor: 0,
         sm,
         map: CommentMap::default(),
     };
-    let top: Vec<&Statement> = program.statements.iter().collect();
+    let top: Vec<&Statement> = program.top_level().collect();
     attacher.attach_body(&top, None);
     // Defensive: any comment past the last statement's bound lands file-trailing
     // (attach_body already handles this via the top-level trailing loop, but a
