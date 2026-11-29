@@ -69,9 +69,11 @@ request answers `RequestCancelled`.
 
 The search starts from a current workspace pass. It reuses a walk for added
 files for at most one second (a poll of `oxabl/freshness` reuses one for two),
-so a file written more than a second ago is found or the pass is run again, and
-expanding many call hierarchy nodes does not walk the workspace each time. One
-forced pass runs at a time for a workspace root: a request that finds the index
+so a file written more than a second ago is found or the pass is run again.
+A file that the client reports as created or deleted with
+`workspace/didChangeWatchedFiles` is in every search that starts after the
+report, also within that second. So expanding many call hierarchy nodes does
+not walk the workspace each time. One forced pass runs at a time for a workspace root: a request that finds the index
 out of date while another rebuilds it waits for that pass and checks again, so
 several requests after one change share one pass, also when they are
 cancelled.

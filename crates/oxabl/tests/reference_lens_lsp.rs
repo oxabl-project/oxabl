@@ -2424,3 +2424,78 @@ fn a_checker_that_panics_answers_its_round_and_the_next_title_is_checked() {
         "the kept title made a new search"
     );
 }
+
+/// A session whose client registers the watch of the files and says that
+/// the reference lenses are on.
+fn start_watching(ws: &Workspace) -> Session {
+    let params = json!({
+        "capabilities": {
+            "textDocument": {"codeLens": {"dynamicRegistration": false}},
+            "workspace": {
+                "codeLens": {"refreshSupport": true},
+                "didChangeWatchedFiles": {"dynamicRegistration": true}
+            }
+        },
+        "initializationOptions": {"referenceLenses": {"enable": true}}
+    });
+    let (mut session, early) = Session::start_with_params(&ws.root, params);
+    let register = |m: &Value| {
+        m["method"] == "client/registerCapability"
+            && m["params"]["registrations"][0]["method"] == "workspace/didChangeWatchedFiles"
+    };
+    let request = early
+        .into_iter()
+        .find(register)
+        .unwrap_or_else(|| session.wait_for(register));
+    session.send(json!({"jsonrpc": "2.0", "id": request["id"].clone(), "result": null}));
+    session
+}
+
+/// The client says that a file came (`1`) or went (`3`).
+fn watched(session: &mut Session, ws: &Workspace, name: &str, kind: u8) {
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&ws.path(name)), "type": kind}]}
+    }));
+}
+
+/// A program that runs `doWork` of `lib/util.p` through a handle.
+const NEW_CALLER: &str = "DEFINE VARIABLE hNew AS HANDLE NO-UNDO.\n\
+    RUN lib/util.p PERSISTENT SET hNew.\n\
+    RUN doWork IN hNew.\n";
+
+/// A file that the client reports within the interval of the last walk is in
+/// the next search, and the lens count of the search before is not kept.
+/// The time limit shows that the test is inside the interval: a walk is
+/// reused for one second.
+#[test]
+fn a_file_created_within_the_walk_interval_is_searched() {
+    let ws = Workspace::standard();
+    let util = ws.path("lib/util.p");
+    let mut session = start_watching(&ws);
+    session.open(&util, UTIL);
+    // The first lens is the one of the program, the second is `doWork`.
+    let lens = lenses(&mut session, &util).remove(1);
+    let start = std::time::Instant::now();
+    // The first search walks the workspace.
+    let before = find_places(&mut session, &util, UTIL, "doWork:");
+    let kept = count_of(&title(&resolve(&mut session, &lens)));
+    assert_eq!(kept, before.len(), "the lens counts the search before");
+
+    std::fs::write(ws.path("new.p"), NEW_CALLER).unwrap();
+    watched(&mut session, &ws, "new.p", 1);
+    let after = find_places(&mut session, &util, UTIL, "doWork:");
+    let counted = count_of(&title(&resolve(&mut session, &lens)));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "the test left the walk interval: {elapsed:?}"
+    );
+    let new_uri = file_uri(&ws.path("new.p"));
+    assert!(
+        after.iter().any(|(uri, _)| *uri == new_uri),
+        "the new file is not in {after:?}"
+    );
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(counted, after.len(), "the lens keeps the short count");
+}
