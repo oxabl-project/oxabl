@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxabl_ast::{
-    AccessModifier, NodeId, ParameterDirection, ParameterType, Span, Statement, StatementKind,
+    AccessModifier, AstPools, NodeId, ParameterDirection, ParameterType, Span, Statement,
+    StatementKind, StmtList,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
@@ -525,11 +526,11 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             &parsed.program.pools,
         )
         .folded(&folding);
-        let found = find_declaration(&parsed.program.statements, name)?;
+        let found = find_declaration(&parsed.program.pools, parsed.program.statements, name)?;
         sig_of(
             &source,
             found.statement,
-            &parsed.program.statements,
+            parsed.program.statements,
             None,
             None,
         )
@@ -556,14 +557,17 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         let view = loaded.view(self.nav, &path, includes.in_parameters)?;
         let source = view.source();
         let (_, class, body) = class_of(&source, view.statements)?;
-        let declared: Vec<Sig> = body
-            .iter()
+        let declared: Vec<Sig> = view
+            .pools
+            .stmt_iter(body)
             .filter(|member| {
                 matches!(&member.kind, StatementKind::Method { name: n, .. }
                     if source.name(n).eq_ignore_ascii_case(name))
                     && view.written_here(member.span.start)
             })
-            .filter_map(|member| sig_of(&source, member, &[], None, Some(class.as_str())))
+            .filter_map(|member| {
+                sig_of(&source, member, StmtList::EMPTY, None, Some(class.as_str()))
+            })
             .collect();
         let mut out = Vec::new();
         for &candidate in candidates {
@@ -645,7 +649,11 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             &parsed.program.pools,
         )
         .folded(&folding);
-        let found = find_declaration(&parsed.program.statements, symbol.name_span)?;
+        let found = find_declaration(
+            &parsed.program.pools,
+            parsed.program.statements,
+            symbol.name_span,
+        )?;
         let StatementKind::Class { name, body, .. } = &found.statement.kind else {
             return None;
         };
@@ -655,7 +663,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         constructors(
             &source,
             source.name(name),
-            body,
+            *body,
             ConstructorAccess::Own,
             None,
             &|_| true,
@@ -679,14 +687,14 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             parsed.tokens,
             &parsed.program.pools,
         );
-        class_of(&source, &parsed.program.statements).map(|(_, name, _)| name)
+        class_of(&source, parsed.program.statements).map(|(_, name, _)| name)
     }
 
     /// The constructors that `SUPER(` or `THIS-OBJECT(` may call.
     fn chained_constructor_sigs(&self, tokens: &[Token], call: &Call) -> Option<Vec<Sig>> {
         let at = tokens[call.open].start;
         let parsed = self.nav.parsed();
-        let class = parsed.program.statements.iter().find(|s| {
+        let class = parsed.program.top_level().find(|s| {
             matches!(s.kind, StatementKind::Class { .. }) && s.span.start <= at && at < s.span.end
         })?;
         let StatementKind::Class {
@@ -712,7 +720,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             return constructors(
                 &source,
                 source.name(name),
-                body,
+                *body,
                 ConstructorAccess::Own,
                 None,
                 &|_| true,
@@ -784,7 +792,8 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             &loaded.parsed.program.pools,
         );
         let written = find_declaration(
-            &loaded.parsed.program.statements,
+            &loaded.parsed.program.pools,
+            loaded.parsed.program.statements,
             VirtualSpan::new(span.start, span.end),
         )?;
         let (from, to) = (written.statement.span.start, written.statement.span.end);
@@ -793,7 +802,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         }
         let includes = raw.includes_in(from, to, &[]);
         let view = loaded.view(self.nav, path, !includes.is_empty())?;
-        let found = find_declaration(view.statements, view.locate(*span)?)?;
+        let found = find_declaration(view.pools, view.statements, view.locate(*span)?)?;
         let sig = sig_of(&view.source(), found.statement, view.statements, None, None)?;
         accounts_for(&sig, &includes).then(|| vec![sig])
     }
@@ -801,7 +810,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
     /// The parameters that the main block of the program at `path` defines.
     fn program_sig(&self, path: &Path, written: &str) -> Option<Vec<Sig>> {
         let loaded = self.load(path)?;
-        let statements = &loaded.parsed.program.statements;
+        let statements = loaded.parsed.program.statements;
         let raw = Source::new(
             &loaded.text,
             &loaded.parsed.tokens,
@@ -816,7 +825,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             &view.source(),
             written,
             None,
-            parameters_of(view.statements),
+            parameters_of(view.pools, view.statements),
             None,
         )?;
         // An include in the main block that declares no parameter may still
@@ -959,14 +968,14 @@ impl ConstructorAccess {
 fn constructors(
     source: &Source,
     class: &str,
-    body: &[Statement],
+    body: StmtList,
     access: ConstructorAccess,
     caller: Option<&str>,
     written_here: &dyn Fn(u32) -> bool,
 ) -> Option<Vec<Sig>> {
     let short = class.rsplit('.').next().unwrap_or(class);
     let mut sigs: Vec<Sig> = Vec::new();
-    for member in body {
+    for member in source.pools().stmt_iter(body) {
         let StatementKind::Constructor {
             access: declared,
             is_static: false,
@@ -980,7 +989,7 @@ fn constructors(
             continue;
         }
         if access.reaches(*declared, class, caller)? {
-            sigs.push(sig_of(source, member, &[], Some(short), None)?);
+            sigs.push(sig_of(source, member, StmtList::EMPTY, Some(short), None)?);
         }
     }
     dedupe(&mut sigs);
@@ -1028,15 +1037,19 @@ fn builtin_table_sigs(full: &str, doc: &crate::keyword_docs::KeywordDoc) -> Opti
 /// The first class or interface in `statements`: the statement, its name and
 /// its body.
 fn class_of<'s>(
-    source: &Source,
-    statements: &'s [Statement],
-) -> Option<(&'s Statement, String, &'s [Statement])> {
-    statements.iter().find_map(|s| match &s.kind {
-        StatementKind::Class { name, body, .. } | StatementKind::Interface { name, body, .. } => {
-            Some((s, source.name(name).to_string(), body.as_slice()))
-        }
-        _ => None,
-    })
+    source: &Source<'s>,
+    statements: StmtList,
+) -> Option<(&'s Statement, String, StmtList)> {
+    source
+        .pools()
+        .stmt_iter(statements)
+        .find_map(|s| match &s.kind {
+            StatementKind::Class { name, body, .. }
+            | StatementKind::Interface { name, body, .. } => {
+                Some((s, source.name(name).to_string(), *body))
+            }
+            _ => None,
+        })
 }
 
 /// The signature of a procedure, function, method or constructor.
@@ -1048,7 +1061,7 @@ fn class_of<'s>(
 fn sig_of(
     source: &Source,
     statement: &Statement,
-    scope: &[Statement],
+    scope: StmtList,
     class: Option<&str>,
     owner: Option<&str>,
 ) -> Option<Sig> {
@@ -1061,7 +1074,7 @@ fn sig_of(
                 ..
             } => (
                 source.name(name).to_string(),
-                parameters_of(parameters),
+                parameters_of(source.pools(), *parameters),
                 match return_type {
                     None => Some("VOID".to_string()),
                     Some(data_type) => type_name(data_type),
@@ -1083,20 +1096,26 @@ fn sig_of(
                 if source.may_expand(statement.span.start, statement.span.end, &[], true) {
                     return None;
                 }
-                (source.name(name).to_string(), parameters_of(body), None)
+                (
+                    source.name(name).to_string(),
+                    parameters_of(source.pools(), *body),
+                    None,
+                )
             }
-            StatementKind::Constructor { parameters, .. } => {
-                (class?.to_string(), parameters_of(parameters), None)
-            }
+            StatementKind::Constructor { parameters, .. } => (
+                class?.to_string(),
+                parameters_of(source.pools(), *parameters),
+                None,
+            ),
             _ => return None,
         };
     signature(source, &name, returns, parameters, owner)
 }
 
 /// The procedures and functions of a main block, as byte ranges.
-fn routine_ranges(statements: &[Statement]) -> Vec<(u32, u32)> {
-    statements
-        .iter()
+fn routine_ranges(pools: &AstPools, statements: StmtList) -> Vec<(u32, u32)> {
+    pools
+        .stmt_iter(statements)
         .filter(|s| {
             matches!(
                 s.kind,
@@ -1110,14 +1129,19 @@ fn routine_ranges(statements: &[Statement]) -> Vec<(u32, u32)> {
 /// Whether the main block of a file may define parameters the text does not
 /// show: a `{&name}` reference or `&IF` outside its procedures and functions,
 /// and when `includes` is set an include.
-fn program_may_hide_parameters(source: &Source, statements: &[Statement], includes: bool) -> bool {
-    source.may_expand(0, u32::MAX, &routine_ranges(statements), includes)
+fn program_may_hide_parameters(source: &Source, statements: StmtList, includes: bool) -> bool {
+    source.may_expand(
+        0,
+        u32::MAX,
+        &routine_ranges(source.pools(), statements),
+        includes,
+    )
 }
 
 /// The includes that the main block of a file writes outside its procedures
 /// and functions.
-fn program_includes(source: &Source, statements: &[Statement]) -> Vec<Span> {
-    source.includes_in(0, u32::MAX, &routine_ranges(statements))
+fn program_includes(source: &Source, statements: StmtList) -> Vec<Span> {
+    source.includes_in(0, u32::MAX, &routine_ranges(source.pools(), statements))
 }
 
 /// Whether every include of `includes` is one entry of the parameter list of
@@ -1134,9 +1158,9 @@ fn accounts_for(sig: &Sig, includes: &[Span]) -> bool {
 /// `IN`) prototype, those its body defines, or, for a definition that leaves
 /// out its list after a `FORWARD` in `scope`, those of that prototype.
 fn function_parameters<'a>(
-    source: &Source,
-    statement: &'a Statement,
-    scope: &'a [Statement],
+    source: &Source<'a>,
+    statement: &Statement,
+    scope: StmtList,
 ) -> Vec<&'a Statement> {
     let StatementKind::Function {
         name,
@@ -1148,14 +1172,15 @@ fn function_parameters<'a>(
         return Vec::new();
     };
     let name = source.name(name);
+    let pools = source.pools();
     if !prototype.is_empty() {
-        return parameters_of(prototype);
+        return parameters_of(pools, *prototype);
     }
-    let own = parameters_of(body);
+    let own = parameters_of(pools, *body);
     if !own.is_empty() {
         return own;
     }
-    let forward = scope.iter().find_map(|s| match &s.kind {
+    let forward = pools.stmt_iter(scope).find_map(|s| match &s.kind {
         StatementKind::Function {
             name: other,
             body,
@@ -1169,7 +1194,7 @@ fn function_parameters<'a>(
         }
         _ => None,
     });
-    forward.map_or_else(Vec::new, |list| parameters_of(list))
+    forward.map_or_else(Vec::new, |list| parameters_of(pools, *list))
 }
 
 /// `name(INPUT a AS INTEGER, OUTPUT b AS CHARACTER): VOID`.

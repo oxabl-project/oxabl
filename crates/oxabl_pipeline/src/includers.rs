@@ -390,7 +390,7 @@ impl<'a> IncluderPools<'a> {
                 .parse_program();
             let handles = oxabl_handles::analyze_tokens(
                 oxabl_flow::FileInput::new(
-                    &program.statements,
+                    program.statements,
                     &program.pools,
                     &expanded.text,
                     &tokens,

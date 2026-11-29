@@ -26,7 +26,7 @@ fn dump_fixture(name: &str) -> Value {
     let parsed = parser
         .parse_statements()
         .unwrap_or_else(|e| panic!("parse {}: {}", path.display(), e.message));
-    let program = &parsed.statements;
+    let program = parsed.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::new(1), &source, &schema, &parsed.pools);
     let sem = analyze_file(program, &ctx);

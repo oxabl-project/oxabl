@@ -86,7 +86,7 @@ fn expanded_lsp_bench() -> String {
 fn bench_passes(c: &mut Criterion, name: &str, source: &str) {
     let parsed = parse(source);
     assert!(parsed.errors.is_empty(), "{name}: {:?}", parsed.errors);
-    let program = parsed.statements.as_slice();
+    let program = parsed.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
     // The memory of the resolve and check passes alone, on the output of the

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, ParameterType,
-    Span, Statement, StatementKind, TempTableField, TypeSource,
+    Span, Statement, StatementKind, StmtId, StmtList, TempTableField, TypeSource,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
@@ -195,7 +195,8 @@ impl Navigation<'_, '_> {
                     let parsed = Parsed::of(&text);
                     let source = Source::new(&text, &parsed.tokens, &parsed.program.pools);
                     let found = find_declaration(
-                        &parsed.program.statements,
+                        &parsed.program.pools,
+                        parsed.program.statements,
                         VirtualSpan::new(declared.start, declared.end),
                     )?;
                     Some(Routine::Unit {
@@ -230,7 +231,7 @@ impl Navigation<'_, '_> {
             let text = self.run.file_system().read(&path).ok()?;
             let parsed = Parsed::of(&text);
             let source = Source::new(&text, &parsed.tokens, &parsed.program.pools);
-            let elsewhere = method_elsewhere(&source, &parsed.program.statements, name, None);
+            let elsewhere = method_elsewhere(&source, parsed.program.statements, name, None);
             return Some(Routine::Unit {
                 file: path,
                 kind: UnitKind::Method,
@@ -242,7 +243,11 @@ impl Navigation<'_, '_> {
             return None;
         }
         let parsed = self.parsed();
-        let found = find_declaration(&parsed.program.statements, symbol.name_span)?;
+        let found = find_declaration(
+            &parsed.program.pools,
+            parsed.program.statements,
+            symbol.name_span,
+        )?;
         let (kind, name) = match &found.statement.kind {
             StatementKind::Procedure { name, .. } => (UnitKind::Procedure, name),
             StatementKind::Function { name, .. } => (UnitKind::Function, name),
@@ -253,7 +258,7 @@ impl Navigation<'_, '_> {
         let elsewhere = match &found.statement.kind {
             StatementKind::Method { .. } => method_elsewhere(
                 &source,
-                &parsed.program.statements,
+                parsed.program.statements,
                 source.name(name),
                 Some(found.statement.span),
             ),
@@ -341,7 +346,11 @@ impl Navigation<'_, '_> {
         let folding = self.folding();
         let source =
             Source::new(&self.expanded.text, parsed.tokens, &parsed.program.pools).folded(&folding);
-        let found = find_declaration(&parsed.program.statements, symbol.name_span)?;
+        let found = find_declaration(
+            &parsed.program.pools,
+            parsed.program.statements,
+            symbol.name_span,
+        )?;
         let mut out = source.declaration(&found)?;
         if found.field.is_none()
             && symbol.kind == SymbolKind::TempTable
@@ -479,7 +488,7 @@ impl Navigation<'_, '_> {
             .filter(|t| t.kind != Kind::Comment)
             .collect();
         let at = words.iter().position(|t| t.start <= virt && virt < t.end)?;
-        let starts = statement_starts(&parsed.program.statements);
+        let starts = statement_starts(&parsed.program.pools, parsed.program.statements);
         for first in (at.saturating_sub(MAX_HEAD)..=at).rev() {
             if starts.binary_search(&{ words[first].start }).is_ok() {
                 let (doc, end) = longest_statement(&source, &words[first..])?;
@@ -531,8 +540,7 @@ impl Navigation<'_, '_> {
         let source = Source::new(&text, &parsed.tokens, &parsed.program.pools);
         parsed
             .program
-            .statements
-            .iter()
+            .top_level()
             .find_map(|statement| class_header(&source, statement))
             .map(|header| code(&header))
     }
@@ -557,16 +565,17 @@ impl Navigation<'_, '_> {
             .or_else(|| loaded.view(self, &path, false))?;
         let source = view.source();
         let class = view
-            .statements
-            .iter()
+            .pools
+            .stmt_iter(view.statements)
             .find_map(|statement| match &statement.kind {
                 StatementKind::Class { name, body, .. }
                 | StatementKind::Interface { name, body, .. } => Some((name, body)),
                 _ => None,
             })?;
         let (class_name, body) = class;
-        let lines: Vec<String> = body
-            .iter()
+        let lines: Vec<String> = view
+            .pools
+            .stmt_iter(*body)
             .filter(|member| {
                 member_named(&source, member, kind, name) && view.written_here(member.span.start)
             })
@@ -613,7 +622,8 @@ impl Navigation<'_, '_> {
             &loaded.parsed.program.pools,
         );
         let written = find_declaration(
-            &loaded.parsed.program.statements,
+            &loaded.parsed.program.pools,
+            loaded.parsed.program.statements,
             VirtualSpan::new(span.start, span.end),
         )?;
         // An include in the procedure shows as one entry of its parameters,
@@ -628,7 +638,7 @@ impl Navigation<'_, '_> {
         let signature = expand
             .then(|| {
                 let view = loaded.view(self, path, true)?;
-                let found = find_declaration(view.statements, view.locate(*span)?)?;
+                let found = find_declaration(view.pools, view.statements, view.locate(*span)?)?;
                 view.source().declaration(&found)
             })
             .flatten()
@@ -692,17 +702,18 @@ impl Declaration<'_> {
 
 /// The statement that declares the name at `name`, found by the span of the
 /// declared name.
-pub(super) fn find_declaration(
-    statements: &[Statement],
+pub(super) fn find_declaration<'a>(
+    pools: &'a AstPools,
+    statements: StmtList,
     name: VirtualSpan,
-) -> Option<Declaration<'_>> {
+) -> Option<Declaration<'a>> {
     let span = Span {
         start: name.start,
         end: name.end,
     };
-    let mut stack: Vec<(&[Statement], Option<&Statement>)> = vec![(statements, None)];
+    let mut stack: Vec<(&[StmtId], Option<&Statement>)> = vec![(pools.stmts(statements), None)];
     while let Some((list, routine)) = stack.pop() {
-        for statement in list {
+        for statement in list.iter().map(|&id| pools.stmt(id)) {
             if statement.span.start > span.start || span.end > statement.span.end {
                 continue;
             }
@@ -719,9 +730,9 @@ pub(super) fn find_declaration(
                 _ => routine,
             };
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
-                stack.push((list, inner));
+                stack.push((pools.stmts(*list), inner));
             }
-            children(statement, |list| stack.push((list, inner)));
+            children(pools, statement, |list| stack.push((list, inner)));
         }
     }
     None
@@ -801,11 +812,12 @@ fn procedure_elsewhere(source: &Source, statement: &Statement) -> Option<Elsewhe
 /// `PRIVATE` or `STATIC`. No class found counts as an override.
 fn method_elsewhere(
     source: &Source,
-    statements: &[Statement],
+    statements: StmtList,
     name: &str,
     at: Option<Span>,
 ) -> Option<Elsewhere> {
-    let class = statements.iter().find(|statement| {
+    let pools = source.pools();
+    let class = pools.stmt_iter(statements).find(|statement| {
         matches!(
             statement.kind,
             StatementKind::Class { .. } | StatementKind::Interface { .. }
@@ -821,7 +833,7 @@ fn method_elsewhere(
         Some(StatementKind::Interface { .. }) => return Some(Elsewhere::Implementation),
         _ => return Some(Elsewhere::Override),
     };
-    let overridable = body.iter().any(|member| {
+    let overridable = pools.stmt_iter(*body).any(|member| {
         let StatementKind::Method {
             name: declared,
             access,
@@ -895,16 +907,16 @@ fn class_header(source: &Source, statement: &Statement) -> Option<String> {
 }
 
 /// The start of every statement, sorted.
-fn statement_starts(statements: &[Statement]) -> Vec<u32> {
+fn statement_starts(pools: &AstPools, statements: StmtList) -> Vec<u32> {
     let mut starts = Vec::new();
-    let mut stack = vec![statements];
+    let mut stack = vec![pools.stmts(statements)];
     while let Some(list) = stack.pop() {
-        for statement in list {
+        for statement in list.iter().map(|&id| pools.stmt(id)) {
             starts.push(statement.span.start);
             if let StatementKind::VariableDeclarationList(list) = &statement.kind {
-                stack.push(list);
+                stack.push(pools.stmts(*list));
             }
-            children(statement, |list| stack.push(list));
+            children(pools, statement, |list| stack.push(list));
         }
     }
     starts.sort_unstable();
@@ -1401,7 +1413,7 @@ impl<'t> Source<'t> {
         let (head, parameters): (String, Vec<&Statement>) = match &statement.kind {
             StatementKind::Procedure { name, body, .. } => (
                 format!("PROCEDURE {}", self.name(name)),
-                parameters_of(body),
+                parameters_of(self.pools, *body),
             ),
             StatementKind::Function {
                 name,
@@ -1418,7 +1430,7 @@ impl<'t> Source<'t> {
                 if let Some(returns) = type_name(return_type) {
                     head.push_str(&format!(" RETURNS {returns}"));
                 }
-                (head, parameters_of(list))
+                (head, parameters_of(self.pools, *list))
             }
             StatementKind::Method {
                 access,
@@ -1451,7 +1463,7 @@ impl<'t> Source<'t> {
                     }
                 }
                 head.push_str(&format!(" {}", self.name(name)));
-                (head, parameters_of(parameters))
+                (head, parameters_of(self.pools, *parameters))
             }
             _ => return None,
         };
@@ -1581,7 +1593,11 @@ impl<'t> Source<'t> {
             out.push_str(word);
             out.push('.');
             // The next accessor starts after this one's body.
-            from = body.last().map_or(tokens[at].1.end, |last| last.span.end);
+            from = self
+                .pools
+                .stmts(*body)
+                .last()
+                .map_or(tokens[at].1.end, |&last| self.pools.stmt(last).span.end);
         }
         out
     }
@@ -1685,8 +1701,9 @@ fn initial_value_text(source: &Source, kind: &StatementKind) -> Option<String> {
 }
 
 /// The parameter definitions that lead a routine's statement list.
-pub(super) fn parameters_of(list: &[Statement]) -> Vec<&Statement> {
-    list.iter()
+pub(super) fn parameters_of(pools: &AstPools, list: StmtList) -> Vec<&Statement> {
+    pools
+        .stmt_iter(list)
         .filter(|s| matches!(s.kind, StatementKind::DefineParameter { .. }))
         .collect()
 }

@@ -434,19 +434,18 @@ fn analyse(
         ..ScopeOptions::default()
     };
     let t = Instant::now();
-    let flow =
-        oxabl_flow::build_file_with(&program.statements, &program.pools, text, &options.flow);
+    let flow = oxabl_flow::build_file_with(program.statements, &program.pools, text, &options.flow);
     let scopes = oxabl_scope::analyze_flow(
-        oxabl_flow::FileInput::new(&program.statements, &program.pools, text, &tokens),
+        oxabl_flow::FileInput::new(program.statements, &program.pools, text, &tokens),
         &flow,
         schema,
         &options,
     );
     times.scope += t.elapsed();
     let t = Instant::now();
-    let calls = FileCalls::extract(&program.statements, &program.pools, text, &tokens);
+    let calls = FileCalls::extract(program.statements, &program.pools, text, &tokens);
     let effects = oxabl_effects::analyze_file(
-        &program.statements,
+        program.statements,
         &program.pools,
         text,
         &tokens,
@@ -475,7 +474,7 @@ fn analyse(
     let root_lines: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
-    let tx004 = oxabl_lint::transaction_spans_call::check(&scopes, &program.statements, &ctx)
+    let tx004 = oxabl_lint::transaction_spans_call::check(&scopes, program.statements, &ctx)
         .iter()
         .filter_map(|d| {
             let root = expanded.resolve_root_span(d.span.span)?;

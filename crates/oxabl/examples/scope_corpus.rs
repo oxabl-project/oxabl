@@ -114,7 +114,7 @@ fn main() {
         print!(
             "{}",
             oxabl_scope::analyze_file_with(
-                &program.statements,
+                program.statements,
                 &program.pools,
                 text,
                 schema,
@@ -213,7 +213,7 @@ fn run_file(
     let t = Instant::now();
     let analysed = std::panic::catch_unwind(AssertUnwindSafe(|| {
         oxabl_scope::analyze_tokens(
-            oxabl_flow::FileInput::new(&program.statements, &program.pools, &text, &tokens),
+            oxabl_flow::FileInput::new(program.statements, &program.pools, &text, &tokens),
             schema,
             &options,
         )

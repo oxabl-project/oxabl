@@ -36,7 +36,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use oxabl_ast::{AstPools, Span, Statement};
+use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_common::{
     Diagnostic, FileId, FileSpan, LintSeverityMap, Severity, SourceMap, VirtualSpan,
 };
@@ -2078,7 +2078,7 @@ pub fn collect_from_parsed(
     .with_parse_recovered(out.parse_recovered)
     .with_lint_severities(lint_severities.clone())
     .with_index(index);
-    let sem = analyze_file(&program.statements, &ctx);
+    let sem = analyze_file(program.statements, &ctx);
 
     for d in sem.diagnostics.iter().filter(|_| everything) {
         match resolve_diagnostic(d.clone(), expanded) {
@@ -2096,7 +2096,7 @@ pub fn collect_from_parsed(
         None => shared,
     };
     let linted = oxabl_lint::Registry::builtin_shared().run_where_shared(
-        &program.statements,
+        program.statements,
         &sem,
         &ctx,
         |meta| everything || meta.context_free,
@@ -2295,7 +2295,7 @@ pub fn database_hints_from_parsed(
     )
     .with_parse_recovered(!program.errors.is_empty());
     let shared = oxabl_lint::RunShared::default();
-    oxabl_lint::hints::database_hints(&program.statements, &ctx, &shared, kinds)
+    oxabl_lint::hints::database_hints(program.statements, &ctx, &shared, kinds)
 }
 
 /// Where a finding sits and what it is, apart from its message: the fold key of
@@ -2411,7 +2411,7 @@ pub fn analyze_from_expanded_inspecting<T>(
     schema_loaded: bool,
     index: &dyn WorkspaceIndex,
     source_context: SourceContext,
-    inspect: impl FnOnce(&[Statement], &AstPools, &str, &[Token]) -> T,
+    inspect: impl FnOnce(StmtList, &AstPools, &str, &[Token]) -> T,
 ) -> ((Semantic, bool), T) {
     let mut inspect = Some(inspect);
     let mut inspected = None;
@@ -2494,7 +2494,7 @@ pub fn analyze_for_navigation_parsed(
 
 /// What reads the parse of an analysis: the statements with their pools, the
 /// text and the tokens.
-type ParseInspector<'a> = dyn FnMut(&[Statement], &AstPools, &str, &[Token]) + 'a;
+type ParseInspector<'a> = dyn FnMut(StmtList, &AstPools, &str, &[Token]) + 'a;
 
 fn analyze_expanded(
     expanded: &ExpandedFile,
@@ -2511,7 +2511,7 @@ fn analyze_expanded(
     let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
     let program = parser.parse_program();
     let parsed = timing.map(|t| t.elapsed());
-    inspect(&program.statements, &program.pools, &expanded.text, &tokens);
+    inspect(program.statements, &program.pools, &expanded.text, &tokens);
     let (sem, recovered) = analyze_program(
         (expanded, &program),
         (schema, schema_loaded),
@@ -2549,7 +2549,7 @@ fn analyze_program(
         .with_sites(record_sites)
         .with_unclosed_blocks(&program.unclosed_blocks);
     ctx.schema_loaded = schema_loaded;
-    let sem = analyze_file_untyped(&program.statements, &ctx);
+    let sem = analyze_file_untyped(program.statements, &ctx);
     let recovered = program
         .errors
         .first()

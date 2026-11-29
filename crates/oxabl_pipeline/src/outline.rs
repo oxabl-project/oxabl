@@ -12,8 +12,8 @@ use std::collections::HashSet;
 
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, HandleParamKind, Identifier,
-    OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement, StatementKind,
-    TempTableField, TypeSource, WidgetTrigger,
+    OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement, StatementKind, StmtId,
+    StmtList, TempTableField, TypeSource, WidgetTrigger,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::{Kind, Token};
@@ -134,7 +134,7 @@ fn outline_parsed(
         open: Vec::new(),
         top: Vec::new(),
     };
-    walker.walk(&program.statements);
+    walker.walk(program.statements);
     walker.drop_shadowed_prototypes();
     (walker.top, !program.errors.is_empty())
 }
@@ -142,7 +142,7 @@ fn outline_parsed(
 /// A unit of pending work. The walk keeps its own stack, so the depth of the
 /// input never reaches the call stack.
 enum Frame<'a> {
-    Statements(std::slice::Iter<'a, Statement>),
+    Statements(std::slice::Iter<'a, StmtId>),
     Triggers(std::slice::Iter<'a, WidgetTrigger>),
     /// The symbol on top of `Walker::open` has all its children.
     Close,
@@ -167,12 +167,12 @@ impl<'a> Walker<'a> {
         self.pools.ident(*ident)
     }
 
-    fn walk(&mut self, statements: &'a [Statement]) {
-        let mut stack = vec![Frame::Statements(statements.iter())];
+    fn walk(&mut self, statements: StmtList) {
+        let mut stack = vec![Frame::Statements(self.pools.stmts(statements).iter())];
         while let Some(frame) = stack.last_mut() {
             match frame {
                 Frame::Statements(iter) => match iter.next() {
-                    Some(statement) => self.visit(statement, &mut stack),
+                    Some(&id) => self.visit(self.pools.stmt(id), &mut stack),
                     None => {
                         stack.pop();
                     }
@@ -241,7 +241,7 @@ impl<'a> Walker<'a> {
                 ..
             } => {
                 let lower = self.name(name).to_ascii_lowercase();
-                if self.is_function_prototype(span, body) {
+                if self.is_function_prototype(span, *body) {
                     self.prototypes.push((lower, span));
                 } else {
                     self.defined_functions.insert(lower);
@@ -332,7 +332,7 @@ impl<'a> Walker<'a> {
             }
             StatementKind::VariableDeclaration { .. } => self.variable(statement),
             StatementKind::VariableDeclarationList(declarations) => {
-                for declaration in declarations {
+                for declaration in self.pools.stmt_iter(*declarations) {
                     self.variable(declaration);
                 }
             }
@@ -459,7 +459,7 @@ impl<'a> Walker<'a> {
                     return;
                 };
                 if let OnAction::Block(block) = action {
-                    let symbol = self.trigger(span, block.span.start);
+                    let symbol = self.trigger(span, self.pools.stmt(*block).span.start);
                     self.open_container(symbol, statement, stack);
                 }
             }
@@ -488,7 +488,7 @@ impl<'a> Walker<'a> {
                 let symbol = self.make(OutlineKind::Label, name, None, span, selection);
                 self.open_container(symbol, statement, stack);
             }
-            _ => children(statement, |slice| {
+            _ => children(self.pools, statement, |slice| {
                 stack.push(Frame::Statements(slice.iter()))
             }),
         }
@@ -551,7 +551,7 @@ impl<'a> Walker<'a> {
         stack: &mut Vec<Frame<'a>>,
     ) {
         self.open(symbol, stack);
-        children(statement, |slice| {
+        children(self.pools, statement, |slice| {
             stack.push(Frame::Statements(slice.iter()))
         });
     }
@@ -818,7 +818,7 @@ impl<'a> Walker<'a> {
 
     /// A function with no body is a prototype unless it is a definition: the
     /// last tokens before its terminator are `END [FUNCTION]`.
-    fn is_function_prototype(&self, span: Span, body: &[Statement]) -> bool {
+    fn is_function_prototype(&self, span: Span, body: StmtList) -> bool {
         if !body.is_empty() {
             return false;
         }
@@ -907,6 +907,7 @@ impl<'a> Walker<'a> {
         let OnAction::Block(block) = &trigger.action else {
             return;
         };
+        let block_span = self.pools.stmt(*block).span;
         let on = trigger.events.first().and_then(|event| {
             let before = Span {
                 start: 0,
@@ -916,11 +917,11 @@ impl<'a> Walker<'a> {
         });
         let span = on.map(|on| Span {
             start: on.start,
-            end: block.span.end,
+            end: block_span.end,
         });
-        let symbol = span.and_then(|span| self.trigger(span, block.span.start));
+        let symbol = span.and_then(|span| self.trigger(span, block_span.start));
         self.open(symbol, stack);
-        stack.push(Frame::Statements(std::slice::from_ref(&**block).iter()));
+        stack.push(Frame::Statements(std::slice::from_ref(block).iter()));
     }
 
     /// `TRIGGER PROCEDURE FOR WRITE OF Customer ...`: the name runs from the
@@ -972,8 +973,13 @@ impl<'a> Walker<'a> {
 
 /// Calls `f` with the statement lists that `statement` holds, last list first,
 /// so a stack that pops them sees source order.
-pub(crate) fn children<'a>(statement: &'a Statement, mut f: impl FnMut(&'a [Statement])) {
+pub(crate) fn children<'a>(
+    pools: &'a AstPools,
+    statement: &'a Statement,
+    mut f: impl FnMut(&'a [StmtId]),
+) {
     use std::slice::from_ref;
+    let mut list = |list: &StmtList| f(pools.stmts(*list));
     match &statement.kind {
         StatementKind::Do { body, .. }
         | StatementKind::Repeat { body, .. }
@@ -984,14 +990,14 @@ pub(crate) fn children<'a>(statement: &'a Statement, mut f: impl FnMut(&'a [Stat
         | StatementKind::Class { body, .. }
         | StatementKind::Interface { body, .. }
         | StatementKind::Procedure { body, .. }
-        | StatementKind::Destructor { body } => f(body),
+        | StatementKind::Destructor { body } => list(body),
         StatementKind::Function {
             body,
             prototype_parameters,
             ..
         } => {
-            f(body);
-            f(prototype_parameters);
+            list(body);
+            list(prototype_parameters);
         }
         StatementKind::Method {
             parameters, body, ..
@@ -999,10 +1005,10 @@ pub(crate) fn children<'a>(statement: &'a Statement, mut f: impl FnMut(&'a [Stat
         | StatementKind::Constructor {
             parameters, body, ..
         } => {
-            f(body);
-            f(parameters);
+            list(body);
+            list(parameters);
         }
-        StatementKind::DefineEvent { parameters, .. } => f(parameters),
+        StatementKind::DefineEvent { parameters, .. } => list(parameters),
         StatementKind::Property {
             get_body,
             set_body,
@@ -1010,9 +1016,9 @@ pub(crate) fn children<'a>(statement: &'a Statement, mut f: impl FnMut(&'a [Stat
             ..
         } => {
             // The parser reads GET before SET, and the SET parameters precede its body.
-            f(set_body.as_deref().unwrap_or_default());
-            f(set_parameters);
-            f(get_body.as_deref().unwrap_or_default());
+            list(&set_body.unwrap_or_default());
+            list(set_parameters);
+            list(&get_body.unwrap_or_default());
         }
         StatementKind::If {
             then_branch,
@@ -1030,20 +1036,20 @@ pub(crate) fn children<'a>(statement: &'a Statement, mut f: impl FnMut(&'a [Stat
             ..
         } => {
             if let Some(otherwise) = otherwise {
-                f(otherwise);
+                list(otherwise);
             }
             for branch in when_branches.iter().rev() {
-                f(&branch.body);
+                list(&branch.body);
             }
         }
         StatementKind::PreprocIf(preproc) => {
             if let Some(else_branch) = &preproc.else_branch {
-                f(else_branch);
+                list(else_branch);
             }
             for (_, branch) in preproc.elseif_branches.iter().rev() {
-                f(branch);
+                list(branch);
             }
-            f(&preproc.then_branch);
+            list(&preproc.then_branch);
         }
         StatementKind::On {
             kind:

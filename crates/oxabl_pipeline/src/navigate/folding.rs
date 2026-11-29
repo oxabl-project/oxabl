@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_analyze::ExpandedFile;
-use oxabl_ast::{AstPools, ParameterDirection, Span, Statement, StatementKind};
+use oxabl_ast::{AstPools, ParameterDirection, Span, Statement, StatementKind, StmtList};
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
 
@@ -352,7 +352,7 @@ impl Loaded {
     pub fn class_scan(&self) -> Option<&ClassScan> {
         self.scan
             .get_or_init(|| {
-                let class = self.parsed.program.statements.iter().find(|statement| {
+                let class = self.parsed.program.top_level().find(|statement| {
                     matches!(
                         statement.kind,
                         StatementKind::Class { .. } | StatementKind::Interface { .. }
@@ -378,7 +378,7 @@ impl Loaded {
                 text: &self.text,
                 tokens: &self.parsed.tokens,
                 pools: &self.parsed.program.pools,
-                statements: &self.parsed.program.statements,
+                statements: self.parsed.program.statements,
                 expanded: None,
                 folding: None,
             });
@@ -393,7 +393,7 @@ impl Loaded {
             text: &expanded.text,
             tokens: &unfolded.parsed.tokens,
             pools: &unfolded.parsed.program.pools,
-            statements: &unfolded.parsed.program.statements,
+            statements: unfolded.parsed.program.statements,
             expanded: Some(expanded),
             folding: Some(Folding::new(expanded, &unfolded.cache, move || {
                 Some(Arc::clone(&root))
@@ -424,7 +424,7 @@ pub(super) struct View<'l> {
     text: &'l str,
     tokens: &'l [Token],
     pub pools: &'l AstPools,
-    pub statements: &'l [Statement],
+    pub statements: StmtList,
     expanded: Option<&'l ExpandedFile>,
     folding: Option<Folding<'l>>,
 }
@@ -476,24 +476,32 @@ impl Navigation<'_, '_> {
 
 /// The bytes of a class that hold no member: the bodies of its methods,
 /// constructors, destructor and property accessors, in order.
-pub(super) fn bodies_of(body: &[Statement]) -> Vec<(u32, u32)> {
-    let mut bodies: Vec<(u32, u32)> = body
-        .iter()
+pub(super) fn bodies_of(pools: &AstPools, body: StmtList) -> Vec<(u32, u32)> {
+    let mut bodies: Vec<(u32, u32)> = pools
+        .stmt_iter(body)
         .flat_map(|member| -> Vec<(u32, u32)> {
-            let from_first = |body: &[Statement]| {
-                body.first()
-                    .map(|first| (first.span.start, member.span.end))
+            let from_first = |body: StmtList| {
+                pools
+                    .stmts(body)
+                    .first()
+                    .map(|&first| (pools.stmt(first).span.start, member.span.end))
             };
             match &member.kind {
                 StatementKind::Method { body, .. }
                 | StatementKind::Constructor { body, .. }
-                | StatementKind::Destructor { body } => from_first(body).into_iter().collect(),
+                | StatementKind::Destructor { body } => from_first(*body).into_iter().collect(),
                 StatementKind::Property {
                     get_body, set_body, ..
                 } => [get_body, set_body]
                     .into_iter()
                     .flatten()
-                    .filter_map(|body| Some((body.first()?.span.start, body.last()?.span.end)))
+                    .filter_map(|body| {
+                        let ids = pools.stmts(*body);
+                        Some((
+                            pools.stmt(*ids.first()?).span.start,
+                            pools.stmt(*ids.last()?).span.end,
+                        ))
+                    })
                     .collect(),
                 _ => Vec::new(),
             }
@@ -520,9 +528,10 @@ pub(super) fn class_includes(source: &Source, class: &Statement) -> ClassInclude
             elsewhere: source.includes_in(class.span.start, class.span.end, &[]),
         };
     };
-    let mut skip = bodies_of(body);
+    let pools = source.pools();
+    let mut skip = bodies_of(pools, *body);
     let mut in_parameters = false;
-    for member in body {
+    for member in pools.stmt_iter(*body) {
         if !matches!(
             member.kind,
             StatementKind::Method { .. } | StatementKind::Constructor { .. }
@@ -552,7 +561,7 @@ pub(super) fn class_may_hide_members(source: &Source, class: &Statement, include
     else {
         return true;
     };
-    let bodies = bodies_of(body);
+    let bodies = bodies_of(source.pools(), *body);
     source.may_expand(class.span.start, class.span.end, &bodies, includes)
 }
 

@@ -1305,12 +1305,7 @@ impl<'a> LintPipeline<'a> {
         &self,
         source: &str,
         inspect: impl FnOnce(&Expansion, &LintResult),
-        read: impl FnOnce(
-            &[oxabl_ast::Statement],
-            &oxabl_ast::AstPools,
-            &str,
-            &[oxabl_lexer::Token],
-        ) -> T,
+        read: impl FnOnce(oxabl_ast::StmtList, &oxabl_ast::AstPools, &str, &[oxabl_lexer::Token]) -> T,
     ) -> Result<(oxabl_index::DependencyEdges, T), String> {
         let outcome = catch_panic(|| {
             let expansion = self.expand(source);
@@ -1789,7 +1784,7 @@ impl<'a> LintPipeline<'a> {
         &self,
         expansion: &Expansion,
         inspect: impl FnOnce(
-            &[oxabl_ast::Statement],
+            oxabl_ast::StmtList,
             &oxabl_ast::AstPools,
             &str,
             &[oxabl_lexer::Token],
