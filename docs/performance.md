@@ -137,14 +137,16 @@ compares the bytes that the returned `Program` keeps:
 | Stage | Allocations | Bytes | Kept |
 | --- | --- | --- | --- |
 | lex | 1 | 310,284 | |
-| parse | 331 | 938,722 | 927,454 |
+| parse | 26 | 798,849 | 769,213 |
 
-The kept bytes include the capacity that the pools of the program do not use
-(163,218 bytes here): the parser sizes the pools from the number of tokens and
-does not shrink them, and a shrink of the expression pool alone costs 4% of the
-instructions of this parse. The statement pool holds 1,771 statements of 192
-bytes in 2,031 slots, and the lists of statement ids are ranges of one vector,
-so a block body costs no allocation of its own.
+The kept bytes include the capacity that the pools of the program do not use:
+the parser sizes the pools from the number of tokens and does not shrink them,
+and a shrink of the expression pool alone costs 4% of the instructions of this
+parse. The statement pool holds 1,771 statements of 112 bytes in 2,031 slots.
+The ASSIGN pairs and the RUN arguments are ranges of flat vectors of the same
+pool, so a statement with a list of them costs no allocation of its own. The
+lists of statement ids are ranges of one vector, so a block body costs no
+allocation of its own.
 
 The expression pool is sized at half the number of tokens. `lsp_bench.p` holds
 8,259 expressions for 20,311 tokens, more than the third that the pool once had.
