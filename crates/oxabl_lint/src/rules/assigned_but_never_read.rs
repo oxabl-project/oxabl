@@ -216,7 +216,7 @@ impl Visitor<'_> {
         match &stmt.kind {
             StatementKind::Assignment { target, .. } => self.record_target(*target),
             StatementKind::Assign { assignments } => {
-                for &AssignPair { target, .. } in assignments {
+                for &AssignPair { target, .. } in self.pools.assigns(*assignments) {
                     self.record_target(target);
                 }
             }
@@ -298,13 +298,11 @@ impl Visitor<'_> {
             StatementKind::Catch { body, .. } => {
                 self.within(owner, ScopeKind::Catch, |v| v.walk_block(*body))
             }
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                if let Some(b) = get_body {
+            StatementKind::Property(def) => {
+                if let Some(b) = &def.get_body {
                     self.within(owner, ScopeKind::PropertyGet, |v| v.walk_block(*b));
                 }
-                if let Some(b) = set_body {
+                if let Some(b) = &def.set_body {
                     self.within(owner, ScopeKind::PropertySet, |v| v.walk_block(*b));
                 }
             }
@@ -421,7 +419,8 @@ mod tests {
     use oxabl_ast::Expression;
     use oxabl_ast::{
         CreateTarget, CreateTargetKind, DataType, Identifier, IntegerLiteral, Literal,
-        ParameterDirection, ParameterType, RunArgument, RunTarget, Span, TypeSource,
+        ParameterDirection, ParameterType, RunArgList, RunArgument, RunTarget, Span, TempTableDef,
+        TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -581,11 +580,10 @@ mod tests {
         let stmts = vec![
             var_decl("x"),
             stmt(StatementKind::Assign {
-                assignments: vec![AssignPair {
+                assignments: test_ast::assigns(&[AssignPair {
                     target: test_ast::expr(ident_expr("x", 55)),
                     value: test_ast::expr(one(7)),
-                }]
-                .into(),
+                }]),
             }),
         ];
         let diags = lint(&stmts);
@@ -669,15 +667,15 @@ mod tests {
         let stmts = vec![
             var_decl("x"),
             stmt(StatementKind::Run {
-                target: RunTarget::literal("proc"),
-                arguments: vec![RunArgument {
+                target: RunTarget::literal(test_ast::name("proc")),
+                arguments: test_ast::run_args(&[RunArgument {
                     direction: ParameterDirection::Output,
                     expression: test_ast::expr(Expression::with_id(
                         nid,
                         Span { start: 0, end: 1 },
                         ExpressionKind::Identifier(id("x")),
                     )),
-                }],
+                }]),
                 in_handle: None,
                 persistent: false,
                 persistent_handle: None,
@@ -695,7 +693,7 @@ mod tests {
         // KTD4: a table parameter's counts are meaningless, so it is never a
         // dead store. LINT0002 owns the warn-or-silent call for these.
         let stmts = vec![
-            stmt(StatementKind::DefineTempTable {
+            stmt(StatementKind::DefineTempTable(Box::new(TempTableDef {
                 access: None,
                 is_static: false,
                 name: id("tt"),
@@ -705,11 +703,11 @@ mod tests {
                 use_indexes: vec![],
                 fields: vec![],
                 indexes: vec![],
-                xml_options: Default::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
-            }),
+            }))),
             stmt(StatementKind::DefineParameter {
                 direction: ParameterDirection::Input,
                 param_type: ParameterType::Handle {
@@ -771,8 +769,8 @@ mod tests {
             let stmts = vec![
                 var_decl("h"),
                 stmt(StatementKind::Run {
-                    target: RunTarget::literal("proc"),
-                    arguments: vec![],
+                    target: RunTarget::literal(test_ast::name("proc")),
+                    arguments: RunArgList::EMPTY,
                     in_handle: None,
                     persistent,
                     persistent_handle: if persistent { handle } else { None },

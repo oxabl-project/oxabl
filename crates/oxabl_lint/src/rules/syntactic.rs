@@ -47,15 +47,13 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
         StatementKind::VariableDeclaration { initial_value, .. } => {
             walk_opt(v, p, *initial_value);
         }
-        StatementKind::DefineTempTable { fields, .. } => {
-            for init in fields.iter().filter_map(|f| f.initial_value) {
+        StatementKind::DefineTempTable(def) => {
+            for init in def.fields.iter().filter_map(|f| f.initial_value) {
                 walk_list(v, p, init);
             }
         }
-        StatementKind::Property {
-            get_body, set_body, ..
-        } => {
-            for body in [get_body, set_body].into_iter().flatten() {
+        StatementKind::Property(def) => {
+            for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk_block(v, p, *body);
             }
         }
@@ -163,7 +161,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             walk_expression(v, p, *value);
         }
         StatementKind::Assign { assignments } | StatementKind::BufferCopy { assignments, .. } => {
-            for pair in assignments {
+            for pair in p.assigns(*assignments) {
                 walk_expression(v, p, pair.target);
                 walk_expression(v, p, pair.value);
             }
@@ -284,7 +282,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             if let oxabl_ast::RunTarget::Dynamic(e) = target {
                 walk_expression(v, p, *e);
             }
-            for arg in arguments {
+            for arg in p.run_args(*arguments) {
                 walk_expression(v, p, arg.expression);
             }
             for e in [in_handle, persistent_handle, async_handle, event_procedure]
@@ -301,7 +299,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
         } => {
             walk_expression(v, p, *event_name);
             walk_opt(v, p, *from_handle);
-            for arg in arguments {
+            for arg in p.run_args(*arguments) {
                 walk_expression(v, p, arg.expression);
             }
         }

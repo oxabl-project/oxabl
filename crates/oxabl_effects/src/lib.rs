@@ -40,7 +40,7 @@ pub use model::{
     UnitCall, UnitEffects,
 };
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtId, StmtList};
+use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef};
 use oxabl_flow::{BlockId, BlockKind, FileFlow, UnitId};
 use oxabl_index::calls::FileCalls;
 use oxabl_lexer::{Kind, Token};
@@ -604,14 +604,15 @@ impl Decls {
             StatementKind::VariableDeclaration { name, .. } => {
                 d.variables.insert(pools.ident(*name).to_ascii_lowercase());
             }
-            StatementKind::DefineTempTable {
-                name,
-                like_table,
-                use_indexes,
-                fields,
-                indexes,
-                ..
-            } => {
+            StatementKind::DefineTempTable(def) => {
+                let TempTableDef {
+                    name,
+                    like_table,
+                    use_indexes,
+                    fields,
+                    indexes,
+                    ..
+                } = &**def;
                 let source = match like_table {
                     None => None,
                     Some(like) => {
@@ -818,10 +819,8 @@ fn walk(pools: &AstPools, stmts: &[StmtId], f: &mut impl FnMut(&Statement)) {
             | StatementKind::Do { body, .. }
             | StatementKind::Repeat { body, .. }
             | StatementKind::ForEach { body, .. } => walk(pools, pools.stmts(*body), f),
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                for body in [get_body, set_body].into_iter().flatten() {
+            StatementKind::Property(def) => {
+                for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                     walk(pools, pools.stmts(*body), f);
                 }
             }

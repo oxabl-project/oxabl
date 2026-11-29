@@ -413,13 +413,13 @@ mod paths {
                     read(self, *value);
                 }
                 SK::Assign { assignments } => {
-                    for pair in assignments {
+                    for pair in self.pools.assigns(*assignments) {
                         self.target(pair.target, id);
                         read(self, pair.value);
                     }
                 }
                 SK::BufferCopy { assignments, .. } => {
-                    for pair in assignments {
+                    for pair in self.pools.assigns(*assignments) {
                         self.target(pair.target, id);
                         read(self, pair.value);
                     }
@@ -524,7 +524,7 @@ mod paths {
                     if let RunTarget::Dynamic(e) = target {
                         read(self, *e);
                     }
-                    for a in arguments {
+                    for a in self.pools.run_args(*arguments) {
                         read(self, a.expression);
                     }
                     for e in [in_handle, persistent_handle, async_handle, event_procedure]
@@ -652,7 +652,7 @@ mod paths {
                     if let Some(e) = from_handle {
                         read(self, *e);
                     }
-                    for a in arguments {
+                    for a in self.pools.run_args(*arguments) {
                         read(self, a.expression);
                     }
                 }
@@ -769,14 +769,9 @@ mod paths {
                     self.walk(*parameters);
                     self.walk(*body);
                 }
-                SK::Property {
-                    get_body,
-                    set_body,
-                    set_parameters,
-                    ..
-                } => {
-                    self.walk(*set_parameters);
-                    for b in [get_body, set_body].into_iter().flatten() {
+                SK::Property(def) => {
+                    self.walk(def.set_parameters);
+                    for b in [&def.get_body, &def.set_body].into_iter().flatten() {
                         self.walk(*b);
                     }
                 }

@@ -70,8 +70,8 @@ impl Visitor<'_> {
             } => {
                 self.walk_expression(*e);
             }
-            StatementKind::DefineTempTable { fields, .. } => {
-                for f in fields {
+            StatementKind::DefineTempTable(def) => {
+                for f in &def.fields {
                     if let Some(init) = &f.initial_value {
                         self.walk_exprs(*init);
                     }
@@ -94,13 +94,11 @@ impl Visitor<'_> {
             }
             StatementKind::Catch { body, .. } => self.walk_block(*body),
             StatementKind::DefineEvent { parameters, .. } => self.walk_block(*parameters),
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                if let Some(b) = get_body {
+            StatementKind::Property(def) => {
+                if let Some(b) = &def.get_body {
                     self.walk_block(*b);
                 }
-                if let Some(b) = set_body {
+                if let Some(b) = &def.set_body {
                     self.walk_block(*b);
                 }
             }
@@ -192,7 +190,7 @@ impl Visitor<'_> {
                 self.walk_expression(*value);
             }
             StatementKind::Assign { assignments } => {
-                for p in assignments {
+                for p in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(p.target);
                     self.walk_expression(p.value);
                 }
@@ -296,7 +294,7 @@ impl Visitor<'_> {
                 if let oxabl_ast::RunTarget::Dynamic(e) = target {
                     self.walk_expression(*e);
                 }
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     self.walk_expression(arg.expression);
                 }
             }
@@ -306,7 +304,7 @@ impl Visitor<'_> {
                 ..
             } => {
                 self.walk_expression(*event_name);
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     self.walk_expression(arg.expression);
                 }
             }
@@ -319,7 +317,7 @@ impl Visitor<'_> {
                 StreamOperation::Close => {}
             },
             StatementKind::BufferCopy { assignments, .. } => {
-                for p in assignments {
+                for p in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(p.target);
                     self.walk_expression(p.value);
                 }
@@ -464,7 +462,7 @@ mod tests {
     use crate::rules::test_ast;
     use oxabl_ast::{
         BufferTarget, DataType, Expression, ExpressionKind, Identifier, NodeId, Span, Statement,
-        StatementKind, TypeSource, XmlSerializeOptions,
+        StatementKind, TempTableDef, TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -527,7 +525,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -571,7 +569,7 @@ mod tests {
                     target: BufferTarget::Table(id("Customer")),
                     preselect: false,
                     label: None,
-                    xml_options: XmlSerializeOptions::default(),
+                    xml_options: None,
                     is_new_shared: false,
                     is_shared: false,
                     is_new_global_shared: false,
@@ -610,7 +608,7 @@ mod tests {
         });
         let diags = lint_with_schema(
             vec![
-                stmt_n(StatementKind::DefineTempTable {
+                stmt_n(StatementKind::DefineTempTable(Box::new(TempTableDef {
                     access: None,
                     is_static: false,
                     name: id("tt"),
@@ -627,11 +625,11 @@ mod tests {
                         span: Span::DUMMY,
                     }],
                     indexes: vec![],
-                    xml_options: XmlSerializeOptions::default(),
+                    xml_options: None,
                     is_new_shared: false,
                     is_shared: false,
                     is_new_global_shared: false,
-                }),
+                }))),
                 stmt_n(StatementKind::ExpressionStatement(test_ast::expr(fa))),
             ],
             &schema,

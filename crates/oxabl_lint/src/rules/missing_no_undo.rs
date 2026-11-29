@@ -89,7 +89,8 @@
 //! stores an empty computed body (`GET: END GET.`) the same way.
 
 use oxabl_ast::{
-    DataType, Identifier, ParameterType, Statement, StatementKind, StmtList, TypeSource,
+    DataType, Identifier, ParameterType, PropertyDef, Statement, StatementKind, StmtList,
+    TypeSource,
 };
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::Kind;
@@ -164,15 +165,15 @@ impl Definitions<'_> {
             .collect()
     }
 
-    fn property(&mut self, stmt: &Statement) {
-        let StatementKind::Property {
+    fn property(&mut self, stmt: &Statement, def: &PropertyDef) {
+        let PropertyDef {
             name,
             data_type,
             no_undo: false,
             get_body,
             set_body,
             ..
-        } = &stmt.kind
+        } = def
         else {
             return;
         };
@@ -212,17 +213,10 @@ impl Visitor for Definitions<'_> {
                 "variable",
                 *is_new_shared || *is_shared || *is_new_global_shared,
             ),
-            StatementKind::DefineTempTable {
-                name,
-                no_undo: false,
-                is_new_shared,
-                is_shared,
-                is_new_global_shared,
-                ..
-            } => self.report(
-                name,
+            StatementKind::DefineTempTable(def) if !def.no_undo => self.report(
+                &def.name,
                 "temp-table",
-                *is_new_shared || *is_shared || *is_new_global_shared,
+                def.is_new_shared || def.is_shared || def.is_new_global_shared,
             ),
             StatementKind::DefineParameter {
                 param_type:
@@ -240,7 +234,7 @@ impl Visitor for Definitions<'_> {
                     self.report(name, "parameter", false);
                 }
             }
-            StatementKind::Property { .. } => self.property(stmt),
+            StatementKind::Property(def) => self.property(stmt, def),
             _ => {}
         }
         true
