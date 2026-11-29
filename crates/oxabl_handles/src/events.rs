@@ -261,7 +261,9 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
                 scan(*h, pools, src, &mut out);
                 if let (oxabl_ast::RunTarget::Literal { name, .. }, Some(var)) =
                     (target, var_of(*h, pools))
-                    && (is_destroy_name(name) || is_dispatch_destroy(name, arguments, pools))
+                    && let name = pools.name(*name)
+                    && (is_destroy_name(name)
+                        || is_dispatch_destroy(name, pools.run_args(*arguments), pools))
                 {
                     out.push(Effect::Opaque {
                         var,
@@ -271,10 +273,12 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
             }
             let callee = match (target, in_handle) {
                 (_, Some(h)) if !is_this_procedure(*h, pools) => Callee::External,
-                (oxabl_ast::RunTarget::Literal { name, .. }, _) => Callee::Procedure(name),
+                (oxabl_ast::RunTarget::Literal { name, .. }, _) => {
+                    Callee::Procedure(pools.name(*name))
+                }
                 _ => Callee::External,
             };
-            for (pos, a) in arguments.iter().enumerate() {
+            for (pos, a) in pools.run_args(*arguments).iter().enumerate() {
                 scan(a.expression, pools, src, &mut out);
                 let Some(var) = identity_of(a.expression, pools) else {
                     continue;
@@ -318,7 +322,7 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
         }
         SK::Assignment { target, value } => assignment(*target, *value, pools, src, &mut out),
         SK::Assign { assignments } => {
-            for pair in assignments {
+            for pair in pools.assigns(*assignments) {
                 assignment(pair.target, pair.value, pools, src, &mut out);
             }
         }
@@ -339,7 +343,7 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
             }
         }
         SK::Publish { arguments, .. } => {
-            for a in arguments {
+            for a in pools.run_args(*arguments) {
                 scan(a.expression, pools, src, &mut out);
                 if let Some(var) = var_of(a.expression, pools) {
                     out.push(Effect::Escape {
@@ -444,7 +448,8 @@ pub(crate) fn cannot_raise(s: &Statement, pools: &AstPools) -> bool {
                 && while_condition.is_none_or(|c| plain_condition(c, pools))
         }
         SK::Assignment { target, value } => var_of(*target, pools).is_some() && simple(*value),
-        SK::Assign { assignments } => assignments
+        SK::Assign { assignments } => pools
+            .assigns(*assignments)
             .iter()
             .all(|p| var_of(p.target, pools).is_some() && simple(p.value)),
         SK::Return(value) => value.is_none_or(simple),
