@@ -90,8 +90,12 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
   enums are `StatementKind` and `ExpressionKind`. `Statement::new(kind)` / `Expression::new(kind)`
   construct with `id = NodeId::DUMMY` for tests; the parser uses the `&mut self` helpers
   `Parser::stmt(kind)` and `Parser::expr(kind)` to allocate real ids.
-- `PartialEq` on both wrappers is **implemented manually** to ignore `id`: structural value
-  equality (`self.kind == other.kind`) is preserved. Cross-type `PartialEq<StatementKind> for
+- `PartialEq` on both wrappers is **implemented manually** to ignore `id`: it compares
+  `self.kind == other.kind`. For a statement with children this is **shallow**: the children are
+  `StmtId` and `StmtList` handles, so `==` compares positions in a pool, not subtrees, and
+  `Clone` copies the handles, not the children. Two parses of different text can compare equal,
+  and the same statement in two pools can compare unequal. Compare structure through the pools
+  (as the parser test helpers `stmts_of` and `stmt_of` do). Cross-type `PartialEq<StatementKind> for
   Statement` and `PartialEq<ExpressionKind> for Expression` (and their symmetric partners) let
   tests assert against a bare `...Kind` value. No compare-ignoring helper is required at call
   sites.
