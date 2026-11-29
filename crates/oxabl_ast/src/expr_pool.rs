@@ -11,7 +11,10 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
-use crate::{Expression, Identifier, NameId, NamePool, PreprocIf, TypeArguments};
+use crate::{
+    Expression, Identifier, NameId, NamePool, PreprocIf, Statement, StmtId, StmtList, StmtPool,
+    TypeArguments,
+};
 
 /// Compact 4-byte handle into an [`ExprPool`].
 ///
@@ -313,7 +316,7 @@ impl Index<ExprList> for ExprPool {
     }
 }
 
-/// Owned expression and name pools for one parsed AST.
+/// Owned name, expression and statement pools for one parsed AST.
 ///
 /// Carried by `oxabl_parser::Program` and borrowed by downstream passes.
 /// `'static + Clone + Send + Sync` — introduces no lifetime parameters into
@@ -322,6 +325,7 @@ impl Index<ExprList> for ExprPool {
 pub struct AstPools {
     pub names: NamePool,
     pub exprs: ExprPool,
+    pub stmts: StmtPool,
 }
 
 impl AstPools {
@@ -330,6 +334,7 @@ impl AstPools {
         Self {
             names: NamePool::new(),
             exprs: ExprPool::new(),
+            stmts: StmtPool::new(),
         }
     }
 
@@ -355,6 +360,24 @@ impl AstPools {
     #[inline]
     pub fn exprs(&self, list: ExprList) -> &[ExprId] {
         self.exprs.list(list)
+    }
+
+    /// Resolve a [`StmtId`] to its [`Statement`] node.
+    #[inline]
+    pub fn stmt(&self, id: StmtId) -> &Statement {
+        self.stmts.get(id)
+    }
+
+    /// Resolve a [`StmtList`] to its slice of [`StmtId`] handles.
+    #[inline]
+    pub fn stmts(&self, list: StmtList) -> &[StmtId] {
+        self.stmts.list(list)
+    }
+
+    /// The statements of `list`, in order.
+    #[inline]
+    pub fn stmt_iter(&self, list: StmtList) -> impl ExactSizeIterator<Item = &Statement> + '_ {
+        self.stmts.iter(list)
     }
 
     /// Resolve a [`PreprocIfId`] to its mid-expression `&IF`.

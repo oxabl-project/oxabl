@@ -4,11 +4,16 @@
 
 use std::path::PathBuf;
 
-use oxabl_ast::{ExpressionKind, FindType, LockType, Statement, StatementKind};
+use oxabl_ast::{ExpressionKind, FindType, LockType, Statement, StatementKind, StmtList};
 use oxabl_common::FileId;
 use oxabl_parser::{Program, try_parse};
 use oxabl_preprocessor::Preprocessor;
 use oxabl_workspace::{FileSystem, InMemoryFileSystem};
+
+/// The statements of `list`, in source order.
+fn stmts(program: &Program, list: StmtList) -> Vec<&Statement> {
+    program.stmt_iter(list).collect()
+}
 
 fn parse(source: &str) -> Program {
     match try_parse(source) {
@@ -39,7 +44,8 @@ fn assert_errors(source: &str) {
 /// The arguments of the single `name = FUNC(...)` assignment in `source`.
 #[track_caller]
 fn call_arguments(program: &Program) -> (&str, Vec<&ExpressionKind>) {
-    let [stmt] = program.statements.as_slice() else {
+    let top = stmts(program, program.statements);
+    let [stmt] = top.as_slice() else {
         panic!("expected one statement, got {}", program.statements.len());
     };
     let StatementKind::Assignment { value, .. } = &stmt.kind else {
@@ -133,7 +139,7 @@ fn dynamic_function_rejects_a_mode_without_an_operand() {
 #[test]
 fn a_comma_after_the_terminating_period_is_skipped() {
     let program = parse_clean("RUN x/y.p (INPUT a, INPUT b).,\nMESSAGE 'x'.");
-    let kinds: Vec<_> = program.statements.iter().map(|s| &s.kind).collect();
+    let kinds: Vec<_> = program.top_level().map(|s| &s.kind).collect();
     assert_eq!(kinds.len(), 2);
     assert!(matches!(kinds[0], StatementKind::Run { .. }));
     assert!(matches!(kinds[1], StatementKind::Message { .. }));
@@ -142,7 +148,8 @@ fn a_comma_after_the_terminating_period_is_skipped() {
 #[test]
 fn a_comma_after_the_period_inside_a_block_is_skipped() {
     let program = parse_clean("DO:\n  RUN x/y.p.,\n  MESSAGE 'x'.\nEND.");
-    let [stmt] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
         panic!("expected one DO");
     };
     let StatementKind::Do { body, .. } = &stmt.kind else {
@@ -164,10 +171,11 @@ fn commas_stay_an_error_elsewhere() {
 
 // ---- 3. IF ... THEN with the block's END right behind ----------------------
 
-fn branch_is_empty(stmt: &Statement) -> bool {
+fn branch_is_empty(program: &Program, stmt: &Statement) -> bool {
     matches!(
         &stmt.kind,
-        StatementKind::If { then_branch, .. } if matches!(then_branch.kind, StatementKind::Empty)
+        StatementKind::If { then_branch, .. }
+            if matches!(program.stmt(*then_branch).kind, StatementKind::Empty)
     )
 }
 
@@ -183,14 +191,16 @@ fn an_empty_then_branch_leaves_the_end_to_the_block() {
 END PROCEDURE.
 MESSAGE 'top'.",
     );
-    let [procedure, top] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [procedure, top] = top.as_slice() else {
         panic!("expected PROCEDURE and MESSAGE");
     };
     assert!(matches!(top.kind, StatementKind::Message { .. }));
     let StatementKind::Procedure { body, .. } = &procedure.kind else {
         panic!("expected PROCEDURE, got {:?}", procedure.kind);
     };
-    let [block, after] = body.as_slice() else {
+    let inner = stmts(&program, *body);
+    let [block, after] = inner.as_slice() else {
         panic!(
             "expected DO and MESSAGE in the procedure, got {}",
             body.len()
@@ -201,7 +211,7 @@ MESSAGE 'top'.",
         panic!("expected DO, got {:?}", block.kind);
     };
     assert_eq!(body.len(), 2);
-    assert!(branch_is_empty(&body[1]));
+    assert!(branch_is_empty(&program, stmts(&program, *body)[1]));
 }
 
 #[test]
@@ -232,21 +242,24 @@ fn an_empty_when_branch_leaves_the_end_to_the_enclosing_block() {
 END PROCEDURE.
 MESSAGE 'top'.",
     );
-    let [procedure, top] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [procedure, top] = top.as_slice() else {
         panic!("expected PROCEDURE and MESSAGE");
     };
     assert!(matches!(top.kind, StatementKind::Message { .. }));
     let StatementKind::Procedure { body, .. } = &procedure.kind else {
         panic!("expected PROCEDURE, got {:?}", procedure.kind);
     };
-    let [block, after] = body.as_slice() else {
+    let inner = stmts(&program, *body);
+    let [block, after] = inner.as_slice() else {
         panic!("expected DO and an assignment, got {}", body.len());
     };
     assert!(matches!(after.kind, StatementKind::Assignment { .. }));
     let StatementKind::Do { body, .. } = &block.kind else {
         panic!("expected DO, got {:?}", block.kind);
     };
-    let [case] = body.as_slice() else {
+    let inner = stmts(&program, *body);
+    let [case] = inner.as_slice() else {
         panic!("expected only the CASE in the DO, got {}", body.len());
     };
     let branches = case_branches(case);
@@ -264,7 +277,8 @@ fn an_earlier_when_with_a_statement_does_not_change_the_rule() {
   END.
 y = 2.",
     );
-    let [block, after] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [block, after] = top.as_slice() else {
         panic!(
             "expected DO and an assignment, got {}",
             program.statements.len()
@@ -275,7 +289,7 @@ y = 2.",
         panic!("expected DO, got {:?}", block.kind);
     };
     assert_eq!(body.len(), 1);
-    let branches = case_branches(&body[0]);
+    let branches = case_branches(stmts(&program, *body)[0]);
     assert_eq!(branches.len(), 2);
     assert_eq!(branches[0].body.len(), 1);
     assert_eq!(branches[1].values.len(), 2);
@@ -290,7 +304,8 @@ fn a_comment_between_then_and_end_changes_nothing() {
 #[test]
 fn a_filled_or_closed_case_keeps_its_own_end() {
     let program = parse_clean("DO: CASE s: WHEN 'a' THEN x = 1. END. y = 2. END.");
-    let [block] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [block] = top.as_slice() else {
         panic!("expected one DO");
     };
     let StatementKind::Do { body, .. } = &block.kind else {
@@ -310,7 +325,8 @@ fn an_empty_otherwise_leaves_the_end_to_the_enclosing_block() {
   END.
 n = TRUE.",
     );
-    let [block, after] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [block, after] = top.as_slice() else {
         panic!(
             "expected DO and an assignment, got {}",
             program.statements.len()
@@ -320,13 +336,14 @@ n = TRUE.",
     let StatementKind::Do { body, .. } = &block.kind else {
         panic!("expected DO, got {:?}", block.kind);
     };
-    let [case] = body.as_slice() else {
+    let inner = stmts(&program, *body);
+    let [case] = inner.as_slice() else {
         panic!("expected only the CASE in the DO, got {}", body.len());
     };
     let StatementKind::Case { otherwise, .. } = &case.kind else {
         panic!("expected CASE, got {:?}", case.kind);
     };
-    assert!(otherwise.as_ref().is_some_and(Vec::is_empty));
+    assert!(otherwise.as_ref().is_some_and(|body| body.is_empty()));
     // A filled OTHERWISE keeps its own END.
     parse_clean("DO: CASE s: WHEN 'a' THEN x = 1. OTHERWISE y = 2. END. END.");
     parse_clean("DO: CASE s: OTHERWISE y = 2. END CASE. END.");
@@ -337,7 +354,8 @@ fn the_end_of_an_empty_when_does_not_close_the_case_twice() {
     // The CASE takes no END, so the DO owns the first one and the second is
     // left over at the top level.
     let program = parse("DO: CASE s: WHEN 'a' THEN END. x = 5. END.");
-    let [block, assign, orphan] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [block, assign, orphan] = top.as_slice() else {
         panic!(
             "expected DO, assignment and orphan END, got {}",
             program.statements.len()
@@ -368,7 +386,8 @@ fn an_empty_when_before_end_stays_an_error_where_the_compiler_refuses() {
 #[track_caller]
 fn can_find(source: &str) -> (FindType, LockType, bool, bool) {
     let program = parse_clean(source);
-    let [stmt] = program.statements.as_slice() else {
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
         panic!("expected one statement");
     };
     let StatementKind::If { condition, .. } = &stmt.kind else {
@@ -451,7 +470,8 @@ fn a_quoted_include_argument_substitutes_without_its_quotes() {
     ] {
         let program = parse_with_include(main);
         assert!(program.errors.is_empty(), "{main}: {:?}", program.errors);
-        let [stmt] = program.statements.as_slice() else {
+        let top = stmts(&program, program.statements);
+        let [stmt] = top.as_slice() else {
             panic!("{main}: expected one statement");
         };
         let StatementKind::DefineTempTable {
@@ -482,13 +502,13 @@ fn an_enum_block_may_end_with_a_bare_end() {
     let source = "ENUM E:\n  DEFINE ENUM A B.\nEND.\nDEFINE VARIABLE after AS INTEGER NO-UNDO.\n";
     let program = parse_clean(source);
     assert_eq!(program.statements.len(), 2);
-    let enum_span = program.statements[0].span;
+    let enum_span = stmts(&program, program.statements)[0].span;
     assert_eq!(
         &source[enum_span.start as usize..enum_span.end as usize],
         "ENUM E:\n  DEFINE ENUM A B.\nEND."
     );
     assert!(matches!(
-        program.statements[1].kind,
+        stmts(&program, program.statements)[1].kind,
         StatementKind::VariableDeclaration { .. }
     ));
 }
@@ -499,14 +519,17 @@ fn an_enum_block_ends_at_end_enum() {
         "ENUM E:\n  DEFINE ENUM A B.\nEND ENUM.\nDEFINE VARIABLE after AS INTEGER NO-UNDO.\n";
     let program = parse_clean(source);
     assert_eq!(program.statements.len(), 2);
-    let enum_span = program.statements[0].span;
-    assert!(matches!(program.statements[0].kind, StatementKind::Empty));
+    let enum_span = stmts(&program, program.statements)[0].span;
+    assert!(matches!(
+        stmts(&program, program.statements)[0].kind,
+        StatementKind::Empty
+    ));
     assert_eq!(
         &source[enum_span.start as usize..enum_span.end as usize],
         "ENUM E:\n  DEFINE ENUM A B.\nEND ENUM."
     );
     assert!(matches!(
-        program.statements[1].kind,
+        stmts(&program, program.statements)[1].kind,
         StatementKind::VariableDeclaration { .. }
     ));
 }

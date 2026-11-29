@@ -16,10 +16,11 @@ use oxabl_ast::{
     AccessModifier, AstPools, Comment, CommentKind, DataType, ExprId, ExprList, ExprPool,
     Expression, ExpressionKind, GenericClass, HandleParamKind, HandlePassingOptions, Identifier,
     NameId, NameInterner, NodeId, NodeIdAllocator, ParameterDirection, ParameterExtent,
-    ParameterType, SkippedTail, Span, Statement, StatementKind, TypeArgument, TypeArguments,
-    TypeSource,
+    ParameterType, SkippedTail, Span, Statement, StatementKind, StmtId, StmtList, StmtPool,
+    TypeArgument, TypeArguments, TypeSource,
 };
 use oxabl_lexer::{Kind, Token, is_callable_kind};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 
 /// An error encountered during parsing, with a human-readable message and source [`Span`].
@@ -71,6 +72,10 @@ pub(crate) fn tok_span(token: &Token) -> Span {
     }
 }
 
+/// The ids of a parameter list while it is built. Not the scratch stack: a `?`
+/// in the loop must not leave ids on it.
+pub(crate) type ParamIds = SmallVec<[StmtId; 8]>;
+
 /// Alias for parser results.
 pub type ParseResult<T> = Result<T, ParseError>;
 
@@ -82,14 +87,14 @@ pub type ParseResult<T> = Result<T, ParseError>;
 /// release builds; the whole workspace test suite runs in debug, exercising it.
 #[inline]
 #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-pub(crate) fn debug_assert_stmt_sibling_order(stmts: &[Statement]) {
+pub(crate) fn debug_assert_stmt_sibling_order(stmts: &StmtPool, ids: &[StmtId]) {
     #[cfg(debug_assertions)]
-    for pair in stmts.windows(2) {
+    for pair in ids.windows(2) {
+        let a = stmts.get(pair[0]).span;
+        let b = stmts.get(pair[1]).span;
         debug_assert!(
-            pair[0].span.end <= pair[1].span.start,
-            "sibling statement spans out of source order: {:?} then {:?}",
-            pair[0].span,
-            pair[1].span,
+            a.end <= b.start,
+            "sibling statement spans out of source order: {a:?} then {b:?}",
         );
     }
 }
@@ -118,9 +123,12 @@ pub(crate) fn debug_assert_expr_sibling_order(exprs: &ExprPool, ids: &[ExprId]) 
 /// past errors, so a `Program` may contain both statements and errors.
 #[derive(Debug)]
 pub struct Program {
-    /// Successfully parsed statements.
-    pub statements: Vec<Statement>,
-    /// Owned pools backing every [`NameId`] and [`ExprId`] in `statements`.
+    /// The top-level statements, in source order. Every statement of the
+    /// file, nested ones too, is a node of `pools.stmts`; read the list with
+    /// [`Program::stmts`] or [`Program::top_level`].
+    pub statements: StmtList,
+    /// Owned pools backing every [`NameId`], [`ExprId`] and [`StmtId`] in the
+    /// tree.
     pub pools: AstPools,
     /// Errors encountered during parsing.
     pub errors: Vec<ParseError>,
@@ -157,6 +165,30 @@ impl Program {
     #[inline]
     pub fn exprs(&self, list: ExprList) -> &[ExprId] {
         self.pools.exprs(list)
+    }
+
+    /// Resolve a [`StmtId`] to its [`Statement`] node.
+    #[inline]
+    pub fn stmt(&self, id: StmtId) -> &Statement {
+        self.pools.stmt(id)
+    }
+
+    /// Resolve a [`StmtList`] to its slice of [`StmtId`] handles.
+    #[inline]
+    pub fn stmts(&self, list: StmtList) -> &[StmtId] {
+        self.pools.stmts(list)
+    }
+
+    /// The statements of `list`, in source order.
+    #[inline]
+    pub fn stmt_iter(&self, list: StmtList) -> impl ExactSizeIterator<Item = &Statement> + '_ {
+        self.pools.stmt_iter(list)
+    }
+
+    /// The top-level statements, in source order.
+    #[inline]
+    pub fn top_level(&self) -> impl ExactSizeIterator<Item = &Statement> + '_ {
+        self.pools.stmt_iter(self.statements)
     }
 
     /// Returns true if parsing completed without errors.
@@ -228,6 +260,13 @@ pub struct Parser<'a> {
     names: NameInterner,
     /// Flat expression and expression-list arena moved into [`Program::pools`].
     exprs: ExprPool,
+    /// Flat statement and statement-list arena moved into [`Program::pools`].
+    stmts: StmtPool,
+    /// The ids of the statements of the blocks open at the cursor, innermost
+    /// last. A block takes the ids above its base when it ends
+    /// ([`finish_stmts`](Self::finish_stmts)), so a block body never owns a
+    /// `Vec` of its own.
+    scratch: Vec<StmtId>,
     /// Accumulated parse errors recovered from anywhere in the parse — both the
     /// top-level [`parse_program`](Self::parse_program) loop and the per-statement
     /// recovery inside block bodies (see
@@ -327,6 +366,11 @@ impl<'a> Parser<'a> {
         let expr_cap = if tok_count >= 64 { tok_count / 2 } else { 0 };
         let list_cap = if tok_count >= 64 { tok_count / 8 } else { 0 };
         let name_cap = if tok_count >= 64 { tok_count / 12 } else { 0 };
+        // A statement node is 192 bytes, so the guess errs low: one node for
+        // every 10 tokens covers real code without a large unused tail. Each
+        // statement sits in one list, so the list buffer takes the same count.
+        let stmt_cap = if tok_count >= 64 { tok_count / 10 } else { 0 };
+        let stmt_list_cap = stmt_cap;
         // The name text is sized from the text the tokens cover, not from the
         // whole source: a caller can parse a slice of the tokens of a file.
         let covered = match (tokens.first(), tokens.last()) {
@@ -345,6 +389,8 @@ impl<'a> Parser<'a> {
             node_ids: NodeIdAllocator::new(),
             names: NameInterner::with_capacity(name_cap, byte_cap),
             exprs: ExprPool::with_capacity(expr_cap, list_cap),
+            stmts: StmtPool::with_capacity(stmt_cap, stmt_list_cap),
+            scratch: Vec::new(),
             errors: Vec::new(),
             stmt_start_token: current,
             imported_classes: Vec::new(),
@@ -449,11 +495,11 @@ impl<'a> Parser<'a> {
         err
     }
 
-    /// Allocate a fresh [`NodeId`](oxabl_ast::NodeId) and wrap a
-    /// [`StatementKind`] in a [`Statement`]. Every parser-produced statement
-    /// goes through this helper.
+    /// Allocate a fresh [`NodeId`](oxabl_ast::NodeId), wrap a
+    /// [`StatementKind`] in a [`Statement`] and store it in the
+    /// [`StmtPool`]. Every parser-produced statement goes through this helper.
     #[inline]
-    pub(crate) fn stmt(&mut self, kind: StatementKind) -> Statement {
+    pub(crate) fn stmt(&mut self, kind: StatementKind) -> StmtId {
         // The span defaults to DUMMY here; the `parse_statement` funnel
         // overwrites it with the real full-extent span (KTD2).
         let mut stmt = Statement::with_id(self.node_ids.alloc(), Span::DUMMY, kind);
@@ -468,7 +514,52 @@ impl<'a> Parser<'a> {
                 dropped: self.take_dropped(),
             }));
         }
-        stmt
+        self.stmts.push(stmt)
+    }
+
+    /// Where the next block body starts in the scratch stack. Pass it to
+    /// [`finish_stmts`](Self::finish_stmts) when the block ends. Nothing that
+    /// can fail with `?` may sit between the two calls.
+    #[inline]
+    pub(crate) fn stmt_base(&self) -> usize {
+        self.scratch.len()
+    }
+
+    /// Move the statements the scratch stack holds above `base` into the
+    /// [`StmtPool`] as one list and drop them from the stack.
+    #[inline]
+    pub(crate) fn finish_stmts(&mut self, base: usize) -> StmtList {
+        debug_assert!(base <= self.scratch.len(), "a block body lost its base");
+        debug_assert_stmt_sibling_order(&self.stmts, &self.scratch[base..]);
+        let list = self.stmts.push_list(&self.scratch[base..]);
+        self.scratch.truncate(base);
+        list
+    }
+
+    /// Store `ids` in the [`StmtPool`] as one list. For a short list that a
+    /// caller built on its own, such as a parameter list.
+    #[inline]
+    pub(crate) fn push_stmt_list(&mut self, ids: &[StmtId]) -> StmtList {
+        debug_assert_stmt_sibling_order(&self.stmts, ids);
+        self.stmts.push_list(ids)
+    }
+
+    /// Mutable access to a statement the parser stored (to stamp its span).
+    #[inline]
+    pub(crate) fn stmt_mut(&mut self, id: StmtId) -> &mut Statement {
+        self.stmts.get_mut(id)
+    }
+
+    /// Resolve a [`StmtId`] to its [`Statement`] node.
+    #[inline]
+    pub fn stmt_node(&self, id: StmtId) -> &Statement {
+        self.stmts.get(id)
+    }
+
+    /// Resolve a [`StmtList`] to its slice of [`StmtId`] handles.
+    #[inline]
+    pub fn stmt_list(&self, list: StmtList) -> &[StmtId] {
+        self.stmts.list(list)
     }
 
     /// Record the tokens from `lo` to the cursor as read and dropped.
@@ -661,7 +752,9 @@ impl<'a> Parser<'a> {
     pub fn parse_program_between(&mut self, mut between: impl FnMut()) -> Program {
         #[cfg(feature = "test-counters")]
         crate::count_parse(self.tokens);
-        let mut statements = Vec::with_capacity(self.estimate_statements());
+        let top_base = self.stmt_base();
+        let mut kept = top_base;
+        self.scratch.reserve(self.estimate_statements());
 
         while !self.at_end() {
             if self.errors.len() >= Self::MAX_ERRORS {
@@ -671,10 +764,13 @@ impl<'a> Parser<'a> {
             let pos_before = self.current;
             let parsed = match self.parse_statement() {
                 Ok(stmt) => {
-                    statements.push(stmt);
+                    self.scratch.push(stmt);
+                    kept = self.scratch.len();
                     true
                 }
                 Err(err) => {
+                    debug_assert_eq!(self.scratch.len(), kept, "a failed statement left ids");
+                    self.scratch.truncate(kept);
                     self.record_error(err);
                     if self.errors.len() >= Self::MAX_ERRORS {
                         break;
@@ -706,19 +802,13 @@ impl<'a> Parser<'a> {
         // and any per-statement errors recovered inside block bodies during the
         // parse_statement calls. This preserves the aggregate error-reporting
         // contract even though block bodies now recover instead of bubbling.
-        debug_assert_stmt_sibling_order(&statements);
-        // Shrink only when unused capacity is large: a file with few top-level
-        // statements (such as a class or procedure file) releases slack while
-        // large flat files avoid a multi-megabyte realloc copy.
-        if statements.capacity() > Self::PRESIZED_STATEMENTS
-            && statements.capacity() > statements.len().saturating_mul(2)
-        {
-            statements.shrink_to_fit();
-        }
+        debug_assert_eq!(self.scratch.len(), kept, "a block left ids on the stack");
+        let statements = self.finish_stmts(top_base);
         let comments = self.collect_comments();
         let pools = AstPools {
             names: std::mem::take(&mut self.names).finish(),
             exprs: std::mem::take(&mut self.exprs),
+            stmts: std::mem::take(&mut self.stmts),
         };
         Program {
             statements,
@@ -834,7 +924,8 @@ impl<'a> Parser<'a> {
 
     /// Parse one statement inside a block body with per-statement error
     /// recovery, mirroring the top-level [`parse_program`](Self::parse_program)
-    /// loop. On success the statement is pushed into `out`. On error the error
+    /// loop. On success the statement id is pushed on the scratch stack (the
+    /// open block takes it with [`finish_stmts`](Self::finish_stmts)). On error the error
     /// is recorded and the cursor is synchronized to the next statement
     /// boundary.
     ///
@@ -847,8 +938,8 @@ impl<'a> Parser<'a> {
     /// Always makes forward progress unless already at EOF, so every caller
     /// must also bound its loop with `!self.at_end()` to terminate on an
     /// unterminated block.
-    fn parse_block_statement_recovering(&mut self, out: &mut Vec<Statement>) {
-        if self.parse_block_statement(out) {
+    fn parse_block_statement_recovering(&mut self) {
+        if self.parse_block_statement() {
             self.skip_stray_comma();
         }
     }
@@ -857,8 +948,9 @@ impl<'a> Parser<'a> {
     /// Out of line: any code after the match in the same function costs a
     /// copy of every statement.
     #[inline(never)]
-    fn parse_block_statement(&mut self, out: &mut Vec<Statement>) -> bool {
+    fn parse_block_statement(&mut self) -> bool {
         let pos_before = self.current;
+        let kept = self.scratch.len();
         // One nesting level, counted here and not in `parse_statement`: code
         // after the call there costs a copy of every statement.
         let parsed = if self.nesting >= Self::MAX_NESTING {
@@ -871,22 +963,23 @@ impl<'a> Parser<'a> {
         };
         match parsed {
             Ok(stmt) => {
-                out.push(stmt);
+                self.scratch.push(stmt);
                 // Incremental R1.3 check: the just-pushed statement must not
                 // start before the previous sibling ends. O(1) per push covers
                 // every block body assembled through this funnel.
                 #[cfg(debug_assertions)]
-                if let [.., prev, last] = out.as_slice() {
+                if let [.., prev, last] = self.scratch.as_slice() {
+                    let (prev, last) = (self.stmts.get(*prev).span, self.stmts.get(*last).span);
                     debug_assert!(
-                        prev.span.end <= last.span.start,
-                        "sibling statement spans out of source order: {:?} then {:?}",
-                        prev.span,
-                        last.span,
+                        prev.end <= last.start,
+                        "sibling statement spans out of source order: {prev:?} then {last:?}",
                     );
                 }
                 true
             }
             Err(err) => {
+                debug_assert_eq!(self.scratch.len(), kept, "a failed statement left ids");
+                self.scratch.truncate(kept);
                 self.record_error(err);
                 self.synchronize();
                 // Force progress if neither parse_statement nor synchronize
@@ -1147,7 +1240,7 @@ impl<'a> Parser<'a> {
     /// which measured as a broad regression on fixtures containing no unmodelled
     /// forms at all. Out-of-lining costs one call on a cold path.
     #[inline(never)]
-    pub(crate) fn skipped_stmt(&mut self, hi: usize) -> Statement {
+    pub(crate) fn skipped_stmt(&mut self, hi: usize) -> StmtId {
         let names = self.harvest_skipped_names(self.stmt_start_token, hi);
         self.stmt(StatementKind::Skipped {
             names,
@@ -1175,7 +1268,7 @@ impl<'a> Parser<'a> {
     /// error-recovery `Empty` — the form *was* recognized, which is a different
     /// fact from a parse failure and one the span still records.
     #[must_use]
-    pub(crate) fn skipped_stmt_no_names(&mut self) -> Statement {
+    pub(crate) fn skipped_stmt_no_names(&mut self) -> StmtId {
         self.stmt(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
@@ -1186,7 +1279,7 @@ impl<'a> Parser<'a> {
     /// paths or literals (`OS-DELETE`, `OS-COPY`, ...): the only symbols in it are
     /// those inside a `VALUE( ... )` operand, so only those are harvested.
     #[inline(never)]
-    pub(crate) fn skipped_stmt_value_operands(&mut self, hi: usize) -> Statement {
+    pub(crate) fn skipped_stmt_value_operands(&mut self, hi: usize) -> StmtId {
         let mut names = Vec::new();
         let hi = hi.min(self.tokens.len());
         let mut i = self.stmt_start_token + 1;
@@ -1234,7 +1327,7 @@ impl<'a> Parser<'a> {
     /// unmarked ones, and a defaulted-`false` constructor keeps every existing
     /// call site correct by construction.
     #[inline(never)]
-    pub(crate) fn skipped_table_stmt(&mut self, hi: usize) -> Statement {
+    pub(crate) fn skipped_table_stmt(&mut self, hi: usize) -> StmtId {
         let names = self.harvest_skipped_names(self.stmt_start_token, hi);
         self.stmt(StatementKind::Skipped {
             names,
@@ -1248,7 +1341,7 @@ impl<'a> Parser<'a> {
     /// `EMPTY TEMP-TABLE tt` is the one #130 form whose grammar the parser walks
     /// token by token, so it knows precisely which identifier is the table and
     /// must not sweep in `NO-ERROR` or the `TEMP-TABLE` keyword alongside it.
-    pub(crate) fn skipped_table_stmt_with(&mut self, names: Vec<Identifier>) -> Statement {
+    pub(crate) fn skipped_table_stmt_with(&mut self, names: Vec<Identifier>) -> StmtId {
         self.stmt(StatementKind::Skipped {
             names,
             may_reference_tables: true,
@@ -1302,8 +1395,9 @@ impl<'a> Parser<'a> {
         &mut self,
         kind: StatementKind,
         tail: Option<Box<SkippedTail>>,
-    ) -> Statement {
-        let mut stmt = self.stmt(kind);
+    ) -> StmtId {
+        let id = self.stmt(kind);
+        let stmt = self.stmts.get_mut(id);
         match (stmt.skipped_tail.as_deref_mut(), tail) {
             (Some(dropped), Some(mut tail)) => {
                 tail.dropped = std::mem::take(&mut dropped.dropped);
@@ -1312,7 +1406,7 @@ impl<'a> Parser<'a> {
             (_, tail @ Some(_)) => stmt.skipped_tail = tail,
             _ => {}
         }
-        stmt
+        id
     }
 
     /// Filter the tokens in `[lo, hi)` down to the names worth offering the
@@ -2357,13 +2451,11 @@ impl<'a> Parser<'a> {
     }
 
     /// A parameter statement that spans from `start` to the last consumed token.
-    fn param_stmt(&mut self, start: u32, kind: StatementKind) -> Statement {
-        let mut statement = self.stmt(kind);
-        statement.span = Span {
-            start,
-            end: self.prev_end(),
-        };
-        statement
+    fn param_stmt(&mut self, start: u32, kind: StatementKind) -> StmtId {
+        let id = self.stmt(kind);
+        let end = self.prev_end();
+        self.stmts.get_mut(id).span = Span { start, end };
+        id
     }
 
     /// Parse a parenthesized parameter list for METHOD/CONSTRUCTOR/FUNCTION.
@@ -2372,9 +2464,17 @@ impl<'a> Parser<'a> {
     ///
     /// Each parameter becomes a `DefineParameter` statement that spans the
     /// parameter, from its direction to its last token.
-    fn parse_parenthesized_params(&mut self) -> ParseResult<Vec<Statement>> {
+    fn parse_parenthesized_params(&mut self) -> ParseResult<StmtList> {
+        let params = self.parse_parenthesized_param_ids()?;
+        Ok(self.push_stmt_list(&params))
+    }
+
+    /// [`parse_parenthesized_params`](Self::parse_parenthesized_params), leaving
+    /// the ids with the caller, who may put them in a larger list.
+    fn parse_parenthesized_param_ids(&mut self) -> ParseResult<ParamIds> {
         self.expect_kind(Kind::LeftParen, "Expected '(' for parameter list")?;
-        let mut params = Vec::new();
+        // A local list, not the scratch stack: a `?` below must not leave ids on it.
+        let mut params = ParamIds::new();
 
         if !self.check(Kind::RightParen) {
             loop {
@@ -2393,7 +2493,7 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    fn parse_one_parenthesized_param(&mut self, index: usize) -> ParseResult<Option<Statement>> {
+    fn parse_one_parenthesized_param(&mut self, index: usize) -> ParseResult<Option<StmtId>> {
         // Include file references (e.g. {inc/func-defs.i}) expand to
         // a set of parameters at preprocessing time — skip them as a unit.
         if self.check(Kind::IncludeReference) {
