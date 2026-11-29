@@ -101,8 +101,9 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
   sites.
 - **Two non-wrapper nodes also carry a NodeId: `StatementKind::Using` and `RunTarget::Literal`.**
   Both name a cross-file target (`Using` as a `String`, `RunTarget::Literal` as an interned
-  `NameId`), and workspace resolution records such a target as an entry in the `NodeId`-keyed `references` side table — so the target needs its own
-  identity, distinct from the enclosing statement's. Ids come from the same parser allocator
+  `NameId`), and workspace resolution records such a target as an entry in the `NodeId`-keyed
+  `references` side table — so the target needs its own identity, distinct from the enclosing
+  statement's. Ids come from the same parser allocator
   (`Parser::node_id()`), so the id space stays one dense range. `RunTarget::Dynamic` gets no id:
   it names nothing at parse time. **`Identifier` is deliberately id-free** — giving every
   identifier a NodeId would inflate the id space and the per-keystroke `NodeIndexVec`
@@ -510,6 +511,9 @@ statement node of one parse. The tree holds only handles into it.
   `pools.name(id)` or `pools.ident(identifier)`. While it parses, the parser interns each
   text once (`NameInterner`, case-sensitive; a `hashbrown::HashTable` of ids that compares
   against the pool); `finish` drops the table, so a kept tree has no map.
+  The pool also holds each `RUN` path and each statement include text, and `FoldedNames::from_pool`
+  folds them too: a long include text turns off the length filter of `may_contain` for that file.
+  Results do not change.
 - **`FoldedNameId`** (4 bytes) is a handle into a `FoldedNames` table, which a pass builds
   from the program's `NamePool` (`FoldedNames::from_pool`). Each name is folded to ASCII
   lower case once, so two `NameId`s that differ only in the case of ASCII letters have the
@@ -539,8 +543,10 @@ statement node of one parse. The tree holds only handles into it.
   (`Assign`, `BufferCopy`) and the `RunArgument`s of a `RUN` or `PUBLISH` (`Run`, `Publish`).
   Read them with `pools.assigns(list)` and `pools.run_args(list)`. An empty list is
   `AssignList::EMPTY` or `RunArgList::EMPTY` and holds no storage, and a file with no `ASSIGN`
-  or `RUN` allocates neither vector. The parser collects the items on its stack and stores
-  them once, so a statement that fails midway stores nothing. A list that does not belong to
+  or `RUN` allocates neither vector. The items of one list are stored together, in one
+  push, when the list ends. A list ends before its statement does, so a statement that fails
+  after its list leaves the list in the pool with no statement that points to it, as a rewind
+  leaves orphan nodes. A list that does not belong to
   the pool panics, as `StmtPool::get` and `StmtPool::list` do.
 - **`RunTarget::Literal` and `StatementKind::IncludeReference` hold a `NameId`** for the
   target and for the text between the braces (as `ExpressionKind::IncludeReference` does), so

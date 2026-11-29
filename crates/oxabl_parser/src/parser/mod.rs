@@ -385,8 +385,9 @@ impl<'a> Parser<'a> {
         // synthetic lines of one short statement). Smaller divisors were
         // measured: they cut the growth of the dense files but add 7% (8) to
         // 12% (7) to the bytes of `lsp_bench.p`. A larger divisor (14) is worse:
-        // that file then needs one growth and takes 34% more bytes. Each statement sits in one
-        // list, so the list buffer takes the same count.
+        // that file then needs one growth and takes 34% more bytes. Each
+        // statement sits in one list, so the list buffer takes the same
+        // count.
         let stmt_cap = if tok_count >= 64 { tok_count / 10 } else { 0 };
         let stmt_list_cap = stmt_cap;
         // The name text is sized from the text the tokens cover, not from the

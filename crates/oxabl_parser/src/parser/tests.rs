@@ -12401,6 +12401,75 @@ fn stmt_span_multiline_assign_ends_at_final_period() {
 }
 
 #[test]
+fn several_pooled_lists_of_one_program_read_back_in_order() {
+    // 17 pairs and 9 arguments are past the stack scratch of the parser, and
+    // the lists sit apart in the pool, so each `start` must be right.
+    let pairs: Vec<(String, String)> = (0..17).map(|i| (format!("v{i}"), format!("{i}"))).collect();
+    let args: Vec<(&str, String)> = (0..9)
+        .map(|i| (if i % 2 == 0 { "INPUT" } else { "OUTPUT" }, format!("a{i}")))
+        .collect();
+    let assign_text = pairs
+        .iter()
+        .map(|(t, v)| format!("{t} = {v}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let arg_text = |prefix: &str| {
+        args.iter()
+            .map(|(d, e)| format!("{d} {prefix}{e}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let source = format!(
+        "ASSIGN {assign_text}.\nDO:\n  RUN inner ({}).\nEND.\nRUN outer ({}).",
+        arg_text("i"),
+        arg_text("o")
+    );
+    let parsed = parse_program_stmts(&source);
+    let text = |id: ExprId| {
+        let span = parsed.expr(id).span;
+        &source[span.start as usize..span.end as usize]
+    };
+    assert_eq!(parsed.len(), 3);
+
+    let StatementKind::Assign {
+        assignments: assigns,
+    } = &parsed[0].kind
+    else {
+        panic!("expected Assign, got {:?}", parsed[0].kind);
+    };
+    let got = assigns_of(&parsed, *assigns);
+    assert_eq!(got.len(), pairs.len());
+    for (pair, (target, value)) in got.iter().zip(&pairs) {
+        assert_eq!(text(pair.target), target);
+        assert_eq!(text(pair.value), value);
+    }
+
+    let check_run = |stmt: &Statement, prefix: &str| {
+        let StatementKind::Run { arguments, .. } = &stmt.kind else {
+            panic!("expected Run, got {:?}", stmt.kind);
+        };
+        let got = run_args_of(&parsed, *arguments);
+        assert_eq!(got.len(), args.len());
+        for (arg, (dir, expr)) in got.iter().zip(&args) {
+            let want = if *dir == "INPUT" {
+                ParameterDirection::Input
+            } else {
+                ParameterDirection::Output
+            };
+            assert_eq!(arg.direction, want);
+            assert_eq!(text(arg.expression), format!("{prefix}{expr}"));
+        }
+    };
+    let StatementKind::Do { body, .. } = &parsed[1].kind else {
+        panic!("expected Do, got {:?}", parsed[1].kind);
+    };
+    let body = stmts_of(&parsed, *body);
+    assert_eq!(body.len(), 1);
+    check_run(&body[0], "i");
+    check_run(&parsed[2], "o");
+}
+
+#[test]
 fn empty_stmt_from_stray_period_is_period_width_and_non_overlapping() {
     // Leading stray period → Empty (period-width), then a real statement.
     let source = ". DISPLAY x.";
