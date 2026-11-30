@@ -9,7 +9,7 @@
 //! straight to the client. A failure is an error response and never an empty
 //! answer that reads as a clean compile.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -269,6 +269,9 @@ fn compile_unguarded(
 struct CommandAnswer {
     /// The worker command the next compile starts; empty when none is configured.
     command: Vec<String>,
+    /// The extra environment of that command (`[build.workers].env`), which also
+    /// changes what runs, so a client that asks the person lists it.
+    env: BTreeMap<String, String>,
 }
 
 fn failed(id: RequestId, code: ErrorCode, message: String) -> Response {
@@ -331,6 +334,7 @@ impl Server<'_> {
                 req.id,
                 CommandAnswer {
                     command: workspace.settings.worker_command,
+                    env: workspace.config.build.workers.env.clone(),
                 },
             ),
             Err(error) => failed(req.id, ErrorCode::RequestFailed, error.to_string()),

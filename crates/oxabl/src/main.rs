@@ -519,6 +519,14 @@ enum Cli {
         /// Workspace root. Defaults to the current directory.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
+
+        /// Also serve the tools that start the worker command of `oxabl.toml`:
+        /// `build`, `xref`, `listing` and `debug_listing`. The worker command is
+        /// code from the workspace folder and MCP has no prompt to ask the
+        /// person, so this option is the person's decision: use it only for a
+        /// workspace you trust.
+        #[arg(long)]
+        allow_build: bool,
     },
 
     /// Check for a newer oxabl release and install it.
@@ -616,8 +624,10 @@ enum Cli {
         #[arg(long, requires = "plan")]
         all: bool,
 
-        /// Treat these files as changed, as if each one had been edited.
-        #[arg(long, num_args = 1.., value_name = "PATH", requires = "plan")]
+        /// Treat these files as changed, as if each one had been edited: with
+        /// `--plan`, list the units that reach them; in a build, compile
+        /// them as well.
+        #[arg(long, num_args = 1.., value_name = "PATH")]
         files: Vec<PathBuf>,
 
         /// Treat every file that differs from this git revision as changed:
@@ -707,6 +717,11 @@ enum Cli {
         /// input as the content of FILE.
         #[arg(long, requires = "file")]
         stdin: bool,
+
+        /// Stop as `Ctrl-C` does when standard input ends. For a parent that
+        /// holds a pipe on it, so the build ends with its parent.
+        #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
+        stop_on_stdin_eof: bool,
 
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
@@ -1085,7 +1100,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             jobs: job_count(jobs),
         }),
         Cli::Lsp => run_lsp(),
-        Cli::Mcp { root } => mcp::run(root.as_deref()),
+        Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
         Cli::SelfUpdate {
             check,
             json,
@@ -1126,6 +1141,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             view,
             check_syntax,
             stdin,
+            stop_on_stdin_eof,
             file,
         } => build_cmd::run(build_cmd::Options {
             plan,
@@ -1151,6 +1167,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 view.as_deref()
             },
             stdin,
+            stop_on_stdin_eof,
             file: file.as_deref(),
         }),
     }

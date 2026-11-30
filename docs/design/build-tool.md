@@ -230,12 +230,18 @@ The planner has three sources of change. All three feed one decision.
 | Mode | Changed files | Use |
 | --- | --- | --- |
 | default | The refresh: files whose content changed since the store last saw them, plus new and deleted files. | Normal builds. |
-| `--files <path>...` | The named files, as if each one changed. | What-if, editor integration, parity checks. |
+| `--files <path>...` | The named files, as if each one changed. With `--plan` it lists the units; in a build it compiles them. | What-if, editor integration, agents that name what they changed, parity checks. |
 | `--since <rev>` | `git diff --name-only --no-renames <rev>` plus `git ls-files --others --exclude-standard`, as if each one changed. Oxabl runs the `git` binary; no libgit2. | CI: what a branch changes. |
 
 `--files` and `--since` still refresh the store first, so the graph is the graph of the
 working tree. They then add the named files to the change set. A named file that is not in
-the graph is reported as `unknown-file` and changes nothing.
+the graph is reported as `unknown-file` and changes nothing. In a build, `--files` is
+`BuildRequest::named`: the plan of the build takes the files as the plan of `--plan --files`
+does, so each unit that reaches a named file gets the reason `named` and rebuilds (a cache that
+holds its key can still give its outputs, which a build reports as fetched), and a named file
+that is no node of the graph is a note of the build. `--since` stays a `--plan` option.
+`--files` is refused (exit 2) with `--view`, `--check-syntax` and `--print-config`, and with
+`--probe` unless `--plan` is also given, because those paths would drop it with no message.
 
 ### Decision per unit
 

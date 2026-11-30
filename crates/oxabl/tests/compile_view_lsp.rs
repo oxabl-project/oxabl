@@ -462,7 +462,7 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
     let mut session = Session::start(dir.path());
     let a = canonical(&dir.path().join("src/a.p"));
     session.open(&a, "/* FAKE-HANG */\n");
-    send_view(&mut session, &a);
+    let hung = send_view(&mut session, &a);
     wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
     let slow = canonical(&dir.path().join("src/inc.i"));
     session.open(
@@ -480,6 +480,15 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
         );
         assert!(answer.get("error").is_none(), "{answer}");
     }
+
+    // The hung compile ends with the test, so that no worker is left running.
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": hung}
+    }));
+    session.wait_for(|m| m["id"] == json!(hung));
+    for pid in worker_pids(dir.path()) {
+        wait_until("a stopped worker", || !session::is_running(pid));
+    }
 }
 
 #[track_caller]
@@ -487,6 +496,13 @@ fn compile_command(session: &mut Session) -> Value {
     let answer = session.request("oxabl/compileCommand", json!({}));
     assert!(answer.get("error").is_none(), "{answer}");
     answer["result"]["command"].clone()
+}
+
+#[track_caller]
+fn compile_env(session: &mut Session) -> Value {
+    let answer = session.request("oxabl/compileCommand", json!({}));
+    assert!(answer.get("error").is_none(), "{answer}");
+    answer["result"]["env"].clone()
 }
 
 #[test]
@@ -534,5 +550,44 @@ fn the_compile_command_is_the_one_of_the_overlay_that_the_server_runs_with() {
         compile_command(&mut session),
         json!(["/opt/other/_progres", "-b"]),
         "the command that the confirmation names is the one of the overlay, as the compile reads it"
+    );
+}
+
+#[test]
+fn the_compile_command_answer_lists_the_environment_that_the_compile_runs_with() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let configured = compile_env(&mut session);
+    assert!(
+        configured["FAKE_AVM_XREF_LOG"].is_string(),
+        "the variable of oxabl.toml is listed: {configured}"
+    );
+    assert_eq!(configured.as_object().unwrap().len(), 1, "{configured}");
+
+    let overlay = dir.path().join("ci.toml");
+    std::fs::write(
+        &overlay,
+        "[build.workers]\ncommand = [\"/opt/other/_progres\"]\ncount = 1\n\
+         [build.workers.env]\nLD_PRELOAD = \"/tmp/x.so\"\nPROPATH = \"a,b\"\n",
+    )
+    .unwrap();
+    let env = [("OXABL_BUILD_OVERLAY", overlay.to_str().unwrap())];
+    let (mut session, _) = Session::launch_with(
+        dir.path(),
+        json!({"capabilities": {}}),
+        session::Launch {
+            env: &env,
+            ..session::Launch::default()
+        },
+        |_| {},
+    )
+    .await_initialize();
+
+    let merged = compile_env(&mut session);
+    assert_eq!(merged["LD_PRELOAD"], "/tmp/x.so", "{merged}");
+    assert_eq!(merged["PROPATH"], "a,b", "{merged}");
+    assert!(
+        merged["FAKE_AVM_XREF_LOG"].is_string(),
+        "the overlay merges over oxabl.toml: {merged}"
     );
 }

@@ -285,6 +285,33 @@ pub fn started_pids(log: &Path) -> Vec<u32> {
         .collect()
 }
 
+/// Waits until none of `pids` exists, or fails after `within`. A fake worker that
+/// is still there then is killed, so that a failed test leaves no process behind.
+pub fn assert_gone(pids: &[u32], within: std::time::Duration) {
+    let deadline = std::time::Instant::now() + within;
+    while pids.iter().any(|pid| process_exists(*pid)) {
+        if std::time::Instant::now() >= deadline {
+            let alive: Vec<u32> = pids
+                .iter()
+                .copied()
+                .filter(|pid| process_exists(*pid))
+                .collect();
+            for pid in &alive {
+                let is_fake = fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("oxabl_fake_avm"));
+                if is_fake {
+                    std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status()
+                        .ok();
+                }
+            }
+            panic!("a worker is still alive after {within:?}: {alive:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 pub fn process_exists(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }

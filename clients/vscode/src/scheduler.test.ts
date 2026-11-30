@@ -112,4 +112,77 @@ describe("Scheduler", () => {
     vi.advanceTimersByTime(10_000);
     expect(calls).toEqual({ start: 1, cancel: 1 });
   });
+
+  describe("claim", () => {
+    it("is granted at once when no build runs, and a build that a change wants waits for its release", async () => {
+      const { calls, scheduler } = setup();
+      const claim = scheduler.claim();
+      const release = await claim.granted;
+      expect(release).toBeTypeOf("function");
+      scheduler.request();
+      vi.advanceTimersByTime(5_000);
+      expect(calls.start).toBe(0);
+      release!();
+      vi.advanceTimersByTime(0);
+      expect(calls.start).toBe(1);
+    });
+
+    it("waits for the running build, which it does not stop, and comes before the next build", async () => {
+      const { calls, scheduler } = setup();
+      scheduler.requestNow();
+      vi.advanceTimersByTime(0);
+      expect(calls.start).toBe(1);
+      let granted = false;
+      const claim = scheduler.claim();
+      void claim.granted.then(() => (granted = true));
+      await Promise.resolve();
+      expect(granted).toBe(false);
+      expect(calls.cancel).toBe(0);
+      scheduler.request();
+      expect(calls.cancel).toBe(1);
+      scheduler.exited();
+      const release = await claim.granted;
+      expect(granted).toBe(true);
+      vi.advanceTimersByTime(5_000);
+      expect(calls.start).toBe(1);
+      release!();
+      vi.advanceTimersByTime(0);
+      expect(calls.start).toBe(2);
+    });
+
+    it("gives the root to one claim at a time", async () => {
+      const { scheduler } = setup();
+      const first = await scheduler.claim().granted;
+      let second = false;
+      void scheduler.claim().granted.then(() => (second = true));
+      await Promise.resolve();
+      expect(second).toBe(false);
+      first!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(second).toBe(true);
+    });
+
+    it("can be given up while it waits, and then holds nothing", async () => {
+      const { calls, scheduler } = setup();
+      scheduler.requestNow();
+      vi.advanceTimersByTime(0);
+      const claim = scheduler.claim();
+      claim.abandon();
+      expect(await claim.granted).toBeUndefined();
+      scheduler.exited();
+      expect(scheduler.isRunning()).toBe(false);
+      expect(calls.start).toBe(1);
+    });
+
+    it("is not given up once the root is held", async () => {
+      const { scheduler } = setup();
+      const claim = scheduler.claim();
+      const release = await claim.granted;
+      claim.abandon();
+      expect(scheduler.isRunning()).toBe(true);
+      release!();
+      expect(scheduler.isRunning()).toBe(false);
+    });
+  });
 });

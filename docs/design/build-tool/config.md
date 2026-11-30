@@ -214,7 +214,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--plan` | Print the plan; compile nothing; start no worker. |
 | `--all` | With `--plan`, also list up-to-date units. |
 | `--probe` | With `--plan`, start the pool to probe the environment. |
-| `--files <path>...` | Treat these files as changed. |
+| `--files <path>...` | Treat these files as changed: with `--plan`, list the units that reach them; in a build, compile them as well. |
 | `--since <rev>` | Treat the files changed since `<rev>` as changed. |
 | `--json` | JSON plan, or JSON summary at the end of a build. |
 | `--events` | JSON lines on stdout while the build runs; human output goes to stderr. |

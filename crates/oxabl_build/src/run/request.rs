@@ -1,5 +1,6 @@
 //! What a caller asks of `oxabl build`.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::cache::{ArtifactCache, Mode, NoCache};
@@ -25,6 +26,9 @@ pub struct BuildRequest<'a> {
     pub wait_lock: Option<Duration>,
     /// Mark the workspace lock so a newer build may stop this one.
     pub yield_to_newer: bool,
+    /// Files to treat as changed, as `--plan --files` does: each unit that
+    /// reaches one rebuilds, on top of what the refresh found different.
+    pub named: Vec<PathBuf>,
 }
 
 impl Default for BuildRequest<'_> {
@@ -38,6 +42,7 @@ impl Default for BuildRequest<'_> {
             mode: Mode::Ci,
             wait_lock: None,
             yield_to_newer: false,
+            named: Vec::new(),
         }
     }
 }
