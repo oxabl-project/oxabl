@@ -30,7 +30,7 @@ impl FileSystem for CannotList {
     }
 }
 
-fn files(entries: &[(&str, &str)]) -> InMemoryFileSystem {
+pub(crate) fn files(entries: &[(&str, &str)]) -> InMemoryFileSystem {
     let mut fs = InMemoryFileSystem::new();
     for (path, text) in entries {
         fs.insert(PathBuf::from(path), *text);
@@ -40,7 +40,7 @@ fn files(entries: &[(&str, &str)]) -> InMemoryFileSystem {
 
 /// The answer at the `|` of `marked`, the text of `/ws/<name>`, with a base
 /// of that text.
-fn ask(fs: &dyn FileSystem, name: &str, marked: &str) -> Option<CompletionList> {
+pub(crate) fn ask(fs: &dyn FileSystem, name: &str, marked: &str) -> Option<CompletionList> {
     let at = marked.find('|').expect("a cursor");
     let text = marked.replacen('|', "", 1);
     let config = PipelineConfig {

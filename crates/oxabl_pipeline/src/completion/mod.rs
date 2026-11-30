@@ -38,7 +38,7 @@ use oxabl_workspace::{DirEntry, FileSystem};
 pub use call_fill::{
     CallArguments, CallFillRequest, DeclaredCallees, ItemAction, OpenedCall, fill_call, open_call,
 };
-pub use handles::reference_documentation;
+pub use handles::{STORED_AT, reference_documentation};
 pub use header::{ClassHeader, class_header};
 pub use listing_cache::{CachedListing, LISTING_TTL, ListingCache, MAX_LISTINGS};
 pub use members::{ClassMemo, MemoView, member_documentation};

@@ -33,6 +33,9 @@ const MAX_VALUE_TOKENS: usize = 24;
 /// How many `same_as` links one handle type follows.
 const MAX_SAME_AS: usize = 4;
 
+/// The event that a test counts: one read of the statement at a site.
+pub const STORED_AT: &str = "handles.stored_at";
+
 /// What a receiver that is no class of the workspace is.
 #[derive(Clone, Copy)]
 enum Special {
@@ -476,6 +479,7 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
 
     /// What the statement at the name `span` stores into the variable.
     fn stored_at(&self, e: &Expanded<'_>, span: VirtualSpan, write: bool, depth: u8) -> Stored {
+        oxabl_common::test_tally::count(STORED_AT);
         let at = e.tokens.partition_point(|t| t.start < span.start);
         if e.tokens.get(at).is_none_or(|t| t.start != span.start) {
             return Stored::Nothing;

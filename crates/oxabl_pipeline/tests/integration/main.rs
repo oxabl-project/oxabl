@@ -4,6 +4,7 @@
 //! avoids linking dozens of nearly identical executables per test run.
 
 mod class_name_span;
+mod completion_handle_cost;
 mod completion_listing_cache;
 mod completion_paths;
 mod completion_types;
