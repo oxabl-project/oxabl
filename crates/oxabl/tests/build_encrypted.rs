@@ -320,17 +320,32 @@ fn with_dlc() -> (Built, TempDir) {
         "dlc_dir": dlc.path().to_string_lossy(),
         "env": { "dlc": "/usr/dlc", "propath": "/usr/dlc/tty" },
     }));
+    workspace.env(
+        "OXABL_DLC_CACHE_DIR",
+        Some(&dlc.path().join("oxabl-cache").to_string_lossy()),
+    );
     (workspace, dlc)
 }
 
-/// Gives a file the modification time of an hour ago, as an installed file has.
+/// The cache file of the hashes of the installation, when one was written.
+fn dlc_cache(dlc: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dlc.join("oxabl-cache"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "bin"))
+}
+
+/// Gives a file a fixed modification time that is long past, as an installed
+/// file has. It is the same for every file, so that a file that a test
+/// writes again has the time it had, whatever the second the test runs in.
 fn settle(file: &Path) {
-    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
     std::fs::File::options()
         .write(true)
         .open(file)
         .unwrap()
-        .set_modified(old)
+        .set_modified(time)
         .unwrap();
 }
 
@@ -399,8 +414,7 @@ fn a_hash_of_a_settled_dlc_file_is_kept_by_its_size_and_time() {
     let (workspace, dlc) = with_dlc();
     let file = dlc.path().join("tty/readme");
     let before = key_of(&workspace.plan(), "src/enc.p");
-    let cache = workspace.path(".oxabl/build/dlc-tree-hashes.bin");
-    assert!(cache.is_file(), "the phase keeps its hashes");
+    let cache = dlc_cache(dlc.path()).expect("the phase keeps its hashes");
 
     // Same size, same time: the stored hash stands for the file, and no
     // worker reads it again.
@@ -414,6 +428,113 @@ fn a_hash_of_a_settled_dlc_file_is_kept_by_its_size_and_time() {
     bytes[middle] ^= 0xff;
     std::fs::write(&cache, &bytes).unwrap();
     assert_ne!(key_of(&workspace.plan(), "src/enc.p"), before);
+}
+
+/// A copy of the root of `built` with no state directory, as a workspace that
+/// was never built in has, and the plan that `built` makes for it.
+fn plan_in_copy(built: &Built) -> Value {
+    let copy = TempDir::new().unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(format!("{}/.", built.root().display()))
+        .arg(copy.path())
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_dir_all(copy.path().join(".oxabl")).ok();
+    let mut command = built.command(&["--plan", "--probe", "--json", "--all"]);
+    command.current_dir(copy.path());
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn the_hashes_of_an_installation_are_shared_by_workspaces_and_never_by_two_installations() {
+    let (first, dlc) = with_dlc();
+    let readme = dlc.path().join("tty/readme");
+    settle(&readme);
+    let before = key_of(&first.plan(), "src/enc.p");
+
+    // The same size and time: where a row holds, no worker reads the file.
+    std::fs::write(&readme, "A FILE\n").unwrap();
+    settle(&readme);
+    assert_eq!(
+        key_of(&plan_in_copy(&first), "src/enc.p"),
+        before,
+        "a workspace with a new state directory uses the rows of the first"
+    );
+
+    // Another installation, at another path, reads the file.
+    first.set_environment(&serde_json::json!({
+        "dlc_dir": dlc.path().to_string_lossy(),
+        "env": { "dlc": "/usr/other-dlc", "propath": "/usr/other-dlc/tty" },
+    }));
+    assert_ne!(
+        key_of(&plan_in_copy(&first), "src/enc.p"),
+        before,
+        "the rows belong to the installation that made them"
+    );
+}
+
+#[test]
+fn a_plan_that_lists_other_directories_keeps_the_rows_of_the_first() {
+    let (workspace, dlc) = with_dlc();
+    let first_plan = workspace.plan();
+    assert!(first_plan.is_object());
+    let cache = dlc_cache(dlc.path()).expect("the phase keeps its hashes");
+    let size = std::fs::metadata(&cache).unwrap().len();
+
+    // The same installation with a PROPATH of the subdirectory only.
+    workspace.set_environment(&serde_json::json!({
+        "dlc_dir": dlc.path().to_string_lossy(),
+        "env": { "dlc": "/usr/dlc", "propath": "/usr/dlc/tty/deep" },
+    }));
+    workspace.plan();
+    assert!(
+        std::fs::metadata(&cache).unwrap().len() >= size,
+        "the rows of $DLC/tty stay"
+    );
+}
+
+#[test]
+fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_why() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: the superuser reads any file");
+        return;
+    }
+    let (workspace, dlc) = with_dlc();
+    let secret = dlc.path().join("tty/readme");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let plan = workspace.plan();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"]).iter().any(|reason| reason
+            == "encrypted-propath: $DLC/tty/readme: the worker cannot read it"),
+        "{plan}"
+    );
+    assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
+}
+
+#[test]
+fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and_not_the_build() {
+    use std::os::unix::ffi::OsStrExt;
+    let (workspace, dlc) = with_dlc();
+    let name = std::ffi::OsStr::from_bytes(b"\xff.i");
+    std::fs::write(dlc.path().join("tty").join(name), "x").unwrap();
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason
+                .starts_with("encrypted-propath: $DLC/tty: a file name cannot be read")),
+        "{plan}"
+    );
+    assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
 #[test]
@@ -462,6 +583,22 @@ fn a_propath_entry_outside_the_workspace_gives_no_key_and_says_why() {
             .any(|reason| reason.starts_with("outside-workspace: ")),
         "{plan}"
     );
+}
+
+#[test]
+fn a_propath_entry_inside_a_directory_that_the_walk_skips_gives_no_key_and_says_why() {
+    let workspace = workspace();
+    workspace.write("vendor/.hg/x.i", PLAIN_INCLUDE);
+    workspace.reconfigure("include_paths = [\"src\", \"vendor/.hg\"]", "");
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"]).iter().any(|reason| reason
+            == "encrypted-propath: vendor/.hg is inside .hg, which the key does not read"),
+        "{plan}"
+    );
+    assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
 #[test]
@@ -725,6 +862,85 @@ fn declared_chain(second: &str) -> Built {
     workspace
 }
 
+/// `src/enc.p` (encrypted) includes `inc/plain.i`, which it declares; `plain`
+/// is the text of that file. `inc/x.i` is a plain include and `inc/enc3.i` an
+/// encrypted one that includes `inc/x.i`.
+fn declared_plain(plain: &str) -> Built {
+    let workspace = fresh();
+    workspace.write("src/inc/x.i", PLAIN_INCLUDE);
+    workspace.write("src/inc/enc3.i", &encrypted("inc/x.i"));
+    workspace.write("src/inc/plain.i", plain);
+    workspace.write("src/enc.p", &encrypted("inc/plain.i"));
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = [\"src/inc/plain.i\"]\n",
+    );
+    workspace
+}
+
+#[test]
+fn a_declared_file_that_is_not_encrypted_keys_the_unit_by_the_includes_it_reads() {
+    let workspace = declared_plain("{inc/x.i}\n");
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "declared-reads",
+        "{plan}"
+    );
+    let before = key_of(&plan, "src/enc.p");
+    workspace.build().succeeded();
+    workspace.write("src/inc/x.i", "MESSAGE \"changed\".\n");
+    let plan = workspace.plan();
+    assert_ne!(key_of(&plan, "src/enc.p"), before, "{plan}");
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "rebuild", "{plan}");
+}
+
+#[test]
+fn an_encrypted_file_that_a_declared_file_includes_needs_its_own_declaration() {
+    let workspace = declared_plain("{inc/enc3.i}\n");
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
+    let before = key_of(&plan, "src/enc.p");
+    workspace.write("src/inc/x.i", "MESSAGE \"changed\".\n");
+    assert_ne!(key_of(&workspace.plan(), "src/enc.p"), before);
+
+    // With a declaration of its own, the key is a declared one again.
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = [\"src/inc/plain.i\"]\n\"src/inc/enc3.i\" = [\"src/inc/x.i\"]\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "declared-reads",
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_declared_file_whose_includes_depend_on_its_context_takes_the_tree() {
+    for plain in [
+        "{inc/x.i &A=1}\n",
+        "{inc/{1}.i}\n",
+        "{&path}/x.i\n",
+        "&IF DEFINED(a) &THEN {inc/x.i} &ENDIF\n",
+        "{inc/missing.i}\n",
+        "{../outside.i}\n",
+    ] {
+        let workspace = declared_plain(plain);
+        let plan = workspace.plan();
+        assert_eq!(
+            unit(&plan, "src/enc.p")["closure"],
+            "propath-tree",
+            "{plain}: {plan}"
+        );
+    }
+}
+
 #[test]
 fn a_declared_file_that_is_encrypted_needs_a_declaration_of_its_own() {
     let workspace = declared_chain("");
@@ -763,6 +979,25 @@ fn a_declaration_of_a_file_that_is_not_encrypted_changes_nothing() {
     );
     let plan = workspace.plan();
     assert_eq!(unit(&plan, "src/plain.p")["closure"], "parsed", "{plan}");
+}
+
+#[test]
+fn r_code_with_no_source_that_a_declared_unit_could_bind_is_in_its_key() {
+    let workspace = declared();
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = []\n",
+    );
+    workspace.write("src/vendor/Bar.r", "one");
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "declared-reads",
+        "{plan}"
+    );
+    let before = key_of(&plan, "src/enc.p");
+    workspace.write("src/vendor/Bar.r", "two");
+    assert_ne!(key_of(&workspace.plan(), "src/enc.p"), before);
 }
 
 #[test]

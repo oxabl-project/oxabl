@@ -137,7 +137,7 @@ The worker to oxabl:
 | `RAW` | `ldb` `piece` `low` `high` `rows` `sha256` | One piece of a raw digest: `head` or its number, the record ids that bound it (`-` for an open end), its row count and the lower-case hex SHA-256 of its records. |
 | `RAW-END` | `ldb` `pieces` `files` `physical` | End of a raw digest share: the number of `RAW` lines, the number of `_File` rows and `PDBNAME` of the database. |
 | `FPRINT` | `ldb` `guid` `stamp` | `_Db._Db-guid` and `_DbStatus._DbStatus-CacheStamp`, each `?` when unavailable. |
-| `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir` or `none`; `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
+| `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir`, `none` or `unreadable` (a file that exists and that the worker cannot read); `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
 | `HASHSET-DONE` | `id` `sha256` | The digest of a `HASHSET` list. |
 | `OK` | `id` | A `PROPATH` or `OPTIONS` is defined. |
 | `MSG` | `req` `compile-name` `type` `number` `file` `row` `column` `text` | One compiler message. `type` is `error` or `warning`. `number`, `row` and `column` are `0` when the compiler gives none (warning 214, for example, has no position). `file` is empty when the compiler names no file; oxabl then uses the unit's path. |
@@ -394,14 +394,20 @@ oxabl sends `HASHTREE <id> <path> <limit>` to one worker. The worker lists every
 below the directory, at any depth and with links followed, and answers
 `TREE <id> <kind> <count> <now>`: `kind` is `tree`, and then `count` lines
 `TREE-FILE <id> <path> <size> <time>` follow (the path below the directory, `/`-separated, the
-size in bytes, and the modification time in whole seconds in the local time of the session), or
-`none` (not a directory), or `limit` (more than `limit` files; no line follows). `now` is the
-clock of the worker in the frame of the times, so that oxabl can tell a file that changed in the
-last 2 s without comparing two clocks. Oxabl hashes the files that its cache file
-(`<state>/dlc-tree-hashes.bin`: SHA-256, size and time) does not know, or that changed in the
-last 2 s, with `HASH` and `HASHSET` in rounds of at most 2,000 paths, as for a closure file, and a
-digest of a size other than the listed one is an error. A file that the listing counts is hashed
-once, whatever the number of directories that hold it.
+size in bytes, and the modification time in whole seconds since 1970 in UTC: the local time of the
+file less the offset of the session), or `none` (not a directory), or `limit` (more than `limit`
+files or directories; no line follows). A directory is read once for each `FULL-PATHNAME`, so a
+link back to one that was read adds nothing. The path is in the code page of the worker, and oxabl
+decodes it with that code page: a name that the code page cannot give spoils the listing of that
+directory (the units that use it get no key), not the build. `now` is the clock of the worker in
+the frame of the times, so that oxabl can tell a file that changed in the last 2 s without
+comparing two clocks. Oxabl hashes the files that its cache file (one for each installation in the
+user cache directory: SHA-256, size and time, see [compile-key.md](compile-key.md)) does not know,
+or that changed in the last 2 s, with `HASH` and `HASHSET` in rounds of at most 2,000 paths, as for
+a closure file, and a digest of a size other than the listed one is an error. A file that
+the listing counts is hashed once, whatever the number of directories that hold it. A file that
+the worker cannot read is answered `HASHED <id> unreadable - -` (a `HASHSET` line holds the word
+`unreadable`); it is never a failure of the worker.
 
 The phase costs one round trip per distinct `$DLC` path divided by the number of workers,
 plus one round trip on each worker, in parallel. Each round trip through a slow transport

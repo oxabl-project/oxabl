@@ -147,7 +147,8 @@ fn from_worker(digest: &FileDigest) -> EntryDigest {
     match digest {
         FileDigest::File { sha256, .. } => EntryDigest::Library(sha256.clone()),
         FileDigest::Dir => EntryDigest::Dir,
-        FileDigest::Absent => EntryDigest::Absent,
+        // An unreadable file never gets here: `hash_with_workers` refuses it.
+        FileDigest::Absent | FileDigest::Unreadable => EntryDigest::Absent,
     }
 }
 
@@ -167,7 +168,11 @@ fn worker_path(
     match std::fs::metadata(paths.absolute(entry)) {
         Ok(meta) if meta.is_dir() => Err(Resolved::Known(EntryDigest::Dir)),
         Ok(_) => Ok(Some(entry.to_string())),
-        Err(_) => Err(Resolved::Known(EntryDigest::Absent)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(Resolved::Known(EntryDigest::Absent))
+        }
+        // An entry that cannot be looked at is not an entry that is absent.
+        Err(_) => Err(Resolved::Unhashable),
     }
 }
 
@@ -228,7 +233,7 @@ fn hash_with_workers(
         resolved.insert(
             entry,
             match (digest, is_library) {
-                (FileDigest::Dir, true) => Resolved::Unhashable,
+                (FileDigest::Dir, true) | (FileDigest::Unreadable, _) => Resolved::Unhashable,
                 _ => Resolved::Known(from_worker(digest)),
             },
         );
@@ -501,19 +506,27 @@ pub fn compute(
         propaths: propath_digests,
     };
 
+    let unit_propaths: Vec<&[String]> = active
+        .iter()
+        .map(|at| {
+            layout.units[*at]
+                .propath
+                .map_or(&[][..], |id| layout.propaths[id].as_slice())
+        })
+        .collect();
     let routes = encrypted::routes(
         outcome,
         &paths,
         &settings.encrypted_reads,
         (&active_ids, &closures),
-        &candidates,
+        (&candidates, &unit_propaths),
     );
     let routed: Vec<_> = routes
         .into_iter()
         .zip(&active)
         .map(|(route, at)| (route, layout.units[*at].propath))
         .collect();
-    let dlc_trees = dlc_trees(pool, workspace, &base, &routed)?;
+    let dlc_trees = dlc_trees(pool, (workspace, environment), &base, &routed)?;
     let unit_paths: Vec<&str> = outcome.units.iter().map(|id| outcome.name(*id)).collect();
     let (read_sets, set_of) = encrypted::read_sets(
         workspace,
@@ -692,7 +705,7 @@ pub fn compute(
 /// tree key hold, from the workers.
 fn dlc_trees(
     pool: &mut Pool,
-    workspace: &BuildWorkspace,
+    (workspace, environment): (&BuildWorkspace, &Environment),
     base: &KeyBase,
     routed: &[(Option<encrypted::Route>, Option<usize>)],
 ) -> Result<dlc_tree::Trees, PoolError> {
@@ -707,9 +720,18 @@ fn dlc_trees(
     }
     let settings = &workspace.settings;
     let directories: Vec<String> = directories.into_iter().collect();
+    let installation = dlc_tree::Installation {
+        dlc: environment.facts.get("dlc").to_string(),
+        version: format!(
+            "{} {}",
+            environment.facts.get("dlc_version").trim_end(),
+            environment.facts.get("proversion")
+        ),
+    };
+    let cache = dlc_tree::cache_file(&installation);
     dlc_tree::trees(
         pool,
-        &settings.state_dir.join(dlc_tree::FILE),
+        cache.as_deref().map(|path| (path, &installation)),
         &directories,
         tree::file_limit(&settings.root),
     )
@@ -1192,4 +1214,29 @@ fn observed_files<'a>(
     }
     files.sort_unstable_by(|a, b| a.path.cmp(b.path));
     Ok((files, ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn an_entry_that_cannot_be_looked_at_is_not_an_entry_that_is_absent() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::TempDir::new().unwrap();
+        let locked = root.path().join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        let paths = PathMap::new(root.path(), None);
+        let libraries = BTreeMap::new();
+        let absent = worker_path(&paths, &libraries, "nothing");
+        assert!(matches!(absent, Err(Resolved::Known(EntryDigest::Absent))));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let hidden = worker_path(&paths, &libraries, "locked/inner");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(hidden, Err(Resolved::Unhashable)), "{hidden:?}");
+    }
 }

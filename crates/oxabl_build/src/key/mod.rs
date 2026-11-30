@@ -3,6 +3,7 @@
 pub mod closure;
 pub mod compile_key;
 pub mod compute;
+pub mod declared_closure;
 pub mod digest;
 pub mod dlc_tree;
 pub mod encode;

@@ -505,17 +505,25 @@ file vouched for).
 - A `$DLC` directory on the worker PROPATH (a directory outside the root, listed by the fake
   worker's `HASHTREE`): the unit has a key; a change, an addition and a removal of a file there
   change it; a file changed in the same second is read again; a settled file with the same size
-  and time keeps its hash; a damaged cache file costs a read and not a wrong key; a directory
-  over the limit gives no key.
+  and time keeps its hash; a damaged cache file costs a read and not a wrong key; the cache file
+  of an installation is shared by workspaces with new state directories and never by another
+  installation (`OXABL_DLC_CACHE_DIR` names its directory in a test; a test build uses none
+  without it); a plan of other directories keeps the rows of the first; a file that the worker
+  cannot read, and a name that the code page cannot give, give no key for the units that use the
+  directory and never an error of the build; a directory over the limit gives no key.
 - A unit that includes an encrypted file, and a user of a class that includes one, take the tree
   key. A listed class that has another reason takes it away.
-- No key and a reason for: an entry outside the root, a library directory, a walk of the root or of
+- No key and a reason for: an entry outside the root, an entry inside a directory that the walk
+  skips, a library directory, a walk of the root or of
   a `$DLC` directory cut by `OXABL-TEST-BOUND:build.tree-files@<n>` in the root path, a
   directory or file that cannot be read. A link to nothing does not.
 - A damaged hash cache gives the same key.
-- Declared reads: only declared files change the key (and the classes of the PROPATH); `[]` keys
-  by the unit alone; a missing file gives no key; an encrypted file that is not declared keeps the
-  tree; a declared file that is itself encrypted needs a declaration, down the chain; an overlay
+- Declared reads: only declared files change the key (and the classes of the PROPATH, and r-code
+  with no source); `[]` keys by the unit alone; a missing file gives no key; an encrypted file
+  that is not declared keeps the tree; a declared file that is itself encrypted needs a
+  declaration, down the chain; so does an encrypted file that a plain declared file includes, and
+  the includes of a plain declared file are in the key; a declared file whose includes depend on
+  the context (arguments, `&GLOBAL-DEFINE`, a computed or missing name) takes the tree; an overlay
   and a path outside the root are usage errors. The set under a declared key is never offered to a
   remote tier and never fetched from one (`build_cache_seam_api.rs`).
 - The cache write is blocked when a file appears on the PROPATH during the compile (V1), and when
@@ -524,8 +532,13 @@ file vouched for).
 
 The opt-in test `an_encrypted_program_is_compiled_again_when_its_include_changes`
 (`build_openedge/encrypted.rs`) encrypts a program with the `xcode` utility of the installation
-and runs `oxabl build` on a real AVM: a change of its plain include compiles it again and changes
-its r-code, and a file off the PROPATH does not.
+and runs `oxabl build` on a real AVM with a local cache: a build stores every compiled unit, the
+encrypted one too (the read checks pass on a real worker), a change of its plain include compiles
+it again and changes its r-code. It prints the time of a plan with no encrypted unit, of the first
+and the second plan with the tree, and of a build with nothing to do, so that the cost of the
+`$DLC` listing can be judged. `an_include_that_only_the_worker_directory_holds_is_in_the_key`
+asserts that the compiler does not find an include that only the working directory of the worker
+holds (error 293).
 
 ### Slice 8: remote cache
 

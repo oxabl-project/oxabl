@@ -194,6 +194,9 @@ impl Compile {
             .env_remove("CI")
             .env_remove("OXABL_BUILD_CACHE_DIR")
             .env("OXABL_CACHE_MODE", "ci")
+            // Below `.oxabl`, which no key holds; a run never reads the cache
+            // of the user.
+            .env("OXABL_DLC_CACHE_DIR", self.host.join(".oxabl/dlc-cache"))
             .arg("build")
             .args(args);
         command

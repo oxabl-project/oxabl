@@ -1,13 +1,16 @@
 //! The directories under `$DLC` on a PROPATH: what an include name can reach
 //! there, as the workers see it.
 //!
-//! A worker lists each directory with sizes and modification times. The
+//! A worker lists each directory with sizes and modification times (UTC). The
 //! workers of the `$DLC` hash phase hash each file that the cache file does
-//! not know under the same size and time, with SHA-256. The cache file is in
-//! the state directory, outside the store: it holds only files that were at
-//! least 2 s old when they were listed, and any damage gives an empty one.
+//! not know under the same size and time, with SHA-256. The cache file is
+//! one for each installation, in the user cache directory, so that every
+//! workspace and every new state directory shares it. It holds only files
+//! that were 2 s old when they were listed, names the installation (its real
+//! path and version) in its header, and any damage or difference gives an
+//! empty one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -17,10 +20,60 @@ use super::tree::{Cursor, Entry, read_cache, write_bytes};
 use super::{FileDigest, TreeAnswer};
 use crate::worker::{Pool, PoolError};
 
-/// The file in the state directory.
-pub const FILE: &str = "dlc-tree-hashes.bin";
+const MAGIC: &[u8; 8] = b"OXDLC002";
 
-const MAGIC: &[u8; 8] = b"OXDLC001";
+/// The directory of the cache files. A test build uses only a directory that
+/// this variable names, so that a test never reads or writes the cache of the
+/// user.
+pub const DIRECTORY_VARIABLE: &str = "OXABL_DLC_CACHE_DIR";
+
+/// The installation the workers see: where `$DLC` is, and which version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+    pub dlc: String,
+    pub version: String,
+}
+
+impl Installation {
+    fn file_name(&self) -> String {
+        let mut hasher = blake3::Hasher::new_derive_key("oxabl 2026-11 dlc tree cache v2");
+        for part in [&self.dlc, &self.version] {
+            hasher.update(&u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+        format!("dlc-{}.bin", &hasher.finalize().to_hex()[..32])
+    }
+}
+
+/// The cache file of `installation`, or `None` when no cache is used. The
+/// directory is [`DIRECTORY_VARIABLE`], or the user cache directory when the
+/// mode is `developer` (the file is trusted as the local build cache is). A
+/// test build uses no directory but the one the variable names.
+pub fn cache_file(installation: &Installation) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let directory = match var(DIRECTORY_VARIABLE) {
+        Some(directory) => PathBuf::from(directory),
+        None if oxabl_common::schema_files_parsed().is_some() => return None,
+        None => {
+            let developer = match var("OXABL_CACHE_MODE") {
+                Some(mode) => mode == "developer",
+                None => var("CI").is_none(),
+            };
+            if !developer {
+                return None;
+            }
+            if cfg!(target_os = "macos") {
+                PathBuf::from(var("HOME")?).join("Library/Caches/oxabl/dlc")
+            } else {
+                match var("XDG_CACHE_HOME") {
+                    Some(cache) => PathBuf::from(cache).join("oxabl/dlc"),
+                    None => PathBuf::from(var("HOME")?).join(".cache/oxabl/dlc"),
+                }
+            }
+        }
+    };
+    Some(directory.join(installation.file_name()))
+}
 
 /// A file this young, in the worker's own clock, may change again in the
 /// same tick and is hashed at each build.
@@ -64,6 +117,7 @@ fn list_all<'a>(
         let listing = match pool.list_dlc_tree(entry, u64::try_from(limit).unwrap_or(u64::MAX))? {
             TreeAnswer::Absent => Err(format!("{entry} is not a directory")),
             TreeAnswer::Limit => Err(format!("{entry} holds more than {limit} files")),
+            TreeAnswer::Failed(why) => Err(format!("{entry}: {why}")),
             TreeAnswer::Files { files, now } => Ok(files
                 .into_iter()
                 .map(|file| Listed {
@@ -119,18 +173,17 @@ fn hash_files(
         for (path, digest) in pool.hash_dlc_files(round)? {
             let sha = match (&digest, sizes.get(path.as_str())) {
                 (FileDigest::File { size, sha256 }, Some(listed)) if size == listed => {
-                    sha256_bytes(sha256)
+                    sha256_bytes(sha256).ok_or("the worker gave no digest")
                 }
-                _ => None,
+                (FileDigest::Unreadable, _) => Err("the worker cannot read it"),
+                _ => Err("it changed while the build hashed it"),
             };
             match sha {
-                Some(sha) => {
+                Ok(sha) => {
                     hashes.sha.insert(path, sha);
                 }
-                None => {
-                    hashes
-                        .failures
-                        .insert(path, "it changed while the build hashed it");
+                Err(why) => {
+                    hashes.failures.insert(path, why);
                 }
             }
         }
@@ -140,14 +193,17 @@ fn hash_files(
 
 /// Lists and hashes the directories `entries` (`$DLC` or `$DLC/...`), at most
 /// `limit` files each. A directory that cannot be listed, or holds more
-/// files, gives a reason and no tree; a worker that fails is an error.
+/// files, gives a reason and no tree; a worker that fails is an error. The
+/// rows of the cache file for the other directories stay.
 pub fn trees(
     pool: &mut Pool,
-    cache: &Path,
+    cache: Option<(&Path, &Installation)>,
     entries: &[String],
     limit: usize,
 ) -> Result<Trees, PoolError> {
-    let loaded = load(cache);
+    let loaded = cache
+        .map(|(path, installation)| load(path, installation))
+        .unwrap_or_default();
     let listings = list_all(pool, entries, limit)?;
     let files: Vec<&Listed> = listings
         .iter()
@@ -155,23 +211,25 @@ pub fn trees(
         .flatten()
         .collect();
     let hashes = hash_files(pool, &files, &loaded)?;
-    let rows: FxHashMap<String, Row> = files
+    let mut rows: FxHashMap<String, Row> = loaded
         .iter()
-        .filter(|file| file.settled)
-        .filter_map(|file| {
-            let hash = *hashes.sha.get(&file.canonical)?;
-            let row = Row {
-                size: file.size,
-                modified: file.modified,
-                hash,
-            };
-            Some((file.canonical.clone(), row))
-        })
+        .filter(|(path, _)| !entries.iter().any(|entry| in_directory(path, entry)))
+        .map(|(path, row)| (path.clone(), *row))
         .collect();
-    if rows != loaded
-        && let Some(bytes) = encode(&rows)
+    rows.extend(files.iter().filter(|file| file.settled).filter_map(|file| {
+        let hash = *hashes.sha.get(&file.canonical)?;
+        let row = Row {
+            size: file.size,
+            modified: file.modified,
+            hash,
+        };
+        Some((file.canonical.clone(), row))
+    }));
+    if let Some((path, installation)) = cache
+        && rows != loaded
+        && let Some(bytes) = encode(&rows, installation)
     {
-        write_bytes(cache, bytes);
+        write_bytes(path, bytes);
     }
     Ok(listings
         .into_iter()
@@ -197,13 +255,30 @@ fn entry_of(
     Ok(Arc::new(Entry::new(entry, files)))
 }
 
-fn load(path: &Path) -> FxHashMap<String, Row> {
+/// Whether the file `path` is below the directory `entry`.
+fn in_directory(path: &str, entry: &str) -> bool {
+    path.strip_prefix(entry)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn load(path: &Path, installation: &Installation) -> FxHashMap<String, Row> {
     read_cache(path)
-        .and_then(|bytes| decode(&bytes))
+        .and_then(|bytes| decode(&bytes, installation))
         .unwrap_or_default()
 }
 
-fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
+fn text(cursor: &mut Cursor<'_>) -> Option<String> {
+    let length = usize::try_from(u32::from_le_bytes(cursor.array()?)).ok()?;
+    String::from_utf8(cursor.take(length)?.to_vec()).ok()
+}
+
+fn put_text(bytes: &mut Vec<u8>, text: &str) -> Option<()> {
+    bytes.extend_from_slice(&u32::try_from(text.len()).ok()?.to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
+    Some(())
+}
+
+fn decode(bytes: &[u8], installation: &Installation) -> Option<FxHashMap<String, Row>> {
     let (body, sum) = bytes.split_at_checked(bytes.len().checked_sub(32)?)?;
     if blake3::hash(body).as_bytes() != sum {
         return None;
@@ -212,11 +287,17 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
     if cursor.take(MAGIC.len())? != MAGIC {
         return None;
     }
+    let held = Installation {
+        dlc: text(&mut cursor)?,
+        version: text(&mut cursor)?,
+    };
+    if held != *installation {
+        return None;
+    }
     let count = usize::try_from(cursor.u64()?).ok()?;
     let mut rows = FxHashMap::default();
     for _ in 0..count {
-        let length = usize::try_from(u32::from_le_bytes(cursor.array()?)).ok()?;
-        let path = String::from_utf8(cursor.take(length)?.to_vec()).ok()?;
+        let path = text(&mut cursor)?;
         let row = Row {
             size: cursor.u64()?,
             modified: cursor.i64()?,
@@ -227,15 +308,16 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
     cursor.is_empty().then_some(rows)
 }
 
-fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
+fn encode(rows: &FxHashMap<String, Row>, installation: &Installation) -> Option<Vec<u8>> {
     let mut sorted: Vec<(&String, &Row)> = rows.iter().collect();
     sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
     let mut bytes = Vec::with_capacity(rows.len() * 80 + 64);
     bytes.extend_from_slice(MAGIC);
+    put_text(&mut bytes, &installation.dlc)?;
+    put_text(&mut bytes, &installation.version)?;
     bytes.extend_from_slice(&u64::try_from(rows.len()).ok()?.to_le_bytes());
     for (path, row) in sorted {
-        bytes.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
-        bytes.extend_from_slice(path.as_bytes());
+        put_text(&mut bytes, path)?;
         bytes.extend_from_slice(&row.size.to_le_bytes());
         bytes.extend_from_slice(&row.modified.to_le_bytes());
         bytes.extend_from_slice(&row.hash);
@@ -243,4 +325,64 @@ fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
     let sum = *blake3::hash(&bytes).as_bytes();
     bytes.extend_from_slice(&sum);
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installation(dlc: &str, version: &str) -> Installation {
+        Installation {
+            dlc: dlc.to_string(),
+            version: version.to_string(),
+        }
+    }
+
+    fn rows() -> FxHashMap<String, Row> {
+        let row = Row {
+            size: 7,
+            modified: 1_700_000_000,
+            hash: [9; 32],
+        };
+        FxHashMap::from_iter([("$DLC/tty/readme".to_string(), row)])
+    }
+
+    #[test]
+    fn a_cache_file_belongs_to_the_installation_in_its_header() {
+        let ours = installation("/usr/dlc", "12.8.9 12.8");
+        let bytes = encode(&rows(), &ours).unwrap();
+        assert_eq!(decode(&bytes, &ours), Some(rows()));
+        assert_eq!(
+            decode(&bytes, &installation("/usr/other", "12.8.9 12.8")),
+            None
+        );
+        assert_eq!(
+            decode(&bytes, &installation("/usr/dlc", "12.8.10 12.8")),
+            None
+        );
+    }
+
+    #[test]
+    fn two_installations_have_two_cache_files() {
+        let names = [
+            installation("/usr/dlc", "12.8.9").file_name(),
+            installation("/usr/other", "12.8.9").file_name(),
+            installation("/usr/dlc", "12.8.10").file_name(),
+        ];
+        assert_eq!(
+            names
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn a_row_belongs_to_a_directory_only_below_it() {
+        assert!(in_directory("$DLC/tty/readme", "$DLC/tty"));
+        assert!(in_directory("$DLC/tty/readme", "$DLC"));
+        assert!(!in_directory("$DLC/ttyx/readme", "$DLC/tty"));
+        assert!(!in_directory("$DLC/tty", "$DLC/tty"));
+    }
 }

@@ -76,7 +76,7 @@ impl<'a> Rehasher<'a> {
                 FileDigest::File { sha256, .. } => {
                     sha256_bytes(&sha256).map_or(Seen::Unreadable, Seen::Sha256)
                 }
-                FileDigest::Dir | FileDigest::Absent => Seen::Unreadable,
+                FileDigest::Dir | FileDigest::Absent | FileDigest::Unreadable => Seen::Unreadable,
             });
         }
         Ok(match std::fs::read(self.root.join(name)) {

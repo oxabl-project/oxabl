@@ -5,18 +5,25 @@ use sha2::{Digest, Sha256};
 /// The answer to one `HASH`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDigest {
-    File { size: u64, sha256: String },
+    File {
+        size: u64,
+        sha256: String,
+    },
     Dir,
     Absent,
+    /// There is a file, and the worker could not read it.
+    Unreadable,
 }
 
 impl FileDigest {
-    /// The word a `HASHSET` list line holds: the digest, `dir` or `none`.
+    /// The word a `HASHSET` list line holds: the digest, `dir`, `none` or
+    /// `unreadable`.
     pub fn word(&self) -> &str {
         match self {
             FileDigest::File { sha256, .. } => sha256,
             FileDigest::Dir => "dir",
             FileDigest::Absent => "none",
+            FileDigest::Unreadable => "unreadable",
         }
     }
 }
@@ -27,7 +34,7 @@ pub struct TreeFile {
     /// The path below the listed directory, `/`-separated.
     pub path: String,
     pub size: u64,
-    /// The modification time in seconds, in the worker's own frame.
+    /// The modification time in seconds since 1970, in UTC.
     pub modified: i64,
 }
 
@@ -43,6 +50,8 @@ pub enum TreeAnswer {
     Absent,
     /// The directory holds more files than the limit of the request.
     Limit,
+    /// The listing cannot be used: a name the worker's code page cannot give.
+    Failed(String),
 }
 
 /// The digest a worker answers to a `HASHSET` of `entries`, which must be

@@ -13,6 +13,7 @@ use rustc_hash::FxHashMap;
 
 use super::compile_key::{Algorithm, ClosureFile, ClosureSource, EntryDigest, TreePart};
 use super::compute::{ClassPart, KeyBase};
+use super::declared_closure;
 use super::dlc_tree::Trees;
 use super::keyability::include_stays_in_tree;
 use super::tree::{Places, ROOT, ReadSet, ReadsKind, Scanner, Verifier, walked_entries};
@@ -34,31 +35,54 @@ pub enum Route {
     Declared(Vec<String>),
 }
 
+/// What the route of a unit asks about files.
+struct Probe<'a> {
+    /// Whether a file looks encrypted.
+    looks: &'a mut dyn FnMut(&str) -> bool,
+    /// The files that a file that is not encrypted reads through includes
+    /// ([`super::declared_closure::closure`]), or why oxabl cannot say.
+    reads: &'a mut dyn FnMut(&str) -> Result<Vec<String>, String>,
+}
+
 /// The route of a unit, from the encrypted files among the unit and its
 /// closure. `None` when no file looks encrypted. Every encrypted file must be
 /// declared for a [`Route::Declared`], and so must every encrypted file that a
-/// declaration names, down the chain: a declared file that is itself
-/// encrypted reads files that only its own declaration lists. One that is not
-/// declared gives the tree.
+/// declaration names, or that a declared file that is not encrypted includes,
+/// down the chain: a declared file that is itself encrypted reads files that
+/// only its own declaration lists. One that is not declared gives the tree,
+/// and so does a declared file whose includes oxabl cannot read.
 fn route_of(
     encrypted: &[&str],
     declared: &BTreeMap<String, Vec<String>>,
-    looks: &mut dyn FnMut(&str) -> bool,
+    probe: &mut Probe<'_>,
 ) -> Option<Route> {
     if encrypted.is_empty() {
         return None;
     }
     let mut reads: Vec<String> = Vec::new();
-    let mut pending: Vec<&str> = encrypted.to_vec();
-    let mut seen: std::collections::BTreeSet<&str> = pending.iter().copied().collect();
+    let mut pending: Vec<String> = encrypted.iter().map(|path| path.to_string()).collect();
+    let mut seen: std::collections::BTreeSet<String> = pending.iter().cloned().collect();
     while let Some(path) = pending.pop() {
-        let Some(files) = declared.get(path) else {
+        let Some(files) = declared.get(&path) else {
             return Some(Route::Tree);
         };
         for file in files {
             reads.push(file.clone());
-            if seen.insert(file) && looks(file) {
-                pending.push(file);
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            if (probe.looks)(file) {
+                pending.push(file.clone());
+                continue;
+            }
+            let Ok(below) = (probe.reads)(file) else {
+                return Some(Route::Tree);
+            };
+            for found in below {
+                reads.push(found.clone());
+                if seen.insert(found.clone()) && (probe.looks)(&found) {
+                    pending.push(found);
+                }
             }
         }
     }
@@ -74,7 +98,7 @@ pub fn routes(
     paths: &PathMap,
     declared: &BTreeMap<String, Vec<String>>,
     (units, closures): (&[u32], &[Vec<u32>]),
-    wanted: &[bool],
+    (wanted, propaths): (&[bool], &[&[String]]),
 ) -> Vec<Option<Route>> {
     let mut known: FxHashMap<String, bool> = FxHashMap::default();
     let mut looks_path = |path: &str| {
@@ -82,11 +106,14 @@ pub fn routes(
             .entry(path.to_string())
             .or_insert_with(|| !path.starts_with('$') && looks_encrypted(&paths.absolute(path)))
     };
+    // Keyed by the address of the PROPATH: units share one slice for each
+    // distinct PROPATH.
+    let mut below: FxHashMap<(usize, String), Result<Vec<String>, String>> = FxHashMap::default();
     units
         .iter()
         .zip(closures)
-        .zip(wanted)
-        .map(|((unit, closure), wanted)| {
+        .zip(wanted.iter().zip(propaths))
+        .map(|((unit, closure), (wanted, propath))| {
             if !wanted {
                 return None;
             }
@@ -99,7 +126,21 @@ pub fn routes(
             // set is made: it is no encrypted file that lacks a declaration.
             let mut looks_declared =
                 |path: &str| paths.absolute(path).is_file() && looks_path(path);
-            route_of(&encrypted, declared, &mut looks_declared)
+            let mut reads = |path: &str| {
+                below
+                    .entry((propath.as_ptr() as usize, path.to_string()))
+                    .or_insert_with(|| {
+                        declared_closure::closure(paths, propath, path, &mut |file| {
+                            !file.starts_with('$') && looks_encrypted(&paths.absolute(file))
+                        })
+                    })
+                    .clone()
+            };
+            let mut probe = Probe {
+                looks: &mut looks_declared,
+                reads: &mut reads,
+            };
+            route_of(&encrypted, declared, &mut probe)
         })
         .collect()
 }
@@ -146,6 +187,15 @@ fn owned_rcode(workspace: &BuildWorkspace, units: &[&str]) -> std::collections::
     owned
 }
 
+/// The directories of a PROPATH below the workspace root, as written.
+fn local_directories(propath: &[(String, EntryDigest)]) -> Vec<&str> {
+    propath
+        .iter()
+        .filter(|(entry, digest)| *digest == EntryDigest::Dir && !entry.starts_with(['$', '/']))
+        .map(|(entry, _)| entry.as_str())
+        .collect()
+}
+
 /// The `$DLC` directories that the key of a unit on `propath` holds, as
 /// [`walked_entries`] lists them.
 pub fn dlc_directories(propath: &[(String, EntryDigest)]) -> Vec<String> {
@@ -181,7 +231,7 @@ pub fn read_sets(
     });
     let mut sets: Vec<ReadSet> = Vec::new();
     let mut trees: FxHashMap<usize, Result<usize, String>> = FxHashMap::default();
-    let mut declared: BTreeMap<Vec<String>, Result<usize, String>> = BTreeMap::new();
+    let mut declared: BTreeMap<(Vec<String>, usize), Result<usize, String>> = BTreeMap::new();
     let mut of_unit = Vec::with_capacity(routed.len());
     for (route, propath) in routed {
         let made = match (route, propath) {
@@ -192,10 +242,13 @@ pub fn read_sets(
                     .or_insert_with(|| tree_set(&mut scanner, &mut sets, &base[*propath], dlc))
                     .clone(),
             ),
-            (Some(Route::Declared(reads)), Some(_)) => Some(
+            (Some(Route::Declared(reads)), Some(propath)) => Some(
                 declared
-                    .entry(reads.clone())
-                    .or_insert_with(|| declared_set(&mut scanner, &mut sets, reads))
+                    .entry((reads.clone(), *propath))
+                    .or_insert_with(|| {
+                        let directories = local_directories(&base[*propath]);
+                        declared_set(&mut scanner, &mut sets, (reads, &directories))
+                    })
                     .clone(),
             ),
         };
@@ -214,6 +267,11 @@ fn tree_set(
 ) -> Result<usize, String> {
     let fail = |why: String| format!("encrypted-propath: {why}");
     let walked = walked_entries(propath).map_err(fail)?;
+    for entry in local_directories(propath) {
+        if let Some(why) = scanner.skipped_entry(entry) {
+            return Err(fail(why));
+        }
+    }
     let mut entries = Vec::with_capacity(walked.len());
     for entry in &walked {
         let tree = match dlc.get(entry) {
@@ -229,14 +287,26 @@ fn tree_set(
     Ok(sets.len() - 1)
 }
 
+/// The set of a declared route: the declared files, and the r-code that the
+/// build does not own below the workspace directories of the PROPATH
+/// (`directories`), because a declaration cannot name the r-code that
+/// encrypted source binds.
 fn declared_set(
     scanner: &mut Scanner,
     sets: &mut Vec<ReadSet>,
-    reads: &[String],
+    (reads, directories): (&[String], &[&str]),
 ) -> Result<usize, String> {
-    let entry = scanner
-        .files(reads)
-        .map_err(|why| format!("encrypted-reads: {why}"))?;
+    let fail = |why: String| format!("encrypted-reads: {why}");
+    for directory in directories {
+        if let Some(why) = scanner.skipped_entry(directory) {
+            return Err(fail(why));
+        }
+    }
+    let mut files: Vec<String> = reads.to_vec();
+    files.extend(scanner.rcode_files(directories).map_err(fail)?);
+    files.sort();
+    files.dedup();
+    let entry = scanner.files(&files).map_err(fail)?;
     sets.push(ReadSet {
         kind: ReadsKind::Declared,
         entries: vec![entry],
@@ -378,15 +448,20 @@ mod tests {
     fn a_declared_file_that_is_encrypted_needs_a_declaration_down_the_chain() {
         let encrypted = |path: &str| path.ends_with("enc.i");
         let mut looks = |path: &str| encrypted(path);
+        let mut reads = |_: &str| Ok(Vec::new());
+        let mut probe = Probe {
+            looks: &mut looks,
+            reads: &mut reads,
+        };
         let first = declared(&[("a.p", &["inc/enc.i", "inc/x.i"])]);
-        assert_eq!(route_of(&["a.p"], &first, &mut looks), Some(Route::Tree));
+        assert_eq!(route_of(&["a.p"], &first, &mut probe), Some(Route::Tree));
 
         let chain = declared(&[
             ("a.p", &["inc/enc.i", "inc/x.i"]),
             ("inc/enc.i", &["inc/y.i", "a.p"]),
         ]);
         assert_eq!(
-            route_of(&["a.p"], &chain, &mut looks),
+            route_of(&["a.p"], &chain, &mut probe),
             Some(Route::Declared(
                 ["a.p", "inc/enc.i", "inc/x.i", "inc/y.i"]
                     .map(String::from)
@@ -394,16 +469,21 @@ mod tests {
             )),
             "a cycle of declarations ends"
         );
-        assert_eq!(route_of(&[], &chain, &mut looks), None);
+        assert_eq!(route_of(&[], &chain, &mut probe), None);
     }
 
     #[test]
     fn a_unit_with_an_encrypted_file_that_is_not_declared_takes_the_tree() {
         let mut looks = |_: &str| false;
+        let mut reads = |_: &str| Ok(Vec::new());
+        let mut probe = Probe {
+            looks: &mut looks,
+            reads: &mut reads,
+        };
         let some = declared(&[("a.p", &[])]);
-        assert_eq!(route_of(&["b.p"], &some, &mut looks), Some(Route::Tree));
+        assert_eq!(route_of(&["b.p"], &some, &mut probe), Some(Route::Tree));
         assert_eq!(
-            route_of(&["a.p"], &some, &mut looks),
+            route_of(&["a.p"], &some, &mut probe),
             Some(Route::Declared(Vec::new()))
         );
     }

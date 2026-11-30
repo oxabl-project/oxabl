@@ -319,6 +319,46 @@ impl Scanner {
         scanned
     }
 
+    /// Why the directory `entry` (root-relative) is not walked, when it is
+    /// inside a directory that the walk skips.
+    pub fn skipped_entry(&self, entry: &str) -> Option<String> {
+        let root = lexical(&self.places.root);
+        let at = lexical(&self.places.root.join(entry));
+        let below = at.strip_prefix(&root).ok()?;
+        if let Some(name) = below
+            .components()
+            .filter_map(|part| part.as_os_str().to_str())
+            .find(|name| SKIPPED_NAMES.contains(name))
+        {
+            return Some(format!(
+                "{entry} is inside {name}, which the key does not read"
+            ));
+        }
+        self.places
+            .skip
+            .iter()
+            .any(|dir| at.starts_with(lexical(dir)))
+            .then(|| format!("{entry} is inside a directory that the build writes"))
+    }
+
+    /// The r-code that the build does not own below the directories
+    /// `entries` (root-relative): any such file can be bound by a compile.
+    pub fn rcode_files(&self, entries: &[&str]) -> Result<Vec<String>, String> {
+        let paths = self.paths();
+        let mut files: Vec<String> = Vec::new();
+        for entry in entries {
+            files.extend(
+                self.walk(entry, &paths)?
+                    .into_iter()
+                    .map(|found| found.canonical)
+                    .filter(|canonical| is_rcode_name(canonical.as_bytes())),
+            );
+        }
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }
+
     /// The files `declared`, as one entry. A file that is not there, or cannot
     /// be read, is an error.
     pub fn files(&mut self, declared: &[String]) -> Result<Arc<Entry>, String> {
@@ -371,6 +411,21 @@ impl Scanner {
 fn is_written_ignore(item: &walkdir::DirEntry) -> bool {
     item.file_name() == ignore::FILE
         && std::fs::read_to_string(item.path()).is_ok_and(|text| text == ignore::CONTENT)
+}
+
+/// `path` with `.` and `..` resolved by name, with no file system access.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn is_not_found(error: &std::io::Error) -> bool {

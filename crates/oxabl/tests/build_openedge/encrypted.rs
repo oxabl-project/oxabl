@@ -1,7 +1,10 @@
 //! A unit that XCODE encrypts, on a real AVM: the compiler reports no include
 //! made inside it, so the key holds every file below the workspace root and
 //! every file of the `$DLC` directories on the PROPATH, as the workers see
-//! them. A test prints what it learns about the worker (`--nocapture`).
+//! them. A test prints what it learns about the worker and what the tree
+//! costs (`--nocapture`).
+
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -52,9 +55,19 @@ fn key_of(plan: &Value) -> String {
         .to_string()
 }
 
+/// The time that `action` takes.
+fn timed(action: impl FnOnce()) -> Duration {
+    let started = Instant::now();
+    action();
+    started.elapsed()
+}
+
 /// An encrypted program that includes a plain include: the key is a tree key,
-/// a build compiles it, and a change of the include compiles it again and the
-/// r-code differs.
+/// a build compiles it and stores it in a local cache (the read checks pass
+/// on a real worker), and a change of the include compiles it again and the
+/// r-code differs. The test prints what the tree costs: a plan with no
+/// encrypted unit, the first plan with the tree (which hashes the `$DLC`
+/// directories), a second plan, and a build with nothing to do.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn an_encrypted_program_is_compiled_again_when_its_include_changes() {
@@ -69,14 +82,27 @@ fn an_encrypted_program_is_compiled_again_when_its_include_changes() {
         },
     );
     workspace.write("src/inc/value.i", INCLUDE_ONE);
+    workspace.write("src/plain.p", "{inc/value.i}\nMESSAGE fromInclude.\n");
+    eprintln!(
+        "plan with no encrypted unit: {:?}",
+        timed(|| {
+            workspace.plan();
+        })
+    );
     encrypt(&workspace, &target, PROGRAM);
 
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let plan = workspace.plan();
     eprintln!(
         "first plan with the tree: {:?}; PROPATHs: {}",
         started.elapsed(),
         plan["propaths"]
+    );
+    eprintln!(
+        "second plan with the tree: {:?}",
+        timed(|| {
+            workspace.plan();
+        })
     );
     eprintln!("{}", startup_propath(&workspace, &target));
     assert_eq!(
@@ -85,13 +111,30 @@ fn an_encrypted_program_is_compiled_again_when_its_include_changes() {
         "{plan}"
     );
     let first = key_of(&plan);
-    workspace.build(&[], 0);
+    let cache = tempfile::TempDir::new().unwrap();
+    let output = workspace.build_with_cache(&["--json"], 0, "developer", Some(cache.path()));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(
+        report["cache"]["stored"], report["summary"]["compiled"],
+        "every compiled unit passes the read checks and is stored, the encrypted one too: {report}"
+    );
+    assert!(
+        !report["notes"].to_string().contains("outside the closure"),
+        "the compiler opened a file that the key does not hold: {}",
+        report["notes"]
+    );
     let before = workspace.rcode();
     let rcode = before.get("enc.r").expect("enc.r").clone();
     assert_eq!(
         unit(&workspace.plan(), "src/enc.p")["action"],
         "up-to-date",
         "a second build has nothing to compile"
+    );
+    eprintln!(
+        "build with nothing to do: {:?}",
+        timed(|| {
+            workspace.build_with_cache(&["--json"], 0, "developer", Some(cache.path()));
+        })
     );
 
     workspace.write("src/inc/value.i", INCLUDE_TWO);
@@ -115,9 +158,10 @@ fn startup_propath(workspace: &Compile, target: &crate::common::openedge::Target
 }
 
 /// An include that only the working directory of the worker holds, in an
-/// encrypted program. The working directory is the workspace root, which the
-/// key holds whole, so a change of the file changes the key whatever the
-/// compiler does with the name. The test prints what the compiler did.
+/// encrypted program. On OpenEdge 12.8 the working directory is not a read
+/// path: the compiler does not find the file and fails with error 293, so the
+/// key needs nothing for it. The test fails when a compiler finds the file,
+/// because the key would then have to cover the directory.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn an_include_that_only_the_worker_directory_holds_is_in_the_key() {
@@ -134,19 +178,19 @@ fn an_include_that_only_the_worker_directory_holds_is_in_the_key() {
     workspace.write("cwdonly.i", INCLUDE_ONE);
     encrypt(&workspace, &target, "{cwdonly.i}\nMESSAGE fromInclude.\n");
     eprintln!("{}", startup_propath(&workspace, &target));
-    let plan = workspace.plan();
-    let first = key_of(&plan);
 
-    let mut command = workspace.oxabl(&[]);
-    let output = command.output().expect("oxabl runs");
-    eprintln!(
-        "the compiler, with an include only in the working directory: exit {:?}\n{}\n{}",
-        output.status.code(),
+    let output = workspace.oxabl(&[]).output().expect("oxabl runs");
+    let said = format!(
+        "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-
-    workspace.write("cwdonly.i", INCLUDE_TWO);
-    let plan = workspace.plan();
-    assert_ne!(key_of(&plan), first, "{plan}");
+    eprintln!(
+        "the compiler, with an include only in the working directory: exit {:?}\n{said}",
+        output.status.code()
+    );
+    assert!(
+        !output.status.success() && said.contains("293"),
+        "the compiler must not find an include that only the working directory holds (error 293): {said}"
+    );
 }

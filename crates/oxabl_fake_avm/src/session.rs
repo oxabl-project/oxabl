@@ -137,6 +137,7 @@ impl Session {
             ),
             Hashed::Dir => emit(out, "HASHED", &[id, b"dir", b"-", b"-"]),
             Hashed::None => emit(out, "HASHED", &[id, b"none", b"-", b"-"]),
+            Hashed::Unreadable => emit(out, "HASHED", &[id, b"unreadable", b"-", b"-"]),
         }
     }
 
@@ -307,7 +308,7 @@ impl Session {
                                     "TREE-FILE",
                                     &[
                                         id,
-                                        file.path.as_bytes(),
+                                        &file.path,
                                         file.size.to_string().as_bytes(),
                                         file.modified.to_string().as_bytes(),
                                     ],

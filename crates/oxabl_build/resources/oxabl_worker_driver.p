@@ -67,7 +67,9 @@ DEFINE STREAM sDir.
 DEFINE TEMP-TABLE ttDir NO-UNDO
     FIELD iSeq AS INTEGER
     FIELD cRel AS CHARACTER CASE-SENSITIVE
-    INDEX ixSeq IS UNIQUE PRIMARY iSeq.
+    FIELD cFull AS CHARACTER CASE-SENSITIVE
+    INDEX ixSeq IS UNIQUE PRIMARY iSeq
+    INDEX ixFull cFull.
 DEFINE TEMP-TABLE ttTreeFile NO-UNDO
     FIELD iSeq  AS INTEGER
     FIELD cRel  AS CHARACTER CASE-SENSITIVE
@@ -1050,7 +1052,13 @@ PROCEDURE hashPath:
         pcSha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".
     ELSE DO:
         cPath = FILE-INFO:FULL-PATHNAME.
-        COPY-LOB FROM FILE cPath TO mData.
+        COPY-LOB FROM FILE cPath TO mData NO-ERROR.
+        /* A file that this user cannot read is a fact to report, not a failure of the worker. */
+        IF ERROR-STATUS:ERROR THEN DO:
+            SET-SIZE(mData) = 0.
+            ASSIGN pcKind = "unreadable" pcSize = "-" pcSha = "-".
+            RETURN.
+        END.
         pcSha = LOWER(HEX-ENCODE(MESSAGE-DIGEST("SHA-256", mData))).
         SET-SIZE(mData) = 0.
     END.
@@ -1108,11 +1116,13 @@ PROCEDURE hashSet:
 END PROCEDURE.
 
 /* HASHTREE: lists the regular files below a worker-side directory, links
-   followed, with the size and the modification time (seconds, in the local
-   time of this session) of each. The answer is "TREE id tree count now" and
-   count lines "TREE-FILE id path size time"; "none" when the path is not a
-   directory; "limit" when there are more than piLimit files. The files are
-   hashed afterwards, with HASH, by the files that the caller does not know. */
+   followed, with the size and the modification time (seconds since 1970 in
+   UTC: the local time of the file less the offset of this session) of each. A
+   directory that was seen before, by its full path, is read once. The answer
+   is "TREE id tree count now" and count lines "TREE-FILE id path size time";
+   "none" when the path is not a directory; "limit" when there are more than
+   piLimit files or directories. The files are hashed afterwards, with HASH,
+   by the files that the caller does not know. */
 PROCEDURE hashTree:
     DEFINE INPUT PARAMETER pcId    AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcPath  AS CHARACTER NO-UNDO.
@@ -1125,6 +1135,7 @@ PROCEDURE hashTree:
     DEFINE VARIABLE cName   AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cFull   AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cAttr   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cSeen   AS CHARACTER NO-UNDO.
     DEFINE VARIABLE iHead   AS INTEGER   NO-UNDO.
     DEFINE VARIABLE iTail   AS INTEGER   NO-UNDO.
     DEFINE VARIABLE iFiles  AS INTEGER   NO-UNDO.
@@ -1133,7 +1144,7 @@ PROCEDURE hashTree:
 
     EMPTY TEMP-TABLE ttDir.
     EMPTY TEMP-TABLE ttTreeFile.
-    iNow = INT64(TODAY - DATE(1, 1, 1970)) * 86400 + TIME.
+    iNow = INT64(TODAY - DATE(1, 1, 1970)) * 86400 + TIME - TIMEZONE * 60.
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
     cRoot = pcPath.
@@ -1149,7 +1160,7 @@ PROCEDURE hashTree:
     cRoot = FILE-INFO:FULL-PATHNAME.
 
     CREATE ttDir.
-    ASSIGN ttDir.iSeq = 1 ttDir.cRel = "".
+    ASSIGN ttDir.iSeq = 1 ttDir.cRel = "" ttDir.cFull = cRoot.
     ASSIGN iHead = 1 iTail = 1.
     DO WHILE iHead <= iTail AND NOT lOver:
         FIND ttDir WHERE ttDir.iSeq = iHead.
@@ -1164,9 +1175,16 @@ PROCEDURE hashTree:
             /* A link to nothing is no file. */
             IF FILE-INFO:FULL-PATHNAME = ? THEN NEXT.
             IF INDEX(FILE-INFO:FILE-TYPE, "D") > 0 THEN DO:
+                cSeen = FILE-INFO:FULL-PATHNAME.
+                /* A link back to a directory that was read. */
+                IF CAN-FIND(FIRST ttDir WHERE ttDir.cFull = cSeen) THEN NEXT.
                 iTail = iTail + 1.
+                IF iTail > piLimit THEN DO:
+                    lOver = TRUE.
+                    LEAVE.
+                END.
                 CREATE ttDir.
-                ASSIGN ttDir.iSeq = iTail ttDir.cRel = cPrefix + cName.
+                ASSIGN ttDir.iSeq = iTail ttDir.cRel = cPrefix + cName ttDir.cFull = cSeen.
                 NEXT.
             END.
             IF INDEX(FILE-INFO:FILE-TYPE, "F") = 0 THEN NEXT.
@@ -1180,7 +1198,7 @@ PROCEDURE hashTree:
                    ttTreeFile.cRel  = cPrefix + cName
                    ttTreeFile.iSize = FILE-INFO:FILE-SIZE
                    ttTreeFile.iMod  = INT64(FILE-INFO:FILE-MOD-DATE - DATE(1, 1, 1970)) * 86400
-                                      + FILE-INFO:FILE-MOD-TIME.
+                                      + FILE-INFO:FILE-MOD-TIME - TIMEZONE * 60.
         END.
         INPUT STREAM sDir CLOSE.
     END.

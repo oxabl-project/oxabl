@@ -233,6 +233,7 @@ impl Session {
             }),
             "dir" if size == "-" && sha256 == "-" => Ok(FileDigest::Dir),
             "none" if size == "-" && sha256 == "-" => Ok(FileDigest::Absent),
+            "unreadable" if size == "-" && sha256 == "-" => Ok(FileDigest::Unreadable),
             _ => Err(WorkerError::Protocol(format!(
                 "bad HASHED answer `{kind} {size} {sha256}`"
             ))),
@@ -256,7 +257,8 @@ impl Session {
 
     /// Lists the regular files below the worker-side directory `path`, with
     /// their sizes and modification times. At most `limit` files; more is
-    /// [`TreeAnswer::Limit`].
+    /// [`TreeAnswer::Limit`]. A name that the worker's code page cannot give
+    /// is [`TreeAnswer::Failed`].
     pub fn hash_tree(
         &mut self,
         path: &str,
@@ -289,6 +291,9 @@ impl Session {
         }
         let now: i64 = now.parse().map_err(|_| bad("clock"))?;
         let mut files = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        // A name that the code page cannot give spoils the listing, not the
+        // worker: every line is still read, so the protocol stays in step.
+        let mut failed: Option<String> = None;
         for _ in 0..count {
             let Reply::TreeFile {
                 id: got,
@@ -302,13 +307,23 @@ impl Session {
             if got != id.to_string() {
                 return Err(bad("an entry of another request"));
             }
-            files.push(TreeFile {
-                path: String::from_utf8(path).map_err(|_| bad("a name that is not UTF-8"))?,
-                size: size.parse().map_err(|_| bad("size"))?,
-                modified: modified.parse().map_err(|_| bad("time"))?,
-            });
+            let size = size.parse().map_err(|_| bad("size"))?;
+            let modified = modified.parse().map_err(|_| bad("time"))?;
+            match self.codec.decode(&path) {
+                Ok(path) => files.push(TreeFile {
+                    path,
+                    size,
+                    modified,
+                }),
+                Err(why) => {
+                    failed.get_or_insert(format!("a file name cannot be read: {why}"));
+                }
+            }
         }
-        Ok(TreeAnswer::Files { files, now })
+        Ok(match failed {
+            Some(why) => TreeAnswer::Failed(why),
+            None => TreeAnswer::Files { files, now },
+        })
     }
 
     /// Checks that the worker answers.
