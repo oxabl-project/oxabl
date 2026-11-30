@@ -79,6 +79,13 @@ impl Project {
         self.write(rel, text);
         let out = self.fix(&["--organize-usings", rel]);
         assert_eq!(out.exit, Some(0), "{}", out.stderr);
+        // A plan that the guard refuses leaves the file as it was, which a
+        // test of an unchanged file cannot tell from a plan that changes nothing.
+        assert!(
+            !out.stderr.contains("could not be rewritten"),
+            "the guard refused the plan: {}",
+            out.stderr
+        );
         (self.read(rel), out)
     }
 
