@@ -181,6 +181,7 @@ mod tests {
             Some(lsp_types::CodeActionProviderCapability::Options(options)) => assert_eq!(
                 options.code_action_kinds,
                 Some(vec![
+                    lsp_types::CodeActionKind::QUICKFIX,
                     lsp_types::CodeActionKind::new("source.fixKeywordCase.oxabl"),
                     lsp_types::CodeActionKind::new("source.expandAbbreviations.oxabl"),
                 ])

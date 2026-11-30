@@ -268,6 +268,46 @@ impl ClassCatalog for Catalog<'_> {
     }
 }
 
+/// A catalog for a command that runs once: each entry is walked on the calling
+/// thread when it is first asked for, and the walk is kept for the run. Nothing
+/// is ever incomplete because a walk is still running, only because it met its
+/// bounds.
+pub struct WalkedCatalog<'f> {
+    fs: &'f dyn FileSystem,
+    walked: Mutex<HashMap<PathBuf, WalkedEntry>>,
+}
+
+/// The classes of one walked entry, and whether the walk was whole.
+type WalkedEntry = (Arc<[ClassListing]>, bool);
+
+impl<'f> WalkedCatalog<'f> {
+    pub fn new(fs: &'f dyn FileSystem) -> Self {
+        WalkedCatalog {
+            fs,
+            walked: Mutex::default(),
+        }
+    }
+}
+
+impl ClassCatalog for WalkedCatalog<'_> {
+    fn classes(&self, entries: &[PathBuf]) -> ListedClasses {
+        let mut answer = ListedClasses {
+            lists: Vec::with_capacity(entries.len()),
+            complete: true,
+        };
+        let mut walked = self.walked.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in entries {
+            let (classes, complete) = walked.entry(entry.clone()).or_insert_with(|| {
+                let found = walk(self.fs, entry, MAX_FILES);
+                (found.classes.into(), found.complete)
+            });
+            answer.lists.push(Arc::clone(classes));
+            answer.complete &= *complete;
+        }
+        answer
+    }
+}
+
 /// The classes under `entry`. The walk is bounded: by the files it reads
 /// (`max_files`), the directories and the depth.
 fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {

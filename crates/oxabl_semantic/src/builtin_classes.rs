@@ -76,6 +76,19 @@ pub fn builtin_class(name: &str) -> Option<&'static BuiltinClass> {
     builtin_class_in("", name)
 }
 
+/// Whether a documented built-in type has the simple name `name`: the last part
+/// of its qualified name, in any case. A name that a built-in type shares with
+/// a class of the workspace is one that the compiler may read either way.
+pub fn builtin_has_simple_name(name: &str) -> bool {
+    BUILTIN_CLASSES.iter().any(|class| {
+        class
+            .name
+            .rsplit('.')
+            .next()
+            .is_some_and(|simple| simple.eq_ignore_ascii_case(name))
+    })
+}
+
 /// [`builtin_class`] for the name `prefix` followed by `name`, without
 /// building the joined string.
 pub(crate) fn builtin_class_in(prefix: &str, name: &str) -> Option<&'static BuiltinClass> {

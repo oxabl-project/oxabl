@@ -26,8 +26,8 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 
 | Code | Name | Default | Reports |
 |---|---|---|---|
-| LINT0001 | `undefined-symbol` | error | A name that resolves to nothing in scope. |
-| LINT0002 | `unused-variable` | warning | A variable or parameter that nothing references. |
+| LINT0001 | `undefined-symbol` | error | A name that resolves to nothing in scope. A `NEW Name()` whose class is the one class of that simple name under the include paths has the fix ``Add `USING pkg.Name.` `` (not when two classes, a built-in class or a `USING` of the file have the name, or when an include or a directive comes before the first statement). |
+| LINT0002 | `unused-variable` | warning | A variable or parameter that nothing references. Has a fix for a variable: it deletes the declaration when that is a statement of its own on its own lines, a `PRIVATE` or local variable, and nothing in an `&IF` branch can read it. `--fix` applies it, so `oxabl check --fix` removes code: limit it with `--fix-only`. |
 | LINT0003 | `unknown-table-or-field` | warning | A field or sequence the loaded schema does not declare. Needs a schema. |
 | LINT0004 | `type-mismatch-assignment` | warning | An assignment whose value type does not fit the target. |
 | LINT0005 | `block-var-used-outside` | info | A block-defined variable read outside its block before it is set. |
@@ -44,8 +44,8 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | TX003 | `transaction-spans-ui` | `strict.transactions` | A statement that waits for the user inside a transaction. |
 | TX004 | `transaction-spans-call` | `strict.transactions` | A RUN inside a transaction whose callee is not in the file. |
 | TX005 | `scope-widened` | `strict.transactions` | A reference outside a FOR block that raises the block's buffer scope to the procedure. |
-| TX006 | `missing-no-undo` | `strict.transactions` | A variable, parameter, temp-table or property without NO-UNDO. |
-| LK001 | `default-lock` | `strict.locks` | A database read with no lock phrase, which takes SHARE-LOCK. |
+| TX006 | `missing-no-undo` | `strict.transactions` | A variable, parameter, temp-table or property without NO-UNDO. Has a fix (not for a shared definition). |
+| LK001 | `default-lock` | `strict.locks` | A database read with no lock phrase, which takes SHARE-LOCK. Has two fixes, `Add NO-LOCK` and `Add EXCLUSIVE-LOCK`; `--fix` applies the one that the help names, and neither when the help names no lock. A `CAN-FIND` has `Add NO-LOCK` only. |
 | LK002 | `lock-outlives-transaction` | `strict.locks` | A record still locked after its transaction, because the buffer scope is wider. |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | A NO-LOCK read upgraded to EXCLUSIVE-LOCK on every iteration of a loop. |
 | DB001 | `find-in-loop` | `strict.access` | A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop (N+1). |

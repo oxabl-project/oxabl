@@ -41,7 +41,19 @@
 //! buffer is passed to it, or is shared), another routine of the scope changes
 //! it, a statement the analysis does not read names it, or the buffer's scope
 //! is not known, the help suggests no lock. For a `CAN-FIND` the message names
-//! the wait and the help suggests `NO-LOCK`. No autofix is offered yet.
+//! the wait and the help suggests `NO-LOCK`.
+//!
+//! # Fixes
+//!
+//! A finding has two fixes, `Add NO-LOCK` and `Add EXCLUSIVE-LOCK`, which
+//! write the lock at the end of the record phrase: after its last token, and
+//! before `NO-WAIT`, `NO-PREFETCH`, `NO-ERROR` and `TRANSACTION`, which belong
+//! to the lock or to the statement. The preferred fix is the one that the help
+//! names (`--fix` applies it); when the help names no lock, neither is
+//! preferred and `--fix` applies neither. A `CAN-FIND` has only `Add NO-LOCK`,
+//! as it does not take `EXCLUSIVE-LOCK`. There is no fix when the scope model
+//! does not know the end of the phrase, and none for text that the
+//! preprocessor wrote or that an include holds.
 //!
 //! Not reported:
 //!
@@ -63,14 +75,15 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::StmtList;
-use oxabl_common::{Diagnostic, Severity};
+use oxabl_ast::{Span, StmtList};
+use oxabl_common::{Diagnostic, Edit, Fix, Severity};
 use oxabl_scope::{FileScopes, Lock, ReadKind, RecordRead, Table, Written};
 use oxabl_semantic::AnalysisContext;
 
 use super::LK001;
 use super::handle_support::warning;
 use super::lock_support::{not_judged, read_form};
+use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "default-lock";
@@ -99,7 +112,7 @@ pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> 
         } else {
             ""
         };
-        diags.push(warning(
+        let mut diagnostic = warning(
             ctx,
             LK001,
             format!(
@@ -109,9 +122,68 @@ pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> 
             ),
             help(scopes, read),
             read.at,
-        ));
+        );
+        for fix in fixes(scopes, ctx, read) {
+            diagnostic = diagnostic.with_fix(fix);
+        }
+        diags.push(diagnostic);
     }
     diags
+}
+
+/// The lock that the help of a finding names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suggestion {
+    NoLock,
+    ExclusiveLock,
+    /// The help names no lock.
+    None,
+}
+
+fn suggestion(scopes: &FileScopes, read: &RecordRead) -> Suggestion {
+    if read.kind == ReadKind::CanFind {
+        return Suggestion::NoLock;
+    }
+    let buffer = read.buffer.map(|b| scopes.buffer(b));
+    let known = buffer.is_none_or(|b| b.scopes().is_some());
+    match read.written {
+        Written::No if known => Suggestion::NoLock,
+        Written::Yes if known => Suggestion::ExclusiveLock,
+        _ => Suggestion::None,
+    }
+}
+
+/// `Add NO-LOCK` and `Add EXCLUSIVE-LOCK` (a `CAN-FIND` has the first only),
+/// the preferred one first.
+fn fixes(scopes: &FileScopes, ctx: &AnalysisContext, read: &RecordRead) -> Vec<Fix> {
+    let Some(phrase) = read.phrase.filter(|phrase| !ctx.in_include(*phrase)) else {
+        return Vec::new();
+    };
+    let at = Span {
+        start: phrase.end,
+        end: phrase.end,
+    };
+    let edit = |lock: &str| Edit {
+        span: file_span(ctx, at),
+        new_text: format!(" {lock}"),
+        statement: file_span(ctx, phrase),
+    };
+    let suggested = suggestion(scopes, read);
+    let mut fixes = vec![Fix::new(
+        "Add NO-LOCK",
+        edit("NO-LOCK"),
+        suggested == Suggestion::NoLock,
+    )];
+    if read.kind != ReadKind::CanFind {
+        fixes.push(Fix::new(
+            "Add EXCLUSIVE-LOCK",
+            edit("EXCLUSIVE-LOCK"),
+            suggested == Suggestion::ExclusiveLock,
+        ));
+    }
+    // A stable sort keeps `NO-LOCK` first when neither is preferred.
+    fixes.sort_by_key(|fix| !fix.preferred);
+    fixes
 }
 
 /// The reads [`check`] reports: database reads with no lock phrase, `GET`
@@ -133,16 +205,16 @@ fn help(scopes: &FileScopes, read: &RecordRead) -> String {
                 committed."
             .to_string();
     }
-    let buffer = read.buffer.map(|b| scopes.buffer(b));
-    let known = buffer.is_none_or(|b| b.scopes().is_some());
-    match read.written {
-        Written::No if known => {
+    match suggestion(scopes, read) {
+        Suggestion::NoLock => {
             "Nothing changes the record later in its scope: add `NO-LOCK`.".to_string()
         }
-        Written::Yes if known => "The record is changed later in its scope: add \
-                                  `EXCLUSIVE-LOCK`, the lock the change takes."
+        Suggestion::ExclusiveLock => "The record is changed later in its scope: add \
+                                      `EXCLUSIVE-LOCK`, the lock the change takes."
             .to_string(),
-        _ => "Write the lock phrase the read needs, so that it does not take the default."
-            .to_string(),
+        Suggestion::None => {
+            "Write the lock phrase the read needs, so that it does not take the default."
+                .to_string()
+        }
     }
 }

@@ -693,6 +693,7 @@ impl<'a> Reader<'a> {
             span,
             labels,
             help,
+            fixes: Vec::new(),
         })
     }
 }

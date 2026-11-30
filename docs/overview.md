@@ -32,7 +32,8 @@ These are the current high-priority goals for oxabl tooling. As it stands, oxabl
   - go to implementation, go to super method and the type hierarchy (`textDocument/implementation`, `oxabl/superMethod`, `textDocument/prepareTypeHierarchy`, `typeHierarchy/supertypes`, `typeHierarchy/subtypes`): the classes that extend or implement a class, interface or method and the supertypes of a class, across the files of the workspace from one reverse inheritance index. The first request of a session builds it, and the daemon then builds it in the background after each workspace pass. A request that has to wait for the pass or for the index shows work-done progress. A supertype that oxabl cannot resolve is an item that says so, and an answer that can be short says so (`docs/design/type-hierarchy.md`)
   - signature help (`textDocument/signatureHelp`) and parameter-name inlay hints: the parameters of the function, method, constructor, `RUN` target or common built-in function that a call reaches, every overload with the one the arguments pick first, and the name of the parameter before each argument. A call that oxabl cannot resolve has no signature (`docs/design/signature-help.md`)
   - format a selection (`textDocument/rangeFormatting`, `textDocument/rangesFormatting`): the statements that the selection touches get the layout that the whole file gives them, and no other line changes. A selection that cannot be formatted gives no edits and a log line that says why; a defect in oxabl also shows a warning (`docs/design/range-formatting.md`)
-  - source actions (`textDocument/codeAction`, kinds `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`): write the keywords of the file or of a selection in the `keyword_case` of the project style, or write abbreviated keywords in full (`DEF VAR` to `DEFINE VARIABLE`). Only keywords change, never an identifier, string, comment, preprocessor text, a file name, a class name, a member after `:`, a word that the file declares as a name (a variable `procedure`) or an abbreviation that the file also uses as a name; the token stream is checked before the edit is offered. The server computes them only when the client names the kind or a person invoked the list. One handler and a list of providers; a quick fix joins the list later (`docs/design/code-actions.md`)
+  - source actions (`textDocument/codeAction`, kinds `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`): write the keywords of the file or of a selection in the `keyword_case` of the project style, or write abbreviated keywords in full (`DEF VAR` to `DEFINE VARIABLE`). Only keywords change, never an identifier, string, comment, preprocessor text, a file name, a class name, a member after `:`, a word that the file declares as a name (a variable `procedure`) or an abbreviation that the file also uses as a name; the token stream is checked before the edit is offered. The server computes them only when the client names the kind or a person invoked the list. One handler and a list of providers (`docs/design/code-actions.md`)
+  - quick fixes (`textDocument/codeAction`, kind `quickfix`): the fixes of the findings in the request range, from the diagnostics that the server published for the current version of the buffer, so a request never waits for an analysis. Each fix is one action with `isPreferred` for the preferred one and a `documentChanges` edit (the version of the analysed text) or `changes` for a client without `documentChanges`. No fix for an include file, a file with a parse error, text that an include or the preprocessor wrote, or a program that the newest workspace pass shows another unit includes; the server never waits for that pass. Follows `diagnostics` in `[workspace.features]` (`docs/design/quick-fixes.md`, `crates/oxabl_lsp/src/quick_fix.rs`)
   - folding and expand selection (`textDocument/foldingRange`, `textDocument/selectionRange`): syntax ranges from `oxabl_pipeline::document_syntax` on the raw buffer (`docs/design/folding-selection.md`)
   - Status: Experimental; usable in-editor via the sideloadable VS Code extension (`clients/vscode/`)
 - Formatter
@@ -423,7 +424,7 @@ Lint rules are in groups. The `LINT` rules are in the `default` group, which is 
 | HD003 | `persistent-procedure-leak` | `strict.handles` | `RUN ... PERSISTENT SET h` whose procedure nothing deletes |
 | HD004 | `memptr-not-freed` | `strict.handles` | `SET-SIZE(m) = n` with no `SET-SIZE(m) = 0` on a normal path |
 | HD005 | `missing-widget-pool` | `strict.handles` | dynamic objects created with no widget pool scoped to the procedure, once per file |
-| LK001 | `default-lock` | `strict.locks` | a `FIND`, `FOR` or `PRESELECT` phrase, `CAN-FIND` or `OPEN QUERY` phrase on a database table with no lock phrase (it takes `SHARE-LOCK`) |
+| LK001 | `default-lock` | `strict.locks` | a `FIND`, `FOR` or `PRESELECT` phrase, `CAN-FIND` or `OPEN QUERY` phrase on a database table with no lock phrase (it takes `SHARE-LOCK`). It has the fixes `Add NO-LOCK` and `Add EXCLUSIVE-LOCK` (a `CAN-FIND` has the first only) |
 | LK002 | `lock-outlives-transaction` | `strict.locks` | a record still locked after its transaction ends, because the buffer's scope is wider (a `DO TRANSACTION` reading into a procedure-wide buffer, or an internal procedure using the file's buffer) |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | a `NO-LOCK` read locked again with `FIND CURRENT ... EXCLUSIVE-LOCK` (or a re-find by `ROWID`) on every iteration of a loop |
 | TX001 | `implicit-transaction` | `strict.transactions` | a `FOR`, `REPEAT`, `DO ON ERROR` or internal procedure that is a transaction block only because it updates the database, with no `TRANSACTION` keyword |
@@ -507,6 +508,22 @@ oxabl check src --baseline oxabl-baseline.json                     # fail only o
 ```
 
 The `message` field is only for the reader; matching does not use it. A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
+
+#### Fix
+
+`oxabl check --fix` applies the preferred quick fix of each reported finding and writes the files. The fixes and their rules are in `docs/design/quick-fixes.md`.
+
+```sh
+oxabl check src --fix                       # fix every reported finding that has a preferred fix
+oxabl check src --fix --fix-only TX006      # only this rule, by code or by name; repeatable, or comma-separated
+oxabl check src --fix --json                # the report has a `fix` object
+```
+
+- The fix phase analyses the tree on its own, with branch tracking, and applies the preferred fixes of each file together or not at all. A finding that `--baseline` hides is not fixed.
+- A file is written only when no two edits change the same text, the token guard of the formatter holds for the whole file, the fixed text parses and a fixed finding is gone, and the file did not change on disk while the run went on. It is written through a temporary file and a rename, in its own encoding. Otherwise it stays as it was, and stderr says `not fixed <path>: <reason>`. A written file has the line `fixed <path>: <n> fixes` on stderr.
+- The analysis after the fix phase reports the files as they are on disk. The findings, the format channel and the exit code come from that run.
+- `--fix` is one pass, and exits 2 with `--no-lint`, `--update-baseline` or `--watch`. `--fix-only` needs `--fix`; an unknown rule exits 2.
+- `crates/oxabl/tests/quick_fix_cli.rs` tests it through the binary. The markers `OXABL-TEST-FAULT:fix.conflict`, `OXABL-TEST-FAULT:fix.guard`, `OXABL-TEST-PANIC:fix.apply` and `OXABL-TEST-HOLD:fix.write` in a source make a test build of `oxabl` conflict two fixes, add a token to the fixed text, panic in the engine, or wait before the file is read again; no other build reads them.
 
 #### Summary
 

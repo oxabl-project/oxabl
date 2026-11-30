@@ -57,6 +57,7 @@ mod range;
 mod tree;
 
 pub use attach::{CommentMap, NodeComments, attach};
+pub use guard::{Tok, literal_tab_columns, stream_tokens_equal, token_stream};
 pub use keyword_fix::{
     KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, apply_edits,
     keyword_fix_edits, try_keyword_fix,

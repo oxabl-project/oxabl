@@ -39,7 +39,9 @@ mod surface;
 mod symbol;
 mod types;
 
-pub use builtin_classes::{BuiltinClass, all_builtin_classes, builtin_class};
+pub use builtin_classes::{
+    BuiltinClass, all_builtin_classes, builtin_class, builtin_has_simple_name,
+};
 pub use builtin_members::{
     BuiltinMember, BuiltinMemberKind, MAX_BUILTIN_SUPERTYPES, builtin_class_named, builtin_surface,
 };

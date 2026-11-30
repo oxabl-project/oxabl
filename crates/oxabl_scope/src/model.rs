@@ -497,6 +497,11 @@ pub struct RecordRead {
     /// holds the read. A `SHARE-LOCK` is then upgraded, and `NO-LOCK` is no
     /// safe fix.
     pub written: Written,
+    /// The statement's start up to where a lock phrase goes: the last byte of
+    /// the span is where a fix writes ` NO-LOCK`. `None` when the place is not
+    /// known, for a `GET`, or when text the file does not show may stand
+    /// there.
+    pub phrase: Option<Span>,
 }
 
 /// Whether a write to a record read's buffer may run after the read, in its

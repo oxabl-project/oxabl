@@ -76,8 +76,12 @@ A provider of quick fixes (`quickfix`, one for each diagnostic that carries a fi
 
 1. Compute the edits in `oxabl_pipeline`, with a guard of their own, so that a client other than the language server can use them. Do not compute them in `oxabl_lsp`.
 2. Add a provider to `PROVIDERS` in `oxabl_lsp/src/code_action.rs`. Its `kinds()` join `codeActionKinds` and the test of the capability.
-3. A quick fix answers diagnostics: add the `diagnostics` of the request to `ActionContext`, and match each to the finding with its fix. A quick fix is wanted at a cursor, so it must not wait for a whole-file analysis; read the diagnostics the daemon already published for the revision.
-4. Decide the `only` gate. A cheap action can answer an automatic request. A whole-file action keeps the gate above.
+3. A quick fix answers diagnostics: `QuickFixProvider` (`oxabl_lsp/src/quick_fix.rs`) reads the fixes that the server kept when it published the diagnostics of the buffer (`ActionContext::kept`). The fixes are for one version of the text, and a request for another version gets none, so it never waits for an analysis and never offers an edit for changed text.
+4. Decide the `only` gate. A cheap action can answer an automatic request (`QuickFixProvider` does: it only reads kept fixes). A whole-file action keeps the gate above (`ActionContext::explicit`).
+
+## Quick fixes
+
+`QuickFixProvider` has the kind `quickfix`. It follows `diagnostics` in `[workspace.features]`, and the source actions follow `format`. The handler makes the raw unit only for a provider that needs it (`ActionProvider::needs_unit`). The model, the mapping from the expansion to the file and the first fixes are in `docs/design/quick-fixes.md`.
 5. An edit must never touch an include file that other units include, or text that the preprocessor made. The edits of the actions above are in the raw text of the buffer, so they meet this rule by construction.
 6. Add a black-box test in `crates/oxabl/tests/code_actions_lsp.rs` and a CLI form, and break the code once to show that the test goes red.
 

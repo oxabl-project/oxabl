@@ -57,6 +57,7 @@ mod inlay_hint;
 mod navigation;
 mod outline_includes;
 pub mod position;
+mod quick_fix;
 mod range_formatting;
 mod reference_lens;
 mod references;
@@ -1178,6 +1179,8 @@ struct Negotiated {
     /// Whether the client takes a `CodeAction` literal (`codeActionLiteralSupport`)
     /// and not only a `Command`.
     code_action_literals: bool,
+    /// Whether the client takes `documentChanges` in a workspace edit.
+    document_changes: bool,
     /// The most folding ranges the client takes (`rangeLimit`), if it says.
     folding_range_limit: Option<usize>,
     /// Whether the client takes `window/workDoneProgress/create`.
@@ -1270,6 +1273,13 @@ fn finish_handshake(
         .as_ref()
         .and_then(|c| c.code_action.as_ref())
         .is_some_and(|c| c.code_action_literal_support.is_some());
+    let document_changes = init
+        .capabilities
+        .workspace
+        .as_ref()
+        .and_then(|c| c.workspace_edit.as_ref())
+        .and_then(|c| c.document_changes)
+        .unwrap_or(false);
     let folding_range_limit = init
         .capabilities
         .text_document
@@ -1344,6 +1354,7 @@ fn finish_handshake(
             inactive_regions,
             related_information,
             code_action_literals,
+            document_changes,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1463,6 +1474,10 @@ struct Server<'c> {
     related_information: bool,
     /// Whether the client takes a `CodeAction` literal, as at `initialize`.
     code_action_literals: bool,
+    /// Whether the client takes `documentChanges` in a workspace edit.
+    document_changes: bool,
+    /// The fixes of the findings that the server published, by document.
+    quick_fixes: quick_fix::Store,
     /// The most folding ranges the client takes, if it says.
     folding_range_limit: Option<usize>,
     /// Open buffers, keyed by URI (R4).
@@ -1601,6 +1616,7 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
+            document_changes,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1614,6 +1630,8 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
+            document_changes,
+            quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
             documents: DocumentStore::new(),
             host,
@@ -1950,6 +1968,14 @@ impl<'c> Server<'c> {
                 };
                 let related = self.related_information.then_some(&res.uri);
                 let lsp_diags = to_lsp_diagnostics(&collected, &doc.rope, &self.encoding, related);
+                let kept = quick_fix::keep(
+                    &collected,
+                    &lsp_diags,
+                    &doc.rope,
+                    &self.encoding,
+                    res.version,
+                );
+                self.quick_fixes.set(&res.uri, kept);
                 // No regions from this analysis clear the old ones, which belong
                 // to other text.
                 let regions = res.inactive_regions.unwrap_or_default();
@@ -2101,6 +2127,7 @@ impl<'c> Server<'c> {
                 {
                     let uri = params.text_document.uri;
                     self.documents.close(&uri);
+                    self.quick_fixes.forget(&uri);
                     self.contexts.forget(&uri);
                     self.highlight_turns.remove(&uri);
                     self.completions.remove(&uri);
@@ -3028,6 +3055,7 @@ mod tests {
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,
+                document_changes: false,
                 folding_range_limit: None,
                 work_done_progress: false,
                 watches_files: false,
