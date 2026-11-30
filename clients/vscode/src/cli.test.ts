@@ -26,6 +26,12 @@ describe("parsePrintConfig", () => {
     ]);
   });
 
+  it("reports the worker command and where the r-code goes", () => {
+    expect(parsePrintConfig(config(full), "/w/p")).toMatchObject({ command: ["docker", "exec", "{program}"], output: "build/r" });
+    const beside = { ...full, "build.output": "", "build.rcode": "beside-source" };
+    expect(parsePrintConfig(config(beside), "/w/p")?.output).toBeUndefined();
+  });
+
   it("is not a build root without an output or a worker command", () => {
     expect(parsePrintConfig(config({ ...full, "build.output": "" }), "/w/p")).toBeUndefined();
     expect(parsePrintConfig(config({ ...full, "build.workers.command": [] }), "/w/p")).toBeUndefined();

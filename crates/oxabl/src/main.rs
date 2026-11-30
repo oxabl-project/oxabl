@@ -477,6 +477,14 @@ enum Cli {
         /// Workspace root. Defaults to the current directory.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
+
+        /// Also serve the tools that start the worker command of `oxabl.toml`:
+        /// `build`, `xref`, `listing` and `debug_listing`. The worker command is
+        /// code from the workspace folder and MCP has no prompt to ask the
+        /// person, so this option is the person's decision: use it only for a
+        /// workspace you trust.
+        #[arg(long)]
+        allow_build: bool,
     },
 
     /// Check for a newer oxabl release and install it.
@@ -574,8 +582,10 @@ enum Cli {
         #[arg(long, requires = "plan")]
         all: bool,
 
-        /// Treat these files as changed, as if each one had been edited.
-        #[arg(long, num_args = 1.., value_name = "PATH", requires = "plan")]
+        /// Treat these files as changed, as if each one had been edited: with
+        /// `--plan`, list the units that reach them; in a build, compile
+        /// them as well.
+        #[arg(long, num_args = 1.., value_name = "PATH")]
         files: Vec<PathBuf>,
 
         /// Treat every file that differs from this git revision as changed:
@@ -1039,7 +1049,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             jobs: job_count(jobs),
         }),
         Cli::Lsp => run_lsp(),
-        Cli::Mcp { root } => mcp::run(root.as_deref()),
+        Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
         Cli::SelfUpdate {
             check,
             json,

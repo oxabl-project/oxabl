@@ -46,6 +46,9 @@ use crate::dispatch::{ClientContext, Dispatch, MethodError};
 use crate::session::SessionHost;
 use unit::Unit;
 
+/// The bounded text of an answer, for the clients that add tools of their own.
+pub use text::Report;
+
 /// Register `oxabl/tools` and `oxabl/tool`.
 pub fn register_tools(dispatch: &mut Dispatch) {
     dispatch.register(method::TOOLS, |_, _, _| Ok(descriptors()));

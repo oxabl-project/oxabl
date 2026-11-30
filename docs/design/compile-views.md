@@ -2,7 +2,7 @@
 
 A compile view is the output of one compile of one file: the listing (`LISTING`), the debug list (`DEBUG-LIST`), the XREF (`XREF` or `XREF-XML`) or the preprocessed text (`PREPROCESS`). Check syntax is a compile that makes none of these and no r-code: only the messages of the compiler. The compile runs on an AVM worker that `[build.workers]` starts, the same worker program as `oxabl build`.
 
-Three clients use it: `oxabl build --view` and `oxabl build --check-syntax` on the command line, the requests `oxabl/compileView` and `oxabl/checkSyntax` of the language server, and the commands of the VS Code extension.
+Three clients use it: `oxabl build --view` and `oxabl build --check-syntax` on the command line, the requests `oxabl/compileView` and `oxabl/checkSyntax` of the language server, and the commands of the VS Code extension. The tools of coding agents reach it too: the VS Code language model tools `oxabl_compile`, `oxabl_xref`, `oxabl_listing` and `oxabl_debug_listing` send the language server's requests, and `oxabl mcp --allow-build` runs `oxabl build --view` for `xref`, `listing` and `debug_listing`. They ask the person first (VS Code) or need the option of the person (MCP), because a compile starts the worker command of `oxabl.toml` (`vscode-extension.md`, `mcp-server.md`).
 
 ## One request
 

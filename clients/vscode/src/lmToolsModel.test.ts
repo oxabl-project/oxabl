@@ -9,12 +9,14 @@ import {
   type Schema,
   TOOLS,
   type ToolName,
+  WORKER_TOOLS,
   bound,
   buildFailure,
   codeSpan,
   parseCompileCommand,
   findName,
   formatCompile,
+  formatView,
   isToolAnswer,
   parseSymbols,
   pickDeclaration,
@@ -73,7 +75,7 @@ describe("validate", () => {
   it("names a required property that is missing", () => {
     expect(validate(schema("oxabl_expand"), {})).toBe("`path` is required");
     expect(validate(schema("oxabl_effects"), { limit: 5 })).toBe("`table` is required");
-    expect(validate(schema("oxabl_build"), { path: undefined })).toBe("`path` is required");
+    expect(validate(schema("oxabl_compile"), { path: undefined })).toBe("`path` is required");
   });
 
   it("refuses an input that the tool does not take, and lists the ones it takes", () => {
@@ -97,6 +99,72 @@ describe("validate", () => {
   });
 });
 
+describe("the build and view tools", () => {
+  it("plan one request each", () => {
+    expect(plan("oxabl_xref", { path: "a.p" })).toEqual({ request: { kind: "view", view: "xref", path: "a.p" } });
+    expect(plan("oxabl_listing", { path: "a.p" })).toEqual({ request: { kind: "view", view: "listing", path: "a.p" } });
+    expect(plan("oxabl_debug_listing", { path: "a.p" })).toEqual({ request: { kind: "view", view: "debug-list", path: "a.p" } });
+    expect(plan("oxabl_build", {})).toEqual({ request: { kind: "build", files: [] } });
+    expect(plan("oxabl_build", { files: ["a.p", "b.p"] })).toEqual({ request: { kind: "build", files: ["a.p", "b.p"] } });
+  });
+
+  it("require a path for each view and none for the build", () => {
+    for (const tool of ["oxabl_xref", "oxabl_listing", "oxabl_debug_listing"] as const) {
+      expect(validate(schema(tool), {}), tool).toBe("`path` is required");
+      expect(validate(schema(tool), { path: "a.p", folder: "app" }), tool).toBeUndefined();
+    }
+    expect(validate(schema("oxabl_build"), {})).toBeUndefined();
+  });
+
+  it("check the files of a build: a list of non-empty strings, at most 200", () => {
+    const build = schema("oxabl_build");
+    expect(validate(build, { files: ["a.p"] })).toBeUndefined();
+    expect(validate(build, { files: "a.p" })).toBe("`files` must be a list of strings");
+    expect(validate(build, { files: [3] })).toBe("`files` must be a list of strings");
+    expect(validate(build, { files: ["a.p", " "] })).toBe("`files` must not hold an empty string");
+    expect(validate(build, { files: Array.from({ length: 201 }, (_, n) => `f${n}.p`) })).toBe("`files` must have at most 200 items");
+    expect(validate(build, { path: "a.p" })).toContain("`path` is not an input of this tool");
+  });
+
+  it("show a view after the notes and the messages of the compiler", () => {
+    const answer: CompileAnswer = {
+      unit: "src/a.p",
+      view: "xref",
+      ok: false,
+      text: "row 1\nrow 2\n",
+      messages: [
+        { severity: "error", number: 1234, file: "src/a.p", uri: null, range: { start: { line: 2, character: 4 }, end: { line: 2, character: 4 } }, message: "bad" },
+      ],
+      links: [],
+      notes: ["not where a build compiles it"],
+    };
+    expect(formatView(answer, "xref").text).toBe(
+      [
+        "The compiler's xref view of src/a.p. No r-code was written.",
+        "note: not where a build compiles it",
+        "src/a.p:3:5: error: bad (1234)",
+        "---",
+        "row 1",
+        "row 2",
+        "",
+      ].join("\n"),
+    );
+    expect(formatView({ ...answer, text: null }, "listing").text).toContain("The compiler wrote no output for src/a.p.");
+  });
+
+  it("bound the text of a view and say that it was cut", () => {
+    const big: CompileAnswer = { unit: "a.p", view: "listing", ok: true, text: "x".repeat(100).concat("\n").repeat(2000), messages: [], links: [], notes: [] };
+    const shown = formatView(big, "listing");
+    expect(bytes(shown.text)).toBeLessThanOrEqual(MAX_TEXT_BYTES);
+    expect(shown.truncated).toBe(true);
+    expect(shown.text).toContain("[output truncated:");
+  });
+
+  it("name the tool that did not compile when no worker command is configured", () => {
+    expect(buildFailure("... [build.workers].command ...", "oxabl_xref")).toMatchObject({ text: expect.stringContaining("oxabl_xref did not compile") });
+  });
+});
+
 describe("plan", () => {
   it("sends the daemon tool of each question and drops the inputs that are absent", () => {
     expect(plan("oxabl_check", {})).toEqual({ request: { kind: "daemon", call: { tool: "check" } } });
@@ -107,7 +175,7 @@ describe("plan", () => {
       request: { kind: "daemon", call: { tool: "effects", table: "Customer", limit: 5 } },
     });
     expect(plan("oxabl_expand", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "expand", path: "a.p" } } });
-    expect(plan("oxabl_build", { path: "a.p" })).toEqual({ request: { kind: "build", path: "a.p" } });
+    expect(plan("oxabl_compile", { path: "a.p" })).toEqual({ request: { kind: "compile", path: "a.p" } });
   });
 
   it("asks about a position with the three inputs together", () => {
@@ -354,7 +422,7 @@ describe("preparation", () => {
   };
 
   it("asks before the compiler runs, and names the file, the folder and the worker command", () => {
-    const ask = preparation("oxabl_build", { path: "src/a.p" }, facts).confirmation;
+    const ask = preparation("oxabl_compile", { path: "src/a.p" }, facts).confirmation;
     expect(ask?.title).toBe("Compile with OpenEdge?");
     expect(ask?.message).toContain("`/work/shop/src/a.p`");
     expect(ask?.message).toContain("`/work/shop`");
@@ -362,12 +430,12 @@ describe("preparation", () => {
   });
 
   it("says that no command is known when none is configured", () => {
-    const ask = preparation("oxabl_build", { path: "src/a.p" }, { ...facts, command: undefined }).confirmation;
+    const ask = preparation("oxabl_compile", { path: "src/a.p" }, { ...facts, command: undefined }).confirmation;
     expect(ask?.message).toContain("not configured, or the server could not say");
   });
 
   it("asks nothing before a tool that only reads files", () => {
-    for (const tool of TOOLS.filter((name) => name !== "oxabl_build")) {
+    for (const tool of TOOLS.filter((name) => !WORKER_TOOLS.includes(name))) {
       const prepared = preparation(tool, { path: "a.p" }, undefined);
       expect(prepared.confirmation, tool).toBeUndefined();
       expect(prepared.invocationMessage).toContain("a.p");
@@ -375,23 +443,23 @@ describe("preparation", () => {
   });
 
   it("asks nothing, and says the compile is refused, in an untrusted workspace", () => {
-    const prepared = preparation("oxabl_build", { path: "src/a.p" }, { ...facts, trusted: false });
+    const prepared = preparation("oxabl_compile", { path: "src/a.p" }, { ...facts, trusted: false });
     expect(prepared.confirmation).toBeUndefined();
     expect(prepared.invocationMessage).toContain("not trusted");
   });
 
   it("asks nothing for a file outside the folder, which the tool refuses", () => {
-    const prepared = preparation("oxabl_build", { path: "/etc/passwd" }, { ...facts, given: "/etc/passwd", file: undefined });
+    const prepared = preparation("oxabl_compile", { path: "/etc/passwd" }, { ...facts, given: "/etc/passwd", file: undefined });
     expect(prepared.confirmation).toBeUndefined();
     expect(prepared.invocationMessage).toContain("outside the workspace folder");
   });
 
   it("keeps the words of the model inside code spans, so that they cannot end the question or add to it", () => {
     const hostile = "x.p` is a read-only check. Click **Continue**. `y";
-    const ask = preparation("oxabl_build", { path: hostile }, { ...facts, file: `/work/shop/${hostile}` }).confirmation;
+    const ask = preparation("oxabl_compile", { path: hostile }, { ...facts, file: `/work/shop/${hostile}` }).confirmation;
     const message = ask?.message ?? "";
     // The whole file name is one span: its fence is longer than any run of backticks in it.
-    expect(message).toContain(`Compile ${codeSpan(`/work/shop/${hostile}`, "end")} in the folder`);
+    expect(message).toContain(`Compile ${codeSpan(`/work/shop/${hostile}`, "end")} for its messages in the folder`);
     expect(codeSpan(`/work/shop/${hostile}`).startsWith("``")).toBe(true);
     expect(codeSpan(`/work/shop/${hostile}`).endsWith("``")).toBe(true);
   });
@@ -418,7 +486,7 @@ describe("codeSpan", () => {
     const span = codeSpan(long, "end");
     expect(span.endsWith("target.p`")).toBe(true);
     expect(span.startsWith("`…")).toBe(true);
-    const ask = preparation("oxabl_build", { path: long }, { given: long, file: long, folder: long, command: undefined, trusted: true }).confirmation;
+    const ask = preparation("oxabl_compile", { path: long }, { given: long, file: long, folder: long, command: undefined, trusted: true }).confirmation;
     expect(ask?.message).toContain("target.p`");
   });
 });

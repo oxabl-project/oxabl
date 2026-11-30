@@ -17,6 +17,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+mod build;
+
 /// The versions of the protocol this server speaks, newest first. The server
 /// answers `initialize` with the version the client asked for when it is in the
 /// list, and with the newest otherwise.
@@ -247,7 +250,7 @@ fn progress_notification(token: &Value, progress: u64, elapsed: Duration) -> Val
         "params": {
             "progressToken": token,
             "progress": progress,
-            "message": format!("waiting for the oxabl daemon: {} s", elapsed.as_secs()),
+            "message": format!("waiting for oxabl: {} s", elapsed.as_secs()),
         }
     })
 }
@@ -472,9 +475,35 @@ where
     Ok(())
 }
 
+/// A backend that adds the tools that start a worker (`build`, `xref`, `listing`
+/// and `debug_listing`) to the tools of the daemon. They are answered here and
+/// never reach the daemon.
+#[cfg(unix)]
+struct WithWorkerTools<B: Backend> {
+    daemon: B,
+    worker: build::WorkerTools,
+}
+
+#[cfg(unix)]
+impl<B: Backend> Backend for WithWorkerTools<B> {
+    fn tools(&mut self, control: &Control<'_>) -> Result<Vec<Value>, RpcError> {
+        let mut tools = self.daemon.tools(control)?;
+        tools.extend(build::descriptors());
+        Ok(tools)
+    }
+
+    fn call(&mut self, params: Value, control: &Control<'_>) -> Result<Value, RpcError> {
+        match params["tool"].as_str() {
+            Some(name) if build::handles(name) => self.worker.call(&params, control),
+            _ => self.daemon.call(params, control),
+        }
+    }
+}
+
 /// `oxabl mcp`: serve MCP over stdio for the workspace at `root`, or at the
-/// current directory.
-pub fn run(root: Option<&Path>) -> ExitCode {
+/// current directory. With `allow_build` the tools that start the worker command
+/// of `oxabl.toml` are served too.
+pub fn run(root: Option<&Path>, allow_build: bool) -> ExitCode {
     let root = match root {
         Some(root) => root.to_path_buf(),
         None => match std::env::current_dir() {
@@ -492,7 +521,7 @@ pub fn run(root: Option<&Path>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let backend = match daemon::Daemon::new(root) {
+    let backend = match daemon::Daemon::new(root.clone()) {
         Ok(backend) => backend,
         Err(error) => {
             eprintln!("oxabl mcp: {error}");
@@ -500,13 +529,39 @@ pub fn run(root: Option<&Path>) -> ExitCode {
         }
     };
     let input = std::io::BufReader::new(std::io::stdin());
-    match serve(backend, input, std::io::stdout()) {
+    let served = if allow_build {
+        serve_with_workers(backend, root, input)
+    } else {
+        serve(backend, input, std::io::stdout())
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("oxabl mcp: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(unix)]
+fn serve_with_workers(
+    daemon: daemon::Daemon,
+    root: PathBuf,
+    input: std::io::BufReader<std::io::Stdin>,
+) -> std::io::Result<()> {
+    let worker = build::WorkerTools::new(root).map_err(std::io::Error::other)?;
+    serve(WithWorkerTools { daemon, worker }, input, std::io::stdout())
+}
+
+#[cfg(not(unix))]
+fn serve_with_workers(
+    _daemon: daemon::Daemon,
+    _root: PathBuf,
+    _input: std::io::BufReader<std::io::Stdin>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "--allow-build needs `oxabl build`, which is not available on Windows; run oxabl in WSL",
+    ))
 }
 
 /// The daemon side: a connection to the daemon of the workspace, made when the

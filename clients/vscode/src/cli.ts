@@ -87,6 +87,10 @@ export function parseUpdateCheck(stdout: string): CliUpdateCheck | undefined {
 export interface RootConfig {
   /** Absolute directories whose changes never trigger a build. */
   ignore: string[];
+  /** The worker command of the root (`[build.workers].command`), with its placeholders. */
+  command: string[];
+  /** Where the r-code goes: a directory (as written, relative to the root), or `undefined` for beside the sources. */
+  output: string | undefined;
 }
 
 function textValue(settings: Record<string, { value?: unknown } | undefined>, key: string): string | undefined {
@@ -123,7 +127,11 @@ export function parsePrintConfig(stdout: string, root: string): RootConfig | und
     textValue(settings, "build.outputs.debug_list"),
     textValue(settings, "build.outputs.listing"),
   ];
-  return { ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])) };
+  return {
+    ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])),
+    command: command.filter((part): part is string => typeof part === "string"),
+    output,
+  };
 }
 
 /**

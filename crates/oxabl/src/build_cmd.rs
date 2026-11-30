@@ -154,6 +154,10 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return build_probe::run(&workspace, json, workers);
     }
     if !plan_only {
+        let named = match named(files) {
+            Ok(named) => named,
+            Err(error) => return fail(&error),
+        };
         return build_run::run(
             &workspace,
             build_run::Options {
@@ -166,6 +170,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
                 no_remote_cache,
                 wait_lock,
                 yield_to_newer,
+                named,
             },
         );
     }

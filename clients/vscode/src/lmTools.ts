@@ -5,9 +5,15 @@ import * as vscode from "vscode";
 import { type LanguageClient, ResponseError, State } from "vscode-languageclient/node";
 
 import { type CompileAnswer, isCompileAnswer } from "./compileViewModel";
+import { BUSY, buildNotRun, buildPreparation, formatBuild, parseBuildReport, pickBuildRoot } from "./buildToolModel";
+import type { RootEntry } from "./buildToolModel";
+import type { ToolBuild } from "./builds";
 import {
   type BuildFacts,
   FOLDER,
+  type ViewKind,
+  WORKER_TOOLS,
+  formatView,
   type Place,
   type Request,
   type Schema,
@@ -24,6 +30,7 @@ import {
   plan,
   preparation,
   validate,
+  type Preparation,
 } from "./lmToolsModel";
 import { resolveInside } from "./toolPath";
 
@@ -42,6 +49,13 @@ interface Target {
   root: string | undefined;
 }
 
+/** The part of the build loop that `oxabl_build` uses (`BuildController`). */
+export interface ToolBuilds {
+  toolRoots(): Promise<RootEntry[]>;
+  toolSetup(dir: string): Promise<{ command: string[]; output: string | undefined } | { error: string }>;
+  runTool(dir: string, files: string[], token: vscode.CancellationToken): Promise<ToolBuild>;
+}
+
 /** The part of the clients that the tools use. */
 export interface ToolClients {
   forTool(folder: string | undefined, file: string | undefined): Promise<Target | { error: string }>;
@@ -57,7 +71,7 @@ export interface ToolClients {
  * sends `oxabl/checkSyntax`. The input schemas are the ones of `package.json`,
  * the answers are bounded text, and a failure is an error of the tool.
  */
-export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>): vscode.Disposable[] {
+export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>, builds: ToolBuilds): vscode.Disposable[] {
   // `engines.vscode` asks for 1.95, which has the API, so this cannot fail in VS Code itself. A fork that
   // installs the extension without the API has nothing to register with, and the extension still works.
   if (typeof vscode.lm?.registerTool !== "function") {
@@ -65,8 +79,8 @@ export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, 
   }
   return TOOLS.map((name) =>
     vscode.lm.registerTool<Record<string, unknown>>(name, {
-      invoke: (options, token) => invoke(clients, schemas[name], name, options.input, token),
-      prepareInvocation: (options, token) => prepare(clients, name, options.input, token),
+      invoke: (options, token) => invoke(clients, builds, schemas[name], name, options.input, token),
+      prepareInvocation: (options, token) => prepare(clients, builds, name, options.input, token),
     }),
   );
 }
@@ -96,33 +110,83 @@ export function schemasOf(manifest: unknown): Record<ToolName, Schema> {
  */
 async function prepare(
   clients: ToolClients,
+  builds: ToolBuilds,
   name: ToolName,
   input: Record<string, unknown>,
   token: vscode.CancellationToken,
 ): Promise<vscode.PreparedToolInvocation> {
-  let facts: BuildFacts | undefined;
+  let prepared: Preparation;
   if (name === "oxabl_build") {
-    const given = typeof input.path === "string" ? input.path : "";
-    const folderName = typeof input[FOLDER] === "string" ? (input[FOLDER] as string) : undefined;
-    const trusted = vscode.workspace.isTrusted;
-    const root = clients.toolRoot(folderName, given);
-    const folder = typeof root === "string" ? root : undefined;
-    const inside = given ? await resolveInside(folder, given) : { error: "no path" };
-    facts = {
-      given,
-      file: "path" in inside ? inside.path : undefined,
-      folder,
-      command: trusted && folder && "path" in inside ? await compileCommand(clients, folderName, given, token) : undefined,
-      trusted,
-    };
+    prepared = await prepareBuild(clients, builds, input);
+  } else {
+    let facts: BuildFacts | undefined;
+    if (WORKER_TOOLS.includes(name)) {
+      const given = typeof input.path === "string" ? input.path : "";
+      const folderName = typeof input[FOLDER] === "string" ? (input[FOLDER] as string) : undefined;
+      const trusted = vscode.workspace.isTrusted;
+      const root = clients.toolRoot(folderName, given);
+      const folder = typeof root === "string" ? root : undefined;
+      const inside = given ? await resolveInside(folder, given) : { error: "no path" };
+      facts = {
+        given,
+        file: "path" in inside ? inside.path : undefined,
+        folder,
+        command: trusted && folder && "path" in inside ? await compileCommand(clients, folderName, given, token) : undefined,
+        trusted,
+      };
+    }
+    prepared = preparation(name, input, facts);
   }
-  const prepared = preparation(name, input, facts);
   return {
     invocationMessage: prepared.invocationMessage,
     ...(prepared.confirmation
       ? { confirmationMessages: { title: prepared.confirmation.title, message: new vscode.MarkdownString(prepared.confirmation.message) } }
       : {}),
   };
+}
+
+/** The question before a build: the project, the command it runs (as `--print-config` reports it now) and where the r-code goes. */
+async function prepareBuild(clients: ToolClients, builds: ToolBuilds, input: Record<string, unknown>): Promise<Preparation> {
+  if (!vscode.workspace.isTrusted) {
+    return buildPreparation(undefined, false, undefined);
+  }
+  const resolved = await resolveBuild(clients, builds, input);
+  if ("error" in resolved) {
+    return buildPreparation(undefined, true, resolved.error);
+  }
+  const setup = await builds.toolSetup(resolved.root);
+  if ("error" in setup) {
+    return buildPreparation(undefined, true, setup.error);
+  }
+  return buildPreparation({ root: resolved.root, command: setup.command, output: setup.output, files: resolved.files }, true, undefined);
+}
+
+/**
+ * The project that a build call builds and the files it names, as real paths
+ * below the folder. A file outside the folder is refused before anything else.
+ */
+async function resolveBuild(
+  clients: ToolClients,
+  builds: ToolBuilds,
+  input: Record<string, unknown>,
+): Promise<{ root: string; files: string[] } | { error: string }> {
+  const given = Array.isArray(input.files) ? input.files.filter((file): file is string => typeof file === "string") : [];
+  const folderName = typeof input[FOLDER] === "string" ? (input[FOLDER] as string) : undefined;
+  const folder = clients.toolRoot(folderName, given.find((file) => path.isAbsolute(file)));
+  if (typeof folder !== "string") {
+    return { error: folder ? folder.error : "the window has no workspace folder to build" };
+  }
+  const files: string[] = [];
+  for (const file of given) {
+    const inside = await resolveInside(folder, file);
+    if ("error" in inside) {
+      return inside;
+    }
+    files.push(inside.path);
+  }
+  const real = await fs.promises.realpath(folder).catch(() => folder);
+  const picked = pickBuildRoot(await builds.toolRoots(), real, files);
+  return "error" in picked ? picked : { root: picked.dir, files };
 }
 
 /** The worker command that the server of the folder starts for a compile, or `undefined` when none is configured or it cannot say. */
@@ -149,6 +213,7 @@ async function compileCommand(
 
 async function invoke(
   clients: ToolClients,
+  builds: ToolBuilds,
   schema: Schema,
   name: ToolName,
   input: unknown,
@@ -163,6 +228,9 @@ async function invoke(
   if ("error" in planned) {
     throw new Error(`${name}: ${planned.error}`);
   }
+  if (planned.request.kind === "build") {
+    return text(await buildTool(clients, builds, fields, token));
+  }
   const file = typeof fields.path === "string" ? fields.path : undefined;
   const folder = typeof fields[FOLDER] === "string" ? (fields[FOLDER] as string) : undefined;
   const target = await clients.forTool(folder, file);
@@ -174,8 +242,7 @@ async function invoke(
     throw new Error(`${name}: the oxabl language server is not running; see the \`oxabl\` output channel`);
   }
   try {
-    const answer = await run(target, planned.request, token);
-    return new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(answer)]);
+    return text(await run(target, planned.request, name, token));
   } catch (err) {
     if (err instanceof ResponseError && err.code === METHOD_NOT_FOUND) {
       throw new Error(`${name}: ${TOO_OLD}`);
@@ -183,6 +250,8 @@ async function invoke(
     throw err instanceof Error ? new Error(`${name}: ${err.message}`) : err;
   }
 }
+
+const text = (answer: string): vscode.LanguageModelToolResult => new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(answer)]);
 
 /** Wait until a client that is starting runs, for at most {@link START_WAIT_MS}. */
 async function started(client: LanguageClient, token: vscode.CancellationToken): Promise<void> {
@@ -192,14 +261,18 @@ async function started(client: LanguageClient, token: vscode.CancellationToken):
   }
 }
 
-async function run(target: Target, request: Request, token: vscode.CancellationToken): Promise<string> {
+async function run(target: Target, request: Request, name: ToolName, token: vscode.CancellationToken): Promise<string> {
   switch (request.kind) {
     case "daemon":
       return daemon(target.client, request.call, token);
     case "named":
       return named(target, request, token);
+    case "compile":
+      return compile(target, name, request.path, undefined, token);
+    case "view":
+      return compile(target, name, request.path, request.view, token);
     case "build":
-      return build(target, request.path, token);
+      throw new Error(`${name}: a build is not sent to the language server`);
   }
 }
 
@@ -305,21 +378,28 @@ async function openDocument(real: string): Promise<vscode.TextDocument | undefin
   return undefined;
 }
 
-/** Compile one file for its messages. The compiler needs a trusted workspace: it runs the worker command of `oxabl.toml`. */
-async function build(target: Target, file: string, token: vscode.CancellationToken): Promise<string> {
+/**
+ * Compile one file for its messages (`view` undefined) or for one view of it. The
+ * compiler needs a trusted workspace: it runs the worker command of `oxabl.toml`.
+ */
+async function compile(target: Target, name: ToolName, file: string, view: ViewKind | undefined, token: vscode.CancellationToken): Promise<string> {
   if (!vscode.workspace.isTrusted) {
-    return "oxabl_build did not compile: compiling runs the worker command of oxabl.toml, so it needs a trusted workspace. Use oxabl_check instead.";
+    return `${name} did not compile: compiling runs the worker command of oxabl.toml, so it needs a trusted workspace. Use oxabl_check instead.`;
   }
   const inside = await resolveInside(target.root, file);
   if ("error" in inside) {
     throw new Error(inside.error);
   }
   const uri = vscode.Uri.file(inside.path);
+  const textDocument = { uri: uri.toString() };
   let answer: unknown;
   try {
-    answer = await target.client.sendRequest("oxabl/checkSyntax", { textDocument: { uri: uri.toString() } }, token);
+    answer =
+      view === undefined
+        ? await target.client.sendRequest("oxabl/checkSyntax", { textDocument }, token)
+        : await target.client.sendRequest("oxabl/compileView", { textDocument, view }, token);
   } catch (err) {
-    const failure = buildFailure(err instanceof Error ? err.message : String(err));
+    const failure = buildFailure(err instanceof Error ? err.message : String(err), name);
     if ("text" in failure) {
       return failure.text;
     }
@@ -328,5 +408,51 @@ async function build(target: Target, file: string, token: vscode.CancellationTok
   if (!isCompileAnswer(answer)) {
     throw new Error(TOO_OLD);
   }
-  return formatCompile(answer as CompileAnswer).text;
+  return (view === undefined ? formatCompile(answer as CompileAnswer) : formatView(answer as CompileAnswer, view)).text;
+}
+
+/**
+ * `oxabl_build`: build the project with the process of the build loop, joined to it so
+ * that two builds of a root never run at once. The answer is the counts and the
+ * messages of the failed units. A project that does not build is an answer, as a
+ * missing worker command is for a compile, because the model can act on it.
+ */
+async function buildTool(clients: ToolClients, builds: ToolBuilds, input: Record<string, unknown>, token: vscode.CancellationToken): Promise<string> {
+  if (!vscode.workspace.isTrusted) {
+    return "oxabl_build did not build: building runs the worker command of oxabl.toml, so it needs a trusted workspace. Use oxabl_check instead.";
+  }
+  const resolved = await resolveBuild(clients, builds, input);
+  if ("error" in resolved) {
+    if (resolved.error.includes("outside the workspace folder")) {
+      throw new Error(resolved.error);
+    }
+    return `oxabl_build did not build: ${resolved.error}. Use oxabl_check for the findings of oxabl itself, which need no OpenEdge.`;
+  }
+  const outcome = await builds.runTool(resolved.root, resolved.files, token);
+  switch (outcome.kind) {
+    case "busy":
+      return BUSY;
+    case "no-root":
+      return `oxabl_build did not build: ${resolved.root} does not build any more`;
+    case "no-binary":
+      throw new Error("oxabl_build: the oxabl CLI is missing or too old to build; install or update it with `oxabl: Install or Update the CLI`");
+    case "cancelled":
+      throw new vscode.CancellationError();
+    case "ran":
+      return builtAnswer(resolved, outcome);
+  }
+}
+
+function builtAnswer(resolved: { root: string; files: string[] }, outcome: Extract<ToolBuild, { kind: "ran" }>): string {
+  if (outcome.cancelled) {
+    throw new vscode.CancellationError();
+  }
+  const report = outcome.report ? parseBuildReport(outcome.report) : undefined;
+  if ((outcome.exit === 0 || outcome.exit === 1) && report) {
+    return formatBuild(resolved.root, outcome.exit, report, resolved.files.length).text;
+  }
+  if (outcome.exit === 0 || outcome.exit === 1) {
+    return "the build ran, but its report could not be read; see the `oxabl build` output channel";
+  }
+  return buildNotRun(outcome.exit, outcome.reason);
 }

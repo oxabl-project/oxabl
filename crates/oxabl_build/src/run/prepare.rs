@@ -227,7 +227,7 @@ pub fn prepare(
     let plan = decide(
         &committed.outcome,
         &paths,
-        &[],
+        &request.named,
         Some(keyed),
         None,
         Some(StoredInputs {
@@ -238,6 +238,13 @@ pub fn prepare(
         }),
     );
     setup.plan_ms = ms(planning);
+    // A named file that is no node of the graph changes nothing, so say so: a
+    // misspelt name must not read as a build that found nothing to do.
+    notes.extend(
+        plan.unknown.iter().map(|file| {
+            format!("--files: {file} is not in the dependency graph; it changes nothing")
+        }),
+    );
     Ok(Prepared {
         spec,
         layout,

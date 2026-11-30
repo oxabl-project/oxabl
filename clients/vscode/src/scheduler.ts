@@ -23,7 +23,16 @@ export interface SchedulerHooks {
   debounceMs(): number;
 }
 
+/** A claim on the root that waits for the running build to end. */
+export interface Claim {
+  /** The release function once the root is held, or `undefined` when the claim was abandoned first. */
+  granted: Promise<(() => void) | undefined>;
+  /** Give up the claim while it waits. It does nothing once the root is held. */
+  abandon(): void;
+}
+
 export class Scheduler {
+  private readonly claims: Array<() => void> = [];
   private running = false;
   private cancelSent = false;
   private dirty = false;
@@ -52,11 +61,48 @@ export class Scheduler {
     this.arm(0);
   }
 
+  /**
+   * Hold the root for a build of another kind (a tool call) once the running
+   * build has ended. A claim comes before the build that a file change wants,
+   * which starts when the claim is released (the function that `granted`
+   * resolves with). The running build is not stopped: it may be the work that the
+   * claim needs done.
+   */
+  claim(): Claim {
+    let grant!: (release: (() => void) | undefined) => void;
+    const granted = new Promise<(() => void) | undefined>((resolve) => (grant = resolve));
+    const take = () => {
+      this.running = true;
+      this.cancelSent = false;
+      grant(() => this.exited());
+    };
+    if (this.running) {
+      this.claims.push(take);
+    } else {
+      take();
+    }
+    return {
+      granted,
+      abandon: () => {
+        const at = this.claims.indexOf(take);
+        if (at >= 0) {
+          this.claims.splice(at, 1);
+          grant(undefined);
+        }
+      },
+    };
+  }
+
   /** The running build ended, whatever the exit code. */
   exited(): void {
     this.running = false;
     this.cancelSent = false;
     this.preemptions = 0;
+    const next = this.claims.shift();
+    if (next) {
+      next();
+      return;
+    }
     this.startWhenReady();
   }
 
@@ -68,6 +114,7 @@ export class Scheduler {
     const wait = Math.min(BACKOFF_MAX_MS, BACKOFF_START_MS * 2 ** this.preemptions);
     this.preemptions += 1;
     this.arm(wait);
+    this.claims.shift()?.();
   }
 
   /** Drop the pending request and stop the running build. */

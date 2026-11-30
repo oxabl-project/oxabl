@@ -89,7 +89,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     inactiveRegions,
     schema,
     includerContexts,
-    ...registerLmTools(clients, schemasOf(context.extension.packageJSON)),
+    ...registerLmTools(clients, schemasOf(context.extension.packageJSON), builds),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     ...(Object.keys(VIEWS) as ViewName[]).map((view) =>
       vscode.commands.registerCommand(VIEWS[view].command, () => compileViews.show(view)),

@@ -10,6 +10,7 @@ import * as path from "node:path";
 import * as readline from "node:readline";
 import * as vscode from "vscode";
 
+import { buildArgs, type RootEntry } from "./buildToolModel";
 import { readRootConfig, type RootConfig } from "./cli";
 import {
   BuildProgress,
@@ -47,6 +48,20 @@ export interface BuildDeps {
   memory: Memory;
 }
 
+/** How an `oxabl build` process ended, when it ran. */
+type Launched =
+  | { kind: "no-binary" }
+  | { kind: "cancelled" }
+  | { kind: "ran"; exit: number; progress: BuildProgress; elapsedMs: number; reason: string | undefined; report: string | undefined };
+
+/** What a tool call gets back from a build. */
+export type ToolBuild =
+  | { kind: "no-root" }
+  | { kind: "busy" }
+  | { kind: "cancelled" }
+  | { kind: "no-binary" }
+  | { kind: "ran"; exit: number; reason: string | undefined; report: string | undefined; cancelled: boolean };
+
 class Root {
   config: RootConfig | undefined;
   status: RootStatus = { phase: "idle", last: "none" };
@@ -57,6 +72,11 @@ class Root {
   cancelRequested = false;
   /** Units without a compile key in the last report. */
   unkeyed = 0;
+  /**
+   * A tool call that builds this root: `waiting` for the build of the loop to end, or
+   * `running`. At most one at a time. A file change does not stop a running one.
+   */
+  tool: "waiting" | "running" | undefined;
   constructor(
     readonly dir: string,
     hooks: ConstructorParameters<typeof Scheduler>[0],
@@ -138,6 +158,7 @@ export class BuildController implements vscode.Disposable {
     this.subscriptions.splice(0).forEach((d) => d.dispose());
     for (const root of this.roots.values()) {
       root.scheduler.cancelAll();
+      this.interruptTool(root);
       root.status = { phase: "idle", last: "none" };
     }
     this.roots.clear();
@@ -169,15 +190,106 @@ export class BuildController implements vscode.Disposable {
     }
   }
 
-  /** The command `oxabl: Cancel Build`. */
+  /** The command `oxabl: Cancel Build`: it stops a build that a tool started too. */
   cancelBuilds(): void {
     for (const root of this.roots.values()) {
       root.scheduler.cancelAll();
+      this.interruptTool(root);
+    }
+  }
+
+  /** Stop the build that a tool call runs in `root`, as the editor's cancel stops a build. */
+  private interruptTool(root: Root): void {
+    if (root.tool === "running") {
+      this.interrupt(root);
     }
   }
 
   showLog(): void {
     this.output.show(true);
+  }
+
+  /** The build roots of the window, read now, each with the directory that its links lead to. */
+  async toolRoots(): Promise<RootEntry[]> {
+    await this.discover();
+    return Promise.all(
+      [...this.roots.keys()].map(async (dir) => ({ dir, real: await fs.promises.realpath(dir).catch(() => dir) })),
+    );
+  }
+
+  /**
+   * The build setup of the root `dir`, read now with the settings that the build uses
+   * (`oxabl.build.args`), so a question to the person names what will run.
+   */
+  async toolSetup(dir: string): Promise<{ command: string[]; output: string | undefined } | { error: string }> {
+    const binary = this.deps.binary();
+    if (!binary) {
+      return { error: "the oxabl CLI is missing; install it with `oxabl: Install or Update the CLI`" };
+    }
+    const { config, error } = await readRootConfig(binary, dir, this.extraArgs());
+    return config ? { command: config.command, output: config.output } : { error: error ?? `${dir} has no build setup any more` };
+  }
+
+  /**
+   * Build the root `dir` for a tool call, treating `files` as changed. It takes the
+   * root as the loop does: when the loop has a build running, the call waits for it
+   * (the build is up to date work, so the call then finds little to do), and the
+   * loop starts no build of the root while the call runs. A second call of the tool
+   * for the root is told that a build runs. `token` stops the build as the editor's
+   * cancel does.
+   */
+  async runTool(dir: string, files: string[], token: vscode.CancellationToken): Promise<ToolBuild> {
+    const root = this.roots.get(dir);
+    if (!root) {
+      return { kind: "no-root" };
+    }
+    if (root.tool) {
+      return { kind: "busy" };
+    }
+    root.tool = "waiting";
+    const claim = root.scheduler.claim();
+    const cancelled = token.onCancellationRequested(() => {
+      claim.abandon();
+      this.interruptTool(root);
+    });
+    try {
+      const release = await claim.granted;
+      if (!release) {
+        return { kind: "cancelled" };
+      }
+      try {
+        return await this.buildForTool(root, files, token);
+      } finally {
+        release();
+      }
+    } finally {
+      root.tool = undefined;
+      cancelled.dispose();
+    }
+  }
+
+  private async buildForTool(root: Root, files: string[], token: vscode.CancellationToken): Promise<ToolBuild> {
+    root.tool = "running";
+    root.cancelRequested = token.isCancellationRequested;
+    const launched = await this.launch(root, files);
+    if (launched.kind !== "ran") {
+      root.status = { phase: "idle", last: "none" };
+      this.refreshStatus();
+      return launched.kind === "cancelled" ? { kind: "cancelled" } : { kind: "no-binary" };
+    }
+    const stopped = root.cancelRequested;
+    this.finish(root, launched.progress, launched.exit, launched.elapsedMs, launched.reason, true);
+    const report = launched.report && (launched.exit === 0 || launched.exit === 1) ? await this.readText(path.resolve(root.dir, launched.report)) : undefined;
+    return { kind: "ran", exit: launched.exit, reason: launched.reason, report, cancelled: stopped && launched.exit === 130 };
+  }
+
+  private async readText(file: string): Promise<string | undefined> {
+    try {
+      return await fs.promises.readFile(file, "utf8");
+    } catch (err) {
+      this.deps.log.warn(`build: cannot read the report ${file}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
   }
 
   /** Candidate roots: the workspace folders and every other folder with an `oxabl.toml`. */
@@ -216,6 +328,7 @@ export class BuildController implements vscode.Disposable {
         this.deps.log.info(`build root ${dir}`);
       } else if (existing) {
         existing.scheduler.cancelAll();
+        this.interruptTool(existing);
         this.roots.delete(dir);
         this.deps.log.info(`${dir} does not build any more`);
       }
@@ -236,7 +349,9 @@ export class BuildController implements vscode.Disposable {
     }
     for (const dir of [...this.roots.keys()]) {
       if (!dirs.includes(dir)) {
-        this.roots.get(dir)!.scheduler.cancelAll();
+        const gone = this.roots.get(dir)!;
+        gone.scheduler.cancelAll();
+        this.interruptTool(gone);
         this.roots.delete(dir);
       }
     }
@@ -277,32 +392,63 @@ export class BuildController implements vscode.Disposable {
     root.scheduler.request(origin === "disk" ? WATCHER_SLACK_MS : 0);
   }
 
+  /**
+   * The scheduler's cancel: a file changed while a build of the loop runs. A tool
+   * build is not stopped by it, because the agent that called it waits for its
+   * answer; the build of the loop that the change wants starts when it ends.
+   */
   private cancel(root: Root): void {
+    if (root.tool === "running") {
+      return;
+    }
+    this.interrupt(root);
+  }
+
+  private interrupt(root: Root): void {
     root.cancelRequested = true;
     root.child?.kill("SIGINT");
   }
 
+  /** The loop's build of a root: the scheduler says when. */
   private async run(root: Root): Promise<void> {
     root.cancelRequested = false;
+    const launched = await this.launch(root, undefined);
+    if (launched.kind === "no-binary") {
+      root.status = { phase: "idle", last: { warning: "The oxabl CLI is missing or too old to build" } };
+      this.refreshStatus();
+      root.scheduler.exited();
+    } else if (launched.kind === "cancelled") {
+      root.scheduler.exited();
+    } else {
+      this.finish(root, launched.progress, launched.exit, launched.elapsedMs, launched.reason, false);
+      if (launched.report && (launched.exit === 0 || launched.exit === 1)) {
+        void this.readReport(root, path.resolve(root.dir, launched.report), launched.progress.units);
+      }
+    }
+  }
+
+  /**
+   * One `oxabl build` process of a root, with its status and its diagnostics. The
+   * loop passes no `files` and yields to a newer build; a tool call passes the
+   * files to treat as changed (maybe none), does not yield, and waits a while for
+   * a build outside this window. Resolves when the process has ended.
+   */
+  private async launch(root: Root, files: string[] | undefined): Promise<Launched> {
     root.status = { phase: "preparing" };
     this.refreshStatus();
     const binary = await this.deps.prepare();
     if (!binary) {
-      root.status = { phase: "idle", last: { warning: "The oxabl CLI is missing or too old to build" } };
-      this.refreshStatus();
-      root.scheduler.exited();
-      return;
+      return { kind: "no-binary" };
     }
     if (root.cancelRequested) {
-      root.scheduler.exited();
-      return;
+      return { kind: "cancelled" };
     }
 
     const extra = this.extraArgs();
     // The report says which units have no compile key. A report the person asks
     // for in `oxabl.build.args` serves as well.
     const asked = extra.indexOf("--report");
-    const report = asked >= 0 ? extra[asked + 1] : this.reportPath(root);
+    const report: string | undefined = asked >= 0 ? extra[asked + 1] : this.reportPath(root, files !== undefined);
     const own = asked >= 0 ? [] : ["--report", report];
     if (report) {
       const file = path.resolve(root.dir, report);
@@ -310,12 +456,18 @@ export class BuildController implements vscode.Disposable {
       await fs.promises.rm(file, { force: true }).catch(() => undefined);
     }
     if (root.cancelRequested) {
-      root.scheduler.exited();
-      return;
+      return { kind: "cancelled" };
     }
-    const args = ["build", "--root", root.dir, "--events", "--yield", "--wait-lock", "3600", ...own, ...extra];
+    const args =
+      files === undefined
+        ? ["build", "--root", root.dir, "--events", "--yield", "--wait-lock", "3600", ...own, ...extra]
+        : buildArgs(root.dir, report ?? "", extra, files);
     this.deps.log.info(`build: ${binary} ${args.join(" ")}`);
     this.output.appendLine(`$ oxabl ${args.join(" ")}`);
+    return new Promise<Launched>((resolve) => this.spawnBuild(root, binary, args, report, resolve));
+  }
+
+  private spawnBuild(root: Root, binary: string, args: string[], report: string | undefined, resolve: (launched: Launched) => void): void {
     const progress = new BuildProgress();
     const started = Date.now();
     let firstError: string | undefined;
@@ -352,16 +504,13 @@ export class BuildController implements vscode.Disposable {
       root.child = undefined;
       const exit = code ?? progress.summary?.exit ?? -1;
       this.deps.log.info(`build: ${root.dir} exited ${exit}${root.cancelRequested ? " (cancelled)" : ""}`);
-      this.finish(root, progress, exit, Date.now() - started, spawnError ?? firstError);
-      if (report && (exit === 0 || exit === 1)) {
-        void this.readReport(root, path.resolve(root.dir, report), progress.units);
-      }
+      resolve({ kind: "ran", exit, progress, elapsedMs: Date.now() - started, reason: spawnError ?? firstError, report });
     });
   }
 
-  private reportPath(root: Root): string {
+  private reportPath(root: Root, tool: boolean): string {
     const id = crypto.createHash("sha256").update(root.dir).digest("hex").slice(0, 16);
-    return path.join(this.deps.storageDir, "reports", `${id}.json`);
+    return path.join(this.deps.storageDir, "reports", `${id}${tool ? "-tool" : ""}.json`);
   }
 
   /** Warn once per workspace for each reason that units have no compile key: the project's setup is not complete. */
@@ -389,11 +538,21 @@ export class BuildController implements vscode.Disposable {
     }
   }
 
-  private finish(root: Root, progress: BuildProgress, exit: number, elapsedMs: number, reason: string | undefined): void {
-    if (exit === 130) {
-      if (root.cancelRequested) {
-        root.status = { phase: "idle", last: "none" };
+  /**
+   * The build ended: show how. A tool build (`tool`) tells the person nothing in a
+   * notification, since its caller reports to the agent, and leaves the scheduler to
+   * the caller, which holds the root until it has the answer.
+   */
+  private finish(root: Root, progress: BuildProgress, exit: number, elapsedMs: number, reason: string | undefined, tool: boolean): void {
+    const done = () => {
+      if (!tool) {
         root.scheduler.exited();
+      }
+    };
+    if (exit === 130) {
+      if (root.cancelRequested || tool) {
+        root.status = { phase: "idle", last: "none" };
+        done();
       } else {
         root.status = { phase: "elsewhere" };
         root.scheduler.preempted();
@@ -406,21 +565,25 @@ export class BuildController implements vscode.Disposable {
           this.refreshStatus();
         }
       }, OK_VISIBLE_MS);
-      this.reportFirst(root, progress, exit, elapsedMs);
-      root.scheduler.exited();
+      if (!tool) {
+        this.reportFirst(root, progress, exit, elapsedMs);
+      }
+      done();
     } else if (exit === 1) {
       root.status = { phase: "idle", last: { failed: progress.summary?.failed ?? progress.failedNow } };
-      this.reportFirst(root, progress, exit, elapsedMs);
-      root.scheduler.exited();
+      if (!tool) {
+        this.reportFirst(root, progress, exit, elapsedMs);
+      }
+      done();
     } else {
       root.status = { phase: "idle", last: { warning: reason ?? `oxabl build exited with code ${exit}` } };
-      if (exit === 2 && reason && !this.shownErrors.has(reason)) {
+      if (exit === 2 && reason && !tool && !this.shownErrors.has(reason)) {
         this.shownErrors.add(reason);
         void vscode.window
           .showErrorMessage(`oxabl build: ${reason}`, "Show Build Log")
           .then((choice) => choice && this.showLog());
       }
-      root.scheduler.exited();
+      done();
     }
     this.refreshStatus();
   }
@@ -508,6 +671,7 @@ export class BuildController implements vscode.Disposable {
     const running = [...this.roots.values()].flatMap((r) => (r.child ? [r.child] : []));
     for (const root of this.roots.values()) {
       root.scheduler.cancelAll();
+      this.interruptTool(root);
     }
     await Promise.all(
       running.map(

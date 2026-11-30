@@ -1,0 +1,163 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  BUSY,
+  TOOL_LOCK_WAIT_SECONDS,
+  buildArgs,
+  buildNotRun,
+  buildPreparation,
+  formatBuild,
+  parseBuildReport,
+  pickBuildRoot,
+} from "./buildToolModel";
+import { MAX_TEXT_BYTES } from "./lmToolsModel";
+
+const roots = [
+  { dir: "/w/shop", real: "/w/shop" },
+  { dir: "/w/shop/legacy", real: "/w/shop/legacy" },
+  { dir: "/w/other", real: "/w/other" },
+];
+
+describe("pickBuildRoot", () => {
+  it("takes the root that holds the files, the deepest one", () => {
+    expect(pickBuildRoot(roots, "/w", ["/w/shop/src/a.p"])).toEqual({ dir: "/w/shop" });
+    expect(pickBuildRoot(roots, "/w", ["/w/shop/legacy/a.p", "/w/shop/legacy/b.p"])).toEqual({ dir: "/w/shop/legacy" });
+  });
+
+  it("refuses files of two roots, and a file that no root holds", () => {
+    expect(pickBuildRoot(roots, "/w", ["/w/shop/a.p", "/w/other/b.p"])).toMatchObject({ error: expect.stringContaining("2 projects") });
+    expect(pickBuildRoot(roots, "/w", ["/w/none/a.p"])).toMatchObject({ error: expect.stringContaining("is in no project that builds") });
+  });
+
+  it("takes the only root of the folder when no file is named, and says when there are none or several", () => {
+    expect(pickBuildRoot(roots, "/w/other", [])).toEqual({ dir: "/w/other" });
+    expect(pickBuildRoot(roots, "/w/empty", [])).toMatchObject({ error: expect.stringContaining("[build.workers].command") });
+    expect(pickBuildRoot(roots, "/w", [])).toMatchObject({ error: expect.stringContaining("3 projects that build") });
+    expect(pickBuildRoot(roots, undefined, [])).toMatchObject({ error: expect.stringContaining("no workspace folder") });
+  });
+
+  it("does not take a folder whose name only starts like a root", () => {
+    expect(pickBuildRoot([{ dir: "/w/shop", real: "/w/shop" }], "/w", ["/w/shop-old/a.p"])).toMatchObject({ error: expect.stringContaining("no project") });
+  });
+});
+
+describe("buildArgs", () => {
+  it("builds the root with events and a report, does not yield, and waits a while for the lock", () => {
+    expect(buildArgs("/w/shop", "/r/x-tool.json", [], [])).toEqual([
+      "build",
+      "--root",
+      "/w/shop",
+      "--events",
+      "--wait-lock",
+      String(TOOL_LOCK_WAIT_SECONDS),
+      "--report",
+      "/r/x-tool.json",
+    ]);
+    expect(buildArgs("/w/shop", "/r/x.json", [], [])).not.toContain("--yield");
+  });
+
+  it("puts the files last, because --files takes every argument up to the next option, and keeps the settings of the window", () => {
+    const args = buildArgs("/w/shop", "/r/x.json", ["--config-overlay", "ci.toml"], ["/w/shop/a.p", "/w/shop/b.p"]);
+    expect(args.slice(-3)).toEqual(["--files", "/w/shop/a.p", "/w/shop/b.p"]);
+    expect(args).toContain("--config-overlay");
+  });
+
+  it("leaves the report to the settings of the window when they name one", () => {
+    const args = buildArgs("/w/shop", "/r/x.json", ["--report", "mine.json"], []);
+    expect(args.filter((arg) => arg === "--report")).toHaveLength(1);
+    expect(args).not.toContain("/r/x.json");
+  });
+});
+
+describe("buildPreparation", () => {
+  const plan = { root: "/w/shop", command: ["docker", "exec", "avm", "{program}"], output: "build/r", files: [] as string[] };
+
+  it("asks, and names the folder, the command and the r-code place", () => {
+    const prepared = buildPreparation(plan, true, undefined);
+    expect(prepared.confirmation?.title).toBe("Build with OpenEdge?");
+    const message = prepared.confirmation?.message ?? "";
+    expect(message).toContain("`/w/shop`");
+    expect(message).toContain("`docker exec avm {program}`");
+    expect(message).toContain("to `build/r`");
+    expect(message).toContain("builds what changed");
+  });
+
+  it("names the first three files and counts the rest", () => {
+    const files = ["a", "b", "c", "d"].map((name) => `/w/shop/${name}.p`);
+    const message = buildPreparation({ ...plan, files }, true, undefined).confirmation?.message ?? "";
+    expect(message).toContain("4 named files as changed (`a.p`, `b.p`, `c.p`, …)");
+  });
+
+  it("says that the r-code goes beside the sources when there is no output", () => {
+    expect(buildPreparation({ ...plan, output: undefined }, true, undefined).confirmation?.message).toContain("beside the source files");
+  });
+
+  it("asks nothing when the call will be refused", () => {
+    expect(buildPreparation(plan, false, undefined).confirmation).toBeUndefined();
+    const none = buildPreparation(undefined, true, "no project");
+    expect(none.confirmation).toBeUndefined();
+    expect(none.invocationMessage).toContain("no project");
+  });
+});
+
+const report = (units: unknown[], summary: Record<string, number> = {}, notes: string[] = []) =>
+  JSON.stringify({ summary: { compiled: 3, fetched: 1, failed: 0, skipped: 0, up_to_date: 9, ...summary }, notes, units });
+
+describe("the answer of a build", () => {
+  it("counts the units and lists the messages of each failed unit", () => {
+    const view = parseBuildReport(
+      report(
+        [
+          { path: "a.p", status: "ok", messages: [{ type: "warning", number: 1, file: "a.p", row: 1, column: 1, text: "w" }] },
+          { path: "b.p", status: "fail", messages: [{ type: "error", number: 0, file: "inc/b.i", row: 0, column: 0, text: "no position" }] },
+        ],
+        { failed: 1 },
+        ["a note"],
+      ),
+    )!;
+    expect(formatBuild("/w/shop", 1, view, 0).text).toBe(
+      [
+        "Build of /w/shop failed: 3 compiled, 1 fetched from a cache, 9 up to date, 1 failed.",
+        "note: a note",
+        "failed: b.p",
+        "  inc/b.i: error: no position",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says that a build with nothing to do compiled nothing", () => {
+    const view = parseBuildReport(report([], { compiled: 0, fetched: 0 }))!;
+    expect(formatBuild("/w/shop", 0, view, 0).text).toBe("Build of /w/shop succeeded: 0 compiled, 0 fetched from a cache, 9 up to date, 0 failed.\n");
+  });
+
+  it("bounds the units and the messages that it lists, and says how many it left out", () => {
+    const messages = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "error", number: i + 1, file: "a.p", row: i + 1, column: 1, text: "bad" }));
+    const units = Array.from({ length: 30 }, (_, i) => ({ path: `u${i}.p`, status: "fail", messages: messages(25) }));
+    const shown = formatBuild("/w/shop", 1, parseBuildReport(report(units, { failed: 30 }))!, 0);
+    expect(shown.text).toContain("  5 more messages not shown");
+    expect(shown.text).toContain("10 more failed units not shown");
+    expect(shown.truncated).toBe(true);
+    expect(new TextEncoder().encode(shown.text).length).toBeLessThanOrEqual(MAX_TEXT_BYTES);
+  });
+
+  it("says that named files are treated as changed", () => {
+    const view = parseBuildReport(report([]))!;
+    expect(formatBuild("/w", 0, view, 1).text).toContain("1 named file treated as changed, with the units that reach it.");
+    expect(formatBuild("/w", 0, view, 2).text).toContain("2 named files treated as changed, with the units that reach them.");
+  });
+
+  it("reads no report that is not one", () => {
+    expect(parseBuildReport("not json")).toBeUndefined();
+    expect(parseBuildReport("{}")).toBeUndefined();
+    expect(parseBuildReport("null")).toBeUndefined();
+  });
+
+  it("says why a build did not run: the lock of another build, a stop, or the reason", () => {
+    expect(buildNotRun(3, "another oxabl build (pid 7) holds x")).toContain("a build of this project is running");
+    expect(buildNotRun(130, "stopped")).toContain("stopped by another build");
+    expect(buildNotRun(2, "bad toml")).toBe("the call did not build: bad toml");
+    expect(buildNotRun(2, undefined)).toContain("exited with code 2");
+    expect(BUSY).toContain("a build of this project is running");
+  });
+});

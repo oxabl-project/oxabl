@@ -8,6 +8,7 @@
 
 #![cfg(unix)]
 
+mod common;
 #[path = "lsp/session.rs"]
 mod session;
 
@@ -18,6 +19,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::built::Built;
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
 use serde_json::{Value, json};
 
@@ -147,6 +149,11 @@ impl Mcp {
 
     /// Start `oxabl mcp` with `args`, in the directory `cwd`.
     fn start_in(root: &Path, args: &[&str], cwd: &Path) -> Mcp {
+        Mcp::start_with(root, args, cwd, &[])
+    }
+
+    /// Like [`Mcp::start_in`], with more environment variables for the server.
+    fn start_with(root: &Path, args: &[&str], cwd: &Path, envs: &[(&str, &str)]) -> Mcp {
         let base = tempfile::tempdir().unwrap();
         let registration = registration_path_in(
             &base.path().join("oxabl").join("daemon"),
@@ -166,6 +173,7 @@ impl Mcp {
             .env("HOME", base.path())
             .env("OXABL_DAEMON_IDLE_TIMEOUT", "2m")
             .env_remove("OXABL_SCHEMA_CACHE_DIR")
+            .envs(envs.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
@@ -957,4 +965,337 @@ fn a_call_that_ended_the_daemon_is_not_sent_again() {
         "the next call starts a new daemon"
     );
     assert_ne!(mcp.daemon_pid(), Some(first));
+}
+
+// The tools that start a worker: `build`, `xref`, `listing` and `debug_listing`,
+// served only with `--allow-build`, against the fake AVM.
+
+const WORKER_TOOLS: [&str; 4] = ["build", "debug_listing", "listing", "xref"];
+
+/// A project that the fake AVM builds, in a directory whose name ends in
+/// `marker` (a test build reads `OXABL-TEST-LIMIT:mcp.lock-wait@<ms>` from the root path).
+struct Project {
+    built: Built,
+    _parent: tempfile::TempDir,
+}
+
+impl std::ops::Deref for Project {
+    type Target = Built;
+
+    fn deref(&self) -> &Built {
+        &self.built
+    }
+}
+
+fn project(marker: &str) -> Project {
+    let parent = tempfile::Builder::new()
+        .prefix(&format!("w{marker}-"))
+        .tempdir()
+        .unwrap();
+    let built = Built::new_in(parent.path());
+    built.write("src/inc/a.i", "DEFINE VARIABLE x AS INTEGER NO-UNDO.\n");
+    built.write("src/one.p", "{inc/a.i}\nMESSAGE \"one\".\n");
+    built.write("src/two.p", "{inc/a.i}\n");
+    built.write("src/three.p", "MESSAGE \"three\".\n");
+    Project {
+        built,
+        _parent: parent,
+    }
+}
+
+fn builder(built: &Built) -> Mcp {
+    let root = std::fs::canonicalize(built.root()).unwrap();
+    // The build cache is off, as in the `oxabl build` tests: a unit then compiles.
+    let args = ["--root", &root.to_string_lossy(), "--allow-build"];
+    let mut mcp = Mcp::start_with(&root, &args, &root, &[("OXABL_CACHE_MODE", "ci")]);
+    mcp.initialize();
+    mcp
+}
+
+fn listed(mcp: &mut Mcp) -> Vec<String> {
+    let answer = mcp.request("tools/list", json!({}));
+    let mut names: Vec<String> = answer["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn the_worker_tools_are_off_without_the_option_and_listed_with_it() {
+    let built = project("");
+    let root = std::fs::canonicalize(built.root()).unwrap();
+    let mut plain = Mcp::start(&root);
+    plain.initialize();
+    let names = listed(&mut plain);
+    for tool in WORKER_TOOLS {
+        assert!(
+            !names.contains(&tool.to_string()),
+            "{tool} is listed: {names:?}"
+        );
+    }
+    let refused = plain.request("tools/call", json!({"name": "build", "arguments": {}}));
+    assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    assert!(built.compiled().is_empty(), "no worker started");
+    assert!(!built.exists("build/r/one.r"));
+
+    let mut allowed = builder(&built);
+    let names = listed(&mut allowed);
+    for tool in WORKER_TOOLS {
+        assert!(
+            names.contains(&tool.to_string()),
+            "{tool} is not listed: {names:?}"
+        );
+    }
+    assert!(
+        names.contains(&"check".to_string()),
+        "the daemon's tools stay: {names:?}"
+    );
+}
+
+#[test]
+fn build_writes_rcode_and_a_second_call_compiles_nothing() {
+    let built = project("");
+    let mut mcp = builder(&built);
+
+    let first = mcp.text("build", json!({}));
+
+    assert!(first.contains("succeeded: 3 compiled"), "{first}");
+    assert!(built.exists("build/r/one.r") && built.exists("build/r/three.r"));
+    built.clear_log();
+
+    let second = mcp.text("build", json!({}));
+
+    assert!(second.contains("succeeded: 0 compiled"), "{second}");
+    assert!(second.contains("3 up to date"), "{second}");
+    assert!(built.compiled().is_empty(), "{:?}", built.compiled());
+}
+
+#[test]
+fn build_compiles_the_units_that_reach_a_named_file() {
+    let built = project("");
+    let mut mcp = builder(&built);
+    mcp.text("build", json!({}));
+    built.clear_log();
+
+    let text = mcp.text("build", json!({"files": ["src/inc/a.i"]}));
+
+    assert!(text.contains("2 compiled"), "{text}");
+    assert!(text.contains("1 named file treated as changed"), "{text}");
+    let mut compiled = built.compiled();
+    compiled.sort();
+    assert_eq!(compiled, ["one.p", "two.p"]);
+}
+
+#[test]
+fn build_lists_the_messages_of_a_failed_unit() {
+    let built = project("");
+    built.write("src/bad.p", "/* FAKE-FAIL */\nMESSAGE \"bad\".\n");
+    let mut mcp = builder(&built);
+
+    let text = mcp.text("build", json!({}));
+
+    assert!(
+        text.contains(" failed: 3 compiled") && text.contains("1 failed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("failed: src/bad.p\n  src/bad.p:1:1: error: FAKE-FAIL (1234)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_worker_tool_refuses_a_path_outside_the_root_before_it_starts_a_worker() {
+    let built = project("");
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.p"), "MESSAGE \"x\".\n").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.p"), built.path("src/link.p")).unwrap();
+    let mut mcp = builder(&built);
+    let cases = [
+        ("build", json!({"files": ["/etc/passwd"]})),
+        ("build", json!({"files": ["../outside.p"]})),
+        ("build", json!({"files": ["src/link.p"]})),
+        ("build", json!({"files": ["src/gone/../../../x.p"]})),
+        ("xref", json!({"path": "/etc/passwd"})),
+        ("listing", json!({"path": "../secret.p"})),
+        ("debug_listing", json!({"path": "src/link.p"})),
+    ];
+    for (tool, arguments) in cases {
+        let answer = mcp.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        assert_eq!(
+            answer["error"]["code"], -32602,
+            "{tool} {arguments}: {answer}"
+        );
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(message.contains("outside the workspace"), "{message}");
+    }
+    assert!(built.compiled().is_empty(), "a worker started");
+    assert!(!built.exists("build/r/three.r"), "something built");
+}
+
+#[test]
+fn a_worker_tool_refuses_what_it_does_not_take() {
+    let built = project("");
+    let mut mcp = builder(&built);
+    for (tool, arguments) in [
+        ("build", json!({"fies": []})),
+        ("build", json!({"files": "src/one.p"})),
+        ("build", json!({"files": [3]})),
+        ("xref", json!({})),
+        ("xref", json!({"path": "src/nothing.p"})),
+        ("listing", json!({"path": "src/one.p", "extra": 1})),
+    ] {
+        let answer = mcp.request("tools/call", json!({"name": tool, "arguments": arguments}));
+        assert_eq!(
+            answer["error"]["code"], -32602,
+            "{tool} {arguments}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_cancelled_build_stops_and_frees_the_workspace() {
+    let built = project("");
+    built.workers("count = 1\ncancel_grace = \"5s\"");
+    // A unit that never ends: only the signal of the cancel stops the build, within the grace.
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut mcp = builder(&built);
+    let id = mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+
+    assert!(
+        mcp.silent_for(Duration::from_secs(3)),
+        "a cancelled call gets no answer"
+    );
+    let pids = common::started_pids(&built.log());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while pids.iter().any(|pid| common::process_exists(*pid)) {
+        assert!(Instant::now() < deadline, "a worker is still alive");
+        thread::sleep(Duration::from_millis(50));
+    }
+    built.remove("src/slow.p");
+    let after = mcp.text("build", json!({}));
+    assert!(
+        after.contains("succeeded"),
+        "the lock is free again: {after}"
+    );
+}
+
+#[test]
+fn a_build_that_another_process_runs_is_not_started_a_second_time() {
+    let built = project("-OXABL-TEST-LIMIT:mcp.lock-wait@0");
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut holder = built.spawn(&[]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the other build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+    built.clear_log();
+    let mut mcp = builder(&built);
+
+    let answer = mcp.call("build", json!({}));
+
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert_eq!(answer["isError"], true, "{answer}");
+    let text = answer["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("a build of this workspace is running"),
+        "{text}"
+    );
+    assert!(
+        built.compiled().is_empty(),
+        "the second build compiled: {:?}",
+        built.compiled()
+    );
+}
+
+#[test]
+fn the_views_show_the_compiler_output_and_write_no_rcode() {
+    let built = project("");
+    let mut mcp = builder(&built);
+
+    let xref = mcp.text("xref", json!({"path": "src/one.p"}));
+    let listing = mcp.text("listing", json!({"path": "src/one.p"}));
+    let debug = mcp.text("debug_listing", json!({"path": "src/one.p"}));
+
+    assert!(
+        xref.starts_with("The compiler's xref view of src/one.p. No r-code was written.\n---\n"),
+        "{xref}"
+    );
+    assert!(
+        xref.contains("INCLUDE inc/a.i"),
+        "the XREF is the compiler's: {xref}"
+    );
+    for text in [&xref, &listing, &debug] {
+        assert!(text.contains("---"), "the view follows the header: {text}");
+        assert!(text.lines().count() > 3, "{text}");
+    }
+    assert!(!built.exists("build/r/one.r"), "a view wrote r-code");
+}
+
+#[test]
+fn the_worker_tools_take_the_inputs_of_the_tools_of_the_extension() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../clients/vscode/package.json");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let contributed = manifest["contributes"]["languageModelTools"]
+        .as_array()
+        .unwrap();
+    let built = project("");
+    let mut mcp = builder(&built);
+    let listed = mcp.request("tools/list", json!({}));
+    let served = listed["result"]["tools"].as_array().unwrap();
+    for (mcp_name, extension_name) in [
+        ("build", "oxabl_build"),
+        ("xref", "oxabl_xref"),
+        ("listing", "oxabl_listing"),
+        ("debug_listing", "oxabl_debug_listing"),
+    ] {
+        let ours = &served.iter().find(|tool| tool["name"] == mcp_name).unwrap()["inputSchema"];
+        let theirs = &contributed
+            .iter()
+            .find(|tool| tool["name"] == extension_name)
+            .unwrap()["inputSchema"];
+        for (input, wanted) in ours["properties"].as_object().unwrap() {
+            let got = &theirs["properties"][input];
+            for key in ["type", "maxItems"] {
+                assert_eq!(
+                    got.get(key),
+                    wanted.get(key),
+                    "{extension_name} `{input}` `{key}`"
+                );
+            }
+            assert_eq!(
+                got["items"], wanted["items"],
+                "{extension_name} `{input}` items"
+            );
+        }
+        let extra: Vec<&String> = theirs["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|input| ours["properties"].get(input.as_str()).is_none())
+            .collect();
+        assert_eq!(extra, ["folder"], "{extension_name} adds only the folder");
+        let required = |schema: &Value| -> Vec<Value> {
+            schema["required"].as_array().cloned().unwrap_or_default()
+        };
+        assert_eq!(
+            required(ours),
+            required(theirs),
+            "{extension_name}: required inputs"
+        );
+        assert_eq!(ours["additionalProperties"], false);
+    }
 }
