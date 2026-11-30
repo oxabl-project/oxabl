@@ -74,8 +74,8 @@ pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, pars
 pub use listener::{Listener, Stopper, connection_over};
 pub use methods::register_methods;
 pub use registry::{
-    DaemonState, Discovery, daemon_state, discover, register, registration_path_for,
-    socket_path_for, stop_daemon, unregister,
+    DaemonState, Discovery, daemon_state, discover, process_is_alive, register,
+    registration_path_for, socket_path_for, stop_daemon, unregister,
 };
 pub use server::{serve, serve_stdio, serve_with_first};
 pub use session::{

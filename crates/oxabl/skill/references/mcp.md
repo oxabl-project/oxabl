@@ -21,7 +21,7 @@ Without `--root` the server uses the current directory of the process that the h
 
 ## Tools
 
-A `path` is absolute or relative to the workspace root. A `line` and a `column` count from 1, and a column counts characters.
+A `path` is absolute or relative to the workspace root, and it names a file below the root or below an include path of `oxabl.toml`: any other file is refused with an error result. A `line` and a `column` count from 1, and a column counts characters.
 
 - `check`: findings of one file (`path`), or of every program in the workspace when `path` is absent, as `file:line:column: severity CODE: message`. A finding in an include file names the include.
 - `definition` (`path`, `line`, `column`): where the name is declared.
@@ -38,5 +38,7 @@ These tools have no answer yet: `build`, the effects of a table (use `oxabl expl
 - An answer is text of at most 32 KiB. When it is cut, its last line starts with `[output truncated:` and says how to ask for less. A list that stops at its `limit` says `N of M matches`.
 - A question that has no answer comes back as a tool result with `isError: true` and the reason in the text: a file that does not exist, a line outside the file, a file that does not preprocess.
 - An unknown tool, or arguments of the wrong shape, are JSON-RPC errors (`-32602`).
+- A call waits for the daemon for 10 minutes at most. The first `workspace_symbols` or `references` call of a large workspace runs a workspace pass and can take a while. The server answers a `ping` and reads a cancellation while a call runs, and sends a `notifications/progress` every 5 s when the call has a `progressToken`. A call that the client cancels gets no answer, and the daemon may finish its work. A call that times out is an error that is not sent again.
+- The server ends when its input ends.
 - The tools read the files as they are on disk, and the unsaved buffers of an attached editor over them. You need not tell the server that a file changed.
 - Do not set a rule to `off` to make `check` pass. The tools only read: the files are yours to change.

@@ -92,7 +92,7 @@ fn check_file(unit: &Unit<'_>, path: &str) -> Result<ToolResult, String> {
 }
 
 fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
-    let extensions = &unit.snapshot.config().pipeline.root_extensions;
+    let extensions = &unit.config.pipeline.root_extensions;
     let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
     let started = Instant::now();
     let mut report = Report::new();
@@ -146,12 +146,16 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
 
 /// One file analysed as its own root, over the open buffers.
 fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
-    unit.settle(|unit| {
-        compute_expansion_inspection(&unit.snapshot, unit.schema, file, unit.overlay.clone()).map(
-            |answer| {
-                answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
-            },
+    unit.settle(|snapshot| {
+        compute_expansion_inspection(
+            &snapshot.db,
+            snapshot.schema,
+            file,
+            snapshot.overlay.clone(),
         )
+        .map(|answer| {
+            answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
+        })
     })
 }
 

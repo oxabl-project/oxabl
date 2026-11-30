@@ -283,8 +283,8 @@ struct Registered {
     index_id: u32,
     disk_revision: u32,
     /// The file as it was before it was first read, or last invalidated, for
-    /// [`IndexHandle::refresh_disk`].
-    stamp: crate::session::FileStamp,
+    /// [`IndexHandle::disk_states`].
+    stamp: crate::session::DiskState,
 }
 
 /// One include file: its salsa input, the revision that input is set to, and the
@@ -292,7 +292,20 @@ struct Registered {
 struct IncludeEntry {
     input: IndexedInclude,
     revision: u32,
-    stamp: crate::session::FileStamp,
+    stamp: crate::session::DiskState,
+}
+
+/// The paths in `states` whose file on disk differs from the state it was read in,
+/// each once. A `stat` for each entry: call it with no lock held.
+pub(crate) fn changed_on_disk(states: &[(PathBuf, crate::session::DiskState)]) -> Vec<PathBuf> {
+    let mut changed: Vec<PathBuf> = states
+        .iter()
+        .filter(|(path, state)| state.differs(path))
+        .map(|(path, _)| path.clone())
+        .collect();
+    changed.sort();
+    changed.dedup();
+    changed
 }
 
 impl IndexHandle {
@@ -342,7 +355,7 @@ impl IndexHandle {
                 input,
                 index_id,
                 disk_revision: 0,
-                stamp: crate::session::FileStamp::capture(key.clone()),
+                stamp: crate::session::DiskState::capture(&key),
             },
         );
         input
@@ -359,7 +372,7 @@ impl IndexHandle {
             return entry.input;
         }
         let input = IndexedInclude::new(db, key.clone(), 0);
-        let stamp = crate::session::FileStamp::capture(key.clone());
+        let stamp = crate::session::DiskState::capture(&key);
         registry.includes.insert(
             key,
             IncludeEntry {
@@ -415,12 +428,12 @@ impl IndexHandle {
         let mut registry = self.registry();
         let file = registry.by_path.get_mut(&key).map(|entry| {
             entry.disk_revision = entry.disk_revision.wrapping_add(1);
-            entry.stamp = crate::session::FileStamp::capture(key.clone());
+            entry.stamp = crate::session::DiskState::capture(&key);
             (entry.input, entry.disk_revision)
         });
         let include = registry.includes.get_mut(&key).map(|entry| {
             entry.revision = entry.revision.wrapping_add(1);
-            entry.stamp = crate::session::FileStamp::capture(key.clone());
+            entry.stamp = crate::session::DiskState::capture(&key);
             (entry.input, entry.revision)
         });
         // The guard is dropped before the write: `set_*` waits for outstanding
@@ -436,30 +449,32 @@ impl IndexHandle {
         file.is_some() || include.is_some()
     }
 
-    /// Bump every registered file and include whose file on disk differs from
-    /// the one that was read, for a session whose clients send no file events: an
-    /// agent's edits reach the index only through this. One `stat` for each
-    /// registered file, and only the files that changed are bumped. A write: call
-    /// it on the owning thread.
-    pub fn refresh_disk(&self, db: &mut AnalysisDatabase) -> bool {
-        let changed: Vec<PathBuf> = {
-            let registry = self.registry();
-            registry
-                .by_path
-                .iter()
-                .filter(|(_, entry)| entry.stamp.differs())
-                .map(|(path, _)| path.clone())
-                .chain(
-                    registry
-                        .includes
-                        .iter()
-                        .filter(|(_, entry)| entry.stamp.differs())
-                        .map(|(path, _)| path.clone()),
-                )
-                .collect()
-        };
+    /// The state of each registered file and include as it was read, for a session
+    /// whose clients send no file events: [`changed_on_disk`] compares them with
+    /// the disk.
+    ///
+    /// Copied out under the registry lock, so the caller runs its `stat` calls
+    /// with no lock held: a workspace has tens of thousands of entries.
+    pub(crate) fn disk_states(&self) -> Vec<(PathBuf, crate::session::DiskState)> {
+        let registry = self.registry();
+        registry
+            .by_path
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.stamp))
+            .chain(
+                registry
+                    .includes
+                    .iter()
+                    .map(|(path, entry)| (path.clone(), entry.stamp)),
+            )
+            .collect()
+    }
+
+    /// Bump each of `paths`, which [`changed_on_disk`] found different: a write,
+    /// so call it on the owning thread. Returns whether any was registered.
+    pub(crate) fn bump_changed(&self, db: &mut AnalysisDatabase, paths: &[PathBuf]) -> bool {
         let mut any = false;
-        for path in &changed {
+        for path in paths {
             any |= self.bump(db, path);
         }
         any
@@ -2658,6 +2673,54 @@ mod tests {
 
     fn db_with(source_fs: oxabl_workspace::InMemoryFileSystem) -> AnalysisDatabase {
         AnalysisDatabase::new(config_with(source_fs))
+    }
+
+    /// The tools find an edit that no client announced by comparing the state each
+    /// registered file was read in with the disk: only a file that differs is
+    /// found, and bumping it makes it read as current again.
+    #[test]
+    fn only_the_files_that_changed_on_disk_are_found_and_bumped() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let at = |name: &str| search::normalize_lexically(&dir.path().join(name));
+        let (kept, edited, include, late) = (at("kept.p"), at("edited.p"), at("x.i"), at("late.p"));
+        for path in [&kept, &edited, &include] {
+            std::fs::write(path, "MESSAGE 1.\n").expect("a file");
+        }
+        let mut db = AnalysisDatabase::new(AnalysisConfig::default());
+        let index = Arc::clone(&db.config().index);
+        for path in [&kept, &edited, &late] {
+            index.file_for(&db, path);
+        }
+        index.include_for(&db, &include);
+        assert!(
+            changed_on_disk(&index.disk_states()).is_empty(),
+            "nothing changed yet, and a file that is missing in both places has not changed"
+        );
+
+        std::fs::write(&edited, "MESSAGE 1000.\n").expect("a longer file");
+        std::fs::remove_file(&include).expect("a deleted include");
+        std::fs::write(&late, "MESSAGE 2.\n").expect("a file that appeared");
+        let mut expected = vec![edited, include, late];
+        expected.sort();
+        let found = changed_on_disk(&index.disk_states());
+        assert_eq!(found, expected, "the unchanged file must not be found");
+
+        assert!(index.bump_changed(&mut db, &found));
+        assert!(
+            changed_on_disk(&index.disk_states()).is_empty(),
+            "a bumped file reads as current"
+        );
+    }
+
+    /// The registry keeps one state for each file it reads, so the state must not
+    /// carry a second copy of the path that keys it.
+    #[test]
+    fn a_registered_state_holds_no_path() {
+        assert!(
+            std::mem::size_of::<crate::session::DiskState>() <= 64,
+            "{} bytes",
+            std::mem::size_of::<crate::session::DiskState>()
+        );
     }
 
     /// A snapshot taken before a configuration change registers a file after it:

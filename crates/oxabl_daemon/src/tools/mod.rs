@@ -52,6 +52,7 @@ fn call(
     context: &mut ClientContext,
     params: Value,
 ) -> Result<Value, MethodError> {
+    inject_for_tests(&params);
     let call: ToolCall = serde_json::from_value(params).map_err(MethodError::invalid_params)?;
     let root = context.workspace_root()?.to_path_buf();
     let result = match run(host, &root, call) {
@@ -63,6 +64,24 @@ fn call(
         },
     };
     serde_json::to_value(result).map_err(MethodError::internal)
+}
+
+/// Test builds only: a call whose text carries a marker of the site
+/// [`DAEMON_TOOL`](oxabl_common::panic_sites::DAEMON_TOOL) reports that it started
+/// (`OXABL-TEST-COUNT`), waits (`OXABL-TEST-HOLD`) or ends the daemon
+/// (`OXABL-TEST-ABORT`), so a test sees what a client does with a call that is
+/// slow, or that the daemon does not survive.
+fn inject_for_tests(params: &Value) {
+    if !oxabl_common::INJECTION_ENABLED {
+        return;
+    }
+    let site = oxabl_common::panic_sites::DAEMON_TOOL;
+    let text = params.to_string();
+    if oxabl_common::count_requested(site, &text) {
+        eprintln!("oxabl-test: tool call started");
+    }
+    oxabl_common::hold_if_injected(site, &text);
+    oxabl_common::abort_if_injected(site, &text);
 }
 
 fn run(host: &SessionHost, root: &std::path::Path, call: ToolCall) -> Result<ToolResult, String> {

@@ -39,12 +39,12 @@ fn navigate(
     at: &Asked,
     query: &NavigationQuery,
 ) -> Result<NavigationAnswer, String> {
-    unit.settle(|unit| {
+    unit.settle(|snapshot| {
         compute_navigation(
-            &unit.snapshot,
-            unit.schema,
+            &snapshot.db,
+            snapshot.schema,
             &at.file,
-            unit.overlay.clone(),
+            snapshot.overlay.clone(),
             query,
         )
         .map(|answer| {
@@ -136,7 +136,8 @@ pub(super) fn references(
         include_declaration,
     };
     let cancel = AtomicBool::new(false);
-    let answer = unit.settle(|unit| {
+    // No snapshot is held here: the search takes its own.
+    let answer = unit.attempts(|| {
         match answer_references(unit.host, &unit.root, &at.file, &query, &cancel) {
             Ok(answer) => Some(Ok(answer)),
             // An edit replaced the unit that asked: read again.

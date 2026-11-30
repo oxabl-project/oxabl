@@ -8,8 +8,15 @@ use oxabl_daemon_protocol::ToolResult;
 pub(crate) const MAX_TEXT_BYTES: usize = 32 * 1024;
 
 /// The most characters of one line of an answer. A longer line, such as a line of
-/// source, is cut and ends with `…`.
+/// source, is cut and ends with `…`, and the answer says it was cut.
 const MAX_LINE_CHARS: usize = 300;
+
+/// The bytes of the bound that [`Report::finish`] keeps for its closing line, so
+/// the whole answer, that line included, holds at most [`MAX_TEXT_BYTES`].
+const TRAILER_RESERVE: usize = 256;
+
+/// The longest `hint` that [`Report::finish`] takes, so its line fits the reserve.
+const MAX_HINT_BYTES: usize = 120;
 
 /// The lines of an answer, up to [`MAX_TEXT_BYTES`]. A line that does not fit, and
 /// every line after it, is counted and left out; the answer then says so.
@@ -17,7 +24,8 @@ const MAX_LINE_CHARS: usize = 300;
 pub(crate) struct Report {
     text: String,
     omitted: usize,
-    /// The tool left something out before it reached this report.
+    /// Something was left out or cut: the tool left items out before it reached
+    /// this report ([`mark_limited`](Self::mark_limited)), or a line was cut.
     limited: bool,
 }
 
@@ -41,11 +49,12 @@ impl Report {
             self.omitted += 1;
             return false;
         }
-        let line = clip(line);
-        if self.text.len() + line.len() + 1 > MAX_TEXT_BYTES {
+        let (line, cut) = clip(line);
+        if self.text.len() + line.len() + 1 + TRAILER_RESERVE > MAX_TEXT_BYTES {
             self.omitted = 1;
             return false;
         }
+        self.limited |= cut;
         self.text.push_str(&line);
         self.text.push('\n');
         true
@@ -62,8 +71,10 @@ impl Report {
         self.limited = true;
     }
 
-    /// The answer. `hint` says how to ask for less when lines were left out.
+    /// The answer. `hint` says how to ask for less when lines were left out; it
+    /// is at most [`MAX_HINT_BYTES`] long.
     pub(crate) fn finish(mut self, hint: &str) -> ToolResult {
+        debug_assert!(hint.len() <= MAX_HINT_BYTES, "a hint is one short sentence");
         let omitted = self.omitted;
         if omitted > 0 {
             self.text.push_str(&format!(
@@ -80,11 +91,11 @@ impl Report {
     }
 }
 
-/// `line`, cut at [`MAX_LINE_CHARS`] characters.
-fn clip(line: &str) -> String {
+/// `line`, cut at [`MAX_LINE_CHARS`] characters, and whether it was cut.
+fn clip(line: &str) -> (String, bool) {
     match line.char_indices().nth(MAX_LINE_CHARS) {
-        Some((end, _)) => format!("{} …", &line[..end]),
-        None => line.to_string(),
+        Some((end, _)) => (format!("{} …", &line[..end]), true),
+        None => (line.to_string(), false),
     }
 }
 
@@ -205,7 +216,11 @@ mod tests {
         assert!(report.is_full());
         let result = report.finish("Ask for less.");
         assert!(result.truncated);
-        assert!(result.text.len() < MAX_TEXT_BYTES + 200);
+        assert!(
+            result.text.len() <= MAX_TEXT_BYTES,
+            "{} bytes, the trailer included",
+            result.text.len()
+        );
         assert!(
             result
                 .text
@@ -222,6 +237,38 @@ mod tests {
         report.push(&"é".repeat(1000));
         let result = report.finish("");
         assert!(result.text.ends_with("…\n"));
+        assert!(result.truncated, "a cut line is text that was lost");
+    }
+
+    #[test]
+    fn a_line_that_fits_leaves_the_answer_whole() {
+        let mut report = Report::new();
+        report.push(&"é".repeat(MAX_LINE_CHARS));
+        let result = report.finish("");
         assert!(!result.truncated);
+        assert!(!result.text.contains('…'));
+    }
+
+    /// The longest trailer, with a long hint and a count of digits, still fits the
+    /// bound: it was added after the check once.
+    #[test]
+    fn the_trailer_is_inside_the_bound() {
+        let mut report = Report::new();
+        let line = "y".repeat(MAX_LINE_CHARS);
+        for _ in 0..90 {
+            report.push(&line);
+        }
+        // Short lines take the text to the last byte the bound allows.
+        while report.push("z") {}
+        for _ in 0..1_000_000 {
+            report.push("z");
+        }
+        let result = report.finish(&"h".repeat(MAX_HINT_BYTES));
+        assert!(result.text.contains("[output truncated: 1"), "no trailer");
+        assert!(
+            result.text.len() <= MAX_TEXT_BYTES,
+            "{} bytes",
+            result.text.len()
+        );
     }
 }

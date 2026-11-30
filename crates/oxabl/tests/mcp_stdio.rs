@@ -89,8 +89,15 @@ struct Workspace {
 
 impl Workspace {
     fn new() -> Workspace {
+        Workspace::marked("")
+    }
+
+    /// A workspace whose root path ends in `marker`: a test build reads the time
+    /// limits of `oxabl mcp` from it (`OXABL-TEST-LIMIT:<site>@<ms>`).
+    fn marked(marker: &str) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join(marker);
+        std::fs::create_dir_all(&root).unwrap();
         let files: &[(&str, &str)] = &[
             ("oxabl.toml", CONFIG),
             ("db/shop.df", SCHEMA),
@@ -125,7 +132,7 @@ impl Workspace {
 /// One `oxabl mcp` process, and a client for it.
 struct Mcp {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     messages: mpsc::Receiver<Value>,
     registration: PathBuf,
     stderr: PathBuf,
@@ -164,7 +171,7 @@ impl Mcp {
             .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
             .spawn()
             .unwrap();
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, messages) = mpsc::channel();
         thread::spawn(move || {
@@ -190,24 +197,87 @@ impl Mcp {
     }
 
     fn send(&mut self, message: &Value) {
-        writeln!(self.stdin, "{message}").unwrap();
-        self.stdin.flush().unwrap();
+        self.send_raw(format!("{message}\n").as_bytes());
+    }
+
+    fn send_raw(&mut self, bytes: &[u8]) {
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        stdin.write_all(bytes).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Close the input of the server, as a client that exits does.
+    fn close_stdin(&mut self) {
+        self.stdin = None;
     }
 
     /// Send a request and wait for its answer.
     fn request(&mut self, method: &str, params: Value) -> Value {
+        self.request_with_progress(method, params).0
+    }
+
+    /// Send a request, and wait for its answer and the notifications that come
+    /// before it.
+    fn request_with_progress(&mut self, method: &str, params: Value) -> (Value, Vec<Value>) {
+        let id = self.send_request(method, params);
+        self.answer_to(id, Duration::from_secs(120))
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        // The server sends nothing but answers, one for each request, in order.
-        match self.messages.recv_timeout(Duration::from_secs(120)) {
-            Ok(message) if message["id"] == json!(id) => message,
-            Ok(other) => panic!("a message that answers no request: {other}"),
-            Err(error) => panic!(
-                "no answer to {method} ({error}); stderr:\n{}",
-                std::fs::read_to_string(&self.stderr).unwrap_or_default()
-            ),
+        id
+    }
+
+    /// The answer to request `id`, and the notifications before it.
+    fn answer_to(&mut self, id: u64, within: Duration) -> (Value, Vec<Value>) {
+        let mut notifications = Vec::new();
+        loop {
+            match self.messages.recv_timeout(within) {
+                Ok(message) if message["id"] == json!(id) => return (message, notifications),
+                Ok(message) if message.get("id").is_none() => notifications.push(message),
+                Ok(other) => panic!("a message that answers no request: {other}"),
+                Err(error) => panic!(
+                    "no answer to request {id} ({error}); stderr:\n{}",
+                    std::fs::read_to_string(&self.stderr).unwrap_or_default()
+                ),
+            }
         }
+    }
+
+    /// Whether the server wrote a message within `wait`.
+    /// The next message, which answers no request (an error with a null id).
+    fn answer_to_null(&mut self, within: Duration) -> (Value, Vec<Value>) {
+        let message = self
+            .messages
+            .recv_timeout(within)
+            .expect("an error message");
+        (message, Vec::new())
+    }
+
+    fn silent_for(&mut self, wait: Duration) -> bool {
+        self.messages.recv_timeout(wait).is_err()
+    }
+
+    /// Wait until the daemon logged `count` calls that started (the marker
+    /// `OXABL-TEST-COUNT:daemon.tool` in a call).
+    fn wait_for_calls(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.calls_started() < count {
+            assert!(
+                Instant::now() < deadline,
+                "the daemon did not log {count} calls; stderr:\n{}",
+                self.stderr().chars().take(2000).collect::<String>()
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn calls_started(&self) -> usize {
+        self.stderr()
+            .matches("oxabl-test: tool call started")
+            .count()
     }
 
     fn initialize(&mut self) -> Value {
@@ -494,7 +564,7 @@ fn an_answer_is_bounded_and_says_when_it_is_cut() {
     mcp.initialize();
 
     let text = mcp.text("check", json!({"path": "many.p"}));
-    assert!(text.len() <= MAX_TEXT_BYTES + 200, "{} bytes", text.len());
+    assert!(text.len() <= MAX_TEXT_BYTES, "{} bytes", text.len());
     assert!(
         text.contains("[output truncated:"),
         "the tail says it is cut"
@@ -611,4 +681,199 @@ fn session_wait(child: &mut Child) -> std::process::ExitStatus {
         assert!(Instant::now() < deadline, "the server did not exit");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The query of a call that the daemon logs when it starts and then holds for
+/// `hold_ms`, so a test acts while the call is still running.
+fn held_call(hold_ms: u64) -> Value {
+    json!({"query": format!(
+        "OXABL-TEST-COUNT:daemon.tool OXABL-TEST-HOLD:daemon.tool@{hold_ms}"
+    )})
+}
+
+#[test]
+fn a_path_outside_the_workspace_is_a_tool_error() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("x.p"), "MESSAGE 1.\n").unwrap();
+    let sibling = format!(
+        "../{}/x.p",
+        outside.path().file_name().unwrap().to_string_lossy()
+    );
+    let temporary = std::fs::canonicalize(outside.path()).unwrap().join("x.p");
+    for path in [
+        "/etc/passwd".to_string(),
+        "../x.p".to_string(),
+        sibling,
+        temporary.to_string_lossy().to_string(),
+    ] {
+        for (tool, arguments) in [
+            ("outline", json!({"path": path})),
+            ("check", json!({"path": path})),
+            ("definition", json!({"path": path, "line": 1, "column": 1})),
+        ] {
+            let result = mcp.call(tool, arguments);
+            assert_eq!(result["isError"], true, "{tool} {path} gave {result}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("outside the workspace"),
+                "{tool} {path}: {text}"
+            );
+        }
+    }
+    // A file of the workspace still answers.
+    assert!(
+        mcp.text("outline", json!({"path": "main.p"}))
+            .contains("greet")
+    );
+}
+
+#[test]
+fn a_message_that_is_not_utf8_is_a_parse_error_and_the_server_goes_on() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    mcp.send_raw(b"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"\xff\"}\n");
+    let (error, _) = mcp.answer_to_null(Duration::from_secs(30));
+    assert_eq!(error["error"]["code"], -32700, "got {error}");
+    assert!(
+        mcp.text("outline", json!({"path": "main.p"}))
+            .contains("greet"),
+        "the server answers the next message"
+    );
+}
+
+#[test]
+fn a_cancelled_call_frees_the_server_for_the_next_call_and_gets_no_answer() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let held = mcp.send_request(
+        "tools/call",
+        json!({"name": "workspace_symbols", "arguments": held_call(30_000)}),
+    );
+    mcp.wait_for_calls(1);
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": held}
+    }));
+    let started = Instant::now();
+    let outline = mcp.text("outline", json!({"path": "main.p"}));
+    assert!(outline.contains("greet"), "got {outline}");
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the next call waited {:?} for the cancelled one",
+        started.elapsed()
+    );
+    assert!(
+        mcp.silent_for(Duration::from_millis(500)),
+        "a cancelled request gets no answer"
+    );
+}
+
+#[test]
+fn the_server_ends_at_the_end_of_its_input_while_a_call_waits() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    mcp.send_request(
+        "tools/call",
+        json!({"name": "workspace_symbols", "arguments": held_call(60_000)}),
+    );
+    mcp.wait_for_calls(1);
+    mcp.close_stdin();
+    let status = session_wait(&mut mcp.child);
+    assert!(status.success(), "{status}");
+}
+
+#[test]
+fn a_call_that_waits_sends_progress_when_the_client_gave_a_token() {
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT:mcp.progress@200");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let (answer, notifications) = mcp.request_with_progress(
+        "tools/call",
+        json!({
+            "name": "workspace_symbols",
+            "arguments": held_call(1_500),
+            "_meta": {"progressToken": "p1"}
+        }),
+    );
+    assert!(answer.get("error").is_none(), "got {answer}");
+    assert!(
+        notifications.len() >= 2,
+        "expected progress notifications, got {notifications:?}"
+    );
+    let mut last = 0;
+    for notification in &notifications {
+        assert_eq!(notification["method"], "notifications/progress");
+        assert_eq!(notification["params"]["progressToken"], "p1");
+        let progress = notification["params"]["progress"].as_u64().unwrap();
+        assert!(progress > last, "progress grows: {notifications:?}");
+        last = progress;
+    }
+    let (_, none) = mcp.request_with_progress(
+        "tools/call",
+        json!({"name": "workspace_symbols", "arguments": held_call(700)}),
+    );
+    assert!(none.is_empty(), "no token, no progress: {none:?}");
+}
+
+#[test]
+fn a_call_that_timed_out_is_not_sent_again() {
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT:mcp.answer@1000");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let (answer, _) = mcp.request_with_progress(
+        "tools/call",
+        json!({"name": "workspace_symbols", "arguments": held_call(6_000)}),
+    );
+    // A repeat would have reached the daemon by now.
+    thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(
+        mcp.calls_started(),
+        1,
+        "the daemon ran the call more than once"
+    );
+    assert_eq!(answer["error"]["code"], -32603, "got {answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did not answer within"), "got {message}");
+    assert!(
+        mcp.text("outline", json!({"path": "main.p"}))
+            .contains("greet"),
+        "the next call connects again"
+    );
+}
+
+#[test]
+fn a_call_that_ended_the_daemon_is_not_sent_again() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    assert!(
+        mcp.text("outline", json!({"path": "main.p"}))
+            .contains("greet")
+    );
+    let first = mcp.daemon_pid().expect("the daemon registered");
+    let (answer, _) = mcp.request_with_progress(
+        "tools/call",
+        json!({"name": "workspace_symbols", "arguments": {"query":
+            "OXABL-TEST-COUNT:daemon.tool OXABL-TEST-ABORT:daemon.tool"}}),
+    );
+    assert_eq!(answer["error"]["code"], -32603, "got {answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("ended while it ran this request"),
+        "got {message}"
+    );
+    assert_eq!(mcp.calls_started(), 1, "the call went to a second daemon");
+    assert!(
+        mcp.text("outline", json!({"path": "main.p"}))
+            .contains("greet"),
+        "the next call starts a new daemon"
+    );
+    assert_ne!(mcp.daemon_pid(), Some(first));
 }

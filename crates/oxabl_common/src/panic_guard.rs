@@ -238,6 +238,20 @@ pub mod panic_sites {
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.
     pub const LSP_INITIALIZE_LIMIT: &str = "lsp.initialize";
+    /// A tool call in the daemon, before it runs, for
+    /// [`hold_if_injected`](super::hold_if_injected),
+    /// [`abort_if_injected`](super::abort_if_injected) and
+    /// [`count_requested`](super::count_requested). The marker is in one of the
+    /// call's arguments, as the JSON text of the call carries it.
+    pub const DAEMON_TOOL: &str = "daemon.tool";
+    /// The longest wait of `oxabl mcp` for the daemon's answer to one call, for
+    /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
+    /// workspace root path.
+    pub const MCP_ANSWER_LIMIT: &str = "mcp.answer";
+    /// The time between the progress notifications of `oxabl mcp` while a call
+    /// waits, for [`injected_limit_at`](super::injected_limit_at). The marker is in
+    /// the workspace root path.
+    pub const MCP_PROGRESS_INTERVAL: &str = "mcp.progress";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a

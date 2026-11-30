@@ -129,8 +129,9 @@ pub(super) fn explain(
         None => None,
     };
     let buffer = unit.buffer(&file);
-    let (effects, spelled) = unit
-        .settle(|unit| compute_file_effects(&unit.snapshot, unit.schema, &file, buffer).map(Ok))?;
+    let (effects, spelled) = unit.settle(|snapshot| {
+        compute_file_effects(&snapshot.db, snapshot.schema, &file, buffer).map(Ok)
+    })?;
     let Some(summary) = effects.file(&spelled) else {
         return Err(format!(
             "no effects were produced for {}: its preprocessing failed or it is not a program",
