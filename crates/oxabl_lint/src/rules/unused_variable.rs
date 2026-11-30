@@ -178,6 +178,10 @@ impl Declarations {
     /// declaration is removable and sits alone on its lines.
     fn removal(&self, ctx: &AnalysisContext, name_start: u32, name: &str) -> Option<Fix> {
         let statement = *self.removable.get(&name_start)?;
+        // The collector never keeps a fix in an include: no work for it.
+        if ctx.in_include(statement) {
+            return None;
+        }
         let (start, end) = whole_lines(ctx.source, statement)?;
         let range = Span {
             start: u32::try_from(start).ok()?,

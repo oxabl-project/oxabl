@@ -214,6 +214,10 @@ impl Definitions<'_> {
 
     /// The `Add NO-UNDO` fix, or `None` when the place is not certain.
     fn fix(&self, stmt: &Statement, insertion: Insertion) -> Option<Fix> {
+        // The collector never keeps a fix in an include: no work for it.
+        if self.ctx.in_include(stmt.span) {
+            return None;
+        }
         let tokens = statement_tokens(self.ctx.source, stmt.span);
         let at = match insertion {
             Insertion::AfterType { name, type_source } => after_type(tokens, name, type_source)?,

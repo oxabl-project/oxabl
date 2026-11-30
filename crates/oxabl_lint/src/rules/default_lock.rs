@@ -156,7 +156,7 @@ fn suggestion(scopes: &FileScopes, read: &RecordRead) -> Suggestion {
 /// `Add NO-LOCK` and `Add EXCLUSIVE-LOCK` (a `CAN-FIND` has the first only),
 /// the preferred one first.
 fn fixes(scopes: &FileScopes, ctx: &AnalysisContext, read: &RecordRead) -> Vec<Fix> {
-    let Some(phrase) = read.phrase else {
+    let Some(phrase) = read.phrase.filter(|phrase| !ctx.in_include(*phrase)) else {
         return Vec::new();
     };
     let at = Span {
