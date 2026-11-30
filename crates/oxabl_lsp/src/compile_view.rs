@@ -157,12 +157,15 @@ fn asked(req: &Request) -> Result<Asked, Response> {
     let invalid = |message: String| failed(req.id.clone(), ErrorCode::InvalidParams, message);
     let params: Params = serde_json::from_value(req.params.clone())
         .map_err(|error| invalid(format!("invalid {} params: {error}", req.method)))?;
-    let file = uri_to_path(&params.text_document.uri).ok_or_else(|| {
+    let opened = uri_to_path(&params.text_document.uri).ok_or_else(|| {
         invalid(format!(
             "{} is not a file",
             params.text_document.uri.as_str()
         ))
     })?;
+    // The session root is resolved; the path the editor opened may go through
+    // a link.
+    let file = oxabl_daemon::canonical_path(&opened);
     let kind = match (req.method.as_str(), params.view.as_deref()) {
         (SYNTAX_METHOD, _) => ViewKind::CheckSyntax,
         (_, Some(name)) => ViewKind::parse(name)

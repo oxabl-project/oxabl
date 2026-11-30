@@ -268,6 +268,7 @@ fn marker(faults: &Faults, kind: &str, unit: &str) -> Option<PathBuf> {
 fn apply(fault: Fault, row: usize, file: &str, unit: &str, faults: &Faults, out: &mut Outcome) {
     match fault {
         Fault::Fail => out.fail(file, row, 1234, "FAKE-FAIL"),
+        Fault::FailNamed => out.fail(file, row, 1234, &format!("\"{file}\" was not found.")),
         Fault::Warn => out.warn(file, row, "FAKE-WARN"),
         Fault::WarnNoPosition => out.warn_without_position("FAKE-WARN-NOPOS"),
         Fault::Crash => std::process::exit(1),

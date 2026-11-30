@@ -162,7 +162,10 @@ fn make(
         host_root: &settings.root.to_string_lossy(),
         worker_root: &spec.worker_root,
     };
-    let output = read_output(&stage, request.kind, &placed.name).map(|text| naming.text(&text));
+    let output = read_output(&stage, request.kind, &placed.name).map(|text| match request.kind {
+        ViewKind::Listing => naming.listing(&text),
+        _ => naming.text(&text),
+    });
     let links = match (&output, request.kind) {
         (Some(text), ViewKind::Xref) => text_links(text, &naming),
         (Some(text), ViewKind::XrefXml) => xml_links(text, &naming),

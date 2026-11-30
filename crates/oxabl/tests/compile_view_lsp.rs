@@ -209,3 +209,62 @@ fn an_unknown_view_is_an_invalid_request() {
         assert_eq!(answer["error"]["code"], -32602, "{answer}");
     }
 }
+
+#[test]
+fn an_xml_xref_of_an_open_buffer_names_the_file_exactly() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, &format!("/* unsaved */\n{MAIN}"));
+
+    let answer = view(&mut session, &a, "xref-xml");
+
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("File-name=\"src/a.p\""), "{text}");
+    let links = answer["links"].as_array().unwrap();
+    assert!(!links.is_empty(), "{answer}");
+    for link in links {
+        let file = link["file"].as_str().unwrap();
+        assert!(file == "src/a.p" || file == "src/inc.i", "{link}");
+        let uri = link["uri"].as_str().unwrap();
+        assert!(!uri.contains("%20"), "a padded name is no file: {link}");
+    }
+    let own = links.iter().find(|link| link["file"] == "src/a.p").unwrap();
+    assert_eq!(own["uri"], json!(file_uri(&a)), "{own}");
+}
+
+#[test]
+fn a_message_of_an_open_buffer_that_quotes_the_file_names_it_exactly() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "/* FAKE-FAIL-NAMED */\n");
+
+    let answer = check(&mut session, &a);
+
+    assert_eq!(
+        answer["messages"][0]["message"], "\"src/a.p\" was not found.",
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_workspace_reached_through_a_symlink_answers_for_its_files() {
+    let dir = tree(true);
+    let outer = tempfile::tempdir().unwrap();
+    let link = outer.path().join("link");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let mut session = Session::start(&link);
+    let through_link = link.join("src/a.p");
+    session.open(&through_link, &format!("/* unsaved */\n{MAIN}"));
+
+    let answer = check(&mut session, &through_link);
+    let listing = view(&mut session, &through_link, "listing");
+
+    assert_eq!(answer["unit"], "src/a.p", "{answer}");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(
+        listing["text"].as_str().unwrap().contains("/* unsaved */"),
+        "{listing}"
+    );
+}

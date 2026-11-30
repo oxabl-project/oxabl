@@ -320,3 +320,98 @@ fn a_missing_file_is_a_usage_error_and_a_missing_worker_command_too() {
         command.stderr
     );
 }
+
+/// Each link of the unit and each name in the XML must be the file as the
+/// workspace names it: no padding, no copy of the buffer.
+#[test]
+fn an_xml_xref_of_a_buffer_names_the_file_exactly() {
+    let workspace = workspace();
+
+    let run = with_stdin(
+        &workspace,
+        &["--view", "xref-xml", "--stdin", "--json", "src/a.p"],
+        MAIN,
+    );
+
+    run.succeeded();
+    let view = json(&run);
+    let text = view["output"].as_str().unwrap();
+    assert!(text.contains("File-name=\"src/a.p\""), "{text}");
+    assert!(!text.contains("shadow"), "{text}");
+    let links = view["links"].as_array().unwrap();
+    assert!(!links.is_empty(), "{view}");
+    for link in links {
+        assert!(
+            link["file"] == "src/a.p" || link["file"] == "src/inc.i",
+            "{link}"
+        );
+    }
+    assert!(links.iter().any(|link| link["file"] == "src/a.p"), "{view}");
+}
+
+#[test]
+fn a_text_xref_of_a_buffer_names_the_file_exactly() {
+    let workspace = workspace();
+
+    let run = with_stdin(
+        &workspace,
+        &["--view", "xref", "--stdin", "--json", "src/a.p"],
+        MAIN,
+    );
+
+    run.succeeded();
+    let view = json(&run);
+    for line in view["output"].as_str().unwrap().lines() {
+        assert!(!line.contains("src/a.p  "), "no padding in {line:?}");
+        assert!(!line.contains("shadow"), "{line:?}");
+    }
+    for link in view["links"].as_array().unwrap() {
+        assert!(
+            link["file"] == "src/a.p" || link["file"] == "src/inc.i",
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn the_text_of_a_message_names_the_file_exactly() {
+    let workspace = workspace();
+    let buffer = "/* FAKE-FAIL-NAMED */\n";
+
+    let run = with_stdin(
+        &workspace,
+        &["--check-syntax", "--stdin", "--json", "src/a.p"],
+        buffer,
+    );
+
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let view = json(&run);
+    assert_eq!(view["messages"][0]["file"], "src/a.p");
+    assert_eq!(
+        view["messages"][0]["text"], "\"src/a.p\" was not found.",
+        "the name in the text of a message is exact: {view}"
+    );
+}
+
+#[test]
+fn only_the_header_of_a_listing_pads_the_name() {
+    let workspace = workspace();
+
+    let run = with_stdin(
+        &workspace,
+        &["--view", "listing", "--stdin", "src/a.p"],
+        MAIN,
+    );
+
+    run.succeeded();
+    let header = run.stdout.lines().next().unwrap();
+    assert!(
+        header.starts_with("src/a.p ") && header.contains("PROGRESS(R) Page 1"),
+        "{header:?}"
+    );
+    let width = header.find(char::is_numeric).unwrap();
+    assert_eq!(
+        width, 38,
+        "the date stays in its column when the name is shorter than the copy: {header:?}"
+    );
+}

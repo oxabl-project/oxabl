@@ -79,13 +79,9 @@ impl Naming<'_> {
 }
 
 impl Naming<'_> {
-    /// `output` with each name of the shadow copy of `name` replaced by the
-    /// unit: the header of a listing and the rows of an XREF name the file
-    /// that was compiled, and the copy of a buffer is not that file.
-    pub(super) fn text(&self, output: &str) -> String {
-        if self.shadow.is_empty() {
-            return output.to_string();
-        }
+    /// The names of the copy of the buffer: its path as the worker, the host
+    /// and a relative path name it, longest first.
+    fn copies(&self) -> [String; 4] {
         let tail = format!("{}/{}", self.shadow, self.name);
         let host = self.host_root.trim_end_matches('/');
         let worker = self.worker_root.trim_end_matches('/');
@@ -95,33 +91,59 @@ impl Naming<'_> {
             format!("./{tail}"),
             tail,
         ]
-        .iter()
-        .fold(output.to_string(), |text, copy| self.replace(&text, copy))
     }
 
-    /// `text` with each `copy` replaced by the unit. A name that a column
-    /// holds, such as the header of a listing, keeps its width: the unit is
-    /// padded to the width of the copy when text follows it with no space.
-    fn replace(&self, text: &str, copy: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(at) = rest.find(copy) {
-            out.push_str(&rest[..at]);
-            out.push_str(self.unit);
-            rest = &rest[at + copy.len()..];
-            let tight = rest.chars().next().is_some_and(|c| !c.is_whitespace());
-            if tight {
-                let pad = copy
-                    .chars()
-                    .count()
-                    .saturating_sub(self.unit.chars().count());
-                out.push_str(&" ".repeat(pad));
-            }
+    /// `output` with each name of the copy of the buffer replaced by the
+    /// unit: the XREF, the preprocessed text and a message name the file that
+    /// was compiled, and the copy is not that file. The unit is never padded
+    /// here: the text may hold the name inside quotes or an attribute.
+    pub(super) fn text(&self, output: &str) -> String {
+        if self.shadow.is_empty() {
+            return output.to_string();
         }
-        out.push_str(rest);
-        out
+        self.copies().iter().fold(output.to_string(), |text, copy| {
+            text.replace(copy, self.unit)
+        })
+    }
+
+    /// The same for a listing. The name column of the page header keeps its
+    /// width, so the header reads as the header of a compile of the file in
+    /// place; no other line is padded.
+    pub(super) fn listing(&self, output: &str) -> String {
+        if self.shadow.is_empty() {
+            return output.to_string();
+        }
+        let copies = self.copies();
+        output
+            .split_inclusive('\n')
+            .map(|line| match line.contains(PAGE_HEADER) {
+                true => self.header(line, &copies),
+                false => self.text(line),
+            })
+            .collect()
+    }
+
+    /// A page header line with the name of the copy replaced by the unit
+    /// padded to the name column.
+    fn header(&self, line: &str, copies: &[String]) -> String {
+        let Some((at, copy)) = copies
+            .iter()
+            .find_map(|copy| line.find(copy.as_str()).map(|at| (at, copy)))
+        else {
+            return line.to_string();
+        };
+        let rest = line[at + copy.len()..].trim_start_matches(' ');
+        let pad = NAME_COLUMN.saturating_sub(self.unit.chars().count()).max(1);
+        format!("{}{}{}{rest}", &line[..at], self.unit, " ".repeat(pad))
     }
 }
+
+/// The text that marks the page header of a listing.
+const PAGE_HEADER: &str = "PROGRESS(R) Page ";
+
+/// The width of the name column of the page header, as OpenEdge 12.8 writes
+/// it.
+const NAME_COLUMN: usize = 38;
 
 fn number(text: &str) -> u32 {
     text.parse().unwrap_or(0)
@@ -169,8 +191,43 @@ mod tests {
             "** src/a.p Could not understand line 2. (196)"
         );
         assert_eq!(naming().text("no name here"), "no name here");
-        // A column keeps its width when text follows the name with no space.
-        let tight = "./.oxabl/build/view/ID/shadow/a.p01/01/2026";
-        assert_eq!(naming().text(tight), format!("{:<33}01/01/2026", "src/a.p"));
+        // The name is never padded inside text.
+        assert_eq!(
+            naming().text("File-name=\"./.oxabl/build/view/ID/shadow/a.p\""),
+            "File-name=\"src/a.p\""
+        );
+    }
+
+    #[test]
+    fn only_the_page_header_of_a_listing_is_padded() {
+        let listing = "./.oxabl/build/view/ID/shadow/a.p01/01/2026 00:00:00   PROGRESS(R) Page 1   \n\n\
+                       {} Line Blk\n      1     MESSAGE \"./.oxabl/build/view/ID/shadow/a.p\".\n";
+        let shown = naming().listing(listing);
+        let header = shown.lines().next().unwrap();
+        assert_eq!(
+            header,
+            format!(
+                "{:<38}01/01/2026 00:00:00   PROGRESS(R) Page 1   ",
+                "src/a.p"
+            )
+        );
+        assert!(
+            shown.contains("MESSAGE \"src/a.p\"."),
+            "a name in the body is exact: {shown}"
+        );
+    }
+
+    #[test]
+    fn a_long_unit_keeps_one_space_before_the_stamp() {
+        let long = Naming {
+            unit: "src/a/very/long/directory/name/that/goes/on/and/on.p",
+            ..naming()
+        };
+        let shown =
+            long.listing("./.oxabl/build/view/ID/shadow/a.p01/01/2026   PROGRESS(R) Page 1   \n");
+        assert!(
+            shown.starts_with("src/a/very/long/directory/name/that/goes/on/and/on.p 01/01/2026"),
+            "{shown}"
+        );
     }
 }
