@@ -11,6 +11,8 @@
 # replaces the GitHub API for a test; it is used only for a loopback host, and
 # only a run with such a URL skips the check for Windows.
 #
+# $env:OXABL_INSTALL_DEBUG = '1' also prints the place of an error in the script.
+#
 # The download is checked against the SHA-256 of the release and started once
 # with --version before it replaces the old binary. Any failure leaves the old
 # binary as it was. It works in Windows PowerShell 5.1 and in PowerShell 7.
@@ -74,9 +76,17 @@ function Get-Url([string]$Url, [string]$OutFile) {
 }
 
 # The parsed document as an array: a list is its items, an object is one item.
+# Windows PowerShell 5.1 emits a parsed list as one object, so the items are
+# taken out one by one.
 function Read-Json([string]$File) {
-    $text = [System.IO.File]::ReadAllText($File)
-    return , @(ConvertFrom-Json -InputObject $text)
+    $parsed = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($File))
+    $items = New-Object System.Collections.ArrayList
+    if ($parsed -is [System.Array]) {
+        foreach ($item in $parsed) { [void]$items.Add($item) }
+    } elseif ($null -ne $parsed) {
+        [void]$items.Add($parsed)
+    }
+    return , $items.ToArray()
 }
 
 function Get-NextLink([string]$Link) {
@@ -313,6 +323,7 @@ try {
     Install-Oxabl
 } catch {
     [Console]::Error.WriteLine("error: $($_.Exception.Message)")
+    if ($env:OXABL_INSTALL_DEBUG) { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage) }
     # `exit` would close the session of a user who runs the script with `iex`.
     $script = Get-Variable -Name PSCommandPath -ValueOnly -ErrorAction SilentlyContinue
     if ($script) { exit 1 }

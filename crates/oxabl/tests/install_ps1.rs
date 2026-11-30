@@ -115,6 +115,7 @@ impl Fixture {
             .env("TMPDIR", &temp)
             .env("TEMP", &temp)
             .env("TMP", &temp)
+            .env("OXABL_INSTALL_DEBUG", "1")
             .env_remove("OXABL_VERSION");
         for (name, value) in extra {
             command.env(name, value);

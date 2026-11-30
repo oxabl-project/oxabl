@@ -123,7 +123,12 @@ fn a_name_in_another_case_reaches_the_file() {
 
 #[test]
 fn an_include_is_found_when_its_name_has_another_case() {
-    let dir = project(&[("main.p", "{Inc.I}\n"), ("inc.i", CLEAN)]);
+    let config = "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\".\"]\n";
+    let dir = project(&[
+        ("main.p", "{Inc.I}\n"),
+        ("inc.i", CLEAN),
+        ("oxabl.toml", config),
+    ]);
     let root = dir.path().join("a project");
 
     let result = run("check", &[&root.join("main.p")]);
