@@ -2,7 +2,7 @@ import path from "node:path";
 import { clickButton, neverShows, runCommand, screenshot, waitForText } from "../lib/editor.mjs";
 import { startFakeGitHub } from "../lib/fake-github.mjs";
 import { check, sleep, waitFor } from "../lib/report.mjs";
-import { extensionState } from "../lib/state.mjs";
+import { extensionState, peekExtensionState } from "../lib/state.mjs";
 import {
   NO_SERVER_LOG,
   addNamedProfile,
@@ -227,6 +227,13 @@ async function skipScenario(ctx, name, choose) {
         check(`${name}: the prompt for v${NEW} has a "${label}" button`, shown);
       }
       await choose(vs.page);
+      // The extension stores the skip after the click, and VS Code writes it to its database a moment
+      // later; closing before that loses it.
+      await waitFor(
+        `${SKIPPED_KEY} in the stored state`,
+        async () => (await peekExtensionState(profile))?.[SKIPPED_KEY] === NEW,
+        { timeout: 30_000, interval: 200 },
+      );
     } finally {
       await vs.close();
     }
