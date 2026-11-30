@@ -65,7 +65,7 @@ fn frames_of(stream: &[u8], piece: usize) -> Vec<Vec<u8>> {
     let mut buffer = FrameBuffer::new();
     let mut out = Vec::new();
     for bytes in stream.chunks(piece) {
-        must(buffer.push(bytes));
+        buffer.push(bytes);
         while let Some(frame) = must(buffer.next_frame()) {
             out.push(frame);
         }

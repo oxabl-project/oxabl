@@ -27,7 +27,7 @@ fn transcript() -> Vec<u8> {
 fn frames_come_out_the_same_for_every_cut_of_the_stream() {
     let bytes = transcript();
     let mut whole = FrameBuffer::new();
-    must(whole.push(&bytes));
+    whole.push(&bytes);
     let mut expected = Vec::new();
     drain(&mut whole, &mut expected);
     assert_eq!(expected.len(), 7);
@@ -36,9 +36,9 @@ fn frames_come_out_the_same_for_every_cut_of_the_stream() {
     for cut in 0..=bytes.len() {
         let mut buffer = FrameBuffer::new();
         let mut got = Vec::new();
-        must(buffer.push(&bytes[..cut]));
+        buffer.push(&bytes[..cut]);
         drain(&mut buffer, &mut got);
-        must(buffer.push(&bytes[cut..]));
+        buffer.push(&bytes[cut..]);
         drain(&mut buffer, &mut got);
         assert_eq!(got, expected, "cut at byte {cut}");
         assert_eq!(buffer.pending_bytes(), 0);
@@ -51,7 +51,7 @@ fn frames_come_out_the_same_one_byte_at_a_time() {
     let mut buffer = FrameBuffer::new();
     let mut got = Vec::new();
     for byte in &bytes {
-        must(buffer.push(std::slice::from_ref(byte)));
+        buffer.push(std::slice::from_ref(byte));
         drain(&mut buffer, &mut got);
     }
     assert_eq!(got.len(), 7);
@@ -60,14 +60,14 @@ fn frames_come_out_the_same_one_byte_at_a_time() {
 #[test]
 fn a_frame_over_the_limit_is_an_error_with_or_without_its_nul() {
     let mut buffer = FrameBuffer::with_limit(8);
-    must(buffer.push(b"123456789"));
+    buffer.push(b"123456789");
     assert_eq!(
         buffer.next_frame(),
         Err(FrameError::TooLong { limit_bytes: 8 })
     );
 
     let mut buffer = FrameBuffer::with_limit(8);
-    must(buffer.push(b"123456789\0"));
+    buffer.push(b"123456789\0");
     assert_eq!(
         buffer.next_frame(),
         Err(FrameError::TooLong { limit_bytes: 8 })
@@ -75,7 +75,7 @@ fn a_frame_over_the_limit_is_an_error_with_or_without_its_nul() {
 
     // A frame of exactly the limit is fine.
     let mut buffer = FrameBuffer::with_limit(8);
-    must(buffer.push(b"12345678\0"));
+    buffer.push(b"12345678\0");
     assert_eq!(must(buffer.next_frame()), Some(b"12345678".to_vec()));
 }
 
@@ -126,4 +126,27 @@ fn a_value_cut_inside_its_length_prefix_and_inside_its_text_is_one_value() {
     assert_eq!(items[0].value, Value::Text("a;b\nc".to_owned()));
     assert_eq!(items[1].value, Value::Unknown);
     assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_frame_over_the_limit_is_dropped_up_to_its_nul_and_the_next_frame_is_read() {
+    let stream = b"123456789012\0ok\0";
+    for piece in 1..=stream.len() {
+        let mut buffer = FrameBuffer::with_limit(8);
+        let mut frames = Vec::new();
+        let mut errors = 0;
+        for bytes in stream.chunks(piece) {
+            buffer.push(bytes);
+            loop {
+                match buffer.next_frame() {
+                    Ok(Some(frame)) => frames.push(frame),
+                    Ok(None) => break,
+                    Err(FrameError::TooLong { .. }) => errors += 1,
+                }
+            }
+        }
+        assert_eq!(errors, 1, "pieces of {piece}");
+        assert_eq!(frames, [b"ok".to_vec()], "pieces of {piece}");
+        assert_eq!(buffer.pending_bytes(), 0);
+    }
 }

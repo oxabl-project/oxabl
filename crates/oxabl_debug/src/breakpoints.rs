@@ -34,8 +34,7 @@ pub enum Authority {
     /// The reply to `break`: a breakpoint of the file that it does not list was not set.
     Reply,
     /// The listing of a stop. A stop in r-code lists no breakpoint at all, so it can set a
-    /// breakpoint but cannot take one back: it refuses a pending one only for a line that the
-    /// AVM marks `REFUSED_LINE`.
+    /// breakpoint but cannot take one back: a pending breakpoint with no entry stays pending.
     Stop,
 }
 
@@ -54,11 +53,16 @@ pub fn table_of(requests: &[BreakpointRequest]) -> Vec<Breakpoint> {
 
 /// Sets the status of each pending breakpoint of the listing's file.
 ///
-/// A breakpoint on a line the AVM lists is `Verified`. The others, and the listed lines that no
-/// request has, are paired in the order of their lines, and a pair is `Moved`. A pending
-/// breakpoint that is left has no line: `Refused`, when the listing is the reply to `break` or
-/// has a `REFUSED_LINE` entry for it, and `Pending` otherwise.
+/// A breakpoint on a line the AVM lists is `Verified`. The others are paired with the other
+/// entries in the order of the AVM ids: the AVM numbers the breakpoints of one `break` in the
+/// order of the request, and it does not move lines in order (D0: requests 1, 33 and 65 came
+/// back as 23, 32 and 28). A pair is `Moved`, or `Refused` when the entry is `REFUSED_LINE`. This
+/// pairing is observed and not established: no document says that the ids follow the request.
+/// A pending breakpoint that has no entry is `Refused` when the listing is the reply to
+/// `break`, and stays `Pending` for the listing of a stop: a stop in r-code lists no breakpoint
+/// at all.
 pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Authority) {
+    // In request order.
     let mut candidates: Vec<usize> = table
         .iter()
         .enumerate()
@@ -84,27 +88,16 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
         false
     });
 
-    // The rest, in the order of their lines.
-    candidates.sort_by_key(|&index| table[index].requested_line);
-    let mut moved: Vec<ListedBreakpoint> = entries
-        .iter()
-        .copied()
-        .filter(|entry| entry.line >= 0)
-        .collect();
-    moved.sort_by_key(|entry| entry.line);
-    let refused_entries = entries.len() - moved.len();
-    let paired = candidates.len().min(moved.len());
-    for (&index, entry) in candidates.iter().zip(&moved) {
-        let line = u32::try_from(entry.line).unwrap_or(table[index].requested_line);
-        table[index].status = BreakpointStatus::Moved { id: entry.id, line };
+    // The rest, the entries in the order of their ids.
+    entries.sort_by_key(|entry| entry.id);
+    for (&index, entry) in candidates.iter().zip(&entries) {
+        table[index].status = match u32::try_from(entry.line) {
+            Ok(line) => BreakpointStatus::Moved { id: entry.id, line },
+            Err(_) => BreakpointStatus::Refused,
+        };
     }
-    let left = &candidates[paired..];
-    let refuse = match authority {
-        Authority::Reply => true,
-        Authority::Stop => refused_entries >= left.len(),
-    };
-    if refuse {
-        for &index in left {
+    if authority == Authority::Reply {
+        for &index in candidates.iter().skip(entries.len()) {
             table[index].status = BreakpointStatus::Refused;
         }
     }

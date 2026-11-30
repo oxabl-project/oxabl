@@ -69,8 +69,8 @@ impl Command {
     ///
     /// # Errors
     ///
-    /// `InvalidArgument` when an argument holds a NUL, a line break, or (for a path) a `;`,
-    /// or (for a name) a blank: each would make the AVM read another command.
+    /// `InvalidArgument` when an argument holds a NUL, a line break, or (for a path, a name or a
+    /// watch expression) a `;`, or (for a name) a blank: each would make the AVM read another command.
     pub fn text(&self) -> Result<String, CommandError> {
         Ok(match self {
             Command::SetProp(settings) => set_prop_text(settings)?,
@@ -177,8 +177,13 @@ fn expression_text(value: &str) -> Result<&str, CommandError> {
     if value.trim().is_empty() {
         return Err(invalid("watch", "empty expression"));
     }
-    if value.contains(['\0', '\n', '\r']) {
-        return Err(invalid("watch", "an expression holds NUL or a line break"));
+    // The AVM echoes the expression as a bare field of `MSG_WATCHPOINTS` and D0 found no way to
+    // remove a watch, so a `;` would break every later list.
+    if value.contains(['\0', '\n', '\r', ';']) {
+        return Err(invalid(
+            "watch",
+            "an expression holds `;`, NUL or a line break",
+        ));
     }
     Ok(value)
 }

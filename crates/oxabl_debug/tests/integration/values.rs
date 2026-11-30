@@ -175,8 +175,7 @@ fn parameters_buffers_fields_class_info_and_watches() {
     );
     assert_eq!(info.members[0].kind, MemberKind::Property);
 
-    must(rig.client.watch("iCount + 1"));
-    let watches = must(rig.client.watchpoints());
+    let watches = must(rig.client.watch("iCount + 1"));
     assert_eq!(watches.len(), 2);
     assert_eq!(watches[1].expression, "iCount + 1");
     assert_eq!(watches[1].type_name, "UNKNOWN");
@@ -187,4 +186,49 @@ fn parameters_buffers_fields_class_info_and_watches() {
 fn a_frame_helper_ends_each_text_with_a_nul() {
     // The fake and the client share nothing: this guards the helper the tests rely on.
     assert_eq!(frames(&["a", "bc"]), b"a\0bc\0");
+}
+
+#[test]
+fn a_line_feed_after_the_closing_quote_does_not_break_the_row() {
+    // The AVM puts its line feed after the 400th character, which here is the last one: the
+    // line feed lands between the closing quote and the `;`.
+    let text = "a".repeat(400);
+    let frame = format!(
+        "MSG_VARIABLES;\ncLong;CHARACTER;?;V;0;RW;\u{12}402\"{text}\"\n;\niNext;INTEGER;?;V;0;RW;1;\n"
+    );
+    let (mut rig, _) = Rig::started(vec![expect("list variables"), send(&[&frame])]);
+    let rows = must(rig.client.variables());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].value, Value::Text(text));
+    assert_eq!(rows[1].value, Value::Bare("1".to_owned()));
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_line_feed_right_after_the_length_digits_is_an_error_that_names_it() {
+    // The AVM may cut inside the digits, so the length cannot be trusted.
+    let frame = "MSG_VARIABLES;\ncText;CHARACTER;?;V;0;RW;\u{12}1\n1\"a;b~nc~rd\";\n";
+    let (mut rig, _) = Rig::started(vec![expect("list variables"), send(&[frame])]);
+    match rig.client.variables() {
+        Err(SessionError::Parse(error)) => match error.reason {
+            ParseReason::Malformed { detail, .. } => {
+                assert!(detail.contains("length digits"), "{detail}");
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn the_watch_list_can_be_read_again() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("show watch"),
+        send(&["MSG_WATCHPOINTS;\n1;iCount;INTEGER;0;RW;202;\n"]),
+    ]);
+    let watches = must(rig.client.watchpoints());
+    assert_eq!(watches.len(), 1);
+    assert_eq!(watches[0].expression, "iCount");
+    assert_eq!(rig.finish(), Ok(()));
 }

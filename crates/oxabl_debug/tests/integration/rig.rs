@@ -4,7 +4,7 @@
 use std::fmt::Debug;
 use std::time::Duration;
 
-use oxabl_debug::{Client, Config, Encoding, Stop, TcpLink};
+use oxabl_debug::{Client, Config, Encoding, FRAME_BYTES_MAX, Stop, TcpLink};
 
 use crate::fake_avm::{FakeAvm, Step, expect, send};
 
@@ -27,6 +27,7 @@ pub fn config(encoding: Encoding) -> Config {
         encoding,
         reply_timeout: Duration::from_secs(5),
         start_timeout: Duration::from_secs(5),
+        frame_bytes_max: FRAME_BYTES_MAX,
     }
 }
 
@@ -59,9 +60,13 @@ impl Rig {
     }
 
     pub fn started_with(script: Vec<Step>, encoding: Encoding) -> (Rig, Stop) {
+        Rig::started_config(script, config(encoding))
+    }
+
+    pub fn started_config(script: Vec<Step>, config: Config) -> (Rig, Stop) {
         let mut steps = startup_steps();
         steps.extend(script);
-        let mut rig = Rig::with_encoding(steps, encoding);
+        let mut rig = Rig::with_config(steps, config);
         let key = rig.fake.key();
         let stop = must(rig.client.start(move || key.press()));
         (rig, stop)

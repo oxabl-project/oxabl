@@ -106,7 +106,10 @@ impl<'a> Cursor<'a> {
     }
 
     // `\x12<n>` and then n characters, the line feeds that the AVM puts in a long value not
-    // counted. A line feed in the text itself is written `~n`, so a raw one is never text.
+    // counted. A line feed in the text itself is written `~n`, so a raw one is never text. D0
+    // does not say where the AVM puts its line feeds. One can land after the last counted
+    // character, so the reader skips it before the closing `;`. One right after the digits is an
+    // error: the AVM may have cut the digits, and a length that may be short is not trusted.
     fn counted_value(&mut self) -> Result<Value, String> {
         self.position += LENGTH_PREFIX.len_utf8();
         let digits = self.rest().bytes().take_while(u8::is_ascii_digit).count();
@@ -115,6 +118,12 @@ impl<'a> Cursor<'a> {
             Err(_) => return Err("a length prefix with no number".to_owned()),
         };
         self.position += digits;
+        if self.rest().starts_with('\n') {
+            return Err(format!(
+                "a line feed follows the length digits at byte {}: the length cannot be trusted",
+                self.position
+            ));
+        }
         let mut inner = String::new();
         let mut counted = 0u64;
         let mut chars = self.rest().char_indices();
@@ -131,6 +140,7 @@ impl<'a> Cursor<'a> {
             counted += 1;
         }
         self.position += consumed;
+        self.skip_line_breaks();
         if !self.rest().starts_with(';') {
             return Err(format!("no `;` after a value of length {length}"));
         }

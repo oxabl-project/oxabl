@@ -5,27 +5,26 @@ use oxabl_debug::{Encoding, FrameBuffer, ParseReason, parse_frame};
 
 const LIMIT_BYTES: usize = 64 * 1024;
 
-// The frames of a stream pushed in pieces of `piece` bytes, and whether the framing failed.
-fn frames_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, bool) {
+// The frames of a stream pushed in pieces of `piece` bytes, and how many frames were too long.
+fn frames_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, u32) {
     let mut buffer = FrameBuffer::with_limit(LIMIT_BYTES);
     let mut frames = Vec::new();
+    let mut too_long = 0;
     for bytes in stream.chunks(piece) {
-        if buffer.push(bytes).is_err() {
-            return (frames, true);
-        }
+        buffer.push(bytes);
         loop {
             match buffer.next_frame() {
                 Ok(Some(frame)) => frames.push(frame),
                 Ok(None) => break,
-                Err(_) => return (frames, true),
+                Err(_) => too_long += 1,
             }
         }
     }
-    (frames, false)
+    (frames, too_long)
 }
 
 // The first byte picks the code page and the size of the pieces; the rest is the stream. The
-// framing never depends on where the stream is cut, and a frame the parser cannot read is an
+// framing, also past a frame over the limit, never depends on where the stream is cut, and a frame the parser cannot read is an
 // error that holds the frame, never a panic.
 fuzz_target!(|data: &[u8]| {
     let Some((&control, stream)) = data.split_first() else {

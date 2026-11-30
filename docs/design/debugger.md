@@ -38,11 +38,11 @@ The AVM allows one client for the life of the process. When the client disconnec
 
 With only the first connection made, the program stays held and the AVM sends nothing until the second connection sends commands. The client opens the first connection, and then the second.
 
-A frame is the bytes up to a NUL. Several frames can arrive in one read, and a frame can arrive in several reads. The largest frame seen was 32 KB. The client buffers until the NUL and limits a frame to 4 MiB.
+A frame is the bytes up to a NUL. Several frames can arrive in one read, and a frame can arrive in several reads. The largest frame seen was 32 KB. The client buffers until the NUL and limits a frame to 4 MiB (`Config::frame_bytes_max`). A longer frame is dropped up to its NUL and reported as an error for that call. The session goes on, because the NUL finds the next frame. A `CHARACTER` value is up to about 32 KB, and `list variables` gives every variable of the program in one frame.
 
 An AVM frame has the form `CODE;payload`. A few frames have no `;` (`MSG_DISPLAY`). One error came with no code at all (`Command may not begin with a number: 1 (3116)`).
 
-A table payload starts with a line feed. Each row is on its own line and ends with `;`. A frame ends with a line feed, and `STACK-IDE` ends with an extra empty line:
+A table payload starts with a line feed. Each row is on its own line and ends with `;`. A table or message payload ends with a line feed, and `STACK-IDE` ends with an extra empty line. `MSG_ENTER;`, `MSG_EXIT;` and `MSG_LISTING` have no line feed at the end:
 
 ```text
 MSG_BUFFERS;\nbFile;EXPLICIT (for _File);\nttX;IMPLICIT TEMP-TABLE ;\n
@@ -56,10 +56,10 @@ The text of a frame is in the code page of the session (`-cpinternal`). With no 
 
 ### String values
 
-A string value is written `\x12<n>"<text>"`. `\x12` is the byte 0x12. `n` is the number of characters after the prefix, with the two quotes. The text can hold `;` and `;\n`:
+A string value is written `\x12<n>"<text>"`. `\x12` is the byte 0x12. `n` is the number of characters after the prefix, with the two quotes. The text can hold `;` and line breaks:
 
 - A line feed in the text is written `~n`, a carriage return `~r`.
-- The AVM puts a raw line feed into a value about every 400 characters. These line feeds are not counted in `n`. A raw line feed is never text, so the client skips it.
+- The AVM puts a raw line feed into a value about every 400 characters. These line feeds are not counted in `n`. A raw line feed is never text, so the client skips it, also when it comes after the last counted character and before the closing `;`. A line feed right after the digits of `n` is an error: D0 does not say where the AVM cuts, so the client does not trust a length that it may have cut.
 - An unset value is a bare `?`. Numbers, `yes` and `no`, dates and handle ids are bare. `DATETIME` and `DATETIME-TZ` are quoted with no prefix.
 - A `LONGCHAR` is `\x12<n>(<size>) "<start of the text>..."`. `n` counts everything after the prefix. `size` is the length of the whole text, and the start is cut at 256 characters.
 
@@ -120,7 +120,18 @@ The client sends these commands. `oxabl_debug::Command` has a variant for each o
 | `watch <expr>` | none | A name, an array item or a field. An expression gives `UNKNOWN`. |
 | `show watch` | `MSG_WATCHPOINTS` | |
 
-The AVM answers a question only while the program is stopped. While the program runs, it drops `show stack-ide`, `list variables` and `cont` and gives no reply. It applies `break` and `interrupt`. The client therefore refuses a question while the program runs, and does not wait for an answer that cannot come.
+The AVM answers a question only while the program is stopped. While the program runs:
+
+| Command | What the AVM does |
+| --- | --- |
+| `interrupt` | Stops the program at the next statement. |
+| `break …` | Applies the set at the next statement boundary and then sends its `MSG_LISTING`. The program stopped at the new breakpoint in the run of D0. So a breakpoint can be set while the program runs, with no `interrupt` and no `cont`. |
+| `show stack-ide`, `list variables`, `cont` | Dropped, with no reply. |
+| Every other command | Not tried. The client treats them as dropped. |
+
+The client refuses a question while the program runs, and does not wait for an answer that cannot come. It allows `interrupt` and `break`.
+
+The reply to a `break` that is sent while the program runs can come late (at the next statement boundary, which can be after a long statement), or together with a stop. The order of the reply and of the stop frames when both come is not known. The client reads a `MSG_LISTING` with no `MSG_ENTER` before it as the reply to a `break` that waits, and a `MSG_LISTING` after `MSG_ENTER` as a stop. A reply that comes after the stop is read with the next call.
 
 ## Replies
 
@@ -198,7 +209,7 @@ With no procedure, the reply is `MSG_STATUS` with message 3066.
 
 | Frame | Meaning |
 | --- | --- |
-| `MSG_ERROR;\n<text>\n` | A command error, with a message number in parentheses at the end of the text. |
+| `MSG_ERROR;\n<text>\n` | A command error. Most have a message number in parentheses at the end of the text. `Invalid syntax for SETPROP` and `Invalid syntax for GET-FIELDS command` have none. |
 | `<text> (<number>)\n` | The same, with no code. |
 | `MSG_FIELDS_ERR;<text>\n`, `MSG_CLASSINFO_ERR;<text>\n`, `MSG_ARRAY_ERR;<text>;\n` | The question named a thing that does not exist. |
 
@@ -220,7 +231,7 @@ The client gives the editor the file and line of fields 7 and 8. It never reads 
 The reply to `break` is the `MSG_LISTING` of the current file. It gives no error, so the client reads it to find what the AVM did:
 
 - The AVM numbers each breakpoint itself. The counter never resets. The client matches by line, not by id.
-- The AVM moves a line that is not executable to another line. A moved breakpoint shows as a different line in the reply. No rule is known, only a table.
+- The AVM moves a line that is not executable to another line. A moved breakpoint shows as a different line in the reply. No rule is known, only a table. The moves are not in line order: the requests 1, 33 and 65 came back as 23, 32 and 28.
 - The AVM drops a breakpoint in a file it does not know and gives no sign. A class that is not loaded yet looks the same.
 - A reply lists only the breakpoints of the current file. A breakpoint in another file is absent from it.
 - A breakpoint that the AVM could not place in an include shows as line `-11` in the listing of that include, when a stop happens in it.
@@ -237,12 +248,18 @@ The client keeps a table with one entry for each requested breakpoint and sets i
 For a listing of file F, the client reads the pending breakpoints of F:
 
 1. A breakpoint on a line that the listing has is `Verified`, with the AVM id.
-2. The other breakpoints and the other listed lines are put in line order and paired. A pair is `Moved`.
-3. A breakpoint that is left is `Refused` when the listing is the reply to `break`. For the listing of a stop it is `Refused` only when the listing has a line `-11` for it. Otherwise it stays `Pending`: a stop in r-code lists no breakpoint at all.
+2. The other breakpoints, in the order of the request, are paired with the other listed entries, in the order of their AVM ids. A pair is `Moved`, or `Refused` when the entry is the line `-11`.
+3. A breakpoint that is left has no entry. It is `Refused` when the listing is the reply to `break`. For the listing of a stop it stays `Pending`: a stop in r-code lists no breakpoint at all.
+
+The pairing of step 2 is observed and not established. D0 shows that the counter gives its ids in the order of the entries of one `break` (`2;1;-11;2;-11;3` for the requests 2, 1 and 99 of an include), but no document says that it must. A request that the AVM dropped without an entry would shift the pairs after it.
 
 A stop never changes a breakpoint that is not `Pending`. The client always sends the whole set, because a new `break` replaces the old one.
 
-Paths match when they are equal, or when one is the other made relative to PROPATH.
+Paths match when they are equal, or when one is the other made relative to PROPATH. A relative path such as `util.i` matches every absolute path that ends in `/util.i`, so two includes of the same name in different directories both match. With `RELPATH 0` the AVM gives absolute paths and an editor does too, so the risk is small. The path maps of D4 must decide it.
+
+### Breakpoints in r-code
+
+A breakpoint with the source path hits in r-code, but the listing of a stop in r-code names the debug-list file (`/work/rc/dbg1.dbg`) and counts no breakpoint, and the reply to `break` while the program is stopped in r-code names the `.dbg` too. The path of the source never matches it, so such a breakpoint stays `Pending` for the whole session although it works. The client does not know the debug-list file of a source. A map from the debug-list file to the source (D2 or D4) has to give the editor the stop and the status of the breakpoint. D0 gives only field 4 of `STACK-IDE` for r-code: fields 7 and 8 (the source of `StackFrame::source`) are not established for r-code, and the client treats them as unknown.
 
 ## The crate `oxabl_debug`
 
@@ -265,19 +282,25 @@ Errors are values. A frame that cannot be read gives a `ParseError` with the fra
 `Client` keeps one state:
 
 ```text
-Connected --start--> Stopped --resume--> Running --wait_stop--> Stopped
-                                            |                      
-                                            +--MSG_EXIT--> Exited
-any state --connection lost or frame error--> Closed
+Connected --start--> Stopped --resume--> Running --poll / wait_stop--> Stopped
+    |                                       |
+    |                                       +--MSG_EXIT--> Exited
+    +--MSG_EXIT before the first stop--> Exited
+any state --connection lost, frame error, a question out of step--> Closed
 ```
 
-- `start` sends the two `SETPROP` commands, calls the function that writes the key, and waits for `MSG_ENTER` and its listing. The caller starts the AVM and owns its standard input.
-- `set_breakpoints` is allowed when stopped. It sends the whole set and reads the reply.
+- `start` sends the two `SETPROP` commands, calls the function that writes the key, and waits for `MSG_ENTER` and its listing. The caller starts the AVM and owns its standard input. A start that fails leaves the session `Closed`, and a program that ends before its first stop leaves it `Exited` (`SessionError::Exited`).
+- `set_breakpoints` is allowed when stopped and while the program runs. It sends the whole set and replaces the table at once, with every entry `Pending`. When stopped, it waits for the reply. While the program runs, it returns at once and `poll` gives `Event::BreakpointsChanged` when the reply has been read. Only the reply to the newest `break` sets the table: the replies before it describe sets that it replaced. A stop that comes while a reply is due does not set the table.
 - `resume` sends `cont`, `next`, `step` or `step-out`. `interrupt` is allowed while the program runs.
-- `wait_stop` waits for the next stop or the end, up to a time that the caller gives. A breakpoint status before the listing is part of the stop. A status of an interrupt, which follows its listing, is dropped.
-- The questions (`stack`, `variables`, `parameters`, `temp_tables`, `buffers`, `datasets`, `fields`, `class_info`, `array`, `watch`, `watchpoints`) are allowed when stopped. A call in a state that the AVM would leave without an answer is an error.
+- `poll(timeout)` reads the frames that the AVM sent and gives the first event: `Stopped`, `Exited` or `BreakpointsChanged`, or `None` for a time-out. `wait_stop(timeout)` is `poll` that skips `BreakpointsChanged` and fails with `Timeout` when nothing else comes. The state of a stop that is half read (`MSG_ENTER` and the status) is kept in the client, so a time-out between two frames of a stop loses nothing. A breakpoint status before the listing is part of the stop. A status of an interrupt, which follows its listing, is dropped.
+- The questions (`stack`, `variables`, `parameters`, `temp_tables`, `buffers`, `datasets`, `fields`, `class_info`, `array`, `watchpoints`) are allowed when stopped. A call in a state that the AVM would leave without an answer is an error.
+- `watch` sends `watch` and `show watch` and returns the list. D0 saw no answer to a `watch`, but it tried few expressions, so an error frame that comes before the list is the error of the `watch`. The expression must not hold `;`: the AVM echoes it as a bare field, and D0 found no way to remove a watch.
 
-Every wait has a time limit, and each loop has a bound. A frame over 4 MiB closes the session.
+A question that gets no answer in time, or a frame that is not its answer, ends the session (`Closed`). The next answer would be read as the answer to the next question. An error frame is an answer and ends nothing. `MSG_EXIT` during a question or a `break` that waits is `SessionError::Exited`.
+
+Every wait has a time limit, and each loop has a bound. A frame over `frame_bytes_max` is dropped, and the session goes on.
+
+The debug adapter of D2 runs the client on one thread. A DAP message (`pause`, `setBreakpoints`, `continue`) reaches that thread through a channel, and the thread calls `poll` with a short time limit between the messages. `pause` is `interrupt`. `setBreakpoints` while the program runs is `set_breakpoints`, and the adapter answers the editor at once with the pending table and sends a DAP `breakpoint` event for each change that `BreakpointsChanged` reports. The latency of a message is at most the time limit of `poll`. `TcpLink` is not split, so the client has one owner.
 
 ### Tests
 
@@ -285,7 +308,7 @@ The black-box tests are in `crates/oxabl_debug/tests/integration/`. They run the
 
 The fake plays a script of steps: wait for a command, wait for the key, wait for silence, send frames, send frames in pieces, close. It shares no code with the crate: it reads commands with its own code, so a bug in the crate's framing cannot hide behind the same bug. The frames are those of the observed runs, made synthetic. A command that is not the next one of the script, a key pressed before the commands that precede it, or a command that comes before the first stop fails the play, and the test reads that failure.
 
-The tests cover the start-up order, a breakpoint that moves, a breakpoint refused in an include, a stack in an include, a string with `;`, a long value, a frame cut in two, an interrupt, the exit and the errors. A seeded test damages frames and checks that the parser never panics. The fuzz target `reply` (`fuzz/fuzz_targets/reply.rs`) checks that the frames do not depend on the cuts and that no input panics.
+The tests cover the start-up order, a breakpoint that moves, a breakpoint refused in an include, a stack in an include, a string with `;`, a long value, a frame cut in two, an interrupt, the exit and the errors. They also cover the use of the client by an adapter: a wait that ends between `MSG_ENTER` and its listing, a `break` while the program runs, a reply that comes after the stop, a question that times out, and an end of the program during a question. A seeded test damages frames and checks that the parser never panics. The fuzz target `reply` (`fuzz/fuzz_targets/reply.rs`) checks that the frames do not depend on the cuts and that no input panics.
 
 ## What is not known
 
@@ -294,7 +317,13 @@ The tests cover the start-up order, a breakpoint that moves, a breakpoint refuse
 - The rule that moves a line that is not executable.
 - How to remove one watch, and whether a watched value refreshes after a step.
 - How to set a variable or evaluate an expression.
-- Whether a `~` that is not followed by `n` or `r` in a value has a meaning. The client leaves it as it is.
+- Whether a `~` that is not followed by `n` or `r` in a value has a meaning, and how the AVM writes a `"` or a `~` that is in the text (`~~`, `~"`). The client leaves them as they are.
+- Where the AVM puts the line feeds that it inserts into a long value, and whether `n` counts them: D0 says only "about every 400 characters". The client skips a line feed before the closing `;` and refuses one right after the digits. Before D3, check the cut points on a real AVM with values of 399, 400 and 401 characters.
+- The order of the reply to a `break` and of the frames of a stop, when the program stops at the new breakpoint, and what the AVM does with other commands while the program runs (only `show stack-ide`, `list variables`, `cont`, `break` and `interrupt` were tried).
+- Whether a `watch` can get an error frame, and whether a `break` that sets nothing always gets a listing. The client handles an error frame for both, but no run showed one.
+- Whether the ids of one `break` follow the order of its entries when the AVM drops an entry (see Breakpoints).
+- The source file and line of a stop in r-code: field 4 of `STACK-IDE` and field 0 of `MSG_LISTING` are the debug-list file, and fields 7 and 8 were not read for r-code. A debug-list file has to be mapped to its source.
+- The bytes of a path in a code page other than UTF-8. In an ISO8859-1 session on a UTF-8 file system, `é` becomes the byte 0xE9, and it does not match the bytes on disk, and the path in a listing decodes as mojibake. Only the two code pages `Latin1` and `Utf8` exist, and every other code page reads as Latin-1. D2 keeps paths as bytes or sends them as ASCII.
 - Table and dataset parameters, and the buffers of a dataset.
 - A path that holds `;`.
 - Windows, PASOE and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.

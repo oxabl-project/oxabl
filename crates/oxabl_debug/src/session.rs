@@ -4,6 +4,11 @@
 //! The AVM answers a question only while it is stopped, and drops the questions it gets while it
 //! runs (`break` and `interrupt` excepted), so each call checks the state first: a call that
 //! the AVM would leave without an answer is an error and not a wait.
+//!
+//! A debug adapter drives the client from one thread: it calls `poll` with a short time limit
+//! between the messages of its editor. The state that a stop needs is kept in the client, so a
+//! `poll` that times out between two frames of a stop loses nothing. A `break` is allowed while
+//! the program runs: the call returns at once and `poll` reports the reply.
 
 use std::fmt;
 use std::io;
@@ -30,6 +35,9 @@ pub struct Config {
     pub reply_timeout: Duration,
     /// The wait for the first stop, after the program is released.
     pub start_timeout: Duration,
+    /// The longest frame that is kept. A longer one is dropped up to its NUL and reported as
+    /// `FrameError::TooLong`, and the session goes on.
+    pub frame_bytes_max: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +73,9 @@ pub struct Stop {
 pub enum Event {
     Stopped(Stop),
     Exited,
+    /// The reply to a `set_breakpoints` that was sent while the program ran: read
+    /// `Client::breakpoints`.
+    BreakpointsChanged,
 }
 
 #[derive(Debug)]
@@ -84,8 +95,11 @@ pub enum SessionError {
         text: String,
         number: Option<u32>,
     },
-    /// A frame that is not the answer to this call.
+    /// A frame that is not the answer to this call. A question that gets one ends the session
+    /// (`State::Closed`): the answers are no longer in step with the questions.
     Unexpected(Box<Reply>),
+    /// `MSG_EXIT` came while the call waited: the program ended and the state is `Exited`.
+    Exited,
     Timeout {
         waiting_for: &'static str,
     },
@@ -105,6 +119,11 @@ pub struct Client<L: Link> {
     breakpoints: Vec<Breakpoint>,
     // The status that came before the listing of the stop that is being read.
     status: Option<Status>,
+    // `MSG_ENTER` came and its listing has not. It lives here and not in a call, so a wait that
+    // times out between the two frames does not forget it.
+    entered: bool,
+    // The `break` commands that no reply has answered yet.
+    break_replies_due: u32,
 }
 
 impl<L: Link> Client<L> {
@@ -112,11 +131,13 @@ impl<L: Link> Client<L> {
         Client {
             link,
             config,
-            buffer: FrameBuffer::new(),
+            buffer: FrameBuffer::with_limit(config.frame_bytes_max),
             chunk: vec![0; READ_CHUNK_BYTES],
             state: State::Connected,
             breakpoints: Vec::new(),
             status: None,
+            entered: false,
+            break_replies_due: 0,
         }
     }
 
@@ -125,7 +146,8 @@ impl<L: Link> Client<L> {
         self.state
     }
 
-    /// What the AVM did with each breakpoint of the last `set_breakpoints`.
+    /// What the AVM did with each breakpoint of the last `set_breakpoints`. Every one is
+    /// `Pending` until the reply to that `break` has been read.
     #[must_use]
     pub fn breakpoints(&self) -> &[Breakpoint] {
         &self.breakpoints
@@ -139,14 +161,30 @@ impl<L: Link> Client<L> {
     /// `cont` at this point is an error, and the AVM drops the breakpoints at its first stop.
     /// Send the breakpoints with `set_breakpoints` after it returns.
     ///
+    /// A start that fails ends the session (`State::Closed`), because the sockets are in an
+    /// unknown state and a second start would send the commands and the key again.
+    ///
     /// # Errors
     ///
-    /// `State` when the session has started; `Io` when `release` fails.
+    /// `State` when the session has started; `Io` when `release` fails; `Exited` when the
+    /// program ends before its first stop (it did not compile, or it has no executable
+    /// statement); `Timeout` after `start_timeout`.
     pub fn start(
         &mut self,
         release: impl FnOnce() -> io::Result<()>,
     ) -> Result<Stop, SessionError> {
         self.require(State::Connected, "start")?;
+        let outcome = self.first_stop(release);
+        if outcome.is_err() && self.state == State::Connected {
+            self.state = State::Closed;
+        }
+        outcome
+    }
+
+    fn first_stop(
+        &mut self,
+        release: impl FnOnce() -> io::Result<()>,
+    ) -> Result<Stop, SessionError> {
         self.send(&Command::SetProp(vec![PropSetting::Ide(true)]))?;
         self.send(&Command::SetProp(vec![
             PropSetting::RelPath(false),
@@ -166,6 +204,10 @@ impl<L: Link> Client<L> {
                         status: None,
                     });
                 }
+                Reply::Exit => {
+                    self.state = State::Exited;
+                    return Err(SessionError::Exited);
+                }
                 other => return Err(self.unexpected(other)),
             }
         }
@@ -177,27 +219,37 @@ impl<L: Link> Client<L> {
     /// Sends the whole breakpoint set (a `break` replaces the AVM's set; an empty slice clears
     /// it) and reads the status of each one from the reply.
     ///
+    /// The table is replaced as soon as the command is sent, with every entry `Pending`, so a
+    /// failed wait never leaves the old table in place of the set the AVM may hold.
+    ///
+    /// While the program is stopped the call waits for the reply. While it runs, the call
+    /// returns at once and `poll` gives `Event::BreakpointsChanged` when the AVM has answered:
+    /// the AVM applies a `break` at the next statement boundary, so the answer can be late.
+    ///
     /// # Errors
     ///
-    /// `State` unless the program is stopped; `Avm` for an error frame.
+    /// `State` unless the program is stopped or runs; `Avm` for an error frame; `Timeout`, which
+    /// ends the session.
     pub fn set_breakpoints(
         &mut self,
         requests: &[BreakpointRequest],
     ) -> Result<&[Breakpoint], SessionError> {
-        let listing = self.request(
-            "set_breakpoints",
-            &Command::Break(requests.to_vec()),
-            |reply| match reply {
-                Reply::Listing(listing) => Ok(listing),
-                other => Err(other),
-            },
-        )?;
+        if self.state != State::Stopped && self.state != State::Running {
+            return Err(SessionError::State {
+                operation: "set_breakpoints",
+                state: self.state,
+            });
+        }
+        self.send(&Command::Break(requests.to_vec()))?;
         self.breakpoints = breakpoints::table_of(requests);
-        breakpoints::apply_listing(&mut self.breakpoints, &listing, Authority::Reply);
+        self.break_replies_due += 1;
+        if self.state == State::Stopped {
+            self.wait_break_replies()?;
+        }
         Ok(&self.breakpoints)
     }
 
-    /// Runs the program on. The stop, or the end, comes with `wait_stop`.
+    /// Runs the program on. The stop, or the end, comes with `poll` or `wait_stop`.
     ///
     /// # Errors
     ///
@@ -225,10 +277,28 @@ impl<L: Link> Client<L> {
         self.send(&Command::Interrupt)
     }
 
-    /// Waits for the next stop or the end of the program.
+    /// Reads the frames that the AVM has sent, for at most `timeout`, and gives the first event:
+    /// a stop, the end of the program, or the reply to a `break` sent while the program ran.
+    /// `None` is a time-out. Nothing is lost between two calls, also when a call ends between
+    /// the frames of one stop.
     ///
     /// A breakpoint sends its status before the listing, so it is in the stop. An interrupt sends
     /// its status after the listing, and it is not.
+    ///
+    /// # Errors
+    ///
+    /// `State` unless the program runs or is stopped; `Avm` for an error frame; `Parse`.
+    pub fn poll(&mut self, timeout: Duration) -> Result<Option<Event>, SessionError> {
+        if self.state != State::Running && self.state != State::Stopped {
+            return Err(SessionError::State {
+                operation: "poll",
+                state: self.state,
+            });
+        }
+        self.poll_until(Instant::now() + timeout)
+    }
+
+    /// Waits for the next stop or the end of the program.
     ///
     /// # Errors
     ///
@@ -236,27 +306,17 @@ impl<L: Link> Client<L> {
     pub fn wait_stop(&mut self, timeout: Duration) -> Result<Event, SessionError> {
         self.require(State::Running, "wait_stop")?;
         let deadline = Instant::now() + timeout;
-        let mut entered = false;
-        for _ in 0..FRAMES_PER_WAIT_MAX {
-            match self.next_reply(deadline, "a stop")? {
-                Reply::Display => {}
-                // The status of an interrupt follows its listing, so one that comes before
-                // `MSG_ENTER` belongs to the stop before.
-                Reply::Status(status)
-                    if !entered && matches!(status.kind, StatusKind::Interrupted { .. }) => {}
-                Reply::Status(status) => self.status = Some(status),
-                Reply::Enter => entered = true,
-                Reply::Listing(listing) if entered => return Ok(self.stopped(listing)),
-                Reply::Exit => {
-                    self.state = State::Exited;
-                    return Ok(Event::Exited);
+        loop {
+            match self.poll_until(deadline)? {
+                Some(Event::BreakpointsChanged) => {}
+                Some(event) => return Ok(event),
+                None => {
+                    return Err(SessionError::Timeout {
+                        waiting_for: "a stop",
+                    });
                 }
-                other => return Err(self.unexpected(other)),
             }
         }
-        Err(SessionError::Timeout {
-            waiting_for: "a stop",
-        })
     }
 
     /// The call stack, oldest caller first, the current frame last. Empty when no procedure runs.
@@ -379,16 +439,37 @@ impl<L: Link> Client<L> {
         })
     }
 
-    /// Adds a watch. The AVM does not answer: read it with `watchpoints`.
+    /// Adds a watch and returns the watch list. The AVM does not answer a `watch` when it takes
+    /// it, but D0 did not try every kind of expression, so an error frame may come. The client
+    /// sends `show watch` straight after, and an error frame that comes before the list is the
+    /// answer to the `watch`: the call then returns it as `Avm`, after the list has been read.
     ///
     /// # Errors
     ///
-    /// `State` unless stopped.
-    pub fn watch(&mut self, expression: &str) -> Result<(), SessionError> {
+    /// `State` unless stopped; `Command` for an expression with a `;`, NUL or line break; `Avm`.
+    pub fn watch(&mut self, expression: &str) -> Result<Vec<Watchpoint>, SessionError> {
         self.require(State::Stopped, "watch")?;
-        self.send(&Command::Watch {
+        let watch = Command::Watch {
             expression: expression.to_owned(),
-        })
+        };
+        // Check both before one is sent.
+        watch.text().map_err(SessionError::Command)?;
+        self.send(&watch)?;
+        self.send(&Command::ShowWatch)?;
+        let deadline = Instant::now() + self.config.reply_timeout;
+        let mut failure = None;
+        for _ in 0..FRAMES_PER_WAIT_MAX {
+            match self.next_reply_or_close(deadline, "watch")? {
+                Reply::Watchpoints(rows) => return failure.map_or(Ok(rows), Err),
+                reply @ Reply::Error { .. } => {
+                    if failure.is_none() {
+                        failure = Some(self.unexpected(reply));
+                    }
+                }
+                other => self.absorb(other)?,
+            }
+        }
+        Err(self.close_on_timeout("watch"))
     }
 
     /// # Errors
@@ -420,10 +501,15 @@ impl<L: Link> Client<L> {
         let bytes = command
             .to_bytes(self.config.encoding)
             .map_err(SessionError::Command)?;
-        self.link.send(&bytes).map_err(SessionError::Io)
+        self.link.send(&bytes).map_err(|error| {
+            self.state = State::Closed;
+            SessionError::Io(error)
+        })
     }
 
-    // Sends a question and reads frames until `accept` takes one.
+    // Sends a question and reads frames until `accept` takes one. A question that gets no answer
+    // in time, or a frame that is not an answer, ends the session: the next answer would be
+    // taken for the answer to the next question.
     fn request<T>(
         &mut self,
         operation: &'static str,
@@ -434,20 +520,38 @@ impl<L: Link> Client<L> {
         self.send(command)?;
         let deadline = Instant::now() + self.config.reply_timeout;
         for _ in 0..FRAMES_PER_WAIT_MAX {
-            let reply = self.next_reply(deadline, operation)?;
+            let reply = self.next_reply_or_close(deadline, operation)?;
             match accept(reply) {
                 Ok(answer) => return Ok(answer),
-                Err(other) => self.skip_or_fail(other)?,
+                Err(other) => self.absorb(other)?,
             }
         }
-        Err(SessionError::Timeout {
-            waiting_for: operation,
-        })
+        Err(self.close_on_timeout(operation))
     }
 
-    // A frame that is not the answer. A stop notice belongs to the stop that the caller has
-    // already got, so it is dropped: the other frames end the call.
-    fn skip_or_fail(&mut self, reply: Reply) -> Result<(), SessionError> {
+    // Reads frames until every `break` that was sent has its reply.
+    fn wait_break_replies(&mut self) -> Result<(), SessionError> {
+        let deadline = Instant::now() + self.config.reply_timeout;
+        for _ in 0..FRAMES_PER_WAIT_MAX {
+            if self.break_replies_due == 0 {
+                return Ok(());
+            }
+            match self.next_reply_or_close(deadline, "set_breakpoints")? {
+                reply @ Reply::Error { .. } => {
+                    // The AVM answers a `break` with a listing or an error.
+                    self.break_replies_due -= 1;
+                    return Err(self.unexpected(reply));
+                }
+                other => self.absorb(other)?,
+            }
+        }
+        Err(self.close_on_timeout("set_breakpoints"))
+    }
+
+    // A frame that is not the answer of the call that reads it. A stop notice belongs to the
+    // stop that the caller has already got, so it is dropped. The reply to an earlier `break`
+    // is read. The end of the program ends the call. Anything else is not in step.
+    fn absorb(&mut self, reply: Reply) -> Result<(), SessionError> {
         match reply {
             Reply::Display => Ok(()),
             Reply::Status(status)
@@ -458,12 +562,93 @@ impl<L: Link> Client<L> {
             {
                 Ok(())
             }
+            Reply::Listing(listing) if self.break_replies_due > 0 => {
+                self.break_reply(&listing);
+                Ok(())
+            }
+            Reply::Exit => {
+                self.state = State::Exited;
+                self.entered = false;
+                Err(SessionError::Exited)
+            }
+            other => {
+                let error = self.unexpected(other);
+                if matches!(error, SessionError::Unexpected(_)) {
+                    self.state = State::Closed;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    // Only the reply to the newest `break` describes the table: the replies before it describe
+    // sets that it replaced.
+    fn break_reply(&mut self, listing: &Listing) {
+        assert!(self.break_replies_due > 0);
+        self.break_replies_due -= 1;
+        if self.break_replies_due == 0 {
+            breakpoints::apply_listing(&mut self.breakpoints, listing, Authority::Reply);
+        }
+    }
+
+    fn poll_until(&mut self, deadline: Instant) -> Result<Option<Event>, SessionError> {
+        for _ in 0..FRAMES_PER_WAIT_MAX {
+            let reply = match self.next_reply(deadline, "an event") {
+                Ok(reply) => reply,
+                Err(SessionError::Timeout { .. }) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if let Some(event) = self.on_event_frame(reply)? {
+                return Ok(Some(event));
+            }
+        }
+        Ok(None)
+    }
+
+    fn on_event_frame(&mut self, reply: Reply) -> Result<Option<Event>, SessionError> {
+        match reply {
+            Reply::Display => Ok(None),
+            // The status of an interrupt follows its listing, so one that comes outside a stop
+            // belongs to the stop before.
+            Reply::Status(status)
+                if !self.entered && matches!(status.kind, StatusKind::Interrupted { .. }) =>
+            {
+                Ok(None)
+            }
+            Reply::Status(_) if self.state == State::Stopped => Ok(None),
+            Reply::Status(status) => {
+                self.status = Some(status);
+                Ok(None)
+            }
+            Reply::Enter if self.state == State::Running => {
+                self.entered = true;
+                Ok(None)
+            }
+            Reply::Listing(listing) if self.entered => Ok(Some(self.stopped(listing))),
+            Reply::Listing(listing) if self.break_replies_due > 0 => {
+                self.break_reply(&listing);
+                Ok(Some(Event::BreakpointsChanged))
+            }
+            Reply::Exit => {
+                self.state = State::Exited;
+                self.entered = false;
+                self.status = None;
+                Ok(Some(Event::Exited))
+            }
+            reply @ Reply::Error { .. } if self.break_replies_due > 0 => {
+                self.break_replies_due -= 1;
+                Err(self.unexpected(reply))
+            }
             other => Err(self.unexpected(other)),
         }
     }
 
     fn stopped(&mut self, listing: Listing) -> Event {
-        breakpoints::apply_listing(&mut self.breakpoints, &listing, Authority::Stop);
+        self.entered = false;
+        // A listing that the AVM wrote before it read a newer `break` describes the old set.
+        if self.break_replies_due == 0 {
+            breakpoints::apply_listing(&mut self.breakpoints, &listing, Authority::Stop);
+        }
         self.state = State::Stopped;
         Event::Stopped(Stop {
             listing,
@@ -478,6 +663,22 @@ impl<L: Link> Client<L> {
                 SessionError::Avm { text, number: None }
             }
             other => SessionError::Unexpected(Box::new(other)),
+        }
+    }
+
+    fn close_on_timeout(&mut self, waiting_for: &'static str) -> SessionError {
+        self.state = State::Closed;
+        SessionError::Timeout { waiting_for }
+    }
+
+    fn next_reply_or_close(
+        &mut self,
+        deadline: Instant,
+        waiting_for: &'static str,
+    ) -> Result<Reply, SessionError> {
+        match self.next_reply(deadline, waiting_for) {
+            Err(SessionError::Timeout { .. }) => Err(self.close_on_timeout(waiting_for)),
+            other => other,
         }
     }
 
@@ -499,11 +700,10 @@ impl<L: Link> Client<L> {
         Err(SessionError::Timeout { waiting_for })
     }
 
+    // A frame over the limit is dropped by the buffer, up to its NUL: that call fails and the
+    // session goes on.
     fn next_frame(&mut self) -> Result<Option<Vec<u8>>, SessionError> {
-        self.buffer.next_frame().map_err(|error| {
-            self.state = State::Closed;
-            SessionError::Frame(error)
-        })
+        self.buffer.next_frame().map_err(SessionError::Frame)
     }
 
     fn read_more(&mut self, wait: Duration) -> Result<(), SessionError> {
@@ -514,10 +714,8 @@ impl<L: Link> Client<L> {
             }
             Ok(count) => {
                 assert!(count <= self.chunk.len());
-                self.buffer.push(&self.chunk[..count]).map_err(|error| {
-                    self.state = State::Closed;
-                    SessionError::Frame(error)
-                })
+                self.buffer.push(&self.chunk[..count]);
+                Ok(())
             }
             Err(error)
                 if matches!(
@@ -553,6 +751,7 @@ impl fmt::Display for SessionError {
             },
             SessionError::Unexpected(reply) => write!(out, "unexpected frame {reply:?}"),
             SessionError::Timeout { waiting_for } => write!(out, "no answer for {waiting_for}"),
+            SessionError::Exited => write!(out, "the program ended"),
             SessionError::Disconnected => write!(out, "the AVM closed the connection"),
         }
     }

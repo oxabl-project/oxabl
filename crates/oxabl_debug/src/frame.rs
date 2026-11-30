@@ -35,6 +35,10 @@ pub enum EncodeError {
 ///
 /// Call `push`, then `next_frame` until it gives `None`, before the next `push`: the buffer then
 /// holds at most one partial frame, and the limit bounds its memory.
+///
+/// A frame over the limit is an error for that frame only. The buffer drops its bytes, also the
+/// ones that have not arrived yet, up to its NUL, and the frames after it are read as usual: the
+/// NUL is the one delimiter, so the stream can find its place again.
 #[derive(Debug)]
 pub struct FrameBuffer {
     pending: Vec<u8>,
@@ -42,6 +46,8 @@ pub struct FrameBuffer {
     // small pieces is scanned once, not once for each piece.
     scanned: usize,
     limit_bytes: usize,
+    // The end of a frame over the limit has not arrived: its bytes are dropped.
+    skipping: bool,
 }
 
 impl Default for FrameBuffer {
@@ -63,6 +69,7 @@ impl FrameBuffer {
             pending: Vec::new(),
             scanned: 0,
             limit_bytes,
+            skipping: false,
         }
     }
 
@@ -72,47 +79,47 @@ impl FrameBuffer {
         self.pending.len()
     }
 
-    /// # Errors
-    ///
-    /// `TooLong` when the partial frame already held is over the limit. The buffer then stays
-    /// as it is: the connection is no longer usable.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<(), FrameError> {
-        if self.pending.len() > self.limit_bytes {
-            return Err(FrameError::TooLong {
-                limit_bytes: self.limit_bytes,
-            });
+    pub fn push(&mut self, bytes: &[u8]) {
+        let mut bytes = bytes;
+        if self.skipping {
+            let Some(end) = bytes.iter().position(|&byte| byte == 0) else {
+                return;
+            };
+            self.skipping = false;
+            bytes = &bytes[end + 1..];
         }
         self.pending.extend_from_slice(bytes);
-        Ok(())
     }
 
     /// The next whole frame, without its NUL, or `None` when the bytes held end inside a frame.
     ///
     /// # Errors
     ///
-    /// `TooLong` for a frame over the limit.
+    /// `TooLong` for a frame over the limit. The frame is dropped and the next call goes on with
+    /// the frame after it.
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
         assert!(self.scanned <= self.pending.len());
+        let too_long = FrameError::TooLong {
+            limit_bytes: self.limit_bytes,
+        };
         let tail = &self.pending[self.scanned..];
         let Some(offset) = tail.iter().position(|&byte| byte == 0) else {
             self.scanned = self.pending.len();
             if self.pending.len() > self.limit_bytes {
-                return Err(FrameError::TooLong {
-                    limit_bytes: self.limit_bytes,
-                });
+                self.pending.clear();
+                self.scanned = 0;
+                self.skipping = true;
+                return Err(too_long);
             }
             return Ok(None);
         };
         let end = self.scanned + offset;
-        if end > self.limit_bytes {
-            return Err(FrameError::TooLong {
-                limit_bytes: self.limit_bytes,
-            });
-        }
         let mut frame: Vec<u8> = self.pending.drain(..=end).collect();
-        frame.pop();
         self.scanned = 0;
-        assert!(frame.len() <= self.limit_bytes);
+        frame.pop();
+        if frame.len() > self.limit_bytes {
+            return Err(too_long);
+        }
         Ok(Some(frame))
     }
 }

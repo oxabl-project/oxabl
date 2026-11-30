@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use oxabl_debug::{BreakpointRequest, BreakpointStatus, Event, Resume};
+use oxabl_debug::{BreakpointRequest, BreakpointStatus, Event, Resume, SessionError};
 
 use crate::fake_avm::{expect, send};
 use crate::rig::{ENTER, Rig, W, listing, must, stopped_status};
@@ -139,7 +139,9 @@ fn an_empty_set_clears_the_breakpoints() {
 }
 
 #[test]
-fn a_stop_in_rcode_lists_no_breakpoint_and_does_not_take_one_back() {
+fn a_stop_in_rcode_names_the_debug_list_file_and_leaves_the_source_breakpoint_pending() {
+    // D0 section 6: the listing of a stop in r-code names the debug-list file, not the source,
+    // and counts no breakpoint. The breakpoint hits, but nothing in the listing says so.
     let (mut rig, _) = Rig::started(vec![
         expect("break B;1;E;/work/dbg1.p;44; ;"),
         send(&[&listing("dbg1.p", 44151, 0, &[(44, 1)])]),
@@ -147,12 +149,98 @@ fn a_stop_in_rcode_lists_no_breakpoint_and_does_not_take_one_back() {
         send(&[
             &stopped_status(48, "dbg1.r"),
             ENTER,
-            &listing("dbg1.p", 52911, 44, &[]),
+            "MSG_LISTING;/work/rc/dbg1.dbg;dbg1.r (LOCAL);/work/rc/dbg1.dbg;52911;0;44",
         ]),
+        expect("break B;1;E;/work/dbg1.p;44; ;"),
+        // The reply names the debug-list file too.
+        send(&["MSG_LISTING;/work/rc/dbg1.dbg;dbg1.r (LOCAL);/work/rc/dbg1.dbg;52911;0;44"]),
     ]);
     must(rig.client.set_breakpoints(&[request("dbg1.p", 44)]));
-    must(rig.client.resume(Resume::Continue));
-    must(rig.client.wait_stop(Duration::from_secs(5)));
     assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 1 }]);
+    must(rig.client.resume(Resume::Continue));
+    let Event::Stopped(stop) = must(rig.client.wait_stop(Duration::from_secs(5))) else {
+        panic!("the program ended");
+    };
+    assert_eq!(stop.listing.file, "/work/rc/dbg1.dbg");
+    assert_eq!(stop.listing.stopped_line, 44);
+    // A stop never takes a breakpoint back.
+    assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 1 }]);
+
+    // Set again while stopped in r-code: no listing of the source file ever comes.
+    must(rig.client.set_breakpoints(&[request("dbg1.p", 44)]));
+    assert_eq!(statuses(&rig), [BreakpointStatus::Pending]);
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn moved_breakpoints_are_paired_by_the_avm_id_and_not_by_line_order() {
+    // D0 4.3: requests 1, 33 and 65 came back as 23, 32 and 28, numbered in request order.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;1; ;B;2;E;/work/dbg1.p;33; ;B;3;E;/work/dbg1.p;65; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[(23, 4), (32, 5), (28, 6)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("dbg1.p", 1),
+        request("dbg1.p", 33),
+        request("dbg1.p", 65),
+    ]));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Moved { id: 4, line: 23 },
+            BreakpointStatus::Moved { id: 5, line: 32 },
+            BreakpointStatus::Moved { id: 6, line: 28 },
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_refused_entry_is_paired_by_id_with_the_request_that_it_stands_for() {
+    // The listing of the include: the requests 2, 1 and 9 got the ids 1, 2 and 3. Line 2 is set,
+    // the comment on line 1 is `-11`, and line 9 moved to line 4.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;1; ;B;3;E;/work/inc1.i;9; ;"),
+        send(&[&listing("inc1.i", 14829, 0, &[(2, 1), (-11, 2), (4, 3)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("inc1.i", 2),
+        request("inc1.i", 1),
+        request("inc1.i", 9),
+    ]));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Refused,
+            BreakpointStatus::Moved { id: 3, line: 4 },
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_failed_request_leaves_every_breakpoint_pending_and_not_the_old_table() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;36; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[(36, 1)])]),
+        expect("break B;1;E;/work/dbg1.p;44; ;"),
+        send(&["MSG_ERROR;\nsomething went wrong (9999)\n"]),
+        expect("break B;1;E;/work/dbg1.p;36; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[(36, 2)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[request("dbg1.p", 36)]));
+    assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 1 }]);
+    assert!(matches!(
+        rig.client.set_breakpoints(&[request("dbg1.p", 44)]),
+        Err(SessionError::Avm { .. })
+    ));
+    // The AVM may hold the new set: the table shows the new request, not the old one.
+    assert_eq!(rig.client.breakpoints().len(), 1);
+    assert_eq!(rig.client.breakpoints()[0].requested_line, 44);
+    assert_eq!(statuses(&rig), [BreakpointStatus::Pending]);
+    // The error was the answer: no reply is still due, so the next request does not wait for it.
+    must(rig.client.set_breakpoints(&[request("dbg1.p", 36)]));
+    assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 2 }]);
     assert_eq!(rig.finish(), Ok(()));
 }

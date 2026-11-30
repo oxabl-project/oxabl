@@ -30,6 +30,8 @@ pub enum Step {
     Send(Vec<u8>),
     /// Bytes in pieces, with a pause after each so that they arrive as separate reads.
     Pieces(Vec<Vec<u8>>),
+    /// Nothing is written for this long: a client that waits less sees a quiet AVM.
+    Pause(Duration),
     /// Both sockets are closed.
     Close,
 }
@@ -164,6 +166,7 @@ fn play(
                     thread::sleep(PAUSE_BETWEEN_PIECES);
                 }
             }
+            Step::Pause(time) => thread::sleep(*time),
             Step::Close => {
                 shutdown(&output);
                 shutdown(&input);

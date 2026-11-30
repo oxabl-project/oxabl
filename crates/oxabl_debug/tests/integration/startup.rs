@@ -7,7 +7,7 @@ use oxabl_debug::{
 };
 
 use crate::fake_avm::{Step, expect, send};
-use crate::rig::{ENTER, Rig, W, listing, must, stopped_status};
+use crate::rig::{ENTER, EXIT, Rig, W, listing, must, stopped_status};
 
 fn request(file: &str, line: u32) -> BreakpointRequest {
     BreakpointRequest {
@@ -123,6 +123,7 @@ fn the_listing_before_the_enter_frame_is_not_a_stop() {
     let key = rig.key();
     let outcome = rig.client.start(move || key.press());
     assert!(matches!(outcome, Err(SessionError::Unexpected(_))));
+    assert_eq!(rig.client.state(), State::Closed);
     assert_eq!(rig.finish(), Ok(()));
 }
 
@@ -141,6 +142,7 @@ fn an_error_instead_of_the_stop_is_an_avm_error() {
         Err(SessionError::Avm { text, .. }) => assert_eq!(text, "Invalid syntax for SETPROP"),
         other => panic!("{other:?}"),
     }
+    assert_eq!(rig.client.state(), State::Closed);
     assert_eq!(rig.finish(), Ok(()));
 }
 
@@ -161,5 +163,31 @@ fn no_stop_within_the_time_is_a_timeout() {
     let key = rig.key();
     let outcome = rig.client.start(move || key.press());
     assert!(matches!(outcome, Err(SessionError::Timeout { .. })));
+    // A second start would send the commands and the key again: the session is over.
+    assert_eq!(rig.client.state(), State::Closed);
+    assert!(matches!(
+        rig.client.start(|| Ok(())),
+        Err(SessionError::State {
+            operation: "start",
+            state: State::Closed
+        })
+    ));
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_program_that_ends_before_its_first_stop_is_exited_and_not_an_unexpected_frame() {
+    // The target did not compile, or it has no executable statement.
+    let mut rig = Rig::new(vec![
+        expect("SETPROP IDE 1"),
+        expect("SETPROP RELPATH 0 GENLISTING 1"),
+        Step::Key,
+        Step::Quiet,
+        send(&[EXIT]),
+    ]);
+    let key = rig.key();
+    let outcome = rig.client.start(move || key.press());
+    assert!(matches!(outcome, Err(SessionError::Exited)), "{outcome:?}");
+    assert_eq!(rig.client.state(), State::Exited);
     assert_eq!(rig.finish(), Ok(()));
 }
