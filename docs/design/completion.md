@@ -678,7 +678,7 @@ Classes, interfaces and enums, and data types where the position allows them.
 | `AS` in `DEFINE VARIABLE`, `PARAMETER`, `PROPERTY`, `FIELD`, a routine parameter, `RETURNS` | Data types (`CHARACTER`, `INTEGER`, `INT64`, `DECIMAL`, `LOGICAL`, `DATE`, `DATETIME`, `DATETIME-TZ`, `HANDLE`, `ROWID`, `RECID`, `LONGCHAR`, `MEMPTR`, `RAW`, `COM-HANDLE`; `BLOB` and `CLOB` only for `FIELD`) and all types |
 | The return type of a `METHOD` header | Data types, `VOID`, and all types |
 | `AS CLASS`, `CAST(x,`, `TYPE-OF(x,` | All types |
-| `CATCH e AS` | Classes (an enum or an interface is no error type) |
+| `CATCH e AS` | Classes and interfaces (`Progress.Lang.Error` is an interface); no enums |
 | `NEW` | Classes that are not abstract (enums and interfaces are not offered). After `IF`, `NOT`, `AND`, `OR`, `WHEN` and `WHERE` it is the record function and offers no type |
 | `INHERITS` | Classes that are not `FINAL` |
 | `IMPLEMENTS`, and `,` after it | Interfaces |

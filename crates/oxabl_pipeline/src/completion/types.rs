@@ -449,7 +449,7 @@ fn takes(slot: TypeSlot, class: &ClassListing) -> bool {
     match slot {
         TypeSlot::New => kind == ClassKind::Class && !class.is_abstract,
         TypeSlot::Inherits { interface: false } => kind == ClassKind::Class && !class.is_final,
-        TypeSlot::Catch => kind == ClassKind::Class,
+        TypeSlot::Catch => kind != ClassKind::Enum,
         TypeSlot::Inherits { interface: true } | TypeSlot::Implements => {
             kind == ClassKind::Interface
         }

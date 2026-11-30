@@ -34,7 +34,8 @@ pub(crate) enum TypeSlot {
     MethodReturn,
     /// `AS CLASS`, `CAST(x,` and `TYPE-OF(x,`: all types.
     Any,
-    /// `CATCH e AS`: the classes (an error is an object of a class).
+    /// `CATCH e AS`: the classes and interfaces (`Progress.Lang.Error` is an
+    /// interface), not the enums.
     Catch,
     /// `NEW`: the classes that are not abstract.
     New,

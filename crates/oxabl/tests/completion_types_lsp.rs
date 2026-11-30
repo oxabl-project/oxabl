@@ -731,6 +731,8 @@ fn keyword_names_final_classes_and_catch_types() {
     assert!(has(answer.list(), "Color"));
     let answer = ws.complete("f.p", "CATCH e AS Ci|");
     assert!(has(answer.list(), "Circle"), "{}", answer.summary());
+    let answer = ws.complete("g.p", "CATCH e AS ID|");
+    assert!(has(answer.list(), "IDrawable"), "{}", answer.summary());
 }
 
 /// T27: a client that watches files (VS Code): a class file that was created

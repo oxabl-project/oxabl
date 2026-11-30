@@ -180,6 +180,9 @@ fn a_final_class_is_no_parent_and_an_enum_is_no_catch_type() {
     let list = ask(&catalog, "t.p", "CATCH e AS Col|", None).expect("a list");
     assert!(labels(&list).contains(&"Colt"), "{:?}", labels(&list));
     assert!(!labels(&list).contains(&"Color"), "{:?}", labels(&list));
+    // An interface is a catch type (`Progress.Lang.Error` is one).
+    let list = ask(&catalog, "t.p", "CATCH e AS IB|", None).expect("a list");
+    assert!(labels(&list).contains(&"IBar"), "{:?}", labels(&list));
     let list = ask(&catalog, "t.p", "DEFINE VARIABLE o AS Col|", None).expect("a list");
     assert!(labels(&list).contains(&"Color"));
 }
