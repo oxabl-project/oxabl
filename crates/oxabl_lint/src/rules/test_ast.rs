@@ -4,7 +4,10 @@
 
 use std::cell::RefCell;
 
-use oxabl_ast::{AstPools, ExprId, ExprList, Expression, NameId, Statement, StmtId, StmtList};
+use oxabl_ast::{
+    AssignList, AssignPair, AstPools, ExprId, ExprList, Expression, NameId, RunArgList,
+    RunArgument, Statement, StmtId, StmtList,
+};
 use oxabl_common::FileId;
 use oxabl_schema::Schema;
 use oxabl_semantic::AnalysisContext;
@@ -26,6 +29,16 @@ pub(crate) fn expr(expression: Expression) -> ExprId {
 /// Store `items` as one list and return its handle.
 pub(crate) fn list(items: &[ExprId]) -> ExprList {
     POOLS.with(|pools| pools.borrow_mut().exprs.push_list(items))
+}
+
+/// Store `pairs` as one list and return its handle.
+pub(crate) fn assigns(pairs: &[AssignPair]) -> AssignList {
+    POOLS.with(|pools| pools.borrow_mut().stmts.push_assigns(pairs))
+}
+
+/// Store `arguments` as one list and return its handle.
+pub(crate) fn run_args(arguments: &[RunArgument]) -> RunArgList {
+    POOLS.with(|pools| pools.borrow_mut().stmts.push_run_args(arguments))
 }
 
 /// Store `statement` and return its handle.

@@ -5,6 +5,8 @@
 //! live in a companion `Vec<StmtId>`, referenced by 8-byte [`StmtList`]
 //! ranges. A parent never owns its children: it holds their handles, so a
 //! statement is built once and never moved through the frames of the parser.
+//! The pool also holds the `ASSIGN` pairs ([`AssignList`]) and the `RUN`
+//! arguments ([`RunArgList`]) of the file, each in a flat vector of its own.
 //! The pool is part of [`AstPools`](crate::AstPools) and carries no lifetime.
 //!
 //! `==` and `Clone` on a [`Statement`] are shallow for its children: they
@@ -15,7 +17,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
-use crate::Statement;
+use crate::{AssignPair, RunArgument, Statement};
 
 /// Compact 4-byte handle into a [`StmtPool`].
 ///
@@ -86,12 +88,87 @@ impl StmtList {
     }
 }
 
+/// Define an 8-byte range handle into one flat vector of a [`StmtPool`].
+macro_rules! range_handle {
+    ($(#[$doc:meta])* $name:ident, $items:literal) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+        pub struct $name {
+            start: u32,
+            len: u32,
+        }
+
+        impl $name {
+            #[doc = concat!("A list with no ", $items, " (it occupies no slot in the pool).")]
+            pub const EMPTY: $name = $name { start: 0, len: 0 };
+
+            #[doc = concat!("Number of ", $items, " in this list.")]
+            #[inline]
+            pub const fn len(self) -> usize {
+                self.len as usize
+            }
+
+            #[doc = concat!("Whether this list holds no ", $items, ".")]
+            #[inline]
+            pub const fn is_empty(self) -> bool {
+                self.len == 0
+            }
+        }
+    };
+}
+
+range_handle!(
+    /// Contiguous slice of [`AssignPair`]s stored inside a [`StmtPool`].
+    AssignList,
+    "assign pairs"
+);
+range_handle!(
+    /// Contiguous slice of [`RunArgument`]s stored inside a [`StmtPool`].
+    RunArgList,
+    "run arguments"
+);
+
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StmtId>() == 4);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Option<StmtId>>() == 4);
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StmtList>() == 8);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<AssignList>() == 8);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<RunArgList>() == 8);
+
+/// Borrow `len` items from `start` of `items`, or panic with a message that
+/// names the handle and the pool it was given. A handle that is out of range
+/// came from another program's pool.
+#[inline]
+fn range<'a, T>(items: &'a [T], start: u32, len: u32, what: &str) -> &'a [T] {
+    if len == 0 {
+        return &[];
+    }
+    let start = start as usize;
+    let end = start + len as usize;
+    match items.get(start..end) {
+        Some(slice) => slice,
+        None => panic!(
+            "invalid {what} {start}..{end} for StmtPool with {} entries \
+             (did you pass the owning Program's AstPools?)",
+            items.len()
+        ),
+    }
+}
+
+/// Append `items` to `buffer` and return the `(start, len)` of the range.
+#[inline]
+fn append<T: Copy>(buffer: &mut Vec<T>, items: &[T], what: &str) -> (u32, u32) {
+    let start = u32::try_from(buffer.len())
+        .unwrap_or_else(|_| panic!("StmtPool {what} buffer exceeds u32::MAX"));
+    let len = u32::try_from(items.len())
+        .unwrap_or_else(|_| panic!("{what} list length exceeds u32::MAX"));
+    buffer.extend_from_slice(items);
+    (start, len)
+}
 
 /// Flat, contiguous storage for every [`Statement`] and statement list in one
 /// parsed file.
@@ -103,6 +180,8 @@ const _: () = assert!(std::mem::size_of::<StmtList>() == 8);
 pub struct StmtPool {
     nodes: Vec<Statement>,
     lists: Vec<StmtId>,
+    assigns: Vec<AssignPair>,
+    run_args: Vec<RunArgument>,
 }
 
 impl StmtPool {
@@ -111,6 +190,8 @@ impl StmtPool {
         Self {
             nodes: Vec::new(),
             lists: Vec::new(),
+            assigns: Vec::new(),
+            run_args: Vec::new(),
         }
     }
 
@@ -120,6 +201,8 @@ impl StmtPool {
         Self {
             nodes: Vec::with_capacity(node_cap),
             lists: Vec::with_capacity(list_cap),
+            assigns: Vec::new(),
+            run_args: Vec::new(),
         }
     }
 
@@ -137,12 +220,30 @@ impl StmtPool {
         if items.is_empty() {
             return StmtList::EMPTY;
         }
-        let start = u32::try_from(self.lists.len())
-            .unwrap_or_else(|_| panic!("StmtPool list buffer exceeds u32::MAX"));
-        let len = u32::try_from(items.len())
-            .unwrap_or_else(|_| panic!("StmtList length exceeds u32::MAX"));
-        self.lists.extend_from_slice(items);
+        let (start, len) = append(&mut self.lists, items, "StmtList");
         StmtList { start, len }
+    }
+
+    /// Store a slice of [`AssignPair`]s contiguously and return its
+    /// [`AssignList`].
+    #[inline]
+    pub fn push_assigns(&mut self, items: &[AssignPair]) -> AssignList {
+        if items.is_empty() {
+            return AssignList::EMPTY;
+        }
+        let (start, len) = append(&mut self.assigns, items, "AssignList");
+        AssignList { start, len }
+    }
+
+    /// Store a slice of [`RunArgument`]s contiguously and return its
+    /// [`RunArgList`].
+    #[inline]
+    pub fn push_run_args(&mut self, items: &[RunArgument]) -> RunArgList {
+        if items.is_empty() {
+            return RunArgList::EMPTY;
+        }
+        let (start, len) = append(&mut self.run_args, items, "RunArgList");
+        RunArgList { start, len }
     }
 
     /// Look up `id`, returning `None` if out of bounds or [`StmtId::DUMMY`].
@@ -175,14 +276,27 @@ impl StmtPool {
     }
 
     /// Borrow the slice of [`StmtId`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
     #[inline]
     pub fn list(&self, list: StmtList) -> &[StmtId] {
-        if list.len == 0 {
-            return &[];
-        }
-        let start = list.start as usize;
-        let end = start + list.len as usize;
-        &self.lists[start..end]
+        range(&self.lists, list.start, list.len, "StmtList")
+    }
+
+    /// Borrow the [`AssignPair`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
+    #[inline]
+    pub fn assigns(&self, list: AssignList) -> &[AssignPair] {
+        range(&self.assigns, list.start, list.len, "AssignList")
+    }
+
+    /// Borrow the [`RunArgument`]s represented by `list`.
+    ///
+    /// Panics if `list` does not belong to this pool.
+    #[inline]
+    pub fn run_args(&self, list: RunArgList) -> &[RunArgument] {
+        range(&self.run_args, list.start, list.len, "RunArgList")
     }
 
     /// The statements of `list`, in order.
@@ -329,5 +443,94 @@ mod tests {
         assert_eq!(first.len(), 2);
         assert!(!first.is_empty());
         assert_eq!(pool.iter(first).count(), 2);
+    }
+
+    fn pair(n: u32) -> AssignPair {
+        AssignPair {
+            target: crate::ExprId::from_index(n as usize),
+            value: crate::ExprId::from_index(n as usize + 1),
+        }
+    }
+
+    fn arg(n: u32) -> RunArgument {
+        RunArgument {
+            direction: crate::ParameterDirection::Input,
+            expression: crate::ExprId::from_index(n as usize),
+        }
+    }
+
+    #[test]
+    fn a_pushed_assign_list_reads_back_in_order() {
+        let mut pool = StmtPool::new();
+        let first = pool.push_assigns(&[pair(3), pair(0)]);
+        let second = pool.push_assigns(&[pair(7)]);
+        assert_eq!(pool.assigns(first), &[pair(3), pair(0)]);
+        assert_eq!(pool.assigns(second), &[pair(7)]);
+        assert_eq!(first.len(), 2);
+        assert!(!first.is_empty());
+    }
+
+    #[test]
+    fn a_pushed_run_arg_list_reads_back_in_order() {
+        let mut pool = StmtPool::new();
+        let first = pool.push_run_args(&[arg(3), arg(0)]);
+        let second = pool.push_run_args(&[arg(7)]);
+        assert_eq!(pool.run_args(first), &[arg(3), arg(0)]);
+        assert_eq!(pool.run_args(second), &[arg(7)]);
+        assert_eq!(first.len(), 2);
+    }
+
+    #[test]
+    fn the_flat_lists_do_not_share_slots() {
+        let (mut pool, ids) = pool_of(2);
+        let stmts = pool.push_list(&ids);
+        let assigns = pool.push_assigns(&[pair(0)]);
+        let args = pool.push_run_args(&[arg(0), arg(1)]);
+        assert_eq!(pool.list(stmts), &ids[..]);
+        assert_eq!(pool.assigns(assigns), &[pair(0)]);
+        assert_eq!(pool.run_args(args), &[arg(0), arg(1)]);
+    }
+
+    #[test]
+    fn empty_assign_and_run_arg_lists_read_as_empty_slices() {
+        let mut pool = StmtPool::new();
+        assert!(AssignList::EMPTY.is_empty());
+        assert!(RunArgList::EMPTY.is_empty());
+        assert_eq!(pool.push_assigns(&[]), AssignList::EMPTY);
+        assert_eq!(pool.push_run_args(&[]), RunArgList::EMPTY);
+        assert!(pool.assigns(AssignList::EMPTY).is_empty());
+        assert!(pool.run_args(RunArgList::EMPTY).is_empty());
+        assert_eq!(AssignList::default(), AssignList::EMPTY);
+        assert_eq!(RunArgList::default(), RunArgList::EMPTY);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid StmtList 1..3 for StmtPool with 1 entries")]
+    fn list_panics_on_a_list_of_another_pool() {
+        let (mut pool, ids) = pool_of(1);
+        pool.push_list(&ids);
+        let (mut other, other_ids) = pool_of(3);
+        other.push_list(&other_ids[..1]);
+        let foreign = other.push_list(&other_ids[1..]);
+        let _ = pool.list(foreign);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid AssignList 1..3 for StmtPool with 1 entries")]
+    fn assigns_panics_on_a_list_of_another_pool() {
+        let mut pool = StmtPool::new();
+        pool.push_assigns(&[pair(0)]);
+        let mut other = StmtPool::new();
+        other.push_assigns(&[pair(0)]);
+        let foreign = other.push_assigns(&[pair(1), pair(2)]);
+        let _ = pool.assigns(foreign);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid RunArgList 0..2 for StmtPool with 0 entries")]
+    fn run_args_panics_on_a_list_of_another_pool() {
+        let mut other = StmtPool::new();
+        let foreign = other.push_run_args(&[arg(0), arg(1)]);
+        let _ = StmtPool::new().run_args(foreign);
     }
 }

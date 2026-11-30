@@ -10,7 +10,6 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_ast"
 hashbrown = { version = "0.17", default-features = false }
 rust_decimal = "1.40.0"
 rustc-hash = "2"
-smallvec = { version = "1", features = ["union"] }
 serde = { version = "1", optional = true, features = ["derive"] }
 
 [features]

@@ -616,24 +616,18 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             walk_opt(v, p, *initial_value);
         }
         StatementKind::VariableDeclarationList(body) => walk_statements(v, p, *body),
-        StatementKind::DefineTempTable { fields, .. } => {
-            for field in fields {
+        StatementKind::DefineTempTable(def) => {
+            for field in &def.fields {
                 walk_type_source(v, p, &field.type_source);
                 if let Some(init) = field.initial_value {
                     walk_list(v, p, init);
                 }
             }
         }
-        StatementKind::Property {
-            data_type,
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
-            walk_data_type(v, p, data_type);
-            walk_statements(v, p, *set_parameters);
-            for body in [get_body, set_body].into_iter().flatten() {
+        StatementKind::Property(def) => {
+            walk_data_type(v, p, &def.data_type);
+            walk_statements(v, p, def.set_parameters);
+            for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk_statements(v, p, *body);
             }
         }
@@ -769,7 +763,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             walk_expression(v, p, *value);
         }
         StatementKind::Assign { assignments } | StatementKind::BufferCopy { assignments, .. } => {
-            for pair in assignments {
+            for pair in p.assigns(*assignments) {
                 walk_expression(v, p, pair.target);
                 walk_expression(v, p, pair.value);
             }
@@ -902,7 +896,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             if let oxabl_ast::RunTarget::Dynamic(expression) = target {
                 walk_expression(v, p, *expression);
             }
-            for argument in arguments {
+            for argument in p.run_args(*arguments) {
                 walk_expression(v, p, argument.expression);
             }
             for expression in [in_handle, persistent_handle, async_handle, event_procedure]
@@ -919,7 +913,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
         } => {
             walk_expression(v, p, *event_name);
             walk_opt(v, p, *from_handle);
-            for argument in arguments {
+            for argument in p.run_args(*arguments) {
                 walk_expression(v, p, argument.expression);
             }
         }
@@ -981,12 +975,8 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
                 walk_type_source(v, p, &field.type_source);
             }
         }
-        StatementKind::TriggerProcedure {
-            new_value,
-            old_value_param,
-            ..
-        } => {
-            for parameter in [new_value, old_value_param].into_iter().flatten() {
+        StatementKind::TriggerProcedure(def) => {
+            for parameter in [&def.new_value, &def.old_value_param].into_iter().flatten() {
                 walk_data_type(v, p, &parameter.data_type);
             }
         }

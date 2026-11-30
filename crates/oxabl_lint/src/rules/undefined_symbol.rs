@@ -64,8 +64,8 @@ impl Visitor<'_> {
             StatementKind::VariableDeclaration { initial_value, .. } => {
                 self.walk_opt_expr(*initial_value);
             }
-            StatementKind::DefineTempTable { fields, .. } => {
-                for f in fields {
+            StatementKind::DefineTempTable(def) => {
+                for f in &def.fields {
                     if let Some(init) = &f.initial_value {
                         self.walk_exprs(*init);
                     }
@@ -74,13 +74,11 @@ impl Visitor<'_> {
             StatementKind::DefineEvent { parameters, .. } => {
                 self.walk_block(*parameters);
             }
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                if let Some(b) = get_body {
+            StatementKind::Property(def) => {
+                if let Some(b) = &def.get_body {
                     self.walk_block(*b);
                 }
-                if let Some(b) = set_body {
+                if let Some(b) = &def.set_body {
                     self.walk_block(*b);
                 }
             }
@@ -206,7 +204,7 @@ impl Visitor<'_> {
                 self.walk_expression(*value);
             }
             StatementKind::Assign { assignments } => {
-                for p in assignments {
+                for p in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(p.target);
                     self.walk_expression(p.value);
                 }
@@ -367,10 +365,10 @@ impl Visitor<'_> {
                     // `Dynamic` gets no id because it names nothing statically,
                     // and the resolver files it `Unknowable`.
                     oxabl_ast::RunTarget::Literal { id, name, name_span } => {
-                        self.check(*id, name, *name_span);
+                        self.check(*id, self.ctx.pools.name(*name), *name_span);
                     }
                 }
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     self.walk_expression(arg.expression);
                 }
                 for e in [in_handle, persistent_handle, async_handle, event_procedure]
@@ -387,7 +385,7 @@ impl Visitor<'_> {
             } => {
                 self.walk_expression(*event_name);
                 self.walk_opt_expr(*from_handle);
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     self.walk_expression(arg.expression);
                 }
             }
@@ -413,7 +411,7 @@ impl Visitor<'_> {
                 self.walk_opt_expr(*in_handle);
             }
             StatementKind::BufferCopy { assignments, .. } => {
-                for p in assignments {
+                for p in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(p.target);
                     self.walk_expression(p.value);
                 }
@@ -1023,7 +1021,7 @@ mod tests {
                 target: oxabl_ast::BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: oxabl_ast::XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,

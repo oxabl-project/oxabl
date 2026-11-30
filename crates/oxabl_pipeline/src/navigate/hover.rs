@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, ParameterType,
-    Span, Statement, StatementKind, StmtId, StmtList, TempTableField, TypeSource,
+    PropertyDef, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef, TempTableField,
+    TypeSource,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
@@ -675,7 +676,7 @@ impl Declaration<'_> {
     /// Whether an `&IF` chooses the declared type.
     fn chosen_type(&self) -> bool {
         let property = match &self.statement.kind {
-            StatementKind::Property { data_type, .. } => Some(data_type),
+            StatementKind::Property(def) => Some(&def.data_type),
             _ => None,
         };
         let explicit = match self.statement_kind_type_source() {
@@ -754,9 +755,7 @@ fn declares<'a>(
         | StatementKind::Procedure { name, .. }
         | StatementKind::Function { name, .. }
         | StatementKind::Method { name, .. }
-        | StatementKind::Property { name, .. }
         | StatementKind::DefineBuffer { name, .. }
-        | StatementKind::DefineDataset { name, .. }
         | StatementKind::DefineDataSource { name, .. }
         | StatementKind::DefineEvent { name, .. }
         | StatementKind::DefineStream { name }
@@ -769,11 +768,13 @@ fn declares<'a>(
             | ParameterType::Handle { name, .. }
             | ParameterType::Buffer { name, .. } => name,
         },
-        StatementKind::DefineTempTable { name, fields, .. } => {
-            if let Some(field) = fields.iter().find(|field| field.name.span == span) {
+        StatementKind::Property(def) => &def.name,
+        StatementKind::DefineDataset(def) => &def.name,
+        StatementKind::DefineTempTable(def) => {
+            if let Some(field) = def.fields.iter().find(|field| field.name.span == span) {
                 return Some(found(Some(field)));
             }
-            name
+            &def.name
         }
         _ => return None,
     };
@@ -856,12 +857,12 @@ fn method_elsewhere(
 fn member_named(source: &Source, member: &Statement, kind: SymbolKind, name: &str) -> bool {
     let declared = match (&member.kind, kind) {
         (StatementKind::Method { name, .. }, SymbolKind::Function) => name,
-        (StatementKind::Property { name, .. }, SymbolKind::Property) => name,
+        (StatementKind::Property(def), SymbolKind::Property) => &def.name,
         (StatementKind::VariableDeclaration { name, .. }, SymbolKind::Variable) => name,
         (StatementKind::DefineEvent { name, .. }, SymbolKind::Event) => name,
         (StatementKind::DefineBuffer { name, .. }, SymbolKind::Buffer) => name,
-        (StatementKind::DefineTempTable { name, .. }, SymbolKind::TempTable) => name,
-        (StatementKind::DefineDataset { name, .. }, SymbolKind::Dataset) => name,
+        (StatementKind::DefineTempTable(def), SymbolKind::TempTable) => &def.name,
+        (StatementKind::DefineDataset(def), SymbolKind::Dataset) => &def.name,
         _ => return false,
     };
     source.name(declared).eq_ignore_ascii_case(name)
@@ -1223,9 +1224,7 @@ impl<'t> Source<'t> {
     fn declaration(&self, found: &Declaration) -> Option<String> {
         let statement = found.statement;
         let span = statement.span;
-        if let (Some(field), StatementKind::DefineTempTable { name, .. }) =
-            (found.field, &statement.kind)
-        {
+        if let (Some(field), StatementKind::DefineTempTable(def)) = (found.field, &statement.kind) {
             let options = (field.name.span.end, field.span.end.max(field.name.span.end));
             let mut line = format!(
                 "FIELD {}{}",
@@ -1237,7 +1236,7 @@ impl<'t> Source<'t> {
             return Some(format!(
                 "{}\n\nField of temp-table {}.",
                 code(&line),
-                inline(self.name(name))
+                inline(self.name(&def.name))
             ));
         }
         let text = match &statement.kind {
@@ -1328,14 +1327,15 @@ impl<'t> Source<'t> {
                 }
                 out
             }
-            StatementKind::Property {
-                access,
-                is_static,
-                name,
-                data_type,
-                no_undo,
-                ..
-            } => {
+            StatementKind::Property(def) => {
+                let PropertyDef {
+                    access,
+                    is_static,
+                    name,
+                    data_type,
+                    no_undo,
+                    ..
+                } = &**def;
                 let mut line = String::from("DEFINE");
                 push_access(&mut line, Some(*access), *is_static);
                 line.push_str(&format!(" PROPERTY {}", self.name(name)));
@@ -1354,12 +1354,13 @@ impl<'t> Source<'t> {
             StatementKind::Procedure { .. }
             | StatementKind::Function { .. }
             | StatementKind::Method { .. } => code(&self.signature(statement)?),
-            StatementKind::DefineTempTable {
-                name,
-                like_table,
-                no_undo,
-                ..
-            } => {
+            StatementKind::DefineTempTable(def) => {
+                let TempTableDef {
+                    name,
+                    like_table,
+                    no_undo,
+                    ..
+                } = &**def;
                 let mut line = format!("DEFINE TEMP-TABLE {}", self.name(name));
                 if let Some(like) = like_table {
                     line.push_str(&format!(" LIKE {}", self.name(like)));
@@ -1381,8 +1382,8 @@ impl<'t> Source<'t> {
                     )
                 }
             }),
-            StatementKind::DefineDataset { name, .. } => {
-                code(&format!("DEFINE DATASET {}", self.name(name)))
+            StatementKind::DefineDataset(def) => {
+                code(&format!("DEFINE DATASET {}", self.name(&def.name)))
             }
             StatementKind::DefineDataSource { name, .. } => {
                 code(&format!("DEFINE DATA-SOURCE {}", self.name(name)))
@@ -1557,15 +1558,15 @@ impl<'t> Source<'t> {
     /// ` GET. PRIVATE SET.`: the accessors of a property, each with the access
     /// modifier written before it.
     fn accessors(&self, statement: &Statement) -> String {
-        let StatementKind::Property {
+        let StatementKind::Property(def) = &statement.kind else {
+            return String::new();
+        };
+        let PropertyDef {
             name,
             get_body,
             set_body,
             ..
-        } = &statement.kind
-        else {
-            return String::new();
-        };
+        } = &**def;
         let mut out = String::new();
         let mut from = self.options_end(name.span.end, statement.span.end);
         for (body, kind, word) in [(get_body, Kind::Get, "GET"), (set_body, Kind::Set, "SET")] {
@@ -1716,7 +1717,7 @@ fn routine_label(source: &Source, routine: &Statement) -> Option<String> {
         StatementKind::Procedure { name: n, .. } => Some(format!("PROCEDURE {}", name(n))),
         StatementKind::Function { name: n, .. } => Some(format!("FUNCTION {}", name(n))),
         StatementKind::Method { name: n, .. } => Some(format!("METHOD {}", name(n))),
-        StatementKind::Property { name: n, .. } => Some(format!("PROPERTY {}", name(n))),
+        StatementKind::Property(def) => Some(format!("PROPERTY {}", name(&def.name))),
         StatementKind::DefineEvent { name: n, .. } => Some(format!("EVENT {}", name(n))),
         StatementKind::Constructor { .. } => Some("CONSTRUCTOR".to_string()),
         _ => None,

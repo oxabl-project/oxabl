@@ -533,11 +533,10 @@ fn child_lists<'a>(pools: &'a AstPools, kind: &'a StatementKind) -> Vec<Vec<&'a 
                     .map(|o| live(pools.stmt_iter(*o).collect())),
             )
             .collect(),
-        StatementKind::Property {
-            get_body, set_body, ..
-        } => get_body
+        StatementKind::Property(def) => def
+            .get_body
             .iter()
-            .chain(set_body.iter())
+            .chain(def.set_body.iter())
             .map(|b| live(pools.stmt_iter(*b).collect()))
             .collect(),
         StatementKind::PreprocIf(p) => std::iter::once(&p.then_branch)

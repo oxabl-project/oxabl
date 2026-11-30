@@ -12,8 +12,8 @@ use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
 use crate::{
-    Expression, Identifier, NameId, NamePool, PreprocIf, Statement, StmtId, StmtList, StmtPool,
-    TypeArguments,
+    AssignList, AssignPair, Expression, Identifier, NameId, NamePool, PreprocIf, RunArgList,
+    RunArgument, Statement, StmtId, StmtList, StmtPool, TypeArguments,
 };
 
 /// Compact 4-byte handle into an [`ExprPool`].
@@ -378,6 +378,18 @@ impl AstPools {
     #[inline]
     pub fn stmt_iter(&self, list: StmtList) -> impl ExactSizeIterator<Item = &Statement> + '_ {
         self.stmts.iter(list)
+    }
+
+    /// Resolve an [`AssignList`] to its slice of [`AssignPair`]s.
+    #[inline]
+    pub fn assigns(&self, list: AssignList) -> &[AssignPair] {
+        self.stmts.assigns(list)
+    }
+
+    /// Resolve a [`RunArgList`] to its slice of [`RunArgument`]s.
+    #[inline]
+    pub fn run_args(&self, list: RunArgList) -> &[RunArgument] {
+        self.stmts.run_args(list)
     }
 
     /// Resolve a [`PreprocIfId`] to its mid-expression `&IF`.

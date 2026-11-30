@@ -360,7 +360,8 @@ fn calls(pools: &AstPools, e: ExprId) -> bool {
 fn expressions(pools: &AstPools, s: &Statement) -> Vec<ExprId> {
     match &s.kind {
         S::Assignment { target, value } => vec![*target, *value],
-        S::Assign { assignments } => assignments
+        S::Assign { assignments } => pools
+            .assigns(*assignments)
             .iter()
             .flat_map(|a| [a.target, a.value])
             .collect(),
@@ -596,16 +597,12 @@ fn children<'a>(pools: &'a AstPools, s: &'a Statement, out: &mut Vec<&'a Stateme
                     ..
                 },
         } => children(pools, pools.stmt(*body), out),
-        S::Property {
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
-            for s in get_body
+        S::Property(def) => {
+            for s in def
+                .get_body
                 .iter()
-                .chain(set_body.iter())
-                .chain(std::iter::once(set_parameters))
+                .chain(def.set_body.iter())
+                .chain(std::iter::once(&def.set_parameters))
                 .flat_map(|list| pools.stmt_iter(*list))
             {
                 children(pools, s, out);
@@ -1381,7 +1378,7 @@ impl Problem<'_> {
         match &s.kind {
             S::Assignment { target, value } => self.assign(*target, *value, f),
             S::Assign { assignments } => {
-                for a in assignments {
+                for a in self.pools.assigns(*assignments) {
                     self.assign(a.target, a.value, f);
                 }
             }
@@ -1436,7 +1433,7 @@ impl Problem<'_> {
             }
             S::Publish { arguments, .. } => {
                 self.forget_call_writes(f);
-                for a in arguments {
+                for a in self.pools.run_args(*arguments) {
                     self.forget_calls(a.expression, f);
                     if a.direction != ParameterDirection::Input
                         && let Some(i) = self.variable(a.expression)
@@ -1460,7 +1457,7 @@ impl Problem<'_> {
             // An unseen callee may change variables passed by reference.
             S::Run { arguments, .. } => {
                 self.forget_call_writes(f);
-                for a in arguments {
+                for a in self.pools.run_args(*arguments) {
                     self.forget_calls(a.expression, f);
                     if a.direction != ParameterDirection::Input
                         && let Some(i) = self.variable(a.expression)
@@ -1818,7 +1815,7 @@ impl Problem<'_> {
             S::Assignment { value, .. } => self.sinks(*value, f, unit, true, out),
             S::Assign { assignments } => {
                 let mut f = f.clone();
-                for a in assignments {
+                for a in self.pools.assigns(*assignments) {
                     if !self.when_values.contains(&self.pools.expr(a.value).id) {
                         self.sinks(a.value, &f, unit, true, out);
                     }
@@ -1947,7 +1944,7 @@ impl Problem<'_> {
         let s = node.stmt.and_then(|id| self.statements.get(&id))?;
         // A use in pair `k` of an `ASSIGN` reads what the pairs before it left.
         let pair = match &s.kind {
-            S::Assign { assignments } => assignments.iter().position(|a| {
+            S::Assign { assignments } => self.pools.assigns(*assignments).iter().position(|a| {
                 let span = self.pools.expr(a.value).span;
                 span.start <= at.start && at.end <= span.end
             }),
@@ -2172,7 +2169,12 @@ impl Problem<'_> {
         };
         let pairs: Vec<(ExprId, ExprId)> = match &s.kind {
             S::Assignment { target, value } => vec![(*target, *value)],
-            S::Assign { assignments } => assignments.iter().map(|a| (a.target, a.value)).collect(),
+            S::Assign { assignments } => self
+                .pools
+                .assigns(*assignments)
+                .iter()
+                .map(|a| (a.target, a.value))
+                .collect(),
             _ => Vec::new(),
         };
         let effects = self.effects.get(&s.id).filter(|_| self.fields_only);
@@ -2379,7 +2381,8 @@ fn when_values(
             .take_while(|t| t.start < s.span.end)
             .filter(|t| t.kind == oxabl_lexer::Kind::When)
         {
-            let pair = assignments
+            let pair = pools
+                .assigns(*assignments)
                 .iter()
                 .filter(|a| pools.expr(a.value).span.end <= t.start)
                 .max_by_key(|a| pools.expr(a.value).span.end);
@@ -2502,7 +2505,7 @@ fn analyze_inspect(
         match &s.kind {
             S::Assignment { target, .. } => write(*target),
             S::Assign { assignments } => {
-                for a in assignments {
+                for a in pools.assigns(*assignments) {
                     write(a.target);
                 }
             }
@@ -2520,7 +2523,7 @@ fn analyze_inspect(
                 ..
             } => write(*target),
             S::Run { arguments, .. } | S::Publish { arguments, .. } => {
-                for a in arguments {
+                for a in pools.run_args(*arguments) {
                     if a.direction != ParameterDirection::Input {
                         write(a.expression);
                     }
@@ -2560,7 +2563,7 @@ fn analyze_inspect(
     for s in local_all {
         let parameters = match &s.kind {
             S::Method { parameters, .. } | S::Constructor { parameters, .. } => *parameters,
-            S::Property { set_parameters, .. } => *set_parameters,
+            S::Property(def) => def.set_parameters,
             _ => StmtList::EMPTY,
         };
         for cfg in flow.units_defined_by(s.id) {
@@ -2599,7 +2602,7 @@ fn analyze_inspect(
         match &s.kind {
             S::Assignment { target, .. } => record(*target),
             S::Assign { assignments } => {
-                for a in assignments {
+                for a in pools.assigns(*assignments) {
                     record(a.target);
                 }
             }
@@ -2617,7 +2620,7 @@ fn analyze_inspect(
                 ..
             } => record(*target),
             S::Run { arguments, .. } | S::Publish { arguments, .. } => {
-                for a in arguments {
+                for a in pools.run_args(*arguments) {
                     if a.direction != ParameterDirection::Input {
                         record(a.expression);
                     }

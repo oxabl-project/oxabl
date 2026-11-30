@@ -198,8 +198,8 @@ mod tests {
     use super::*;
     use crate::rules::test_ast;
     use oxabl_ast::{
-        AccessModifier, DataType, Identifier, ParameterDirection, ParameterType, Span, Statement,
-        StatementKind, StmtList, TypeSource,
+        AccessModifier, DataType, DatasetDef, Identifier, ParameterDirection, ParameterType, Span,
+        Statement, StatementKind, StmtList, TempTableDef, TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -508,15 +508,15 @@ mod tests {
         vec![
             var_decl("x", DataType::Integer),
             stmt(StatementKind::Run {
-                target: RunTarget::literal("proc"),
-                arguments: vec![RunArgument {
+                target: RunTarget::literal(test_ast::name("proc")),
+                arguments: test_ast::run_args(&[RunArgument {
                     direction: dir,
                     expression: test_ast::expr(Expression::with_id(
                         nid,
                         Span { start: 0, end: 1 },
                         ExpressionKind::Identifier(id("x")),
                     )),
-                }],
+                }]),
                 in_handle: None,
                 persistent: false,
                 persistent_handle: None,
@@ -583,7 +583,7 @@ mod tests {
     // =======================================================================
 
     fn temp_table(n: &str) -> Statement {
-        stmt(StatementKind::DefineTempTable {
+        stmt(StatementKind::DefineTempTable(Box::new(TempTableDef {
             access: None,
             is_static: false,
             name: id(n),
@@ -593,11 +593,11 @@ mod tests {
             use_indexes: vec![],
             fields: vec![],
             indexes: vec![],
-            xml_options: Default::default(),
+            xml_options: None,
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
-        })
+        })))
     }
 
     /// `DEFINE INPUT PARAMETER TABLE FOR n.` (or the other handle-ish forms).
@@ -664,7 +664,7 @@ mod tests {
     fn no_diagnostic_for_dataset_parameter() {
         // `DEFINE DATASET` declares into Values, not Buffers, so the lookup
         // misses and a dataset parameter takes the silent path.
-        let ds = stmt(StatementKind::DefineDataset {
+        let ds = stmt(StatementKind::DefineDataset(Box::new(DatasetDef {
             name: id("ds"),
             access: None,
             is_static: false,
@@ -673,12 +673,12 @@ mod tests {
             is_new_global_shared: false,
             serializable: false,
             non_serializable: false,
-            xml_options: Default::default(),
+            xml_options: None,
             reference_only: false,
             buffers: vec![id("tt")],
             data_relations: vec![],
             parent_id_relations: vec![],
-        });
+        })));
         let diags = analyze_and_lint(vec![
             temp_table("tt"),
             ds,
@@ -699,7 +699,7 @@ mod tests {
         // never warns, where an unused `TABLE FOR` parameter still does. Silence
         // is the safe direction; recovering the dataset true positive needs the
         // dataset modelling this change deliberately does not touch.
-        let ds = stmt(StatementKind::DefineDataset {
+        let ds = stmt(StatementKind::DefineDataset(Box::new(DatasetDef {
             name: id("ds"),
             access: None,
             is_static: false,
@@ -708,12 +708,12 @@ mod tests {
             is_new_global_shared: false,
             serializable: false,
             non_serializable: false,
-            xml_options: Default::default(),
+            xml_options: None,
             reference_only: false,
             buffers: vec![id("tt")],
             data_relations: vec![],
             parent_id_relations: vec![],
-        });
+        })));
         let diags = analyze_and_lint(vec![
             temp_table("tt"),
             ds,
