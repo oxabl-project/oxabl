@@ -1,7 +1,8 @@
 //! The worker program that ships inside oxabl.
 //!
-//! It has two parts. The compile part holds what decides how a unit compiles
-//! and is the only part the compile key hashes. The driver part holds the
+//! It has three parts. The compile part holds what decides how a unit compiles
+//! and is the only part the compile key hashes. The view part compiles a unit
+//! to show a view of it and makes no r-code. The driver part holds the
 //! protocol, the schema image, the hashing and the reports. A test lexes the
 //! driver part and refuses the statements that can change a compile.
 
@@ -14,6 +15,10 @@ const HEADER: &str = "/* oxabl-worker protocol 1 */\n";
 
 /// The compile part of the program.
 pub const COMPILE_PART: &str = include_str!("../../resources/oxabl_worker_compile.p");
+
+/// The view part of the program: the compiles that make a listing, an XREF or
+/// the messages of the compiler and no r-code. The compile key leaves it out.
+pub const VIEW_PART: &str = include_str!("../../resources/oxabl_worker_view.p");
 
 /// The driver part of the program.
 pub const DRIVER_PART: &str = include_str!("../../resources/oxabl_worker_driver.p");
@@ -28,11 +33,11 @@ const SPLIT_COMPILE_DIGEST: &str =
 const RELEASED_PROGRAM_DIGEST: &str =
     "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
 
-/// The ABL source of the worker program: the header, the compile part and the
-/// driver part.
+/// The ABL source of the worker program: the header, the compile part, the
+/// view part and the driver part.
 pub fn source() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
-    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{DRIVER_PART}"))
+    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{VIEW_PART}{DRIVER_PART}"))
 }
 
 /// The BLAKE3 hash of the program's bytes. It names the program's directory

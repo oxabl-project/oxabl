@@ -37,6 +37,7 @@ mod call_fill;
 pub mod capabilities;
 mod code_action;
 mod code_lens;
+mod compile_view;
 mod completion;
 pub mod debounce;
 pub mod diagnostics;
@@ -1746,6 +1747,10 @@ impl<'c> Server<'c> {
                                 self.handle_type_subtypes(req)?;
                             } else if req.method == hierarchy::SUPER_METHOD {
                                 self.handle_super_method(req)?;
+                            } else if req.method == compile_view::VIEW_METHOD
+                                || req.method == compile_view::SYNTAX_METHOD
+                            {
+                                self.handle_compile_view(req)?;
                             } else if req.method == expanded_unit::METHOD {
                                 self.handle_expanded_unit(req)?;
                             } else if req.method == includer_context::LIST_METHOD {

@@ -110,6 +110,7 @@ pub enum Request<'a> {
         pairs: &'a [(String, String)],
     },
     Compile(&'a CompileRequest<'a>),
+    View(&'a ViewRequest<'a>),
     Quit,
 }
 
@@ -129,6 +130,20 @@ pub struct CompileRequest<'a> {
     pub units: &'a [String],
 }
 
+/// One `VIEW` request: a compile that makes a view of one unit and no r-code.
+#[derive(Debug)]
+pub struct ViewRequest<'a> {
+    pub req: u64,
+    pub propath: u64,
+    pub options: u64,
+    /// The stage directory as the worker sees it.
+    pub stage: &'a str,
+    /// `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax`.
+    pub kind: &'a str,
+    /// The compile name of the unit.
+    pub unit: &'a str,
+}
+
 fn line(kind: &str, fields: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let mut out = PREFIX.to_vec();
     out.extend_from_slice(kind.as_bytes());
@@ -141,6 +156,23 @@ fn line(kind: &str, fields: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     }
     out.push(b'\n');
     Ok(out)
+}
+
+/// The line of a `VIEW` request.
+fn view_lines(request: &ViewRequest<'_>, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+    let text = |value: &str| codec.encode(value);
+    let number = |value: u64| value.to_string().into_bytes();
+    Ok(vec![line(
+        "VIEW",
+        &[
+            number(request.req),
+            number(request.propath),
+            number(request.options),
+            text(request.stage)?,
+            text(request.kind)?,
+            text(request.unit)?,
+        ],
+    )?])
 }
 
 impl Request<'_> {
@@ -212,6 +244,7 @@ impl Request<'_> {
                 }
                 Ok(lines)
             }
+            Request::View(request) => view_lines(request, codec),
             Request::Quit => Ok(vec![line("QUIT", &[])?]),
         }
     }

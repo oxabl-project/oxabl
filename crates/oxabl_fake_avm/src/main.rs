@@ -46,6 +46,15 @@
 //! ends the text XREF with that text, where `\n` is a line break and `\xHH`
 //! the byte HH.
 //!
+//! A `VIEW` request (a compile for a listing, a debug list, an XREF, the
+//! preprocessed text or only messages) compiles the unit as `COMPILE` does,
+//! writes no r-code, and writes `<stage>/out/<kind>/<unit>.out` when the unit
+//! compiles: the listing is the numbered source under a header, the debug list
+//! the numbered source with each include line replaced by the include, the
+//! preprocessed text the same without numbers, and the XREF the rows of a
+//! build with the line of each reference (and `File-num` and `Line-num` in the
+//! XML). The faults of a source apply as for `COMPILE`.
+//!
 //! Environment variables: `FAKE_AVM_STATE` is a directory for the markers of
 //! the `-ONCE` faults; `FAKE_AVM_LOG` receives one line for each compiled
 //! unit; `FAKE_AVM_REQUEST_LOG` receives the time and type of each request,

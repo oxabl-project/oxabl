@@ -2848,6 +2848,7 @@ dependencies = [
  "lsp-types",
  "oxabl_analyze",
  "oxabl_ast",
+ "oxabl_build",
  "oxabl_common",
  "oxabl_daemon",
  "oxabl_daemon_protocol",

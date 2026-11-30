@@ -119,6 +119,7 @@ Oxabl to the worker:
 | `OPTIONS` | `id` `name=value`... | Define a set of compile options. |
 | `COMPILE` | `req` `propath-id` `options-id` `stage` `xref` `debug-list` `listing` `count` | Start a request. `xref` is `none`, `xref` or `xref-xml` (slice 7 adds `private`, a private text `XREF` for verification). `debug-list` and `listing` are `0` or `1`. `count` `UNIT` lines follow. `stage` is relative to the worker root and starts with `./` (see [Compiling](#compiling)). |
 | `UNIT` | `req` `compile-name` | One unit of the request, in compile order. |
+| `VIEW` | `req` `propath-id` `options-id` `stage` `kind` `unit` | Compile one unit to make a view of it and no r-code ([compile-views.md](../compile-views.md)). `kind` is `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax` (the messages only). The answer is `MSG` lines, one `DONE` and `END`, as for `COMPILE`. The output file is `<stage>/out/<kind>/<unit>.out`. `stage` starts with `./`, as for `COMPILE`. |
 | `PING` | `n` | Liveness. |
 | `QUIT` | | End the session. |
 
@@ -497,16 +498,18 @@ The program has these parts. Each is one internal procedure.
 | `hashFile` | Answer one `HASH`, or one `HASHSET`. |
 | `compileRequest` | Read the `UNIT` lines, compile each unit, emit `MSG` and `DONE`, then `END`. |
 
-### Two parts
+### Three parts
 
-The program is two files that oxabl joins into one text: a header line
+The program is three files that oxabl joins into one text: a header line
 (`/* oxabl-worker protocol 1 */`), the **compile part**
-(`resources/oxabl_worker_compile.p`) and the **driver part**
+(`resources/oxabl_worker_compile.p`), the **view part**
+(`resources/oxabl_worker_view.p`) and the **driver part**
 (`resources/oxabl_worker_driver.p`). The AVM gets the joined text.
 
 | Part | Holds |
 | --- | --- |
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
+| View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase or none, and no `SAVE`. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
 | Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part. |
 
 The compile key hashes the compile part and not the driver part

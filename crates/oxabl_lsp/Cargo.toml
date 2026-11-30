@@ -8,6 +8,7 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_lsp"
 
 [dependencies]
 oxabl_analyze = { path = "../oxabl_analyze", version = "6.0.0" }
+oxabl_build = { path = "../oxabl_build", version = "0.10.0" }
 oxabl_common = { path = "../oxabl_common", version = "2.0.0" }
 # The server reaches the lexer, parser, preprocessor, formatter, and schema
 # loader *through* `oxabl_pipeline` and `oxabl_analyze` — it names none of them

@@ -35,4 +35,5 @@ pub mod run;
 pub mod schedule;
 pub mod store;
 pub mod verify;
+pub mod view;
 pub mod worker;

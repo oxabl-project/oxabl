@@ -165,7 +165,13 @@ pub fn build(
         .map(|propath| {
             propath
                 .iter()
-                .map(|(entry, _)| worker_entry(entry, &layout, &workspace.config.build.libraries))
+                .map(|(entry, _)| {
+                    worker_entry(
+                        entry,
+                        layout.rcode_directory(),
+                        &workspace.config.build.libraries,
+                    )
+                })
                 .collect()
         })
         .collect();
@@ -368,7 +374,7 @@ pub(crate) fn ms(since: Instant) -> u64 {
 
 /// The `[build.compile]` pairs for the worker. The worker writes `languages`
 /// and `options` into source text, so they hold only plain words.
-fn compile_options(
+pub(crate) fn compile_options(
     build: &oxabl_workspace::BuildConfig,
 ) -> Result<Vec<(String, String)>, BuildError> {
     let pairs = crate::key::options::CompileSettings::lower(build);
@@ -475,13 +481,13 @@ fn shown(items: &[String]) -> String {
 }
 
 /// A PROPATH entry as the worker sees it.
-fn worker_entry(
+pub(crate) fn worker_entry(
     entry: &str,
-    layout: &OutputLayout,
+    rcode_directory: Option<&str>,
     libraries: &std::collections::BTreeMap<String, String>,
 ) -> String {
     if entry == OUT
-        && let Some(directory) = layout.rcode_directory()
+        && let Some(directory) = rcode_directory
     {
         return directory.to_string();
     }

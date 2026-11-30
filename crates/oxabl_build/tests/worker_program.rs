@@ -2,7 +2,7 @@
 //! it leaves out.
 
 use oxabl_build::worker::program::{
-    COMPILE_PART, DRIVER_PART, compile_digest, hash, key_digest, key_digest_of, source,
+    COMPILE_PART, DRIVER_PART, VIEW_PART, compile_digest, hash, key_digest, key_digest_of, source,
 };
 use oxabl_lexer::{Kind, tokenize};
 
@@ -57,10 +57,13 @@ fn any_other_compile_part_stands_for_itself_in_the_key() {
 }
 
 #[test]
-fn the_program_is_the_header_the_compile_part_and_the_driver_part() {
+fn the_program_is_the_header_and_the_three_parts_in_order() {
     let text = source();
     assert!(text.starts_with("/* oxabl-worker protocol 1 */\n"));
-    assert!(text.contains(COMPILE_PART) && text.ends_with(DRIVER_PART));
+    assert_eq!(
+        text,
+        format!("/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{DRIVER_PART}")
+    );
     assert_eq!(hash(), blake3::hash(text.as_bytes()));
     assert_ne!(
         hash(),
@@ -214,4 +217,18 @@ fn the_lint_sees_the_statements_that_make_the_compile_part_the_compile() {
     ] {
         assert!(found.contains(&rule), "{rule} is not in {found:?}");
     }
+}
+
+/// The statement text that the view part writes into its compile procedure
+/// holds no phrase that makes r-code, and the part has none of its own.
+#[test]
+fn the_view_part_makes_no_rcode() {
+    let upper = VIEW_PART.to_ascii_uppercase();
+    for phrase in ["SAVE", "GENERATE-MD5", "MIN-SIZE"] {
+        assert!(!upper.contains(phrase), "the view part names {phrase}");
+    }
+    assert!(
+        upper.contains("COMPILE VALUE(PCNAME)"),
+        "the view part holds the compile statement the test guards"
+    );
 }

@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 /// Builds whose logs stay on disk.
 const KEPT_BUILDS: usize = 5;
 
+/// The build id of the workers that make views: one log directory for all of
+/// them, which the removal of old logs never counts.
+pub const VIEW_BUILD: &str = "view";
+
 /// The log directory of one build.
 #[derive(Clone, Debug)]
 pub struct Logs {
@@ -24,6 +28,7 @@ impl Logs {
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name != VIEW_BUILD)
             .collect();
         builds.sort();
         let excess = builds.len().saturating_sub(KEPT_BUILDS);

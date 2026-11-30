@@ -5,6 +5,7 @@ mod output;
 mod resolve;
 pub mod runtime;
 mod scan;
+mod view;
 mod visit;
 
 use std::collections::HashMap;

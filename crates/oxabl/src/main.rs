@@ -19,6 +19,7 @@ mod build_cmd;
 mod build_probe;
 #[cfg(unix)]
 mod build_run;
+mod build_view;
 mod display_path;
 mod explain;
 mod fix_cmd;
@@ -520,11 +521,20 @@ enum Cli {
     /// lists those units, and why. `--probe` instead starts the worker pool,
     /// prints the environment identity and the schema identity of each
     /// database, and exits.
+    /// `--view` and `--check-syntax` compile one file on a worker and show what
+    /// the compiler made of it, with no r-code and no change to the store: the
+    /// listing, the debug list, the XREF (text or XML), the preprocessed text,
+    /// or only the messages of the compiler. The view goes to stdout and the
+    /// messages to stderr; with `--json`, one document has both. Messages in
+    /// an include file name the include file. `--stdin` compiles the text on
+    /// standard input in place of the file, as an editor compiles an unsaved
+    /// buffer.
     /// Exit codes: `0` when everything compiled or a plan or a probe was
     /// printed, `1` when a unit failed to compile, `2` on a usage or
     /// configuration error (including workers that disagree), `3` when the
     /// store, the workspace or the workers could not be used, `130` when the
     /// command is cancelled.
+    #[command(group = clap::ArgGroup::new("view_choice").args(["view", "check_syntax"]))]
     Build {
         /// Print the plan and compile nothing.
         #[arg(long)]
@@ -611,8 +621,50 @@ enum Cli {
         /// preempts it.
         #[arg(long = "yield", conflicts_with_all = ["plan", "probe"])]
         yield_to_newer: bool,
+
+        /// Compile FILE and print one view of it instead of building.
+        #[arg(
+            long,
+            value_name = "VIEW",
+            value_parser = ["listing", "debug-list", "xref", "xref-xml", "preprocess"],
+            requires = "file",
+            conflicts_with_all = VIEW_CONFLICTS
+        )]
+        view: Option<String>,
+
+        /// Compile FILE with no r-code and print the messages of the compiler.
+        #[arg(long, requires = "file", conflicts_with_all = VIEW_CONFLICTS)]
+        check_syntax: bool,
+
+        /// With `--view` or `--check-syntax`, compile the text on standard
+        /// input as the content of FILE.
+        #[arg(long, requires = "file")]
+        stdin: bool,
+
+        /// The file to compile for `--view` or `--check-syntax`, below the
+        /// workspace root.
+        #[arg(value_name = "FILE", requires = "view_choice")]
+        file: Option<PathBuf>,
     },
 }
+
+/// The options of a build that a view does not take.
+const VIEW_CONFLICTS: [&str; 14] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+];
 
 enum FileResult {
     Success,
@@ -988,6 +1040,10 @@ fn dispatch(cli: Cli) -> ExitCode {
             no_remote_cache,
             wait_lock,
             yield_to_newer,
+            view,
+            check_syntax,
+            stdin,
+            file,
         } => build_cmd::run(build_cmd::Options {
             plan,
             probe,
@@ -1006,6 +1062,13 @@ fn dispatch(cli: Cli) -> ExitCode {
             no_remote_cache,
             wait_lock,
             yield_to_newer,
+            view: if check_syntax {
+                Some("syntax")
+            } else {
+                view.as_deref()
+            },
+            stdin,
+            file: file.as_deref(),
         }),
     }
 }

@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Building runs the worker command from oxabl.toml, so no build runs in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
+      "description": "Building and compiling run the worker command from oxabl.toml, so no build and no compile view runs in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
       "restrictedConfigurations": [
         "oxabl.server.path",
         "oxabl.build.args"
@@ -42,6 +42,12 @@
     "onCommand:oxabl.selectIncluderContext",
     "onCommand:oxabl.showExpandedUnit",
     "onCommand:oxabl.goToSuperMethod",
+    "onCommand:oxabl.compile.listing",
+    "onCommand:oxabl.compile.debugList",
+    "onCommand:oxabl.compile.xref",
+    "onCommand:oxabl.compile.xrefXml",
+    "onCommand:oxabl.compile.preprocess",
+    "onCommand:oxabl.checkSyntax",
     "onCommand:oxabl.schema.refresh",
     "onCommand:oxabl.schema.filter",
     "onCommand:oxabl.cancelBuild",
@@ -84,6 +90,30 @@
       {
         "command": "oxabl.showExpandedUnit",
         "title": "oxabl: Show Expanded Compilation Unit"
+      },
+      {
+        "command": "oxabl.compile.listing",
+        "title": "oxabl: Show Compiler Listing"
+      },
+      {
+        "command": "oxabl.compile.debugList",
+        "title": "oxabl: Show Debug Listing"
+      },
+      {
+        "command": "oxabl.compile.xref",
+        "title": "oxabl: Show XREF (Text)"
+      },
+      {
+        "command": "oxabl.compile.xrefXml",
+        "title": "oxabl: Show XREF (XML)"
+      },
+      {
+        "command": "oxabl.compile.preprocess",
+        "title": "oxabl: Show Preprocessed Source"
+      },
+      {
+        "command": "oxabl.checkSyntax",
+        "title": "oxabl: Check Syntax with the Compiler"
       },
       {
         "command": "oxabl.goToSuperMethod",

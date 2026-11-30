@@ -30,6 +30,8 @@ mod propath;
 mod rcode;
 #[path = "build_openedge/runtime.rs"]
 mod runtime;
+#[path = "build_openedge/view.rs"]
+mod view;
 #[path = "build_openedge/xref.rs"]
 mod xref;
 
