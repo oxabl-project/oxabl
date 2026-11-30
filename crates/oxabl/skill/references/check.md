@@ -102,13 +102,17 @@ oxabl format src/orders/post.p --style oestandards
 oxabl fix src/orders/post.p --keyword-case
 oxabl fix src/orders/post.p --expand-abbreviations --check
 oxabl fix src/orders/post.p --keyword-case --expand-abbreviations --stdout
+oxabl fix src/orders/post.p --organize-usings --check
+oxabl fix src/screens/main.w --strip-appbuilder
 ```
 
-- It changes only the spelling of keywords, so a diff holds no layout change. `--keyword-case` writes them in the `keyword_case` of the style; `--expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. At least one flag is required. The language server offers the same edits as the source actions `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`.
+- `--keyword-case` and `--expand-abbreviations` change only the spelling of keywords, so a diff holds no layout change. `--keyword-case` writes them in the `keyword_case` of the style; `--expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. At least one flag is required. The language server offers the same edits as the source actions `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`.
+- `--organize-usings` sorts the `USING` statements (by name in lower case, in each group of adjacent lines), removes a `USING` that nothing uses and adds one that a `NEW` needs and one class of the include paths resolves. It keeps a `USING`, and prints why on stderr, when a name in a string, `DYNAMIC-NEW`, `GetClass`, a `CAST` with a computed type, an include that did not resolve or a macro may need it, and it keeps each wildcard it cannot judge. Source action: `source.organizeImports.oxabl`.
+- `--strip-appbuilder` removes the `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME` lines and the `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and `_XFTR` marker comments, and keeps all code. A `.w` file that has no markers no longer opens in the AppBuilder. Source action: `source.stripAppBuilder.oxabl`.
 - It never changes an identifier, a string, a comment, the text of a preprocessor line or an include, a word of a file name (`RUN src/init.p` stays), or a class name (`NEW Log()`, `CAST(x, Variable)`, `AS Int` in a file with `USING`). A member after `:` and a word that the file declares as a name (a variable `procedure`, at every use) keep their spelling. An abbreviation that the file also uses as a name (a variable `term`, a call `LOG(x)`) stays as written.
 - With `keyword_case = "Preserve"` (the default), `--keyword-case` has nothing to apply and exits 2. `--expand-abbreviations` then keeps the letter case of each word it replaces.
 - Paths, `--stdout`, `--style` and the `[workspace.features]` switch are those of `format`. A file is replaced through a temporary file and a rename: a file that is not writable is refused, and the new file belongs to the user who runs the command. A file that does not parse is left unchanged with a message, and the exit code stays 0.
 - `--check` writes nothing. It exits 1 when a file would change, and 3 when a file could not be checked: a tripped guard or an internal panic, or a file that does not parse. `--allow-unparsed` lets the parse case pass; a defect never passes.
-- Run it on a file only when the task asks for keyword spelling to change.
+- Run it on a file only when the task asks for keyword spelling, the `USING` block or the AppBuilder markup to change.
 
 Docs: https://docs.oxabl.org/toolchain/commands/check/, https://docs.oxabl.org/toolchain/commands/format/

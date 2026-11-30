@@ -382,7 +382,7 @@ The `[workspace.features]` table in `oxabl.toml` turns oxabl features on or off 
 | Key | Covers in the editor | Covers in the CLI |
 |---|---|---|
 | `diagnostics` | Every diagnostic oxabl reports for a source file (parse, preprocessor, semantic and lint findings), the code lenses of the effect rules and the inlay hints (the database hints and the parameter-name hints). | `oxabl check` does not run or report the diagnostics channel. |
-| `format` | Formatting, format selection, so format on save, and the source actions that rewrite keywords. | `oxabl check` does not run or report the format-drift channel. `oxabl format` and `oxabl fix` refuse to run. |
+| `format` | Formatting, format selection, so format on save, and the source actions (the keyword fixes, organize `USING`s and strip AppBuilder markup). | `oxabl check` does not run or report the format-drift channel. `oxabl format` and `oxabl fix` refuse to run. |
 
 With `diagnostics = false`, the language server publishes an empty list for each open document. This clears what it published before. With `format = false`, `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/rangesFormatting` and `textDocument/codeAction` return no edits. The server keeps the formatting capability, because the file can change while the server runs. A change to `oxabl.toml` applies at once, with no reload.
 

@@ -399,22 +399,43 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
-    /// Fix the spelling of keywords in place: write them in the style's letter
-    /// case, or expand abbreviations such as `DEF VAR` to `DEFINE VARIABLE`.
+    /// Apply the source actions in place: write keywords in the style's letter
+    /// case, expand abbreviations such as `DEF VAR` to `DEFINE VARIABLE`,
+    /// organize the `USING` statements, or strip the AppBuilder markup.
     ///
-    /// The same edits as the `source.fixKeywordCase.oxabl` and
-    /// `source.expandAbbreviations.oxabl` code actions of the language server, for
-    /// a CI job or a bulk change. Nothing else moves: no layout, no identifier, no
-    /// string, no comment, and no text that an include or a macro makes. The
-    /// letter case is the `keyword_case` of the resolved style; with `Preserve`,
-    /// `--keyword-case` has nothing to apply and exits 2. An abbreviation that the
-    /// file also uses as a name (a variable `term`, a call `LOG(x)`) is left as
-    /// written, and so is a word that names something in the file (a variable
-    /// `procedure`), a member after `:`, a file name and a class name. A file that
-    /// does not parse is left unchanged, and the reason is reported. A file is
-    /// replaced through a temporary file and a rename: the new file belongs to the
-    /// user who runs the command (owner, group and ACLs are not copied), a hard
-    /// link keeps the old text, and a file that is not writable is refused.
+    /// The same edits as the `source.fixKeywordCase.oxabl`,
+    /// `source.expandAbbreviations.oxabl`, `source.organizeImports.oxabl` and
+    /// `source.stripAppBuilder.oxabl` code actions of the language server, for a
+    /// CI job or a bulk change. The keyword fixes move nothing else: no layout, no
+    /// identifier, no string, no comment, and no text that an include or a macro
+    /// makes.
+    ///
+    /// `--organize-usings` sorts the `USING` statements by name in lower case, in
+    /// each group of adjacent lines (a blank line starts a group), keeps a `FROM
+    /// PROPATH` or `FROM ASSEMBLY` clause and the comments of each statement,
+    /// removes a `USING` that nothing uses and adds the `USING` of a class that a
+    /// `NEW` writes by its simple name when exactly one class of the include paths
+    /// has it. It keeps a `USING`, and says why on stderr, when a name in a
+    /// string, DYNAMIC-NEW, GetClass, a CAST with a computed type, an include that
+    /// did not resolve or a preprocessor reference may need it. The classes come
+    /// from the include paths of `oxabl.toml`, which `--style` skips.
+    ///
+    /// `--strip-appbuilder` removes the `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME`
+    /// lines and the one-line `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and
+    /// `_XFTR` marker comments, and keeps every line of code. A file with no
+    /// markers no longer opens in the AppBuilder. The steps run in this order:
+    /// markup, keywords, `USING`s.
+    ///
+    /// The letter case of the keyword fixes is the `keyword_case` of the resolved
+    /// style; with `Preserve`, `--keyword-case` has nothing to apply and exits 2.
+    /// An abbreviation that the file also uses as a name (a variable `term`, a
+    /// call `LOG(x)`) is left as written, and so is a word that names something
+    /// in the file (a variable `procedure`), a member after `:`, a file name and
+    /// a class name. A file that does not parse is left unchanged, and the reason
+    /// is reported. A file is replaced through a temporary file and a rename: the
+    /// new file belongs to the user who runs the command (owner, group and ACLs
+    /// are not copied), a hard link keeps the old text, and a file that is not
+    /// writable is refused.
     ///
     /// Style resolution and the `[workspace.features]` switch are those of
     /// `oxabl format`. The exit codes are 0, 1 (`--check` and a file would
@@ -424,7 +445,12 @@ enum Cli {
         clap::ArgGroup::new("fixes")
             .required(true)
             .multiple(true)
-            .args(["keyword_case", "expand_abbreviations"])
+            .args([
+                "keyword_case",
+                "expand_abbreviations",
+                "organize_usings",
+                "strip_appbuilder"
+            ])
     ))]
     Fix {
         /// Path to a single ABL file or a directory to fix
@@ -438,6 +464,17 @@ enum Cli {
         /// Write abbreviated keywords in full.
         #[arg(long)]
         expand_abbreviations: bool,
+
+        /// Sort the `USING` statements, remove those that nothing uses and add
+        /// those that a `NEW` needs and one class resolves.
+        #[arg(long)]
+        organize_usings: bool,
+
+        /// Remove the AppBuilder markers (`&ANALYZE-SUSPEND`, `&ANALYZE-RESUME`
+        /// and the `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and `_XFTR`
+        /// comments), and keep all code.
+        #[arg(long)]
+        strip_appbuilder: bool,
 
         /// CI mode: write nothing. Exit 1 if any file would change, and exit 3
         /// if a file could not be checked: a file that does not parse (unless
@@ -1021,6 +1058,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             path,
             keyword_case,
             expand_abbreviations,
+            organize_usings,
+            strip_appbuilder,
             check,
             allow_unparsed,
             stdout,
@@ -1032,6 +1071,8 @@ fn dispatch(cli: Cli) -> ExitCode {
                 case: keyword_case,
                 abbreviations: expand_abbreviations,
             },
+            organize_usings,
+            strip_appbuilder,
             check,
             allow_unparsed,
             stdout,

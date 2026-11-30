@@ -87,6 +87,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 
+pub mod appbuilder;
 mod builtin_signatures;
 mod effects;
 mod explain;
@@ -115,6 +116,7 @@ mod schema_view;
 mod source_actions;
 mod syntax;
 mod unit;
+pub mod usings;
 
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
@@ -154,7 +156,7 @@ pub use schema_view::{
     schema_view_table, schema_view_until,
 };
 pub use source_actions::{
-    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, SourceAction,
+    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, Refused, SourceAction,
 };
 // Re-exported so a consumer of `LintResult::include_origin` can name its rows.
 pub use oxabl_analyze::{IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep};

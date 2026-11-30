@@ -300,8 +300,19 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   }
   ```
 
-  The extension needs no other setting. `oxabl fix --keyword-case` and
-  `oxabl fix --expand-abbreviations` make the same edits in CI.
+  **Organize USINGs** (`source.organizeImports`, also the editor's
+  "Organize Imports" command) sorts the `USING` statements, removes those that
+  nothing uses and adds those that a `NEW` needs and one class resolves. It
+  keeps a `USING` that a string, `DYNAMIC-NEW`, `GetClass`, an include that did
+  not resolve or a macro may need, and the action title says why.
+  **Strip AppBuilder markup** (`source.stripAppBuilder.oxabl`) removes the
+  `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME` lines and the other AppBuilder
+  markers of a file that has them, and keeps all code. The file no longer opens
+  in the AppBuilder after it.
+
+  The extension needs no other setting. `oxabl fix --keyword-case`,
+  `oxabl fix --expand-abbreviations`, `oxabl fix --organize-usings` and
+  `oxabl fix --strip-appbuilder` make the same edits in CI.
 - **Live diagnostics.** Lint and semantic diagnostics show in the Problems
   panel. The rule severities come from `oxabl.toml`. An edit to `oxabl.toml`
   applies at once, with no reload. A finding of the `strict.handles` and
