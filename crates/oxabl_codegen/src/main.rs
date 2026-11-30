@@ -7,7 +7,9 @@ use std::path::Path;
 
 mod builtin_class_table;
 mod grammar;
+mod handle_table;
 mod progress_docs;
+mod progress_handles;
 
 // Target file paths relative to workspace root
 const KIND_RS_PATH: &str = "crates/oxabl_lexer/src/kind.rs";
@@ -1332,6 +1334,20 @@ fn write_builtin_class_table() {
         .expect("Failed to write builtin_classes.rs");
 }
 
+fn write_handle_table() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let content = handle_table::read_index(&root.join(handle_table::JSON_PATH))
+        .and_then(|index| handle_table::generate(&index))
+        .unwrap_or_else(|e| {
+            eprintln!("handle-table: {e}");
+            std::process::exit(1);
+        });
+    if let Err(e) = write_generated_file(handle_table::TABLE_RS_PATH, &content) {
+        eprintln!("handle-table: {e}");
+        std::process::exit(1);
+    }
+}
+
 /// Fill the grammar template (default `resources/abl.tmLanguage.template.json`)
 /// and write the grammar.
 fn write_grammar(resources_dir: &Path, template: Option<&str>) {
@@ -1547,12 +1563,20 @@ fn main() {
                 .expect("Failed to write keyword_docs.rs");
         }
         "builtin-class-table" => write_builtin_class_table(),
+        "handle-table" => write_handle_table(),
         "snippets" => write_snippets(),
         "grammar" => write_grammar(&resources_dir, args.get(2).map(String::as_str)),
         "builtin-classes" => {
             let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
             if let Err(e) = progress_docs::run_builtin_classes(&rest) {
                 eprintln!("builtin-classes: {e}");
+                std::process::exit(1);
+            }
+        }
+        "handles" => {
+            let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
+            if let Err(e) = progress_handles::run_handles(&rest) {
+                eprintln!("handles: {e}");
                 std::process::exit(1);
             }
         }
@@ -1581,6 +1605,8 @@ fn main() {
 
             write_builtin_class_table();
 
+            write_handle_table();
+
             write_grammar(&resources_dir, None);
 
             write_snippets();
@@ -1606,6 +1632,8 @@ fn main() {
             );
             eprintln!("  builtin-class-table - Write the semantic crate's built-in class table");
             eprintln!("      from resources/progress_builtin_classes.json");
+            eprintln!("  handle-table - Write the pipeline's handle attribute and method tables");
+            eprintln!("      from resources/progress_handles.json");
             eprintln!(
                 "  grammar  - Write the VS Code grammar from resources/abl.tmLanguage.template.json"
             );
@@ -1616,6 +1644,9 @@ fn main() {
             eprintln!("      reference and ABL Reference bundles)");
             eprintln!("      Options: --bundle <id[,id...]> --refresh --catalog-only --limit <n>");
             eprintln!("                --names <a,b,c> --no-member-details --out <path>");
+            eprintln!("  handles  - Crawl the handle pages of the ABL Reference and write");
+            eprintln!("      resources/progress_handles.json");
+            eprintln!("      Options: --refresh --limit <n> --out <path>");
             std::process::exit(1);
         }
     }

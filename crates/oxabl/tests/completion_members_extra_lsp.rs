@@ -212,11 +212,10 @@ fn a_receiver_oxabl_cannot_type_gives_null() {
         "DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:Tag:|",
         "DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:Pick(1):|",
         "DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:Add(1, \"\"):|",
-        // A name declared after the cursor, a class that does not exist, and
-        // a built-in class that oxabl holds no members of.
+        // A name declared after the cursor, and a class that does not exist.
+        // A built-in class has its members (`completion_handles_lsp.rs`).
         "oW:|\nDEFINE VARIABLE oW AS app.Widget NO-UNDO.",
         "DEFINE VARIABLE oN AS app.NoSuchClass NO-UNDO.\noN:|",
-        "DEFINE VARIABLE oAny AS Progress.Lang.Object NO-UNDO.\noAny:|",
         // `THIS-OBJECT` and `SUPER` outside a class body.
         "THIS-OBJECT:|",
         "SUPER:|",

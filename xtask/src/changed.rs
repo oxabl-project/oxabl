@@ -62,9 +62,11 @@ const SCHEMA_CRATES: [&str; 5] = [
 ];
 
 const GRAMMAR_CRATE: &str = "oxabl_codegen";
-const GENERATED_FILES: [&str; 2] = [
+const GENERATED_FILES: [&str; 4] = [
     "crates/oxabl_pipeline/src/keyword_docs.rs",
     "crates/oxabl_pipeline/src/completion/snippets.rs",
+    "crates/oxabl_pipeline/src/handle_table.rs",
+    "crates/oxabl_semantic/src/builtin_classes.rs",
 ];
 
 /// A group of umbrella test files that one set of crates can change.
