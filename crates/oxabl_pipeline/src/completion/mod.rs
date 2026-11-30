@@ -25,7 +25,7 @@ mod rank;
 mod records;
 mod snippets;
 pub(crate) mod tokens;
-mod types;
+pub(crate) mod types;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -8,8 +8,10 @@
 
 mod apply;
 mod guard;
+mod using;
 
-use oxabl_common::{Diagnostic, Fix};
+use oxabl_ast::Span;
+use oxabl_common::{Deferred, Diagnostic, Edit, FileId, FileSpan, Fix};
 use oxabl_lexer::{Kind, Lexer, Token, tokenize};
 use oxabl_style::KeywordCase;
 
@@ -18,6 +20,7 @@ use crate::completion::tokens::TokenStream;
 
 pub use apply::{Applied, FixRequest, Refusal, Replacement, apply_fixes};
 pub use guard::{TextEdit, apply_edits, edits_keep_tokens, text_keeps_tokens};
+pub use using::{UsingEdit, UsingLookup, using_for};
 
 /// The line break of `text`: `\r\n` when its first line break is `\r\n`,
 /// else `\n`.
@@ -141,49 +144,119 @@ fn guard_passes(text: &str, fix: &Fix) -> bool {
     edits_keep_tokens(&text[from..to], &edits)
 }
 
+/// Places fixes in one file: writes the keywords of each edit in the project's
+/// case and the line breaks of the file, fills a deferred `USING` fix, and
+/// keeps a fix only when it passes the token guard. The text of the file is
+/// lexed at most once for all the fixes that it places.
+pub struct Placer<'a> {
+    text: &'a str,
+    root: Root<'a>,
+    keyword_case: KeywordCase,
+    line_break: &'static str,
+    using: Option<UsingLookup<'a>>,
+}
+
+impl<'a> Placer<'a> {
+    /// A placer for the fixes of the file with the own text `text`. With no
+    /// `using` listing, a deferred `USING` fix is left as it is, for a client
+    /// that fills it later.
+    pub fn new(text: &'a str, keyword_case: KeywordCase, using: Option<UsingLookup<'a>>) -> Self {
+        Placer {
+            text,
+            root: Root { text, tokens: None },
+            keyword_case,
+            line_break: line_break(text),
+            using,
+        }
+    }
+
+    /// `fix`, placed, or `None` when it cannot be: its edits are not in the
+    /// text, the listing cannot tell which class a deferred fix means, or the
+    /// token guard refuses it. `file` is the file of the finding.
+    pub fn place(&mut self, file: FileId, mut fix: Fix) -> Option<Fix> {
+        if let Some(Deferred::AddUsing { name }) = fix.deferred.clone() {
+            let Some(lookup) = self.using else {
+                return Some(fix);
+            };
+            fix = filled_using(fix, self.text, &name, lookup, file)?;
+        }
+        if fix.edits.is_empty() {
+            return None;
+        }
+        for edit in &mut fix.edits {
+            let statement = edit.statement.span;
+            let (start, end) = (statement.start as usize, statement.end as usize);
+            if start > end || !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end)
+            {
+                return None;
+            }
+            let case = self.root.case(self.keyword_case, start, end);
+            edit.new_text = render(&edit.new_text, case, self.line_break);
+        }
+        guard_passes(self.text, &fix).then_some(fix)
+    }
+}
+
 /// Place the fixes of `diagnostics`, whose edits the collector mapped to the
-/// bytes of `root_text`: write each edit's keywords in `keyword_case` and its
-/// line breaks as the file's, and drop each fix that fails the token guard.
-/// A deferred fix that no step fills is dropped.
+/// bytes of `root_text` (see [`Placer`]).
 pub fn place_fixes<'a>(
     diagnostics: impl Iterator<Item = &'a mut Diagnostic>,
     root_text: &str,
     keyword_case: KeywordCase,
+    using: Option<UsingLookup<'_>>,
 ) {
-    let line_break = line_break(root_text);
-    let mut root = Root {
-        text: root_text,
-        tokens: None,
-    };
+    let mut placer = Placer::new(root_text, keyword_case, using);
     for diagnostic in diagnostics {
         if diagnostic.fixes.is_empty() {
             continue;
         }
+        let file = diagnostic.span.file;
         let fixes = std::mem::take(&mut diagnostic.fixes);
         diagnostic.fixes = fixes
             .into_iter()
-            .filter(|fix| fix.deferred.is_none() && !fix.edits.is_empty())
-            .filter_map(|mut fix| {
-                for edit in &mut fix.edits {
-                    let statement = edit.statement.span;
-                    let (start, end) = (statement.start as usize, statement.end as usize);
-                    if start > end
-                        || !root_text.is_char_boundary(start)
-                        || !root_text.is_char_boundary(end)
-                    {
-                        return None;
-                    }
-                    let case = root.case(
-                        keyword_case,
-                        statement.start as usize,
-                        statement.end as usize,
-                    );
-                    edit.new_text = render(&edit.new_text, case, line_break);
-                }
-                guard_passes(root_text, &fix).then_some(fix)
-            })
+            .filter_map(|fix| placer.place(file, fix))
             .collect();
     }
+}
+
+/// The deferred `USING` fix `fix` with its edit, for the one class named
+/// `name`; `None` when the listing cannot tell. The statement of the edit is
+/// the line that the new `USING` follows or comes before, which tells the
+/// keyword case.
+fn filled_using(
+    mut fix: Fix,
+    text: &str,
+    name: &str,
+    lookup: UsingLookup<'_>,
+    file: FileId,
+) -> Option<Fix> {
+    let edit = using_for(text, name, lookup)?;
+    let at = edit.at as usize;
+    let probe = if edit.text.starts_with(['\n', '\r']) {
+        at.checked_sub(1)?
+    } else {
+        at
+    };
+    let (from, to) = lines_around(text, probe.min(text.len()), probe.min(text.len()));
+    let statement = Span {
+        start: from as u32,
+        end: to as u32,
+    };
+    let point = Span {
+        start: edit.at,
+        end: edit.at,
+    };
+    fix.title = format!("Add `USING {}.`", edit.qualified);
+    fix.edits = vec![Edit {
+        span: FileSpan { file, span: point },
+        new_text: edit.text,
+        statement: FileSpan {
+            file,
+            span: statement,
+        },
+    }];
+    fix.deferred = None;
+    Some(fix)
 }
 
 #[cfg(test)]

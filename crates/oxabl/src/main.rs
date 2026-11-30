@@ -2024,11 +2024,19 @@ fn walk(
     // The fixes of a finding need what is known of each `&IF` branch; only
     // the JSON report and `--fix` use them.
     let track_branches = json_output || fix.is_some();
+    // The classes of the include paths, walked once and only when a finding
+    // asks for them (a `USING` fix).
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
     let lint = LintPipeline::new(config, &fs)
         .with_preprocess(preprocess)
         .with_branch_tracking(track_branches)
         .with_deferred_producers(&producers)
         .with_shared_facts(&facts);
+    let lint = if track_branches {
+        lint.with_class_catalog(&classes)
+    } else {
+        lint
+    };
     // The format pipeline is built from the resolved style and nothing else, so
     // it *cannot* see expanded macro text however this walk is configured (R4).
     let format = FormatPipeline::new(config.style.clone());
@@ -2171,6 +2179,11 @@ fn walk(
                     .with_branch_tracking(track_branches)
                     .with_deferred_producers(&producers)
                     .with_shared_facts(&facts);
+                let handle = if track_branches {
+                    handle.with_class_catalog(&classes)
+                } else {
+                    handle
+                };
                 match &summaries {
                     Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                     None => handle,

@@ -14,6 +14,7 @@
 //! with no snapshot either.
 
 mod listing;
+pub use self::listing::WalkedCatalog;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -299,6 +300,35 @@ fn request<'q>(
         config: &query.config.pipeline,
         listing,
         classes: Some(classes),
+    }
+}
+
+/// The class listing of a session for a request that must have an answer, such
+/// as a quick fix: it asks for the listing as [`compute_completion`] does, and
+/// waits, up to `limit`, for the entries that have no listing yet. A listing
+/// that is not whole because it met its bounds is returned at once.
+pub struct WaitingCatalog<'a> {
+    pub bases: &'a Bases,
+    pub fs: &'a Arc<dyn oxabl_workspace::FileSystem>,
+    pub watched: Option<&'a Path>,
+    pub limit: std::time::Duration,
+}
+
+impl ClassCatalog for WaitingCatalog<'_> {
+    fn classes(&self, entries: &[PathBuf]) -> oxabl_pipeline::completion::ListedClasses {
+        let catalog = Catalog {
+            listings: &self.bases.classes,
+            fs: self.fs,
+            watched: self.watched,
+        };
+        let deadline = std::time::Instant::now() + self.limit;
+        loop {
+            let listed = catalog.classes(entries);
+            if listed.lists.len() >= entries.len() || std::time::Instant::now() >= deadline {
+                return listed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 

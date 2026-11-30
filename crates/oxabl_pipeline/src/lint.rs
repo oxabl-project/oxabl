@@ -631,6 +631,8 @@ pub struct LintPipeline<'a> {
     /// [`SharedRun`]; `None` for any other handle, which analyses each target
     /// once per file.
     closures: Option<&'a ClosureCache>,
+    /// See [`LintPipeline::with_class_catalog`].
+    class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
 }
 
 /// What the run handles of one walk share across threads: one cross-file index
@@ -716,6 +718,7 @@ impl<'a> SharedRun<'a> {
             summaries: Arc::default(),
             known_files: self.known_files,
             closures: Some(&self.closures),
+            class_catalog: None,
         }
     }
 
@@ -910,6 +913,7 @@ impl<'a> LintPipeline<'a> {
             summaries: Arc::default(),
             known_files: &[],
             closures: None,
+            class_catalog: None,
         }
     }
 
@@ -930,6 +934,20 @@ impl<'a> LintPipeline<'a> {
     #[must_use]
     pub fn with_branch_tracking(mut self, track: bool) -> Self {
         self.track_branches = track;
+        self
+    }
+
+    /// Fill the `USING` fixes of the findings from the classes that `catalog`
+    /// lists under the include paths of the file. Off by default: without a
+    /// catalog the fix is left for the client to fill, or dropped when none
+    /// does. The catalog may be asked once for each file with such a finding,
+    /// so it should keep its listing.
+    #[must_use]
+    pub fn with_class_catalog(
+        mut self,
+        catalog: &'a (dyn crate::completion::ClassCatalog + Sync),
+    ) -> Self {
+        self.class_catalog = Some(catalog);
         self
     }
 
@@ -1161,6 +1179,7 @@ impl<'a> LintPipeline<'a> {
             summaries: Arc::clone(&self.summaries),
             known_files: self.known_files,
             closures: self.closures,
+            class_catalog: self.class_catalog,
         }
     }
 
@@ -1982,6 +2001,14 @@ impl<'a> LintPipeline<'a> {
                         provider,
                     ),
                 });
+                let entries = self.class_catalog.map(|_| {
+                    self.config
+                        .include_paths_for(self.file(), expansion.source())
+                });
+                let using = self
+                    .class_catalog
+                    .zip(entries.as_deref())
+                    .map(|(catalog, entries)| crate::fix::UsingLookup { catalog, entries });
                 crate::fix::place_fixes(
                     diagnostics
                         .diagnostics
@@ -1989,6 +2016,7 @@ impl<'a> LintPipeline<'a> {
                         .map(|c| &mut c.diagnostic),
                     expansion.source(),
                     self.config.style.keyword_case,
+                    using,
                 );
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
                     .with_unread_includes(expanded)

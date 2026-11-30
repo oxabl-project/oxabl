@@ -15,6 +15,7 @@ use lsp_types::{
     OptionalVersionedTextDocumentIdentifier, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use oxabl_analyze::CollectedDiagnostics;
+use oxabl_common::Fix;
 use ropey::Rope;
 
 use crate::Server;
@@ -24,11 +25,14 @@ use crate::position::byte_to_position;
 /// The root file of an analysis has this id; a fix edits no other file.
 const ROOT: oxabl_common::FileId = oxabl_pipeline::ROOT_FILE_ID;
 
-/// One fix of a finding, as the LSP edits that make it.
+/// One fix of a finding, as the LSP edits that make it. A fix that waits for
+/// the class listing (`USING`) keeps the fix itself, and its edits are made
+/// when a request asks for it.
 pub(crate) struct KeptFix {
     title: String,
     preferred: bool,
     edits: Vec<TextEdit>,
+    deferred: Option<Fix>,
 }
 
 /// A finding that has fixes: its range and its diagnostic as the server
@@ -54,7 +58,6 @@ pub(crate) fn keep(
     encoding: &lsp_types::PositionEncodingKind,
     version: i32,
 ) -> KeptFixes {
-    let position = |at: u32| byte_to_position(rope, at as usize, encoding);
     let findings = collected
         .all()
         .zip(lsp)
@@ -65,22 +68,15 @@ pub(crate) fn keep(
                 .fixes
                 .iter()
                 .filter(|fix| {
-                    !fix.edits.is_empty() && fix.edits.iter().all(|edit| edit.span.file == ROOT)
+                    fix.deferred.is_some()
+                        || (!fix.edits.is_empty()
+                            && fix.edits.iter().all(|edit| edit.span.file == ROOT))
                 })
                 .map(|fix| KeptFix {
                     title: fix.title.clone(),
                     preferred: fix.preferred,
-                    edits: fix
-                        .edits
-                        .iter()
-                        .map(|edit| TextEdit {
-                            range: lsp_types::Range {
-                                start: position(edit.span.span.start),
-                                end: position(edit.span.span.end),
-                            },
-                            new_text: edit.new_text.clone(),
-                        })
-                        .collect(),
+                    edits: text_edits(rope, encoding, fix),
+                    deferred: fix.deferred.is_some().then(|| fix.clone()),
                 })
                 .collect();
             (!fixes.is_empty()).then(|| KeptFinding {
@@ -91,6 +87,31 @@ pub(crate) fn keep(
         })
         .collect();
     KeptFixes { version, findings }
+}
+
+/// The edits of `fix` as LSP edits of `rope`, in the negotiated encoding.
+fn text_edits(rope: &Rope, encoding: &lsp_types::PositionEncodingKind, fix: &Fix) -> Vec<TextEdit> {
+    let position = |at: u32| byte_to_position(rope, at as usize, encoding);
+    fix.edits
+        .iter()
+        .map(|edit| TextEdit {
+            range: lsp_types::Range {
+                start: position(edit.span.span.start),
+                end: position(edit.span.span.end),
+            },
+            new_text: edit.new_text.clone(),
+        })
+        .collect()
+}
+
+impl KeptFixes {
+    /// Whether a finding that touches `request` waits for the class listing.
+    pub(crate) fn waits_in(&self, request: &lsp_types::Range) -> bool {
+        self.findings.iter().any(|finding| {
+            touches(&finding.range, request)
+                && finding.fixes.iter().any(|fix| fix.deferred.is_some())
+        })
+    }
 }
 
 /// The kept fixes of the open documents.
@@ -140,17 +161,40 @@ impl ActionProvider for QuickFixProvider {
                 continue;
             }
             for fix in &finding.fixes {
+                let Some(fix) = filled(ctx, fix) else {
+                    continue;
+                };
                 out.actions.push(CodeAction {
                     title: fix.title.clone(),
                     kind: Some(CodeActionKind::QUICKFIX),
                     diagnostics: Some(vec![finding.diagnostic.clone()]),
                     is_preferred: fix.preferred.then_some(true),
-                    edit: Some(workspace_edit(ctx, kept.version, fix)),
+                    edit: Some(workspace_edit(ctx, kept.version, &fix)),
                     ..CodeAction::default()
                 });
             }
         }
     }
+}
+
+/// The fix with its edits: a fix that waits for the class listing gets them
+/// from the request's listing, and is left out when it cannot.
+fn filled(ctx: &ActionContext<'_>, fix: &KeptFix) -> Option<KeptFix> {
+    let Some(deferred) = &fix.deferred else {
+        return Some(KeptFix {
+            title: fix.title.clone(),
+            preferred: fix.preferred,
+            edits: fix.edits.clone(),
+            deferred: None,
+        });
+    };
+    let placed = (ctx.fill?)(deferred)?;
+    Some(KeptFix {
+        title: placed.title.clone(),
+        preferred: placed.preferred,
+        edits: text_edits(&ctx.doc.rope, ctx.encoding, &placed),
+        deferred: None,
+    })
 }
 
 /// The fix as a workspace edit: `documentChanges` with the version of the

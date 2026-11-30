@@ -50,6 +50,10 @@ pub(crate) struct ActionContext<'a> {
     pub kept: Option<&'a KeptFixes>,
     /// The client takes `documentChanges` in a workspace edit.
     pub document_changes: bool,
+    /// Makes the edits of a fix that waits for the class listing: the placed
+    /// fix, or `None` when the listing cannot tell which class is meant.
+    /// Present only when a fix in the request range waits.
+    pub fill: Option<&'a FillFix<'a>>,
     /// The requested range as bytes of the buffer.
     pub range: Range<usize>,
     /// The kinds the client wants, or `None` for any kind.
@@ -197,6 +201,22 @@ fn text_edits(ctx: &ActionContext<'_>, edits: Vec<oxabl_pipeline::RangeEdit>) ->
         .collect()
 }
 
+/// Fills a fix that waits for the class listing.
+pub(crate) type FillFix<'a> = dyn Fn(&oxabl_common::Fix) -> Option<oxabl_common::Fix> + 'a;
+
+/// How long a request waits for the class listing of a session that is still
+/// being made.
+const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The session's bases and configuration, the watched folder, and the path of
+/// the document.
+type UsingInputs = (
+    std::sync::Arc<oxabl_daemon::completion::Bases>,
+    oxabl_daemon::db::AnalysisConfig,
+    Option<std::path::PathBuf>,
+    std::path::PathBuf,
+);
+
 /// Whether the client asked in a way that makes the server compute: it named a
 /// kind, or a person invoked the list. An automatic request with no kind, which
 /// a light bulb sends at each cursor move, does not.
@@ -264,6 +284,32 @@ impl Server<'_> {
         let to_byte = |position| position_to_byte(&doc.rope, position, &self.encoding);
         let (start, end) = (to_byte(params.range.start), to_byte(params.range.end));
         let kept = self.kept_fixes(uri, doc.version);
+        // A fix that waits for the class listing needs it now: the listing of
+        // the session, which a request waits for a short time if it is made.
+        let inputs = kept
+            .filter(|kept| kept.waits_in(&params.range))
+            .and_then(|_| self.using_inputs(uri));
+        let text = doc.rope.to_string();
+        let fill = |fix: &oxabl_common::Fix| {
+            let (bases, config, watched, path) = inputs.as_ref()?;
+            let catalog = oxabl_daemon::completion::WaitingCatalog {
+                bases,
+                fs: &config.fs,
+                watched: watched.as_deref(),
+                limit: USING_WAIT,
+            };
+            let entries = config.pipeline.include_paths_for(Some(path), &text);
+            let lookup = oxabl_pipeline::fix::UsingLookup {
+                catalog: &catalog,
+                entries: &entries,
+            };
+            let mut placer = oxabl_pipeline::fix::Placer::new(
+                &text,
+                config.pipeline.style.keyword_case,
+                Some(lookup),
+            );
+            placer.place(oxabl_pipeline::ROOT_FILE_ID, fix.clone())
+        };
         let ctx = ActionContext {
             uri,
             doc,
@@ -272,6 +318,7 @@ impl Server<'_> {
             features: self.features,
             kept,
             document_changes: self.document_changes,
+            fill: inputs.is_some().then_some(&fill),
             range: start.min(end)..start.max(end),
             only,
             formatter: &self.formatter,
@@ -282,6 +329,23 @@ impl Server<'_> {
             provider.provide(&ctx, &mut offered);
         }
         offered
+    }
+
+    /// What the class listing needs: the session's bases and configuration,
+    /// the folder whose file events the client reports, and the file's path.
+    fn using_inputs(&self, uri: &Uri) -> Option<UsingInputs> {
+        let path = oxabl_daemon::canonical_path(&crate::uri_to_path(uri)?);
+        self.host.with(|sessions| {
+            let session = sessions.get(&self.session_root)?;
+            Some((
+                session.completion_bases(),
+                session.database().config().clone(),
+                session
+                    .files_watched()
+                    .then(|| session.root().to_path_buf()),
+                path,
+            ))
+        })
     }
 
     /// The raw unit of an open buffer: the daemon's, or one parsed here.

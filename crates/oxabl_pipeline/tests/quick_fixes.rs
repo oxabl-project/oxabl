@@ -223,6 +223,7 @@ fn a_fix_that_fails_the_token_guard_is_dropped() {
         [&mut joined, &mut spaced].into_iter(),
         text,
         KeywordCase::Preserve,
+        None,
     );
     assert!(joined.fixes.is_empty());
     assert_eq!(spaced.fixes.len(), 1);
@@ -232,18 +233,60 @@ fn a_fix_that_fails_the_token_guard_is_dropped() {
 fn a_line_break_is_written_as_the_file_writes_it() {
     let text = "DISPLAY 1.\r\nDISPLAY 2.\r\n";
     let mut finding = finding_with("MESSAGE 3.\n", 12, Span { start: 12, end: 22 });
-    place_fixes(std::iter::once(&mut finding), text, KeywordCase::Preserve);
+    place_fixes(
+        std::iter::once(&mut finding),
+        text,
+        KeywordCase::Preserve,
+        None,
+    );
     assert_eq!(finding.fixes[0].edits[0].new_text, "MESSAGE 3.\r\n");
 }
 
-#[test]
-fn a_deferred_fix_with_no_edits_is_dropped() {
-    let text = "DISPLAY 1.\n";
+/// A catalog with one list that is not whole: it cannot tell which class is
+/// meant, so no fix may come of it.
+struct Incomplete;
+
+impl oxabl_pipeline::completion::ClassCatalog for Incomplete {
+    fn classes(&self, _: &[std::path::PathBuf]) -> oxabl_pipeline::completion::ListedClasses {
+        oxabl_pipeline::completion::ListedClasses::default()
+    }
+}
+
+fn deferred_finding(text: &str) -> Diagnostic {
     let mut finding = finding_with("", 0, Span { start: 0, end: 10 });
+    assert!(!text.is_empty());
     finding.fixes[0].edits.clear();
     finding.fixes[0].deferred = Some(oxabl_common::Deferred::AddUsing {
         name: "Thing".to_string(),
     });
-    place_fixes(std::iter::once(&mut finding), text, KeywordCase::Preserve);
-    assert!(finding.fixes.is_empty());
+    finding
+}
+
+#[test]
+fn a_deferred_fix_waits_for_a_listing_and_goes_when_the_listing_cannot_tell() {
+    let text = "DISPLAY 1.\n";
+    // No listing: the fix stays for a client that fills it later.
+    let mut waiting = deferred_finding(text);
+    place_fixes(
+        std::iter::once(&mut waiting),
+        text,
+        KeywordCase::Preserve,
+        None,
+    );
+    assert_eq!(waiting.fixes.len(), 1);
+    assert!(waiting.fixes[0].deferred.is_some());
+    // A listing that is not whole cannot name the class: the fix is dropped.
+    let mut dropped = deferred_finding(text);
+    let entries = [std::path::PathBuf::from("src")];
+    let lookup = oxabl_pipeline::fix::UsingLookup {
+        catalog: &Incomplete,
+        entries: &entries,
+    };
+    place_fixes(
+        std::iter::once(&mut dropped),
+        text,
+        KeywordCase::Preserve,
+        Some(lookup),
+    );
+    assert!(dropped.fixes.is_empty());
 }

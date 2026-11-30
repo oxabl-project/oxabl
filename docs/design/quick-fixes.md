@@ -409,9 +409,9 @@ answer, answers as the other requests of the server do (`RequestCanceled`,
 
 The edits come with the action. The first fixes are cheap: each is a few
 tokens around the finding, found when the rule runs. The `USING` fix needs the
-class listing, which the daemon keeps (see the `USING` fix); after the first
-listing a lookup is a map read. So the code action request costs the memoized
-diagnostics and a conversion of positions. A resolve step would save nothing
+class listing, which the daemon keeps (see the `USING` fix): the request fills
+the fix from the listing, and after the first listing a lookup is a map read.
+So the code action request costs a conversion of positions. A resolve step would save nothing
 and would add a second request in which the text can change. A later fix that
 is costly to compute (#443) can add `resolveProvider: true` and put its edits
 in `codeAction/resolve` with the document version in `data`; the model does
@@ -545,18 +545,32 @@ A comment line above the statement stays.
 Title ``Add `USING pkg.Name.` `` (the qualified name as the class header
 writes it), preferred.
 
-The finding: `undefined-symbol` on a class name that the resolver searched as
-a class (`NEW Name()`, the type operand of `CAST`, `TYPE-OF`, `GET-CLASS`),
-with the reason `AbsentFromWorkspace` and a name with no `.`. The rule adds a
-deferred fix (`Deferred::AddUsing`) to such a finding. The pipeline makes its
-edit or drops it, because the rule cannot list the classes of the workspace.
+The finding: `undefined-symbol` on the class name of a `NEW Name()` that the
+resolver searched, with the reason `AbsentFromWorkspace` and a name with no
+`.` (the rule reports no other class operand today). The rule adds a deferred
+fix (`Deferred::AddUsing`) to such a finding. The pipeline makes its edit or
+drops it, because the rule cannot list the classes of the workspace.
 
-**The class listing.** The fix reads `ClassListing`, the list of `.cls` files
-under each include path entry that `completion.md` ("The class listing")
-describes. This plan moves the listing to `oxabl_pipeline` (no salsa), so
-`oxabl check` and the daemon share one implementation. The CLI makes it once a
-run, at the first finding that needs it. The daemon keeps it as completion
-does.
+**The class listing.** The fix reads the `ClassListing`s under each include
+path entry that `completion.md` ("The class listing") describes, through a
+`ClassCatalog`. `oxabl_pipeline::fix::using_for` makes the edit from the
+listing and the root's own text, and the `USING` edit is the one that type
+completion makes (`completion::types::Preamble`), so the two cannot disagree.
+
+- `oxabl check` gives `LintPipeline::with_class_catalog` a
+  `oxabl_daemon::completion::WalkedCatalog`, which walks each include path entry
+  on the calling thread the first time a finding asks for it and keeps the walk
+  for the run. A run that shows no fixes (no `--json`, no `--fix`) gives no
+  catalog and walks nothing.
+- The analysis of the language server is memoized, and a listing changes with
+  the files on disk, so the analysis does not use it. The deferred fix stays in
+  the kept fixes of the document, and a code action request fills it from the
+  session's listing (`oxabl_daemon::completion::WaitingCatalog`, which waits up
+  to 1.5 s for an entry that has no listing yet; a listing that stopped at its
+  file limit is used as it is). The daemon drops the listing on a created or
+  deleted `.cls` file, as for completion, so the next request sees it.
+- Without a listing the pipeline leaves a deferred fix as it is
+  (`fix::Placer`), and no JSON row or action shows it.
 
 The fix is offered only when all of these are true:
 
@@ -565,8 +579,9 @@ The fix is offered only when all of these are true:
   header scan found its declared name;
 - no built-in class (#154 catalog) has the simple name;
 - no `USING` of the file already names a class of that simple name;
-- the `USING` edit can be placed (below), with conditions
-  `OutsideConditionalBranch` and `WholeExpansion`.
+- the `USING` edit can be placed (below), and the fix has the condition
+  `WholeExpansion`. (The `USING` edit lies at the top of the file, where
+  `Preamble` accepts no directive and no include, so no `&IF` branch holds it.)
 
 **The `USING` edit** is the one of completion ("The `USING` edit"), made by
 the same function from the root's own text:

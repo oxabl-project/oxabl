@@ -103,6 +103,18 @@ impl Fix {
         }
     }
 
+    /// A fix with no edit yet: the pipeline makes the edits from `deferred`,
+    /// or drops the fix. `title` stands in until then.
+    pub fn deferred(title: impl Into<String>, deferred: Deferred, preferred: bool) -> Self {
+        Fix {
+            title: title.into(),
+            edits: Vec::new(),
+            preferred,
+            conditions: Vec::new(),
+            deferred: Some(deferred),
+        }
+    }
+
     /// Add a condition the edits must keep true.
     pub fn with_condition(mut self, condition: FixCondition) -> Self {
         self.conditions.push(condition);
