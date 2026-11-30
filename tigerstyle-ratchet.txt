@@ -29,7 +29,7 @@ oxabl_build clippy::cast_possible_wrap 18
 oxabl_build clippy::cast_sign_loss 24
 oxabl_build clippy::disallowed_methods 10
 oxabl_build clippy::expect_used 27
-oxabl_build clippy::let_underscore_must_use 58
+oxabl_build clippy::let_underscore_must_use 55
 oxabl_build clippy::too_many_arguments 23
 oxabl_build clippy::too_many_lines 25
 oxabl_build clippy::unwrap_used 22

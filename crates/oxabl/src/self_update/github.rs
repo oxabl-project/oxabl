@@ -8,7 +8,40 @@ use std::time::Duration;
 use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 
-pub const ASSET: &str = "oxabl-x86_64-unknown-linux-musl";
+/// How a release asset holds the binary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Packaging {
+    /// The asset is the executable.
+    Binary,
+    /// The asset is a zip with `oxabl.exe` at its top level.
+    Zip,
+}
+
+/// The release asset of one target.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Target {
+    pub asset: &'static str,
+    pub packaging: Packaging,
+}
+
+pub const LINUX_MUSL: Target = Target {
+    asset: "oxabl-x86_64-unknown-linux-musl",
+    packaging: Packaging::Binary,
+};
+
+pub const WINDOWS_MSVC: Target = Target {
+    asset: "oxabl-x86_64-pc-windows-msvc.zip",
+    packaging: Packaging::Zip,
+};
+
+/// The target of this binary. Only Windows has an asset of its own; any other
+/// system updates to the static Linux build, as before.
+pub const CURRENT: Target = if cfg!(windows) {
+    WINDOWS_MSVC
+} else {
+    LINUX_MUSL
+};
+
 const API: &str = "https://api.github.com";
 const TAG_PREFIX: &str = "oxabl-v";
 const MAX_PAGES: usize = 50;
@@ -41,6 +74,7 @@ impl fmt::Display for Version {
 /// A release that is complete: published, final, with both assets.
 pub struct Release {
     pub version: Version,
+    pub target: Target,
     pub binary: Url,
     pub checksum: Url,
 }
@@ -61,7 +95,12 @@ pub struct Api {
 
 impl Api {
     pub fn new() -> Result<Api, String> {
-        let base = match std::env::var("OXABL_UPDATE_API_URL") {
+        let base = Self::base_from_environment();
+        Self::at(base)
+    }
+
+    fn base_from_environment() -> Url {
+        match std::env::var("OXABL_UPDATE_API_URL") {
             Ok(text) if !text.is_empty() => match Url::parse(&text) {
                 Ok(url) if allowed(&url) && loopback(&url) => url,
                 _ => {
@@ -70,7 +109,14 @@ impl Api {
                 }
             },
             _ => Url::parse(API).expect("a constant URL"),
-        };
+        }
+    }
+
+    /// An API at `base`, which must be `https` or a loopback `http` URL.
+    pub fn at(base: Url) -> Result<Api, String> {
+        if !allowed(&base) {
+            return Err(format!("refusing {base}: not https"));
+        }
         let client = Client::builder()
             .user_agent(concat!("oxabl-self-update/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
@@ -169,8 +215,9 @@ impl Api {
         newest.ok_or_else(|| "no release of oxabl was found".into())
     }
 
-    /// The newest complete release, or why none was established.
-    pub async fn latest(&self) -> Result<Release, String> {
+    /// The newest complete release with the assets of `target`, or why none was
+    /// established.
+    pub async fn latest(&self, target: Target) -> Result<Release, String> {
         #[derive(Deserialize)]
         struct Asset {
             name: String,
@@ -200,8 +247,9 @@ impl Api {
         };
         Ok(Release {
             version,
-            binary: asset(ASSET)?,
-            checksum: asset(&format!("{ASSET}.sha256"))?,
+            target,
+            binary: asset(target.asset)?,
+            checksum: asset(&format!("{}.sha256", target.asset))?,
         })
     }
 }

@@ -311,7 +311,15 @@ On Linux x86_64, one command installs the static release binary (the one CI uses
 curl -fsSL https://raw.githubusercontent.com/oxabl-project/oxabl/master/scripts/install.sh | sh
 ```
 
-The script checks the SHA-256 of the download, starts the new binary once with `--version`, and then replaces the old one in one step. If a check fails, the old binary stays. It also writes the install record `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`. Set `OXABL_INSTALL_DIR` to install somewhere else and `OXABL_VERSION=X.Y.Z` to pin a version. On Windows, run the script in WSL. On macOS, use `cargo install oxabl`. The script warns you when the install directory is not on `PATH`, and prints how to install the agent skill (`oxabl skill install`).
+The script checks the SHA-256 of the download, starts the new binary once with `--version`, and then replaces the old one in one step. If a check fails, the old binary stays. It also writes the install record `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`. Set `OXABL_INSTALL_DIR` to install somewhere else and `OXABL_VERSION=X.Y.Z` to pin a version. On Windows, use `scripts/install.ps1` (below), or run this script in WSL. On macOS, use `cargo install oxabl`. The script warns you when the install directory is not on `PATH`, and prints how to install the agent skill (`oxabl skill install`).
+
+**Windows.** On Windows x86_64, one command installs the release binary in `%LOCALAPPDATA%\oxabl\bin` (PowerShell 5.1 or 7):
+
+```powershell
+irm https://raw.githubusercontent.com/oxabl-project/oxabl/master/scripts/install.ps1 | iex
+```
+
+`install.ps1` does what `install.sh` does: the same release rules, the SHA-256 check, one start with `--version`, then the old `oxabl.exe` moves aside and the new one takes its place (Windows cannot overwrite a running program; a later run deletes the old file). It writes the same install record, `${XDG_DATA_HOME:-~\.local\share}\oxabl\install.json`, with `"installer":"install.ps1"`. `OXABL_INSTALL_DIR`, `OXABL_VERSION` and `OXABL_UPDATE_API_URL` work as in `install.sh`. The release asset is `oxabl-x86_64-pc-windows-msvc.zip` with `oxabl.exe` at its top level, and its `.sha256`. The binary links the C runtime statically and has the `self-update` feature. It has no `remote-cache` (the cache client's crypto crate needs a Unix system). On Windows, `check`, `format`, `explain`, `skill` and `self-update` run natively, and paths with a drive letter, `\` or `/` and names in another case work. `build`, `daemon`, `lsp` and `mcp` exit with an error that says they need WSL, until the daemon has a named-pipe transport.
 
 **Self-update.** A binary that the script (or the VS Code extension) installed is *managed*: the install record names its path. A managed binary built with the `self-update` feature (the release binary has it) updates itself:
 
@@ -321,7 +329,7 @@ The script checks the SHA-256 of the download, starts the new binary once with `
 - After an update, the new binary refreshes the installed agent skill (`oxabl skill install --refresh`). It creates no store and no link; a failure is a warning and the update stands.
 - It is off when `CI` or `OXABL_NO_SELF_UPDATE` is set, when the binary is not managed, and when the binary has no `self-update` feature. The feature is off by default, so a plain `cargo install oxabl` carries no network or crypto code; `cargo install oxabl --features self-update` adds it.
 
-Oxabl finds the newest release from the tags `oxabl-vX.Y.Z` (the highest plain version) and reads that release: it must not be a draft or a pre-release, and it must have both assets. It trusts HTTPS to GitHub and the SHA-256 of the release; there are no signatures. A running `oxabl lsp` or build keeps its old file; nothing restarts it. For tests, `OXABL_UPDATE_API_URL` replaces `https://api.github.com`. Oxabl uses it only for a loopback host (`127.0.0.1`, `localhost`, `[::1]`).
+Oxabl finds the newest release from the tags `oxabl-vX.Y.Z` (the highest plain version) and reads that release: it must not be a draft or a pre-release, and it must have both assets of its own target: `oxabl-x86_64-unknown-linux-musl` (any system but Windows), or `oxabl-x86_64-pc-windows-msvc.zip` on Windows. For the zip, oxabl checks the SHA-256 of the whole archive, takes only the entry `oxabl.exe` at its top level (the CRC must match), and then follows the same steps as for the Linux file. It trusts HTTPS to GitHub and the SHA-256 of the release; there are no signatures. A running `oxabl lsp` or build keeps its old file; nothing restarts it. For tests, `OXABL_UPDATE_API_URL` replaces `https://api.github.com`. Oxabl uses it only for a loopback host (`127.0.0.1`, `localhost`, `[::1]`); `install.ps1` reads the host from the parsed URL, so a URL with user information is not loopback, and it follows a redirect only to an https URL. On Windows the replace is two renames (the old `oxabl.exe` moves aside, then the new file takes its place), so for a very short time no `oxabl.exe` exists: a command that starts in that window fails with "not recognized". Linux replaces the file with one atomic rename and has no such window. The old file stays until a later update deletes it.
 
 #### Install the binary in CI
 
@@ -345,6 +353,8 @@ Download the binary, check the SHA-256, and run it. This is an example for a Git
 The `sha256sum -c` step fails the job when the file is not the one that the release holds. Pin the version: do not download "latest" in a job that you cannot repeat.
 
 To build the same binary yourself, run `scripts/build-musl.sh <out dir>` (it needs Docker), then `scripts/check-musl.sh <out dir>/oxabl-x86_64-unknown-linux-musl`. CI runs both scripts on each pull request.
+
+On Windows, a job can download `oxabl-x86_64-pc-windows-msvc.zip` and its `.sha256` the same way, check the digest (`Get-FileHash -Algorithm SHA256`) and unpack `oxabl.exe`. To build it yourself, run `pwsh -File scripts/build-windows.ps1 <out dir>`, then `pwsh -File scripts/check-windows.ps1 <out dir>/oxabl-x86_64-pc-windows-msvc.zip`. The CI job `windows-binary` runs both on each pull request that touches the release path or the platform code.
 
 #### Testing against a real AVM
 
@@ -656,7 +666,8 @@ Every push and PR to `master` runs the following checks (all must pass):
 - `cargo fmt --check` — formatting
 - `cargo clippy --all-targets -D warnings` — lints, with the tests and benches built, so a bench that no longer compiles fails the pull request
 - `Self-update` — the self-update tests, and clippy with the `remote-cache` and `self-update` features
-- `Install script` — `scripts/install.sh` under `shellcheck`, dash and bash, against a fake release server
+- `Install script` — `scripts/install.sh` under `shellcheck`, dash and bash, and `scripts/install.ps1` under PowerShell 7, against a fake release server
+- `Windows binary` — builds and packs the release binary on a Windows runner, starts it, runs `check` and `format --check` on Windows paths, and runs `install.ps1` and `self-update` there
 
 ### Commit Messages
 

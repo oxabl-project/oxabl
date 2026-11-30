@@ -348,7 +348,9 @@ fn mismatch(message: String) -> anyhow::Error {
 
 #[cfg(not(unix))]
 fn proxy_to_daemon(_connection: &Connection) -> Result<()> {
-    anyhow::bail!("the oxabl daemon currently requires Unix sockets")
+    anyhow::bail!(
+        "the language server needs Unix sockets and is not available on Windows yet; run oxabl in WSL"
+    )
 }
 
 /// Find the daemon serving `root`, starting one if discovery says there is none.
@@ -990,6 +992,7 @@ fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::
 /// `lsp_server` reads `"result": null` as no result and then writes the response
 /// with neither `result` nor `error`, which a client rejects. A response without
 /// an error always had a result, so the missing one was `null`.
+#[cfg(unix)]
 fn with_null_result(message: Message) -> Message {
     match message {
         Message::Response(mut response)

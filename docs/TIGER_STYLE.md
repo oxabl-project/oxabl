@@ -119,7 +119,7 @@ TigerStyle allocates all memory at startup. oxabl cannot: it reads source trees 
 ### Dependencies and tools
 
 - A new dependency needs a written reason in the pull request. Prefer `std`. The CI checks that keep `reqwest`, `rustls` and `tokio` out of the default build stay.
-- Write new automation in Rust, as a `cargo xtask` command, not as a shell script. Move the scripts in `scripts/` to Rust over time. `scripts/install.sh` stays a shell script, because it runs before a toolchain is there.
+- Write new automation in Rust, as a `cargo xtask` command, not as a shell script. Move the scripts in `scripts/` to Rust over time. `scripts/install.sh` stays a shell script and `scripts/install.ps1` a PowerShell script, because they run before a toolchain is there.
 - Do not leave technical debt. Do the work correctly the first time. Solve a blocking problem when you find it.
 
 ## Tests
