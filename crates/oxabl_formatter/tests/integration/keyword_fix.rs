@@ -316,6 +316,48 @@ fn no_word_of_an_unquoted_file_name_is_respelled() {
     }
 }
 
+/// A named stream sits between `INPUT` or `OUTPUT` and `FROM` or `TO`, and a file
+/// name need not hold a period or a slash.
+#[test]
+fn a_bare_or_stream_file_name_is_not_respelled() {
+    let cases = [
+        ("input stream s from init.txt.\n", "init.txt"),
+        ("output stream s to var.txt append.\n", "var.txt"),
+        ("input stream s from init.\n", "init"),
+        ("output stream s to init.\n", "init"),
+        ("input-output stream s through init.sh.\n", "init.sh"),
+        ("input from init.\n", "init"),
+        ("output to term.\n", "term"),
+        ("os-copy init.txt var.txt.\n", "var.txt"),
+        ("os-delete def.\n", "def"),
+        ("compile def save.\n", "def"),
+        ("run init.\n", "init"),
+        ("run init in h.\n", "init"),
+    ];
+    for (source, operand) in cases {
+        let fixed = fix_all(source);
+        assert!(
+            fixed.contains(&format!(" {operand}")),
+            "`{source}` became `{fixed}`"
+        );
+        assert_ne!(fixed, source, "`{source}` was not fixed at all");
+    }
+    // A keyword in the place of a file name is still a keyword.
+    assert_eq!(
+        fix_all("output to terminal.\noutput to value(f) append.\ninput from terminal.\n"),
+        "OUTPUT TO TERMINAL.\nOUTPUT TO VALUE(f) APPEND.\nINPUT FROM TERMINAL.\n"
+    );
+}
+
+/// A slash between operands divides.
+#[test]
+fn a_division_is_not_a_path() {
+    assert_eq!(
+        fix_all("x = a/int(a).\nx = 10/log(b) + 1.\n"),
+        "x = a/INT(a).\nx = 10/LOG(b) + 1.\n"
+    );
+}
+
 /// A period between two names is not a file name: a keyword after `b.` is still
 /// a keyword, as the formatter has always read it.
 #[test]
@@ -366,6 +408,40 @@ fn class_names_keep_their_spelling() {
     }
 }
 
+/// A class in the case of a class wins over a system handle or a built-in type,
+/// in a file that may import one, also in a method header and after `:`.
+#[test]
+fn a_class_name_is_not_taken_for_a_handle_or_a_type() {
+    let cases = [
+        ("o = Session:Instance().", "o = Session:Instance()."),
+        ("x = Session:Date-Format.", "x = Session:Date-Format."),
+        ("x = session:date-format.", "x = SESSION:date-format."),
+        (
+            "method public Int Foo(): end method.",
+            "METHOD PUBLIC Int Foo(): END METHOD.",
+        ),
+        (
+            "method public static Log Foo(): end method.",
+            "METHOD PUBLIC STATIC Log Foo(): END METHOD.",
+        ),
+        (
+            "method public int Foo(): end method.",
+            "METHOD PUBLIC INTEGER Foo(): END METHOD.",
+        ),
+        (
+            "method public void Foo(): end method.",
+            "METHOD PUBLIC VOID Foo(): END METHOD.",
+        ),
+        ("o:Log::Init().", "o:Log::Init()."),
+        ("o:Log:Init().", "o:Log:Init()."),
+    ];
+    for (line, expected) in cases {
+        let source = format!("{USING_ACME}{line}\n");
+        let fixed = fix_all(&source);
+        assert_eq!(fixed, format!("USING acme.* FROM PROPATH.\n{expected}\n"));
+    }
+}
+
 /// A built-in type stays a keyword in its keyword spellings, with a `USING`.
 #[test]
 fn a_built_in_type_is_still_expanded_in_its_keyword_spellings() {
@@ -387,12 +463,12 @@ fn an_include_may_bring_a_using() {
     );
 }
 
-/// A member after `:` is recased, and an expansion never reaches it.
+/// A member after `:` keeps its spelling: no recasing and no expansion.
 #[test]
-fn a_member_is_recased_and_never_expanded() {
+fn a_member_keeps_its_spelling() {
     assert_eq!(
         fix("o:init().\nh:term = 1.\n", KeywordCase::Uppercase, BOTH),
-        "o:INIT().\nh:TERM = 1.\n"
+        "o:init().\nh:term = 1.\n"
     );
     assert_eq!(
         fix("o:init().\nh:term = 1.\n", KeywordCase::Preserve, EXPAND),
@@ -433,4 +509,91 @@ fn an_abbreviation_in_a_field_list_stays_a_name() {
             );
         }
     }
+}
+
+/// Each form that declares a name, with `{w}` as the name. The compiler keeps the
+/// spelling of a declared name at run time, so the fix leaves it at the
+/// declaration and at every use.
+const DECLARATIONS: [&str; 8] = [
+    "def var {w} as char no-undo.\nmessage {w}.\n",
+    "def temp-table tt no-undo field {w} as char.\nfind first tt no-error.\nmessage tt.{w}.\n",
+    "procedure p1:\n  def input param {w} as char no-undo.\n  message {w}.\nend.\n",
+    "procedure {w}:\n  message \"a\".\nend.\nrun {w}.\n",
+    "function {w} returns char (input a as char):\n  return a.\nend.\nmessage {w}(\"x\").\n",
+    "def stream {w}.\noutput stream {w} to \"x.txt\".\nput stream {w} \"a\".\n",
+    "def buffer {w} for tt.\nfind first {w} no-error.\n",
+    "def var x as char no-undo.\nupdate {w} as char.\nx = {w}.\n",
+];
+
+/// The words are reserved and unreserved keywords, and abbreviations.
+const KEYWORD_NAMES: [&str; 5] = ["Procedure", "Term", "Init", "Image", "Var"];
+
+#[test]
+fn a_declared_name_spelled_like_a_keyword_keeps_its_spelling() {
+    for template in DECLARATIONS {
+        for word in KEYWORD_NAMES {
+            let source = template.replace("{w}", word);
+            for fixes in [CASE, EXPAND, BOTH] {
+                for case in [KeywordCase::Uppercase, KeywordCase::Lowercase] {
+                    let edits = run(&source, case, fixes, None)
+                        .unwrap_or_else(|refusal| panic!("`{source}` refused: {refusal}"));
+                    let fixed = apply_edits(&source, &edits);
+                    assert_eq!(
+                        fixed.matches(word).count(),
+                        source.matches(word).count(),
+                        "`{source}` became `{fixed}`"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A word that names something stays, and the keywords around it are fixed.
+#[test]
+fn the_keywords_around_a_declared_name_are_still_fixed() {
+    assert_eq!(
+        fix_all("def var Procedure as char no-undo.\nupdate Procedure.\n"),
+        "DEFINE VARIABLE Procedure AS CHARACTER NO-UNDO.\nUPDATE Procedure.\n"
+    );
+    // The same word as a keyword, in a file that declares no such name.
+    assert_eq!(fix_all("procedure p1:\nend.\n"), "PROCEDURE p1:\nEND.\n");
+}
+
+/// `INPUT` is a function and a keyword of many statements, so the parser reads
+/// fewer of its uses. The declarations still keep the spelling.
+#[test]
+fn a_declaration_named_input_keeps_its_spelling() {
+    let sources = [
+        "def var Input as char no-undo.\n",
+        "def temp-table tt no-undo field Input as char.\n",
+        "procedure Input:\n  message \"a\".\nend.\n",
+        "procedure p1:\n  def input param Input as char no-undo.\nend.\n",
+        "def stream Input.\n",
+        "def buffer Input for tt.\n",
+    ];
+    for source in sources {
+        let fixed = fix_all(source);
+        assert!(fixed.contains("Input"), "`{source}` became `{fixed}`");
+        assert_ne!(fixed, source, "`{source}` was not fixed at all");
+    }
+}
+
+/// Uses in a statement that the parser reads only in part (`UPDATE`) or in an
+/// expression: the spelling of the declared name stays.
+#[test]
+fn a_use_in_a_skipped_statement_keeps_the_spelling() {
+    let source = "\
+Def var Procedure as charact format \"x(76)\" Label \"L\".
+Update Procedure.
+if Procedure matches \"*.p\" then message \"x\".
+";
+    assert_eq!(
+        fix_all(source),
+        "\
+DEFINE VARIABLE Procedure AS CHARACTER FORMAT \"x(76)\" LABEL \"L\".
+UPDATE Procedure.
+IF Procedure MATCHES \"*.p\" THEN MESSAGE \"x\".
+"
+    );
 }

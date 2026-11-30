@@ -291,7 +291,7 @@ MESSAGE AUDIT-CONTROL:appl-context-id RCODE-INFO:file-name ERROR-STATUS:error.
 }
 
 #[test]
-fn built_in_members_after_a_colon_are_recased() {
+fn members_after_a_colon_keep_their_spelling() {
     let src = "\
 Define Variable hq As Handle No-Undo.
 Define Variable hb As Handle No-Undo.
@@ -301,23 +301,23 @@ hb:Screen-Value = String(hq:Handle).
     let upper = "\
 DEFINE VARIABLE hq AS HANDLE NO-UNDO.
 DEFINE VARIABLE hb AS HANDLE NO-UNDO.
-hq:Num-Results = hb:LABEL + hb:TITLE + hb:NUM-ENTRIES.
-hb:Screen-Value = String(hq:HANDLE).
+hq:Num-Results = hb:Label + hb:Title + hb:Num-Entries.
+hb:Screen-Value = String(hq:Handle).
 ";
     assert_eq!(fmt(src, KeywordCase::Uppercase), upper);
 }
 
 #[test]
-fn keywords_are_recased_even_when_a_field_has_their_spelling() {
+fn a_field_with_a_keyword_spelling_keeps_it_at_every_use() {
     let src = "\
 Define Temp-Table tt No-Undo Field name As Character Field label As Character.
 Display tt.name Label \"Name\".
 Message label.
 ";
     let upper = "\
-DEFINE TEMP-TABLE tt NO-UNDO FIELD name AS CHARACTER FIELD LABEL AS CHARACTER.
-DISPLAY tt.name LABEL \"Name\".
-MESSAGE LABEL.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD name AS CHARACTER FIELD label AS CHARACTER.
+DISPLAY tt.name Label \"Name\".
+MESSAGE label.
 ";
     assert_eq!(fmt(src, KeywordCase::Uppercase), upper);
 }
@@ -417,6 +417,20 @@ fn the_words_of_an_unquoted_file_name_are_not_respelled() {
         ("output to output.txt.\n", "OUTPUT TO output.txt.\n"),
         ("input through ls def/x.\n", "INPUT THROUGH ls def/x.\n"),
         ("compile util/def.p save.\n", "COMPILE util/def.p SAVE.\n"),
+        (
+            "input stream s from init.txt.\n",
+            "INPUT STREAM s FROM init.txt.\n",
+        ),
+        (
+            "output stream s to var.txt append.\n",
+            "OUTPUT STREAM s TO var.txt APPEND.\n",
+        ),
+        ("input from init.\n", "INPUT FROM init.\n"),
+        ("output to terminal.\n", "OUTPUT TO TERMINAL.\n"),
+        ("os-copy init.txt var.txt.\n", "OS-COPY init.txt var.txt.\n"),
+        ("os-rename a.txt def.txt.\n", "OS-RENAME a.txt def.txt.\n"),
+        // A slash between operands divides.
+        ("x = a/int(a).\n", "x = a/INTEGER(a).\n"),
     ] {
         assert_eq!(fmt_full(src), expected, "{src}");
     }
@@ -447,7 +461,38 @@ o = NEW Log().
 DEFINE VARIABLE a AS Log NO-UNDO.
 DEFINE VARIABLE b AS Int NO-UNDO.
 DEFINE VARIABLE c AS INTEGER NO-UNDO.
-o:INIT().
+o:init().
+"
+    );
+}
+
+/// The format pass keeps the spelling of a declared name, at its declaration and
+/// at every use, and of a member after `:`.
+#[test]
+fn declared_names_and_members_keep_their_spelling_in_the_format_pass() {
+    let src = "\
+Def var Procedure as charact format \"x(76)\" Label \"L\".
+def temp-table tt no-undo field Init as int field Term as char.
+procedure Input:
+  def input param Image as char no-undo.
+  message Image.
+end.
+Update Procedure.
+if Procedure matches \"*.p\" then message tt.Init tt.Term.
+o:Add(\"a\", 1).
+";
+    assert_eq!(
+        fmt_full(src),
+        "\
+DEFINE VARIABLE Procedure AS CHARACTER FORMAT \"x(76)\" LABEL \"L\".
+DEFINE TEMP-TABLE tt NO-UNDO FIELD Init AS INTEGER FIELD Term AS CHARACTER.
+procedure Input:
+    DEFINE input PARAMETER Image AS CHARACTER NO-UNDO.
+    MESSAGE Image.
+END.
+UPDATE Procedure.
+IF Procedure MATCHES \"*.p\" THEN MESSAGE tt.Init tt.Term.
+o:Add(\"a\", 1).
 "
     );
 }

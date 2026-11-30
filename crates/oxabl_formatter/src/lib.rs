@@ -45,6 +45,7 @@
 
 mod attach;
 mod blanks;
+mod declared;
 mod guard;
 mod ir;
 mod keyword_fix;

@@ -647,3 +647,47 @@ DEFINE VARIABLE b as INTEGER no-undo.
 "
     );
 }
+
+/// A declared name keeps its spelling at the declaration and at every use, and a
+/// member after `:` keeps it too.
+#[test]
+fn declared_names_and_members_keep_their_spelling() {
+    let text = "\
+Def var Procedure as charact no-undo.
+def temp-table tt no-undo field Init as int.
+Update Procedure.
+if Procedure matches \"*.p\" then message tt.Init.
+o:Add(\"a\", 1).
+";
+    let (_dir, mut session, path) = open(UPPER, text);
+    let mut fixed = |kind: &'static str| {
+        let offered = actions(
+            &mut session,
+            &path,
+            range(WHOLE.0, WHOLE.1),
+            only(kind),
+            None,
+        );
+        apply(text, &path, &the_action(&offered, kind))
+    };
+    assert_eq!(
+        fixed(CASE_KIND),
+        "\
+DEF VAR Procedure AS CHARACT NO-UNDO.
+DEF TEMP-TABLE tt NO-UNDO FIELD Init AS INT.
+UPDATE Procedure.
+IF Procedure MATCHES \"*.p\" THEN MESSAGE tt.Init.
+o:Add(\"a\", 1).
+"
+    );
+    assert_eq!(
+        fixed(EXPAND_KIND),
+        "\
+DEFINE VARIABLE Procedure as CHARACTER no-undo.
+DEFINE temp-table tt no-undo field Init as INTEGER.
+Update Procedure.
+if Procedure matches \"*.p\" then message tt.Init.
+o:Add(\"a\", 1).
+"
+    );
+}

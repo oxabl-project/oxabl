@@ -15,8 +15,8 @@
 //! macro reference, and never a token of a preprocessor directive line: the name
 //! and the text of a `&SCOPED-DEFINE`, and the condition of an `&IF`, are text
 //! that the preprocessor reads. Never a word of a file name or a class name,
-//! which the compiler finds by their spelling, and never an expansion of a
-//! member after `:`. A word written together with a `{&name}` reference
+//! which the compiler finds by their spelling, never a member after `:`, and never
+//! a word spelled like a name that the file declares (`declared`). A word written together with a `{&name}` reference
 //! (`DEF{&x}`) is part of a longer word after expansion, so it is left alone.
 //!
 //! # Why a word that only abbreviates a keyword needs proof
@@ -214,8 +214,6 @@ struct Scan<'a> {
     toks: &'a [Token],
     /// By token: the formatter's verdict that the word is a name.
     is_name: Vec<bool>,
-    /// By token: a member after a `:`, which an expansion must leave alone.
-    is_member: Vec<bool>,
     /// By token: inside a preprocessor directive line, or next to a macro
     /// reference.
     shielded: Vec<bool>,
@@ -240,8 +238,7 @@ impl<'a> Scan<'a> {
         Scan {
             source,
             toks,
-            is_name: keywords::name_uses(source, toks),
-            is_member: keywords::member_words(source, toks),
+            is_name: keywords::name_uses(source, toks, program),
             shielded: shielded_tokens(toks),
             prev,
             unmodelled: unmodelled_spans(program),
@@ -257,8 +254,8 @@ impl<'a> Scan<'a> {
         }
         let raw = tok.slice(self.source);
         // A word that only abbreviates a keyword may be a name, so it needs proof.
-        let abbreviation = canonical_keyword(tok.kind)
-            .filter(|full| !raw.eq_ignore_ascii_case(full) && !self.is_member[i]);
+        let abbreviation =
+            canonical_keyword(tok.kind).filter(|full| !raw.eq_ignore_ascii_case(full));
         let proven = abbreviation.is_none() || self.may_expand(i, raw);
         let mut text = raw.to_string();
         let mut expanded = false;

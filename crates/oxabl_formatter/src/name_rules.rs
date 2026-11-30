@@ -8,27 +8,34 @@
 //! - **A path.** An unquoted file name (`RUN src/init.p`, `INPUT FROM
 //!   data/input.txt`, `OUTPUT TO report\out.txt`) is lexed as several words. A run
 //!   of tokens with no whitespace between them that holds a `/` or a `\` is one
-//!   operand, and none of its words is a keyword. So is a run that holds a `.`
-//!   between two word characters, when it follows a word that takes a file name
-//!   (`RUN`, `COMPILE`, `INPUT FROM`, `OUTPUT TO`, `THROUGH`, `FILE`, `OS-COPY`
-//!   and the other `OS-` file statements); `b.Class` is a field, not a file. The
-//!   compiler finds a file by its spelling, and on UNIX the lookup is
-//!   case-sensitive.
+//!   operand, and none of its words is a keyword, unless the run holds an operator
+//!   or a parenthesis and no file-taking keyword comes before it (`a/int(a)` is a
+//!   division). So is a run that holds a `.` between two word characters, when it
+//!   follows a word that takes a file name (`RUN`, `COMPILE`, `INPUT FROM`,
+//!   `OUTPUT TO`, `THROUGH`, `FILE`, `OS-COPY` and the other `OS-` file
+//!   statements; a named stream may sit between `INPUT` and `FROM`), and so is the
+//!   first word there when it has no period (`INPUT FROM init.`), unless it is a
+//!   keyword in the place of a file (`TERMINAL`, `VALUE`, ...). `OS-COPY`,
+//!   `OS-RENAME` and `OS-APPEND` take a second file name. `b.Class` is a field,
+//!   not a file. The compiler finds a file by its spelling, and on UNIX the lookup
+//!   is case-sensitive.
 //! - **A class.** The operand of `NEW`, the type of `CAST` and `TYPE-OF`, and the
 //!   word before a `:` that a member follows (a static access, `Format:Instance`).
 //!   A class is found by its file name, so `NEW LOG()` and `NEW Log()` are
 //!   different programs, and `AS VARIABLE` is not `AS Variable`.
-//! - **A type after `AS` or `RETURNS`.** A word that is not a built-in data type
-//!   is a class. An abbreviation of a built-in data type that is written in the
-//!   case of a class (`Log`, `Int`) is a class too when the file has, or may
-//!   have, a `USING`: a statement, or an include reference that can bring one.
-//!   `int`, `INT`, `integer`, `INTEGER` and `Integer` stay keywords. A class of
-//!   the same package needs no `USING`, and no token shows that one exists, so
-//!   a class named like a built-in type, in a file with no `USING`, is a limit.
+//! - **A type after `AS` or `RETURNS`, or in a method header.** A word that is not
+//!   a built-in data type is a class. An abbreviation of a built-in data type that
+//!   is written in the case of a class (`Log`, `Int`) is a class too when the file
+//!   has, or may have, a `USING`: a statement, or an include reference that can
+//!   bring one. `int`, `INT`, `integer`, `INTEGER` and `Integer` stay keywords. A
+//!   class of the same package needs no `USING`, and no token shows that one
+//!   exists, so a class named like a built-in type, in a file with no `USING`, is
+//!   a limit. A system handle in the case of a class (`Session`) is a class in
+//!   the same files.
 //!
-//! A member after a `:` is not a name. Its case does not change the program, but
-//! its expansion does (`o:Init()` is not `o:INITIAL()`), so [`member_words`] flags
-//! it for the passes that expand.
+//! A member after a `:` is not a name, but neither its case nor its expansion is
+//! the keyword pass's to change (`o:Init()` is not `o:INITIAL()`, and
+//! `JsonObject:Add` is not `:ADD`), so [`member_words`] flags it.
 
 use oxabl_common::SYSTEM_HANDLES;
 use oxabl_lexer::{Kind, Token};
@@ -65,15 +72,21 @@ fn is_word(source: &str, tok: &Token) -> bool {
 fn path_operands(source: &str, toks: &[Token], names: &mut [bool]) {
     let word_edge = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let mut start = 0;
+    // The first token of the run before the current one.
+    let mut previous = None;
     while start < toks.len() {
         let mut end = start + 1;
         while end < toks.len() && toks[end - 1].end == toks[end].start {
             end += 1;
         }
         let run = &toks[start..end];
+        let first = takes_file_name(toks, start);
+        // A slash in an expression (`a/int(a)`) divides: a run that holds an
+        // operator or a parenthesis is a path only after a file-taking keyword.
         let separated = run
             .iter()
-            .any(|t| t.kind == Kind::Slash || t.slice(source).contains('\\'));
+            .any(|t| t.kind == Kind::Slash || t.slice(source).contains('\\'))
+            && (first || !run.iter().any(|t| is_expression_token(t.kind)));
         let dotted = || {
             run.iter().enumerate().any(|(k, t)| {
                 t.kind == Kind::Period
@@ -83,13 +96,37 @@ fn path_operands(source: &str, toks: &[Token], names: &mut [bool]) {
                     && word_edge(run[k + 1].slice(source).chars().next())
             })
         };
-        if separated || (takes_file_name(toks, start) && dotted()) {
+        // `OS-COPY from to`: the second operand is a file name too.
+        let second =
+            previous.is_some_and(|p| takes_two_file_names(toks, p) && takes_file_name(toks, p));
+        if separated || ((first || second) && dotted()) {
             for (k, t) in run.iter().enumerate() {
                 names[start + k] = is_word(source, t);
             }
+        } else if (first || second) && is_word(source, &run[0]) && !is_file_source(run[0].kind) {
+            // A bare word (`INPUT FROM init.`): its first token, not the period
+            // that ends the statement.
+            names[start] = true;
         }
+        previous = Some(start);
         start = end;
     }
+}
+
+fn is_expression_token(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::LeftParen | Kind::RightParen | Kind::Star | Kind::Plus | Kind::Minus | Kind::Equals
+    )
+}
+
+/// The words that follow a file-taking keyword and are keywords, not file names:
+/// `INPUT FROM TERMINAL`, `OUTPUT TO VALUE(x)`, `OUTPUT TO PRINTER`.
+fn is_file_source(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Value | Kind::Terminal | Kind::Printer | Kind::OsDir | Kind::Clipboard | Kind::Null
+    )
 }
 
 /// Whether the tokens before `at` end with a word that a file name follows.
@@ -112,10 +149,31 @@ fn takes_file_name(toks: &[Token], at: usize) -> bool {
             | Kind::OsDelete
             | Kind::OsRename,
         ) => true,
-        Some(Kind::From) => before.next() == Some(Kind::Input),
-        Some(Kind::To) => before.next() == Some(Kind::Output),
+        Some(Kind::From) => stream_direction(before) == Some(Kind::Input),
+        Some(Kind::To) => stream_direction(before) == Some(Kind::Output),
         _ => false,
     }
+}
+
+/// `INPUT` or `OUTPUT` before a `FROM` or `TO`, with an optional `STREAM name`
+/// between: the kinds that come before, nearest first.
+fn stream_direction(mut before: impl Iterator<Item = Kind>) -> Option<Kind> {
+    match before.next() {
+        Some(Kind::Stream) => None,
+        Some(kind @ (Kind::Input | Kind::Output)) => Some(kind),
+        // `INPUT STREAM s FROM`: the word is the stream, and `STREAM` precedes it.
+        Some(_) if before.next() == Some(Kind::Stream) => before.next(),
+        _ => None,
+    }
+}
+
+/// Whether the file-taking keyword before the run at `at` has two file operands.
+fn takes_two_file_names(toks: &[Token], at: usize) -> bool {
+    toks[..at]
+        .iter()
+        .rev()
+        .find(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+        .is_some_and(|t| matches!(t.kind, Kind::OsAppend | Kind::OsCopy | Kind::OsRename))
 }
 
 /// Whether the file has a `USING` statement or an include reference.
@@ -176,11 +234,48 @@ impl Rules<'_> {
             && self.is_word_at(p + 2)
             && self.touches(p + 1, p + 2)
             && !opens_block(self.kind(p))
-            && !is_system_handle(self.toks[self.sig[p]].slice(self.source))
+            && !self.is_system_handle_use(p)
     }
 
+    /// Whether the word at `p` comes after `METHOD` and its modifiers, and a name
+    /// and `(` follow it: the return type of a method.
+    fn is_method_type(&self, p: usize) -> bool {
+        let mut q = p;
+        while q > 0 {
+            q -= 1;
+            match self.kind(q) {
+                Kind::Method => {
+                    return self.is_word_at(p + 1)
+                        && p + 2 < self.sig.len()
+                        && self.kind(p + 2) == Kind::LeftParen;
+                }
+                Kind::Public
+                | Kind::Private
+                | Kind::Protected
+                | Kind::KwStatic
+                | Kind::Abstract
+                | Kind::Override
+                | Kind::Final => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// A system handle (`SESSION:DATE-FORMAT`). A word in the case of a class
+    /// (`Session`) in a file that may import one is a class: the case of a handle
+    /// does not change the program, and the case of a class does.
+    fn is_system_handle_use(&self, p: usize) -> bool {
+        let word = self.toks[self.sig[p]].slice(self.source);
+        is_system_handle(word) && !(self.may_use && has_class_case(word) && !word.contains('-'))
+    }
+
+    /// The word after `AS` or `RETURNS`, or the return type of a method header
+    /// (`METHOD PUBLIC Foo Bar()`).
     fn is_type_after_as(&self, p: usize) -> bool {
-        if p == 0 || !matches!(self.kind(p - 1), Kind::KwAs | Kind::Returns) {
+        if p == 0
+            || !(matches!(self.kind(p - 1), Kind::KwAs | Kind::Returns) || self.is_method_type(p))
+        {
             return false;
         }
         let tok = &self.toks[self.sig[p]];
@@ -195,7 +290,7 @@ impl Rules<'_> {
 }
 
 /// By token: whether a word follows a `:` or `::` that touches it, so it is a
-/// member whose spelling an expansion must not change.
+/// member whose spelling a keyword pass must not change.
 pub(crate) fn member_words(source: &str, toks: &[Token]) -> Vec<bool> {
     let sig: Vec<usize> = (0..toks.len())
         .filter(|&i| !matches!(toks[i].kind, Kind::Comment | Kind::Eof))
