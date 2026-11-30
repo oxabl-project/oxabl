@@ -12,8 +12,8 @@ use tempfile::TempDir;
 const CONFIG: &str = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
      [workspace.lint]\nenable = [\"strict.handles\"]\n";
 
-/// The free sits after a `DO` the parser cannot read, so recovery closes the
-/// procedure first.
+/// The free sits after a `DO` header with a second lock, a parse error as in
+/// the compiler, so recovery closes the procedure first.
 const MOVED_FREE: &str = "\
 DEFINE VARIABLE lx AS LOGICAL NO-UNDO.
 PROCEDURE b:
@@ -22,7 +22,7 @@ PROCEDURE b:
   main:
   DO ON ERROR UNDO main, LEAVE main
      ON STOP UNDO main, LEAVE main
-     PRESELECT EACH ttx
+     PRESELECT EACH ttx NO-LOCK NO-LOCK
   :
     lx = TRUE.
   END.

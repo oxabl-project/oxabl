@@ -1023,16 +1023,18 @@ impl Parser<'_> {
     fn parse_can_find_options(
         &mut self,
     ) -> ParseResult<(oxabl_ast::LockType, Option<ExprId>, bool)> {
-        // The record-phrase options may come in any order; the first explicit
-        // lock type wins and WHERE may appear once.
+        // The record-phrase options may come in any order; the lock and WHERE
+        // may appear once.
         let mut lock_type = None;
         let mut where_clause = None;
         let mut no_error = false;
         loop {
             match self.peek().kind {
                 Kind::NoLock | Kind::ShareLock | Kind::ExclusiveLock | Kind::Preprop => {
-                    let parsed = self.parse_lock_type();
-                    lock_type.get_or_insert(parsed);
+                    self.parse_record_lock(&mut lock_type)?;
+                }
+                Kind::NoPrefetch => {
+                    self.advance();
                 }
                 Kind::KwWhere if where_clause.is_none() => {
                     self.advance();
