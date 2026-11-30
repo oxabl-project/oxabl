@@ -65,7 +65,7 @@
 //! | NL002 | [`unknown_propagation`]     | `strict.nulls`        | a local that may hold `?` in arithmetic whose result is stored or displayed |
 //! | NL003 | [`field_after_failed_find`] | `strict.nulls`        | a buffer field used after a `FIND ... NO-ERROR` that may have failed |
 //! | NL004 | [`nullable_db_field`]       | `strict.nulls`        | a database field that starts at `?` and is not mandatory, in a comparison or arithmetic |
-//! | NL005 | [`missing_return`]          | `strict.nulls`        | a method, function or property getter with a return type that can end without `RETURN` |
+//! | NL005 | [`missing_return`]          | `strict.nulls`        | a method, function or property getter with a return type that can end without `RETURN`, or `RETURN` with no value |
 //!
 //! The `HD` rules read one analysis of the file's dynamic objects
 //! (`oxabl_handles`), the `LK` rules and `TX001`-`TX005` one analysis of

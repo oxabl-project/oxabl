@@ -1538,17 +1538,18 @@ before this change, and none of the second.
 
 ### 9.13 The rule NL005 `missing-return`
 
-A method, user function or computed property getter with a return type returns `?` on a path that reaches its end with no `RETURN`. The rule reads the flow graph of the unit (section 5) and asks whether a `Normal` edge from a reachable node enters the `Return` exit. A `RETURN`, `RETURN ERROR`, `UNDO, RETURN`, `UNDO, THROW`, `THROW`, `STOP` and `QUIT` use other edges, so they end a path. The facts the rule needs, with their confidence:
+A method, user function or computed property getter with a return type returns `?` on a path that reaches its end with no `RETURN`, and on a `RETURN.` with no value. The rule reads the flow graph of the unit (section 5) and asks whether a `Normal` edge from a reachable node enters the `Return` exit. A `RETURN value`, `RETURN ERROR`, `RETURN NO-APPLY`, `UNDO, RETURN`, `UNDO, THROW`, `THROW`, `STOP` and `QUIT` use other edges, so they end a path. A plain `RETURN.` is found in the tokens of each `Return` statement of the routine's own body (an `ON` trigger block is another body). The facts the rule needs, with their confidence:
 
 | # | Fact | Confidence |
 |---|---|---|
-| R1 | The compiler accepts a method or function that can reach its end, and the caller gets `?`. | Seen in real code. High. |
-| R2 | A bare `RETURN.` in a method with a return type is not a path to the end. The rule leaves it alone, whatever the compiler does with it. | Not asked. A wrong answer here hides a finding, and never makes one. |
+| R1 | The compiler accepts a typed method or function that can reach its end, with no warning, and the caller gets `?`. | Compiler 12.8.9 for a method; seen in real code. High. |
+| R2 | `METHOD PUBLIC LOGICAL m(): RETURN. END METHOD.` and `FUNCTION f RETURNS LOGICAL (): RETURN. END FUNCTION.` compile with warning 2750 ("RETURN statement in user defined function or method m is missing a return value expression. At runtime it will return the unknown value.") and return `?`. The rule reports each plain `RETURN.` of a typed method, function or getter. `RETURN ERROR`, `RETURN NO-APPLY` and `UNDO, RETURN` are not reported: they are not a return of `?` to the caller. | Compiler 12.8.9. High. |
 | R3 | An error reaches the end of the unit only through a `CATCH` block or an `ON ... UNDO, LEAVE` or `NEXT` phrase. The default handling of a block (F1 and F2 of section 5: `UNDO, RETRY`, turned into a leave) is not followed. | The default is recalled, not checked (section 5). The rule stays on the safe side: with the default followed, every `DO TRANSACTION` block that holds the only `RETURN` would be reported. |
 | R4 | `DO WHILE TRUE:` and `DO WHILE YES:` do not end by their test. The flow graph keeps the exit edge of the test, so the rule skips it. | High. |
-| R5 | A unit with an unexpanded include, an elided `{&name}` or an `&IF` in its body, and a file with a recovered parse, is not judged. | Fail closed. |
+| R5 | A unit with an unexpanded include, an elided `{&name}` or an `&IF` in its body gets no fall-off finding. A file with a recovered parse gets no finding. A plain `RETURN.` statement in such a unit is still reported, because it does not depend on the flow. | Fail closed. |
+| R6 | A computed `GET` that can fall off its end (`IF TRUE THEN RETURN 1. END GET.`) compiles with no warning, as a method does. The rule reports it, on the `END GET`. | Compiler 12.8.9. High. |
 
-The getter of a property falls off its end in the same way as a method. The rule reports it, on the `END GET`. A `SET` accessor, a constructor and a destructor have no value to return.
+A `SET` accessor, a constructor and a destructor have no value to return.
 
 ## 10. Calls and signatures
 

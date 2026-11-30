@@ -58,7 +58,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | NL002 | `unknown-propagation` | `strict.nulls` | A possibly unknown variable in arithmetic that is stored or displayed. |
 | NL003 | `field-after-failed-find` | `strict.nulls` | A buffer field used after a FIND ... NO-ERROR that may have failed, with no AVAILABLE test. |
 | NL004 | `nullable-db-field` | `strict.nulls` | A database field that starts at `?` and is not mandatory, used without a test for `?`. |
-| NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, so it returns `?`. |
+| NL005 | `missing-return` | `strict.nulls` | A method, function or property getter with a return type that has a path to its end with no RETURN, or a `RETURN.` with no value, so it returns `?`. |
 | CL001 | `run-value` | `strict.calls` | RUN VALUE(...) with a target chosen at run time. |
 | CL002 | `dynamic-invoke` | `strict.calls` | DYNAMIC-FUNCTION, DYNAMIC-INVOKE, DYNAMIC-NEW, DYNAMIC-PROPERTY and CALL objects. |
 | CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. |

@@ -1,5 +1,6 @@
 //! `oxabl check` and `missing-return` (NL005): a method, function or property
-//! getter with a return type whose body can reach its end without `RETURN`.
+//! getter with a return type whose body can reach its end without `RETURN`, or
+//! that has a `RETURN.` with no value (compiler warning 2750).
 //!
 //! All fixtures are synthetic ABL.
 
@@ -165,7 +166,6 @@ fn a_path_that_leaves_the_routine_does_not_reach_the_end() {
             "a transaction block with the default error handling",
             "    DO TRANSACTION:\n      p = 1 / p.\n      RETURN TRUE.\n    END.",
         ),
-        ("a bare return", "    RETURN."),
     ];
     for (what, body) in cases {
         assert_none(what, "m.cls", &method(body));
@@ -346,4 +346,117 @@ fn an_include_that_was_not_expanded_hides_the_end_of_the_routine() {
     assert!(expanded.is_empty(), "{expanded:?}");
     let unexpanded = check_args(CONFIG, &files, &["--no-preprocess", "f.p"]);
     assert!(unexpanded.is_empty(), "{unexpanded:?}");
+}
+
+const NO_VALUE: &str = "returns LOGICAL, but this RETURN has no value and returns ?";
+
+#[test]
+fn a_return_with_no_value_in_a_typed_method_is_reported_on_the_statement() {
+    let found = check(
+        "m.cls",
+        &method("    IF p = 1 THEN RETURN.\n    RETURN TRUE."),
+    );
+    assert_eq!(
+        found,
+        [Finding {
+            line: 3,
+            column: 19,
+            message: format!("`m` {NO_VALUE}"),
+        }]
+    );
+}
+
+#[test]
+fn every_return_with_no_value_is_reported_also_when_the_end_is_reached() {
+    let found = check("m.cls", &method("    IF p = 1 THEN RETURN.\n    RETURN."));
+    let at: Vec<(u64, u64)> = found.iter().map(|f| (f.line, f.column)).collect();
+    assert_eq!(at, [(3, 19), (4, 5)], "{found:?}");
+
+    let found = check("m.cls", &method("    IF p = 1 THEN RETURN.\n    p = 2."));
+    let at: Vec<(u64, u64)> = found.iter().map(|f| (f.line, f.column)).collect();
+    assert_eq!(at, [(3, 19), (5, 3)], "{found:?}");
+}
+
+#[test]
+fn a_return_with_no_value_in_a_function_or_getter_is_reported() {
+    let source = "FUNCTION f RETURNS LOGICAL (INPUT x AS INTEGER):\n  RETURN.\nEND FUNCTION.\n";
+    assert_eq!(
+        check("f.p", source),
+        [Finding {
+            line: 2,
+            column: 3,
+            message: format!("`f` {NO_VALUE}"),
+        }]
+    );
+    let source = "CLASS M:\n  DEFINE PUBLIC PROPERTY P AS CHARACTER NO-UNDO\n    GET:\n      RETURN.\n    END GET.\n    SET.\nEND CLASS.\n";
+    assert_eq!(
+        check("m.cls", source),
+        [Finding {
+            line: 4,
+            column: 7,
+            message: "The getter of `P` returns CHARACTER, but this RETURN has no value and \
+                      returns ?"
+                .to_string(),
+        }]
+    );
+}
+
+#[test]
+fn a_return_with_no_value_is_found_in_nested_blocks() {
+    let body = "    DO ON ERROR UNDO, THROW:\n      CASE p:\n        WHEN 1 THEN RETURN.\n        OTHERWISE RETURN TRUE.\n      END CASE.\n      CATCH e AS Progress.Lang.Error:\n        RETURN.\n      END CATCH.\n      FINALLY:\n        p = 0.\n      END FINALLY.\n    END.";
+    let found = check("m.cls", &method(body));
+    let at: Vec<(u64, u64)> = found.iter().map(|f| (f.line, f.column)).collect();
+    assert_eq!(at, [(5, 21), (9, 9)], "{found:?}");
+}
+
+#[test]
+fn only_a_plain_return_counts_as_a_return_with_no_value() {
+    let cases = [
+        ("a value", "    RETURN TRUE."),
+        ("return error", "    RETURN ERROR."),
+        ("return error with a message", "    RETURN ERROR \"no\"."),
+        ("return no-apply", "    RETURN NO-APPLY."),
+        (
+            "undo and return",
+            "    DO ON ERROR UNDO, RETURN:\n      p = 1 / p.\n      RETURN TRUE.\n    END.\n    UNDO, RETURN ERROR.",
+        ),
+    ];
+    for (what, body) in cases {
+        assert_none(what, "m.cls", &method(body));
+    }
+}
+
+#[test]
+fn a_return_with_no_value_is_fine_where_nothing_is_returned() {
+    let source = "CLASS M:\n  \
+        CONSTRUCTOR PUBLIC M():\n    RETURN.\n  END CONSTRUCTOR.\n  \
+        DESTRUCTOR PUBLIC M():\n    RETURN.\n  END DESTRUCTOR.\n  \
+        METHOD PUBLIC VOID v():\n    RETURN.\n  END METHOD.\n  \
+        DEFINE PUBLIC PROPERTY Q AS CHARACTER NO-UNDO GET:\n    RETURN \"q\".\n  END GET.\n  \
+        SET(INPUT v AS CHARACTER):\n    RETURN.\n  END SET.\n\
+        END CLASS.\n";
+    assert_none("no value to return", "m.cls", source);
+    let source = "PROCEDURE p:\n  RETURN.\nEND PROCEDURE.\nRETURN.\n";
+    assert_none("a procedure", "p.p", source);
+}
+
+#[test]
+fn a_return_with_no_value_in_a_routine_of_an_unknown_shape_is_still_reported() {
+    let source = "FUNCTION f RETURNS LOGICAL (INPUT x AS INTEGER):\n  IF x = 1 THEN RETURN.\n  {missing.i}\nEND FUNCTION.\n";
+    let found = check("f.p", source);
+    let at: Vec<(u64, u64)> = found.iter().map(|f| (f.line, f.column)).collect();
+    assert_eq!(at, [(2, 17)], "{found:?}");
+}
+
+#[test]
+fn a_return_with_no_value_in_a_recovered_parse_is_not_reported() {
+    let source =
+        "FUNCTION f RETURNS LOGICAL (INPUT x AS INTEGER):\n  RETURN.\n  IF THEN.\nEND FUNCTION.\n";
+    assert_none("a recovered parse", "f.p", source);
+}
+
+#[test]
+fn a_return_in_a_trigger_block_of_the_routine_is_not_the_routines_return() {
+    let body = "    ON CHOOSE OF hButton DO:\n      RETURN NO-APPLY.\n    END.\n    ON ENTRY OF hButton DO:\n      RETURN.\n    END.\n    RETURN TRUE.";
+    assert_none("a trigger block", "m.cls", &method(body));
 }

@@ -1,14 +1,18 @@
 //! `missing-return` lint (NL005), group `strict.nulls`.
 //!
 //! Fires on a method, user function or computed property getter with a return
-//! type whose body can reach its end without a `RETURN`. On that path the
-//! routine returns the unknown value `?`.
+//! type whose body can reach its end without a `RETURN`, and on a `RETURN`
+//! with no value in such a routine. On that path the routine returns the
+//! unknown value `?`.
 //!
 //! # Why
 //!
-//! The compiler accepts a typed routine that falls off its end. A caller that
-//! reads the result then gets `?`, and a test such as `IF NOT hasLines(n)`
-//! skips both branches.
+//! The compiler accepts a typed routine that falls off its end, with no
+//! warning. A caller that reads the result then gets `?`, and a test such as
+//! `IF NOT hasLines(n)` skips both branches. A `RETURN.` with no value in a
+//! typed method or function compiles with warning 2750 and returns `?` too. A
+//! computed `GET` that falls off its end compiles with no warning, as a method
+//! does.
 //!
 //! ```abl
 //! CLASS Flow:
@@ -33,24 +37,32 @@
 //!
 //! # What is and is not reported
 //!
-//! One diagnostic per routine, on its `END METHOD`, `END FUNCTION` or
-//! `END GET`. A path that leaves with `RETURN` (with or without a value),
-//! `RETURN ERROR`, `UNDO, RETURN`, `UNDO, THROW`, `THROW`, `STOP` or `QUIT`
-//! does not reach the end, and neither does a loop that nothing leaves. An
-//! error counts as a path to the end only when the author handled it: a
-//! `CATCH` block that falls through, or an `ON ERROR UNDO, LEAVE` phrase. The
-//! routine then returns `?` after the error was handled. The default error
-//! handling of a block is not followed.
+//! Two kinds of finding, with the same code:
+//!
+//! - A path that falls off the end of the routine: one diagnostic per routine,
+//!   on its `END METHOD`, `END FUNCTION` or `END GET`. A path that leaves with
+//!   `RETURN value`, `RETURN ERROR`, `RETURN NO-APPLY`, `UNDO, RETURN`,
+//!   `UNDO, THROW`, `THROW`, `STOP` or `QUIT` does not reach the end, and
+//!   neither does a loop that nothing leaves. An error counts as a path to the
+//!   end only when the author handled it: a `CATCH` block that falls through,
+//!   or an `ON ERROR UNDO, LEAVE` phrase. The routine then returns `?` after
+//!   the error was handled. The default error handling of a block is not
+//!   followed.
+//! - A `RETURN.` with no value: one diagnostic on each such statement. Only a
+//!   plain `RETURN.` counts. `RETURN ERROR`, `RETURN NO-APPLY` and
+//!   `UNDO, RETURN` are other statements.
 //!
 //! Not reported:
 //!
 //! - a `VOID` method, a constructor, a destructor and a `SET` accessor;
 //! - an `ABSTRACT` method, a `FORWARD` or `IN` function and an automatic
 //!   property accessor: they have no body;
-//! - a routine whose flow the analysis does not know exactly: a recovered
-//!   parse, an include that was not expanded, a `{&name}` that expanded to
-//!   nothing inside it, a statement the control-flow graph cannot place, or an
-//!   `&IF` that the preprocessor did not decide;
+//! - a recovered parse, which no finding of the rule is made for;
+//! - a routine whose flow the analysis does not know exactly: an include that
+//!   was not expanded, a `{&name}` that expanded to nothing inside it, a
+//!   statement the control-flow graph cannot place, or an `&IF` that the
+//!   preprocessor did not decide. Such a routine gets no fall-off finding. A
+//!   `RETURN.` in it is still reported, because the statement is plain text;
 //! - a `DO WHILE TRUE` loop, which only `RETURN`, `LEAVE` and a handled error
 //!   leave.
 
@@ -71,11 +83,13 @@ pub const GROUP: &str = "strict.nulls";
 /// Severity when the config does not set one.
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.
-pub const DESCRIPTION: &str = "A method or function with a return type that can end without RETURN";
+pub const DESCRIPTION: &str =
+    "A method or function with a return type that can end, or RETURN, without a value";
 
 /// A routine with a return type, as the AST gives it.
 struct Candidate {
     stmt: NodeId,
+    body: StmtList,
     kind: UnitKind,
     name: String,
     /// The return type as a message names it.
@@ -112,6 +126,7 @@ pub fn check(program: StmtList, ctx: &AnalysisContext, shared: &RunShared) -> Ve
     let tokens = shared.tokens(ctx);
     let mut diags = Vec::new();
     for c in &found.list {
+        diags.extend(bare_returns(ctx, tokens, c));
         for cfg in flow
             .units_defined_by(c.stmt)
             .filter(|u| u.unit().kind == c.kind)
@@ -137,6 +152,7 @@ impl Visitor for Candidates<'_> {
                 return_type: Some(ty),
                 extent,
                 name,
+                body,
                 ..
             } => {
                 let mut ty = type_name(ty);
@@ -145,6 +161,7 @@ impl Visitor for Candidates<'_> {
                 }
                 self.list.push(Candidate {
                     stmt: stmt.id,
+                    body: *body,
                     kind: UnitKind::Method,
                     name: self.pools.ident(*name).to_string(),
                     ty,
@@ -153,9 +170,13 @@ impl Visitor for Candidates<'_> {
                 });
             }
             StatementKind::Function {
-                name, return_type, ..
+                name,
+                return_type,
+                body,
+                ..
             } => self.list.push(Candidate {
                 stmt: stmt.id,
+                body: *body,
                 kind: UnitKind::Function,
                 name: self.pools.ident(*name).to_string(),
                 ty: type_name(return_type),
@@ -163,13 +184,14 @@ impl Visitor for Candidates<'_> {
                 fallback: name.span,
             }),
             StatementKind::Property(def) => {
-                if let (Some(_), Some(span)) = (def.get_body, def.get_span) {
+                if let (Some(body), Some(span)) = (def.get_body, def.get_span) {
                     let mut ty = type_name(&def.data_type);
                     if def.extent.is_some() {
                         ty.push_str(" EXTENT");
                     }
                     self.list.push(Candidate {
                         stmt: stmt.id,
+                        body,
                         kind: UnitKind::PropertyGet,
                         name: self.pools.ident(def.name).to_string(),
                         ty,
@@ -181,6 +203,66 @@ impl Visitor for Candidates<'_> {
             _ => {}
         }
         true
+    }
+}
+
+/// The statements `RETURN.` of a routine's own body: no value, no `ERROR`, no
+/// `NO-APPLY`, no `UNDO`. The compiler warns about each (2750) and the routine
+/// returns `?`.
+struct BareReturns<'a> {
+    tokens: &'a [Token],
+    spans: Vec<Span>,
+}
+
+impl Visitor for BareReturns<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::Return(None) if is_plain_return(self.tokens, stmt.span) => {
+                self.spans.push(stmt.span);
+                true
+            }
+            // A trigger block returns for itself.
+            StatementKind::On { .. } => false,
+            _ => true,
+        }
+    }
+}
+
+/// Whether the tokens of the statement at `span` are `RETURN` and the period.
+fn is_plain_return(tokens: &[Token], span: Span) -> bool {
+    let from = tokens.partition_point(|t| t.start < span.start);
+    let mut own = tokens[from..].iter().take_while(|t| t.start < span.end);
+    matches!(
+        (own.next(), own.next(), own.next()),
+        (Some(r), Some(p), None) if r.kind == Kind::KwReturn && p.kind == Kind::Period
+    )
+}
+
+fn bare_returns(ctx: &AnalysisContext, tokens: &[Token], c: &Candidate) -> Vec<Diagnostic> {
+    let mut found = BareReturns {
+        tokens,
+        spans: Vec::new(),
+    };
+    walk_block(&mut found, ctx.pools, c.body);
+    let what = what(c);
+    found
+        .spans
+        .into_iter()
+        .map(|at| {
+            let message = format!(
+                "{what} returns {}, but this RETURN has no value and returns ?",
+                c.ty
+            );
+            Diagnostic::warning(NL005, message, file_span(ctx, at))
+                .with_help("Give `RETURN` a value.".to_string())
+        })
+        .collect()
+}
+
+fn what(c: &Candidate) -> String {
+    match c.kind {
+        UnitKind::PropertyGet => format!("The getter of `{}`", c.name),
+        _ => format!("`{}`", c.name),
     }
 }
 
@@ -299,10 +381,7 @@ fn has_constant_while(header: &str) -> bool {
 
 fn finding(ctx: &AnalysisContext, tokens: &[Token], c: &Candidate) -> Diagnostic {
     let at = closing_end(tokens, c.extent).unwrap_or(c.fallback);
-    let what = match c.kind {
-        UnitKind::PropertyGet => format!("The getter of `{}`", c.name),
-        _ => format!("`{}`", c.name),
-    };
+    let what = what(c);
     let message = format!(
         "{what} returns {}, but a path reaches the end without RETURN and returns ?",
         c.ty
