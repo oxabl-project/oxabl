@@ -2547,9 +2547,9 @@ pub(crate) fn spelled_as_expanded(expansion: &Expansion, root: &Path, file: &Pat
 }
 
 /// Open buffers over a file system, keyed by canonical path.
-pub(crate) struct OverlayFs {
-    pub(crate) overlay: HashMap<PathBuf, Arc<str>>,
-    pub(crate) inner: Arc<dyn FileSystem>,
+pub struct OverlayFs {
+    pub overlay: HashMap<PathBuf, Arc<str>>,
+    pub inner: Arc<dyn FileSystem>,
 }
 
 impl FileSystem for OverlayFs {

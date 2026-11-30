@@ -184,6 +184,9 @@ mod tests {
                     lsp_types::CodeActionKind::QUICKFIX,
                     lsp_types::CodeActionKind::new("source.fixKeywordCase.oxabl"),
                     lsp_types::CodeActionKind::new("source.expandAbbreviations.oxabl"),
+                    lsp_types::CodeActionKind::new("source.organizeImports"),
+                    lsp_types::CodeActionKind::new("source.organizeImports.oxabl"),
+                    lsp_types::CodeActionKind::new("source.stripAppBuilder.oxabl"),
                 ])
             ),
             other => panic!("expected code action options, got {other:?}"),

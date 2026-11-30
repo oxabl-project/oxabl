@@ -14,6 +14,9 @@ use session::{Session, file_uri};
 
 const CASE_KIND: &str = "source.fixKeywordCase.oxabl";
 const EXPAND_KIND: &str = "source.expandAbbreviations.oxabl";
+const ORGANIZE_PARENT: &str = "source.organizeImports";
+const ORGANIZE_KIND: &str = "source.organizeImports.oxabl";
+const STRIP_KIND: &str = "source.stripAppBuilder.oxabl";
 
 /// Abbreviated keywords in lower case, a macro and an include, and text that is
 /// not a keyword: a string, a comment, a name that abbreviates a keyword, a
@@ -224,7 +227,14 @@ fn the_capability_lists_the_quick_fix_and_source_kinds() {
     let provider = &session.initialized["result"]["capabilities"]["codeActionProvider"];
     assert_eq!(
         provider["codeActionKinds"],
-        json!(["quickfix", CASE_KIND, EXPAND_KIND]),
+        json!([
+            "quickfix",
+            CASE_KIND,
+            EXPAND_KIND,
+            ORGANIZE_PARENT,
+            ORGANIZE_KIND,
+            STRIP_KIND
+        ]),
         "{provider}"
     );
 }
@@ -708,5 +718,318 @@ fn the_var_statement_is_not_expanded() {
     assert_eq!(
         apply(text, &path, &the_action(&offered, EXPAND_KIND)),
         "var CHARACTER c.\nDEFINE VARIABLE d as INTEGER.\n"
+    );
+}
+
+// Organize USINGs and strip AppBuilder markup.
+
+const CLASSES: &str = "[workspace.sources]\ninclude_paths = [\"src\"]\n";
+
+/// A project whose include path `src` holds three classes.
+fn open_classes(text: &str) -> (tempfile::TempDir, Session, std::path::PathBuf) {
+    let dir = project(CLASSES);
+    for (name, file) in [
+        ("app.util.Helper", "app/util/Helper"),
+        ("app.util.Logger", "app/util/Logger"),
+        ("app.model.Order", "app/model/Order"),
+    ] {
+        let path = dir.path().join(format!("src/{file}.cls"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("CLASS {name}:\nEND CLASS.\n")).unwrap();
+    }
+    let mut session = Session::start_with(dir.path(), literal_support());
+    let path = dir.path().join("main.p");
+    session.open(&path, text);
+    (dir, session, path)
+}
+
+fn logged(answer: &Answered) -> Vec<String> {
+    answer
+        .notes
+        .iter()
+        .filter(|m| m["method"] == json!("window/logMessage"))
+        .map(|m| {
+            m["params"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+const MESSY: &str =
+    "USING app.util.Logger.\nUSING app.util.Helper.\n\nl = NEW Logger().\no = NEW Order().\n";
+const TIDY: &str =
+    "USING app.model.Order.\nUSING app.util.Logger.\n\nl = NEW Logger().\no = NEW Order().\n";
+
+#[test]
+fn organize_usings_sorts_removes_and_adds() {
+    let (_dir, mut session, path) = open_classes(MESSY);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    let action = the_action(&offered, ORGANIZE_KIND);
+    assert_eq!(action["title"], json!("Organize USINGs"));
+    assert_eq!(apply(MESSY, &path, &action), TIDY);
+}
+
+#[test]
+fn the_parent_kinds_ask_for_organize_usings() {
+    let (_dir, mut session, path) = open_classes(MESSY);
+    for want in [ORGANIZE_PARENT, "source"] {
+        let offered = actions(
+            &mut session,
+            &path,
+            range(WHOLE.0, WHOLE.1),
+            Some(&[want]),
+            None,
+        );
+        let kinds: Vec<&str> = offered
+            .iter()
+            .map(|a| a["kind"].as_str().unwrap())
+            .collect();
+        assert!(kinds.contains(&ORGANIZE_KIND), "{want}: {kinds:?}");
+    }
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        Some(&["source.organize"]),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn organize_usings_is_not_offered_for_an_automatic_request_or_when_nothing_changes() {
+    let (_dir, mut session, path) = open_classes(MESSY);
+    let automatic = actions(&mut session, &path, range(WHOLE.0, WHOLE.1), None, Some(2));
+    assert!(automatic.is_empty(), "{automatic:?}");
+    let (_dir, mut session, path) = open_classes(TIDY);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn a_using_that_may_be_needed_stays_and_the_title_says_why() {
+    let text = "USING app.util.Logger.\nUSING app.model.Order.\n\no = DYNAMIC-NEW cn ().\nl = NEW Logger().\n";
+    let (_dir, mut session, path) = open_classes(text);
+    let answer = ask(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    let action = the_action(&answer.actions, ORGANIZE_KIND);
+    assert_eq!(
+        action["title"],
+        json!(
+            "Organize USINGs (keeps 1 that may be needed: DYNAMIC-NEW can create any class by its name)"
+        )
+    );
+    assert_eq!(
+        apply(text, &path, &action),
+        "USING app.model.Order.\nUSING app.util.Logger.\n\no = DYNAMIC-NEW cn ().\nl = NEW Logger().\n"
+    );
+    assert!(
+        logged(&answer)
+            .iter()
+            .any(|m| m.contains("kept `USING app.model.Order`")),
+        "{:?}",
+        logged(&answer)
+    );
+}
+
+#[test]
+fn a_name_in_a_string_gives_no_action_and_the_log_says_why() {
+    let text = "USING app.util.Helper.\n\nDISPLAY \"Helper\".\n";
+    let (_dir, mut session, path) = open_classes(text);
+    let answer = ask(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert!(answer.actions.is_empty(), "{:?}", answer.actions);
+    assert!(
+        logged(&answer)
+            .iter()
+            .any(|m| m.contains("`helper` is written in a string")),
+        "{:?}",
+        logged(&answer)
+    );
+}
+
+#[test]
+fn organize_usings_reads_the_text_of_the_buffer_and_not_the_disk() {
+    let (dir, mut session, path) = open_classes("DISPLAY 1.\n");
+    std::fs::write(&path, MESSY).unwrap();
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+    drop(dir);
+}
+
+#[test]
+fn an_include_file_gets_no_organize_action() {
+    let dir = project(CLASSES);
+    let mut session = Session::start_with(dir.path(), literal_support());
+    let path = dir.path().join("part.i");
+    session.open(&path, "USING app.util.Logger.\nUSING app.model.Order.\n");
+    let answer = ask(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert!(answer.actions.is_empty(), "{:?}", answer.actions);
+    assert!(
+        logged(&answer).iter().any(|m| m.contains("include file")),
+        "{:?}",
+        logged(&answer)
+    );
+}
+
+const MARKED: &str = "&ANALYZE-SUSPEND _CREATE-WINDOW\nDISPLAY 1.\n/* _UIB-CODE-BLOCK-END */\n&ANALYZE-RESUME\nDISPLAY 2.\n";
+
+#[test]
+fn strip_appbuilder_removes_the_markers_and_says_what_it_costs() {
+    let (_dir, mut session, path) = open("", MARKED);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(STRIP_KIND),
+        None,
+    );
+    let action = the_action(&offered, STRIP_KIND);
+    assert_eq!(
+        action["title"],
+        json!("Strip AppBuilder markup (the file no longer opens in the AppBuilder)")
+    );
+    assert_eq!(apply(MARKED, &path, &action), "DISPLAY 1.\nDISPLAY 2.\n");
+}
+
+#[test]
+fn strip_appbuilder_is_offered_only_for_a_file_that_has_markers() {
+    let (_dir, mut session, path) = open("", "DISPLAY 1.\n/* note */\n");
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(STRIP_KIND),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+    let invoked = actions(&mut session, &path, range(WHOLE.0, WHOLE.1), None, Some(1));
+    assert!(
+        invoked.iter().all(|a| a["kind"] != json!(STRIP_KIND)),
+        "{invoked:?}"
+    );
+}
+
+#[test]
+fn strip_appbuilder_in_a_selection_touches_only_its_lines() {
+    let (_dir, mut session, path) = open("", MARKED);
+    let offered = actions(
+        &mut session,
+        &path,
+        range((0, 0), (0, 5)),
+        only(STRIP_KIND),
+        None,
+    );
+    let action = the_action(&offered, STRIP_KIND);
+    assert!(
+        action["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Strip AppBuilder markup in selection")
+    );
+    assert_eq!(
+        apply(MARKED, &path, &action),
+        "DISPLAY 1.\n/* _UIB-CODE-BLOCK-END */\n&ANALYZE-RESUME\nDISPLAY 2.\n"
+    );
+}
+
+#[test]
+fn strip_appbuilder_works_on_a_file_that_does_not_parse() {
+    let text = "&ANALYZE-SUSPEND _CREATE-WINDOW\nDEFINE VARIABLE.\n";
+    let (_dir, mut session, path) = open("", text);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(STRIP_KIND),
+        None,
+    );
+    assert_eq!(
+        apply(text, &path, &the_action(&offered, STRIP_KIND)),
+        "DEFINE VARIABLE.\n"
+    );
+}
+
+#[test]
+fn the_new_actions_follow_the_format_switch() {
+    let dir = project("[workspace.features]\nformat = false\n");
+    let mut session = Session::start_with(dir.path(), literal_support());
+    let path = dir.path().join("main.p");
+    session.open(&path, MARKED);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        Some(&["source"]),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn an_include_that_is_open_in_the_editor_is_read_as_the_editor_has_it() {
+    let text = "USING app.util.Helper.\n\n{uses.i}\n";
+    let (dir, mut session, path) = open_classes(text);
+    // On disk the include writes nothing; the unsaved buffer writes the class.
+    let include = dir.path().join("src/uses.i");
+    std::fs::write(&include, "DISPLAY 1.\n").unwrap();
+    session.open(&include, "h = NEW Helper().\n");
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+    // With no buffer for the include, the disk text counts and the `USING` is unused.
+    let (dir, mut session, path) = open_classes(text);
+    std::fs::write(dir.path().join("src/uses.i"), "DISPLAY 1.\n").unwrap();
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(ORGANIZE_KIND),
+        None,
+    );
+    assert_eq!(
+        apply(text, &path, &the_action(&offered, ORGANIZE_KIND)),
+        "{uses.i}\n"
     );
 }
