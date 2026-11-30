@@ -31,6 +31,8 @@
 //!   `oxabl/*` method register the same way and share one panic-containment wrapper.
 //! - [`server`] — the message loop, transport-agnostic so a second transport is a
 //!   second caller rather than a second loop.
+//! - [`tools`] — the questions of a coding agent about ABL code (`oxabl/tools` and
+//!   `oxabl/tool`), shared by the MCP server and any other client that offers them.
 //! - [`transport`] — the reader and writer threads of one connection; the reader
 //!   never waits on the consumer, so neither direction waits on the other.
 //!
@@ -62,6 +64,7 @@ pub mod session;
 #[cfg(unix)]
 pub mod stderr;
 mod subtypes;
+pub mod tools;
 pub mod transport;
 
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
@@ -71,8 +74,8 @@ pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, pars
 pub use listener::{Listener, Stopper, connection_over};
 pub use methods::register_methods;
 pub use registry::{
-    DaemonState, Discovery, daemon_state, discover, register, registration_path_for,
-    socket_path_for, stop_daemon, unregister,
+    DaemonState, Discovery, daemon_state, discover, process_is_alive, register,
+    registration_path_for, socket_path_for, stop_daemon, unregister,
 };
 pub use server::{serve, serve_stdio, serve_with_first};
 pub use session::{

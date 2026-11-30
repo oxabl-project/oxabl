@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 6. It is not compatible with 5: there is no
+//! The current contract is 7. It is not compatible with 6: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 6;
+pub const CONTRACT_VERSION: u32 = 7;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -64,6 +64,8 @@ pub mod method {
     pub const SYMBOL_SEARCH: &str = "oxabl/symbolSearch";
     pub const FRESHNESS: &str = "oxabl/freshness";
     pub const REINDEX: &str = "oxabl/reindex";
+    pub const TOOLS: &str = "oxabl/tools";
+    pub const TOOL: &str = "oxabl/tool";
 }
 
 /// A method this crate knows, or one it does not.
@@ -78,6 +80,8 @@ pub enum Method {
     SymbolSearch,
     Freshness,
     Reindex,
+    Tools,
+    Tool,
     Unknown(String),
 }
 
@@ -90,6 +94,8 @@ impl Method {
             method::SYMBOL_SEARCH => Method::SymbolSearch,
             method::FRESHNESS => Method::Freshness,
             method::REINDEX => Method::Reindex,
+            method::TOOLS => Method::Tools,
+            method::TOOL => Method::Tool,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -102,6 +108,8 @@ impl Method {
             Method::SymbolSearch => method::SYMBOL_SEARCH,
             Method::Freshness => method::FRESHNESS,
             Method::Reindex => method::REINDEX,
+            Method::Tools => method::TOOLS,
+            Method::Tool => method::TOOL,
             Method::Unknown(name) => name,
         }
     }
@@ -573,6 +581,65 @@ pub struct ReindexResponse {
     pub pass_millis: u64,
     /// Estimated heap bytes owned by the completed reverse graph.
     pub graph_bytes: u64,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/tools and oxabl/tool
+// ---------------------------------------------------------------------------
+
+/// A question an agent asks about ABL code, with its arguments.
+///
+/// One definition for every client that offers these questions to an agent (the
+/// MCP server, an editor's language model tools), so the tool logic lives in the
+/// daemon once and a client only adapts the wire. The tag is the tool's name, as
+/// `oxabl/tools` lists it, and the other members are its arguments. An unknown tool,
+/// a missing argument or an argument of another type fails to deserialize.
+///
+/// A `path` is absolute, or relative to the workspace root. A `line` and a `column`
+/// are 1-based, and the column counts characters (Unicode scalar values) of the line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ToolCall {
+    /// The diagnostics of one file, or of the workspace when `path` is absent.
+    Check { path: Option<String> },
+    /// Where the name at a position is declared.
+    Definition {
+        path: String,
+        line: u32,
+        column: u32,
+    },
+    /// Where the name at a position is used, across the workspace.
+    References {
+        path: String,
+        line: u32,
+        column: u32,
+        include_declaration: Option<bool>,
+    },
+    /// What the name or keyword at a position is.
+    Hover {
+        path: String,
+        line: u32,
+        column: u32,
+    },
+    /// The declarations of one file, nested.
+    Outline { path: String },
+    /// The workspace symbols whose name matches `query`.
+    WorkspaceSymbols { query: String, limit: Option<u32> },
+    /// The database effects of one program, as `oxabl explain` gives them.
+    Explain { path: String, line: Option<u32> },
+}
+
+/// The answer to an `oxabl/tool` request.
+///
+/// `text` is bounded: when the daemon left something out to stay inside the
+/// bound, it says so in the text and sets `truncated`. `is_error` marks a question
+/// the daemon could not answer (a file that cannot be read, an analysis that
+/// failed): the text says why, and the agent reads it as the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub text: String,
+    pub truncated: bool,
+    pub is_error: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1287,8 +1354,46 @@ mod tests {
             method::SYMBOL_SEARCH,
             method::FRESHNESS,
             method::REINDEX,
+            method::TOOLS,
+            method::TOOL,
         ] {
             assert_eq!(Method::from_name(name).name(), name);
+        }
+    }
+
+    #[test]
+    fn a_tool_call_is_its_name_and_its_arguments() {
+        let call: ToolCall = serde_json::from_value(serde_json::json!({
+            "tool": "definition", "path": "a.p", "line": 3, "column": 7
+        }))
+        .expect("a definition call");
+        assert_eq!(
+            call,
+            ToolCall::Definition {
+                path: "a.p".to_string(),
+                line: 3,
+                column: 7
+            }
+        );
+        assert_eq!(roundtrip(&call), call);
+        let check: ToolCall = serde_json::from_value(serde_json::json!({"tool": "check"}))
+            .expect("a workspace check");
+        assert_eq!(check, ToolCall::Check { path: None });
+    }
+
+    #[test]
+    fn a_tool_call_with_a_wrong_shape_is_refused() {
+        for bad in [
+            serde_json::json!({"tool": "nope"}),
+            serde_json::json!({"tool": "definition", "path": "a.p", "line": 3}),
+            serde_json::json!({"tool": "definition", "path": "a.p", "line": "3", "column": 1}),
+            serde_json::json!({"tool": "outline", "path": "a.p", "extra": true}),
+            serde_json::json!({"path": "a.p"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ToolCall>(bad.clone()).is_err(),
+                "{bad} must not deserialize"
+            );
         }
     }
 

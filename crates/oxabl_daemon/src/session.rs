@@ -187,6 +187,31 @@ pub struct Session {
     completion: Arc<crate::completion::Bases>,
     /// The subtype index, and the build that makes it.
     subtypes: Arc<crate::subtypes::IndexSlot>,
+    /// The configuration the tools installed, when no editor installed one first.
+    tool_config: Option<ToolConfig>,
+}
+
+/// A configuration that the tools resolved and installed, and what decides when
+/// it is out of date.
+#[derive(Clone)]
+pub(crate) struct ToolConfig {
+    /// The value of [`Session::config_generation`] right after the install. A
+    /// client that installs its own configuration moves it, and the tools then
+    /// leave the session alone.
+    generation: u64,
+    stamps: Arc<ConfigStamps>,
+    /// The warnings the resolution gave, in words.
+    pub warnings: Arc<Vec<String>>,
+}
+
+/// What the tools find in a session's configuration.
+pub(crate) enum ToolConfigState {
+    /// No client installed a configuration, or the files of the one the tools
+    /// installed changed: the tools resolve and install one. `generation` is the
+    /// value to install over.
+    Needed { generation: u64 },
+    /// A configuration is installed, and the tools leave it as it is.
+    Installed { warnings: Arc<Vec<String>> },
 }
 
 /// Live counters for one whole-workspace pass, plus the signal that it ended.
@@ -443,9 +468,10 @@ pub(crate) struct SupersededPass {
     pub attempts: u32,
 }
 
-#[derive(Clone)]
-pub(crate) struct FileStamp {
-    path: PathBuf,
+/// What `stat` says about a file, without its path: what a registry that is keyed
+/// by path keeps, so that it holds no second copy of each path.
+#[derive(Clone, Copy)]
+pub(crate) struct DiskState {
     len: u64,
     modified: Option<SystemTime>,
     /// Inode identity and the inode's own change time.
@@ -462,6 +488,13 @@ pub(crate) struct FileStamp {
     /// preserved. The device and inode numbers close the second: a rename installs a
     /// different inode, whatever timestamps were copied onto it.
     identity: FileIdentity,
+}
+
+/// A file's [`DiskState`] with the path it was taken over.
+#[derive(Clone)]
+pub(crate) struct FileStamp {
+    path: PathBuf,
+    state: DiskState,
 }
 
 /// The inode facts a stamp compares, where the platform has them.
@@ -496,11 +529,12 @@ fn file_identity(_metadata: &Metadata) -> FileIdentity {
     FileIdentity::default()
 }
 
-impl FileStamp {
-    pub fn capture(path: PathBuf) -> Self {
-        let metadata = std::fs::metadata(&path).ok();
-        FileStamp {
-            path,
+impl DiskState {
+    /// What `stat` says about `path` now. A file that cannot be read has no
+    /// length, no time and no identity.
+    pub(crate) fn capture(path: &Path) -> Self {
+        let metadata = std::fs::metadata(path).ok();
+        DiskState {
             len: metadata.as_ref().map_or(0, Metadata::len),
             identity: metadata
                 .as_ref()
@@ -509,7 +543,7 @@ impl FileStamp {
         }
     }
 
-    /// Whether the file on disk differs from the one this stamp was taken over.
+    /// Whether the file on disk differs from the one this state was taken over.
     ///
     /// A file that cannot be read is reported as changed. That is the honest answer
     /// for a stamp: it was taken over a file that was there, and one that is not
@@ -533,13 +567,35 @@ impl FileStamp {
     /// it does not serve a wrong edge, because a disk change never invalidates the
     /// graph by design. `oxabl/reindex` rebuilds unconditionally and is the escape
     /// hatch when a report is not believed.
-    pub fn changed(&self) -> bool {
-        let Ok(metadata) = std::fs::metadata(&self.path) else {
+    pub(crate) fn changed(&self, path: &Path) -> bool {
+        let Ok(metadata) = std::fs::metadata(path) else {
             return true;
         };
         metadata.len() != self.len
             || metadata.modified().ok() != self.modified
             || file_identity(&metadata) != self.identity
+    }
+
+    /// [`changed`](Self::changed), except that a file that was missing when the
+    /// state was taken and is still missing has not changed.
+    pub(crate) fn differs(&self, path: &Path) -> bool {
+        if self.modified.is_none() {
+            return std::fs::metadata(path).is_ok();
+        }
+        self.changed(path)
+    }
+}
+
+impl FileStamp {
+    pub fn capture(path: PathBuf) -> Self {
+        let state = DiskState::capture(&path);
+        FileStamp { path, state }
+    }
+
+    /// Whether the file on disk differs from the one this stamp was taken over.
+    /// See [`DiskState::changed`].
+    pub fn changed(&self) -> bool {
+        self.state.changed(&self.path)
     }
 }
 
@@ -569,6 +625,7 @@ impl Session {
             workspace_progress: None,
             completion: Arc::default(),
             subtypes: Arc::default(),
+            tool_config: None,
         }
     }
 
@@ -787,6 +844,13 @@ impl Session {
         }
     }
 
+    /// The open buffer of the file at `path`, which [`canonical_path`] has
+    /// resolved.
+    pub fn buffer_for_path(&self, path: &Path) -> Option<Buffer> {
+        let (key, _) = self.buffer_paths.iter().find(|(_, open)| *open == path)?;
+        self.buffers.get(key).copied()
+    }
+
     /// The buffer for `key`, if it is open.
     pub fn buffer(&self, key: &str) -> Option<Buffer> {
         self.buffers.get(key).copied()
@@ -933,6 +997,73 @@ impl Session {
     fn sync_index_preprocessor(&mut self) {
         let config = self.db.config().clone();
         config.index.set_environment(&mut self.db, &config.pipeline);
+    }
+
+    /// Whether the tools must install a configuration for `root` before they
+    /// answer: when no client installed one, when the files of the one the tools
+    /// installed changed, or when the one a client installed is left with no
+    /// editor attached. A configuration that an attached editor installed is never
+    /// replaced here (see [`install_config`](Self::install_config)): it follows
+    /// that editor's file events, which the tools cannot see.
+    pub(crate) fn tool_config_state(&self, root: &Path) -> ToolConfigState {
+        match &self.tool_config {
+            _ if self.config_generation == 0 => ToolConfigState::Needed { generation: 0 },
+            Some(ours) if ours.generation == self.config_generation => {
+                if ours.stamps.is_current(root) {
+                    ToolConfigState::Installed {
+                        warnings: Arc::clone(&ours.warnings),
+                    }
+                } else {
+                    ToolConfigState::Needed {
+                        generation: self.config_generation,
+                    }
+                }
+            }
+            _ if self.editor_clients > 0 => ToolConfigState::Installed {
+                warnings: Arc::default(),
+            },
+            _ => ToolConfigState::Needed {
+                generation: self.config_generation,
+            },
+        }
+    }
+
+    /// Install a configuration that the tools resolved, unless a client installed
+    /// one since [`tool_config_state`](Self::tool_config_state) answered
+    /// `expected`.
+    pub(crate) fn install_tool_config(
+        &mut self,
+        expected: u64,
+        pipeline: PipelineConfig,
+        stamps: Arc<ConfigStamps>,
+        warnings: Vec<String>,
+    ) {
+        if self.config_generation != expected {
+            return;
+        }
+        self.install_config(pipeline);
+        self.tool_config = Some(ToolConfig {
+            generation: self.config_generation,
+            stamps,
+            warnings: Arc::new(warnings),
+        });
+    }
+
+    /// The index to compare with the disk, for the tools: none when a client
+    /// watches the files of the workspace, because that client says when one
+    /// changes. The caller stats the files with no lock held
+    /// ([`IndexHandle::disk_states`]) and then calls
+    /// [`bump_disk_changes`](Self::bump_disk_changes).
+    pub(crate) fn disk_probe(&self) -> Option<Arc<crate::db::IndexHandle>> {
+        (!self.files_watched()).then(|| Arc::clone(&self.db.config().index))
+    }
+
+    /// Bump the index inputs of `paths`, the files that changed on disk since they
+    /// were read: no client of this session need send file events for the tools to
+    /// see an edit.
+    pub(crate) fn bump_disk_changes(&mut self, paths: &[PathBuf]) {
+        let index = Arc::clone(&self.db.config().index);
+        index.bump_changed(&mut self.db, paths);
     }
 
     /// Bump the schema revision, invalidating every buffer's diagnostics.

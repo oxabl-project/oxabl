@@ -18,6 +18,7 @@ mod build_probe;
 mod build_run;
 mod display_path;
 mod explain;
+mod mcp;
 mod paths;
 mod schema_cache;
 mod self_update;
@@ -370,6 +371,17 @@ enum Cli {
     },
     /// Run the language server over stdio (LSP), publishing live diagnostics.
     Lsp,
+    /// Run a Model Context Protocol server over stdio, so a coding agent can ask
+    /// about ABL code: diagnostics, definitions, references, hover, outlines,
+    /// workspace symbols and database effects.
+    ///
+    /// It connects to the workspace daemon as `oxabl lsp` does, and shares its
+    /// analysis with an editor that has the workspace open.
+    Mcp {
+        /// Workspace root. Defaults to the current directory.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
 
     /// Check for a newer oxabl release and install it.
     // Hidden: the advertised surface stays at the commands every build has,
@@ -847,6 +859,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             jobs,
         } => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
         Cli::Lsp => run_lsp(),
+        Cli::Mcp { root } => mcp::run(root.as_deref()),
         Cli::SelfUpdate {
             check,
             json,
