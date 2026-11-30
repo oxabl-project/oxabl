@@ -273,6 +273,12 @@ A unit's artifact set is written when all of these hold:
 
 Fetched units are not written again, except the local fill of remote hits in step 4.
 
+A unit keyed by [declared reads](compile-key.md#declared-reads) is written to the local cache
+only. `ArtifactCache::keep_local` names its key before the first fetch, and `Layered` never
+gives a set under such a key to the remote tier and never asks it for one: the key leaves every
+undeclared file out, so a set that one machine made from its own files must not stand for
+another machine. A remote cache with no local tier is wrapped for this (`Layered::remote_only`).
+
 ## Verification
 
 A key is computed before the compile, from the bytes that the refresh hashed. A file can
@@ -288,6 +294,11 @@ with compiling.
 | V1 inputs | Hash again every file in the unit's closure, and the unit, with hashes taken after the unit's `DONE`. A file hashed after that moment for another unit is reused. A `$DLC/...` file is hashed again by an idle worker (`HASH`), from the copy the AVM compiles with, not from the host mirror. Every hash must equal the hash the key used. | The unit is not written. |
 | V2 schema | The databases are imaged again before held sets are released, split across the idle workers as in the probe ([worker-protocol.md](worker-protocol.md#schema-image)). An imaging starts when a set waits and `[build.verify].imaging_budget` times the duration of the last imaging has passed since it ended ([pace](#the-pace-of-v2)), and once at the end. A unit is released only after an imaging that **started after the unit finished** gives the schema identities of the probe. When the raw digest pins the image of every database ([compile-key.md](compile-key.md#the-raw-digest)), each check is a raw pass in place of the imaging, in every cache mode: an equal digest means equal metaschema records, so the identities of the probe. A changed digest is a changed schema; the build does not image again. | Every held and later unit of this build is not written. |
 | V3 reads | Read the unit's cross-reference: the private text `XREF`, or the `XREF-XML` or text `XREF` that the user asked for. Take the file in the second column of every row (text) or the file name of every `Source` element (XML): these are the files that hold a reference, as the compiler resolved them. Map each name to a canonical path: a relative name is relative to the worker root, an absolute name under the worker's `dlc` becomes `$DLC/...`. Never resolve a name again on the host. Every one must be the unit or in its closure; a name that does not map fails the check. | The unit is not written. Its result is recorded with `key = NULL` and the file in `note`, so it compiles again at each build (`unverified`). The summary names the file and asks for a bug report, because the analysis missed an input. |
+
+For a unit keyed by [the tree](compile-key.md#encrypted-source-the-propath-tree), V1 scans the root
+again and reads the bytes of every file the first time (the hashes of `<state>/tree-hashes.bin` are
+not trusted for it, so a damaged cache file cannot pass); later checks of the same build reuse the
+hashes of that scan by `stat`. It does not check the `$DLC` directories again.
 
 For a unit keyed by its [observed closure](compile-key.md#the-observed-closure), the closure
 of V1 and V3 is the observed one, with its class part. Before them, the build observes the compile again: when it

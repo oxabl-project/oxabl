@@ -40,7 +40,7 @@ fn observed_after_classes(ctx: &Ctx<'_>, targets: &[u32]) -> FxHashMap<u32, Vec<
     }
     targets
         .iter()
-        .filter(|unit| ctx.infos[unit].observable)
+        .filter(|unit| ctx.infos[unit].after_classes)
         .map(|unit| (*unit, classes.clone()))
         .collect()
 }

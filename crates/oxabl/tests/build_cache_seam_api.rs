@@ -437,3 +437,65 @@ fn a_set_that_is_not_in_the_stage_after_all_is_a_miss_and_the_unit_compiles() {
     assert_eq!(report.summary.compiled, 4);
     assert!(workspace.exists("build/r/a.r"));
 }
+
+/// The header of an XCODE-encrypted file, as `build_encrypted.rs` uses it.
+const ENCRYPTED: &str = "\u{13}Y/%\u{7}\t1I;%\u{11}\u{2}\u{5}\u{1b}\u{3} ((( %%% .\n";
+
+/// `src/enc.p` is encrypted and declares that it reads nothing, so its key
+/// leaves every other file out.
+fn declared_reads() -> Built {
+    let workspace = Built::new();
+    workspace.aside();
+    workspace.write("src/enc.p", &format!("{ENCRYPTED}\n"));
+    workspace.write("src/other.p", "MESSAGE \"other\".\n");
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = []\n",
+    );
+    workspace
+}
+
+#[test]
+fn a_set_under_a_key_of_declared_reads_neither_reaches_nor_comes_from_a_remote_tier() {
+    let remote = Remote::new();
+    let (near_one, near_two) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let first = declared_reads();
+    run(
+        &first,
+        Box::new(Layered::new(local(&near_one), remote.cache())),
+    );
+    assert_eq!(
+        remote.pushed_paths(),
+        ["r/other.r"],
+        "a declared key leaves undeclared files out, so another machine may differ"
+    );
+    assert_eq!(
+        entries(near_one.path()).len(),
+        2,
+        "the local cache keeps both sets"
+    );
+
+    let second = declared_reads();
+    run(
+        &second,
+        Box::new(Layered::new(local(&near_two), remote.cache())),
+    );
+    assert_eq!(
+        second.compiled(),
+        ["enc.p"],
+        "a declared set is never fetched"
+    );
+    assert_eq!(
+        remote.fetched_keys(),
+        2,
+        "the remote was asked for `other.p` in each build, and never for `enc.p`"
+    );
+}
+
+#[test]
+fn a_remote_tier_with_no_local_one_keeps_declared_sets_away_too() {
+    let remote = Remote::new();
+    let first = declared_reads();
+    run(&first, Box::new(Layered::remote_only(remote.cache())));
+    assert_eq!(remote.pushed_paths(), ["r/other.r"]);
+}

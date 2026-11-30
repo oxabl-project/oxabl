@@ -16,10 +16,21 @@ fn absent_digest() -> [u8; 32] {
 /// Whether a name of a directory is something a build writes there: r-code
 /// (`.r`, ASCII case ignored) or a temporary file of an install. The analysis
 /// never resolves a name to either, so they do not count in a listing.
-fn is_build_output(name: &[u8]) -> bool {
+pub(crate) fn is_build_output(name: &[u8]) -> bool {
     let rcode = name.len() > 2 && name[name.len() - 2..].eq_ignore_ascii_case(b".r");
     let infix = TEMP_INFIX.as_bytes();
     rcode || name.windows(infix.len()).any(|window| window == infix)
+}
+
+/// Whether a name is r-code (`.r`, ASCII case ignored).
+pub(crate) fn is_rcode_name(name: &[u8]) -> bool {
+    name.len() > 2 && name[name.len() - 2..].eq_ignore_ascii_case(b".r")
+}
+
+/// Whether a name is a temporary file of an install.
+pub(crate) fn is_temp_name(name: &[u8]) -> bool {
+    let infix = TEMP_INFIX.as_bytes();
+    name.windows(infix.len()).any(|window| window == infix)
 }
 
 /// The BLAKE3 hash of the sorted entry names of `path`, each followed by a NUL

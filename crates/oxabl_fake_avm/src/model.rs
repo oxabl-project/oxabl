@@ -88,6 +88,8 @@ impl Model {
                 .collect::<Vec<_>>()
                 .join(","),
             Some(other) => other.to_string(),
+            // The real path of an installation that a test names by `dlc`.
+            None if name == "dlc_real" => self.field("dlc"),
             None => DEFAULTS
                 .iter()
                 .find(|(key, _)| *key == name)

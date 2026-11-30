@@ -192,9 +192,9 @@ describe("unkeyedFromReport", () => {
 });
 
 describe("shouldWarnUnkeyed", () => {
-  it("warns for a missing setting, or a tenth of the workspace, not for a few encrypted units", () => {
+  it("warns for a missing setting, or a tenth of the workspace, not for a few units with an unhashable PROPATH entry", () => {
     const missing = { count: 3, reason: "the PROPATH entry $DLC/tty needs [workspace.sources].dlc", reasonCount: 3 };
-    const encrypted = { count: 3, reason: "ms/encryptor.p looks encrypted, and the compiler does not report the includes of encrypted source", reasonCount: 1 };
+    const encrypted = { count: 3, reason: "encrypted-propath: cannot list the workspace: permission denied", reasonCount: 1 };
     expect(shouldWarnUnkeyed(missing, 10_300)).toBe(true);
     expect(shouldWarnUnkeyed(encrypted, 10_300)).toBe(false);
     expect(shouldWarnUnkeyed({ ...encrypted, count: 1_030 }, 10_300)).toBe(true);

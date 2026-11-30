@@ -144,6 +144,17 @@
           },
           "description": "Options of the `COMPILE` statement."
         },
+        "encrypted_reads": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "The files each encrypted file reads, by the root-relative path of the encrypted file. An empty list says it reads none. The build trusts this list, so it keys the unit by those files only, in place of every file on the PROPATH.",
+          "type": "object"
+        },
         "exclude": {
           "default": [],
           "description": "Glob patterns, relative to the root, of files that are not compile units. `**` crosses directories; a pattern that matches a directory excludes every file under it.",
@@ -1289,6 +1300,7 @@
           "stream_io": false,
           "v6frame": false
         },
+        "encrypted_reads": {},
         "exclude": [],
         "external_packages": {
           "OpenEdge.": [

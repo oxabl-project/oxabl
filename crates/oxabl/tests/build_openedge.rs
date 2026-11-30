@@ -20,6 +20,8 @@ mod common;
 mod class_binding;
 #[path = "build_openedge/compile.rs"]
 mod compile;
+#[path = "build_openedge/encrypted.rs"]
+mod encrypted;
 #[path = "build_openedge/environment.rs"]
 mod environment;
 #[path = "build_openedge/probe.rs"]

@@ -114,6 +114,36 @@ impl Verdict {
     pub fn is_observable(&self) -> bool {
         !self.is_keyable() && !self.blocking
     }
+
+    /// Whether the only reasons are that an analysis failed or an include
+    /// could not be read or found, in the unit or in a class it reaches: what
+    /// encrypted source causes. A file below the workspace that oxabl did not
+    /// find is in the tree of the key; a name that can leave the workspace is
+    /// not ([`include_stays_in_tree`]). The caller checks that an encrypted
+    /// file is there.
+    pub fn is_unreadable_only(&self) -> bool {
+        let unreadable = |reason: &String| {
+            reason.ends_with(": analysis-failed") || reason.ends_with(": unreadable-include")
+        };
+        !self.is_keyable()
+            && self.reasons(1).iter().all(unreadable)
+            && self.reasons(2).iter().all(|reason| {
+                reason
+                    .strip_prefix("unresolved-include: ")
+                    .is_some_and(include_stays_in_tree)
+            })
+            && (3..=11).all(|rule| self.reasons(rule).is_empty())
+    }
+}
+
+/// Whether the file that an unresolved include names can only be below the
+/// workspace root, where the tree of an encrypted unit's key sees it. `text`
+/// is the reason after `unresolved-include: `, the name and the file that
+/// holds it. An absolute name, a name with `..` (it can leave the root, and
+/// the root is not known here) and a name that starts at `$` or `~` are not.
+pub(super) fn include_stays_in_tree(text: &str) -> bool {
+    let name = text.rsplit_once(" in ").map_or(text, |(name, _)| name);
+    !(text.contains("..") || name.starts_with(['/', '\\', '~', '$']) || name.contains([':', '\\']))
 }
 
 fn degraded_name(code: u8) -> &'static str {

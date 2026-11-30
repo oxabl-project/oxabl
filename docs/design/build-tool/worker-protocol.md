@@ -113,6 +113,7 @@ Oxabl to the worker:
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
 | `HASH` | `id` `path` | Hash one worker-side file ([Hashing worker-side files](#hashing-worker-side-files)). |
+| `HASHTREE` | `id` `path` `limit` `depth` | List the files below one worker-side directory ([Hashing worker-side files](#hashing-worker-side-files)). |
 | `HASHSET` | `id` `count` | Hash a set of worker-side files and answer with one digest of the list. `count` `PATH` lines follow. |
 | `PATH` | `id` `path` | One path of a `HASHSET`, in sorted order. |
 | `PROPATH` | `id` `entry`... | Define a PROPATH. Entries are worker-side paths; a `$DLC/...` entry is sent as written and the worker expands it with `OS-GETENV("DLC")`. |
@@ -136,7 +137,7 @@ The worker to oxabl:
 | `RAW` | `ldb` `piece` `low` `high` `rows` `sha256` | One piece of a raw digest: `head` or its number, the record ids that bound it (`-` for an open end), its row count and the lower-case hex SHA-256 of its records. |
 | `RAW-END` | `ldb` `pieces` `files` `physical` | End of a raw digest share: the number of `RAW` lines, the number of `_File` rows and `PDBNAME` of the database. |
 | `FPRINT` | `ldb` `guid` `stamp` | `_Db._Db-guid` and `_DbStatus._DbStatus-CacheStamp`, each `?` when unavailable. |
-| `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir` or `none`; `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
+| `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir`, `none` or `unreadable` (a file that exists and that the worker cannot read); `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
 | `HASHSET-DONE` | `id` `sha256` | The digest of a `HASHSET` list. |
 | `OK` | `id` | A `PROPATH` or `OPTIONS` is defined. |
 | `MSG` | `req` `compile-name` `type` `number` `file` `row` `column` `text` | One compiler message. `type` is `error` or `warning`. `number`, `row` and `column` are `0` when the compiler gives none (warning 214, for example, has no position). `file` is empty when the compiler names no file; oxabl then uses the unit's path. |
@@ -187,6 +188,7 @@ The whole handshake must end within `[build.workers].start_timeout` (default 60 
 | `program` | The program's own version constant (`1`). |
 | `dlc` | `OS-GETENV("DLC")` |
 | `dlc_version` | The first line of `$DLC/version` |
+| `dlc_real` | `FILE-INFO:FULL-PATHNAME` of `$DLC` (a link resolved); empty when `$DLC` is not an absolute path or does not exist. It names the installation of the `$DLC` hash cache and is not part of the environment identity. |
 | `proversion` | `PROVERSION` |
 | `opsys` | `OPSYS` |
 | `window_system` | `SESSION:WINDOW-SYSTEM` |
@@ -385,6 +387,31 @@ computed. **Nothing compiles before step 7**: every worker is idle during the ph
    `kubectl exec` through a service) must reach identical installations.
 3. A worker lost during the phase hands its remaining work to another worker; when no
    worker is left, every unit with a `$DLC` file in its closure is unkeyable (K6).
+
+**Directories under `$DLC`.** A unit that reaches encrypted source is keyed by every file that
+an include name can reach ([compile-key.md](compile-key.md#encrypted-source-the-propath-tree)),
+and the PROPATH of a worker holds directories under `$DLC`. For each such directory entry,
+oxabl sends `HASHTREE <id> <path> <limit> <depth>` to one worker. The worker lists every regular file
+below the directory, at any depth and with links followed, and answers
+`TREE <id> <kind> <count> <now>`: `kind` is `tree`, and then `count` lines
+`TREE-FILE <id> <path> <size> <time>` follow (the path below the directory, `/`-separated, the
+size in bytes, and the modification time in whole seconds since 1970: the local time of the
+file less the offset of the session today, which is UTC only for a file of the same daylight-saving
+period), or `none` (not a directory), or `limit` (more than `limit` files or directories; no line
+follows), or `deep` (a directory more than `depth` levels below the path; no line follows). The
+worker's `FULL-PATHNAME` does not resolve a symbolic link, so it cannot tell that a link leads back
+to a directory it read: `depth` (oxabl sends 32, less than the 40 links that one path may cross)
+and `limit` bound a link loop, and both fail the listing. The path is in the code page of the worker, and oxabl
+decodes it with that code page: a name that the code page cannot give spoils the listing of that
+directory (the units that use it get no key), not the build. `now` is the clock of the worker in
+the frame of the times, so that oxabl can tell a file that changed in the last 2 s without
+comparing two clocks. Oxabl hashes the files that its cache file (one for each installation in the
+user cache directory: SHA-256, size and time, see [compile-key.md](compile-key.md)) does not know,
+or that changed in the last 2 s, with `HASH` and `HASHSET` in rounds of at most 2,000 paths, as for
+a closure file, and a digest of a size other than the listed one is an error. A file that
+the listing counts is hashed once, whatever the number of directories that hold it. A file that
+the worker cannot read is answered `HASHED <id> unreadable - -` (a `HASHSET` line holds the word
+`unreadable`); it is never a failure of the worker.
 
 The phase costs one round trip per distinct `$DLC` path divided by the number of workers,
 plus one round trip on each worker, in parallel. Each round trip through a slow transport

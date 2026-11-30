@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use oxabl_workspace::{BuildConfig, RcodePlace, WorkspaceConfig, dlc_sources};
@@ -21,6 +22,8 @@ pub struct BuildSettings {
     pub excludes: Excludes,
     /// The `[build.workers].command`, empty when unset.
     pub worker_command: Vec<String>,
+    /// `[build].encrypted_reads` with every path in its canonical form.
+    pub encrypted_reads: BTreeMap<String, Vec<String>>,
 }
 
 impl BuildSettings {
@@ -65,6 +68,7 @@ impl BuildSettings {
             unit_directories,
             excludes,
             worker_command: build.workers.command.clone(),
+            encrypted_reads: declared_reads(&build.encrypted_reads)?,
         })
     }
 }
@@ -92,4 +96,38 @@ fn outside(key: &str, path: &Path) -> BuildError {
         "{key} = \"{}\" must be a directory under the workspace root",
         path.display()
     ))
+}
+
+/// The canonical form of a root-relative file path in `[build].encrypted_reads`:
+/// `/` as the separator, no `.` component, nothing absolute and no `..`.
+fn declared_path(key: &str, path: &str) -> Result<String, BuildError> {
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+    let plain = !path.starts_with(['/', '$']) && !path.contains('\\');
+    match plain && !parts.is_empty() && !parts.contains(&"..") {
+        true => Ok(parts.join("/")),
+        false => Err(BuildError::Usage(format!(
+            "[build.encrypted_reads] {key}: `{path}` must be a file path below the workspace root, written with `/`"
+        ))),
+    }
+}
+
+/// Lowers `[build].encrypted_reads`: each key is the file that is encrypted,
+/// each value the files it reads, all root-relative.
+fn declared_reads(
+    declared: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, Vec<String>>, BuildError> {
+    let mut lowered = BTreeMap::new();
+    for (file, reads) in declared {
+        let mut paths = reads
+            .iter()
+            .map(|path| declared_path(file, path))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort();
+        paths.dedup();
+        lowered.insert(declared_path(file, file)?, paths);
+    }
+    Ok(lowered)
 }

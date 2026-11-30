@@ -39,6 +39,7 @@ use crate::error::BuildError;
 use crate::events::Event;
 use crate::graph::Scratch;
 use crate::key::compute::{Keyed, UnitKey};
+use crate::key::tree::ReadsKind;
 use crate::observe::{Observer, Places};
 use crate::output::{OutputLayout, in_place, prune, stage};
 use crate::paths::PathMap;
@@ -200,13 +201,15 @@ pub fn build(
         raw: raw_baseline.is_some(),
     });
     let verify = verifying.then(|| Verify {
-        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout),
+        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout)
+            .with_sets(&keys.keyed.read_sets, keys.keyed.tree.as_deref()),
         reads: Reads::new(
             &outcome.names,
             environment.facts.get("dlc"),
             &spec.worker_root,
             layout.rcode_directory(),
         ),
+        sets: &keys.keyed.read_sets,
     });
     let observer = observer(
         &plan,
@@ -220,6 +223,16 @@ pub fn build(
             started_ns,
         },
     );
+    // A key made from declared reads leaves out every undeclared file, so a set
+    // under it is right for this machine and may be wrong for another.
+    let declared: Vec<CompileKey> = keys
+        .keyed
+        .units
+        .iter()
+        .filter(|unit| unit.reads == Some(ReadsKind::Declared))
+        .filter_map(|unit| unit.key.map(CompileKey))
+        .collect();
+    cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
     let ctx = Ctx {
         root,
@@ -412,6 +425,8 @@ fn info(layout: &OutputLayout, path: &str, key: &UnitKey) -> UnitInfo {
         observable: key.observable,
         observed: key.observed,
         observed_closure: key.observed_closure.clone(),
+        read_set: key.read_set,
+        after_classes: key.after_classes,
     }
 }
 
@@ -514,7 +529,7 @@ pub(crate) fn closure_of(
     unit: u32,
     scratch: &mut Scratch,
 ) -> Vec<u32> {
-    match info.observed {
+    match info.observed || info.read_set.is_some() {
         true => info.observed_closure.clone(),
         false => outcome.after.closure(unit, scratch),
     }

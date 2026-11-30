@@ -61,6 +61,20 @@ DEFINE TEMP-TABLE ttCut NO-UNDO
 
 DEFINE STREAM sIn.
 DEFINE STREAM sFile.
+DEFINE STREAM sDir.
+
+/* HASHTREE: the directories still to read, and the files found. */
+DEFINE TEMP-TABLE ttDir NO-UNDO
+    FIELD iSeq AS INTEGER
+    FIELD cRel AS CHARACTER CASE-SENSITIVE
+    FIELD iDepth AS INTEGER
+    INDEX ixSeq IS UNIQUE PRIMARY iSeq.
+DEFINE TEMP-TABLE ttTreeFile NO-UNDO
+    FIELD iSeq  AS INTEGER
+    FIELD cRel  AS CHARACTER CASE-SENSITIVE
+    FIELD iSize AS INT64
+    FIELD iMod  AS INT64
+    INDEX ixSeq IS UNIQUE PRIMARY iSeq.
 
 DEFINE TEMP-TABLE ttUnit NO-UNDO
     FIELD iSeq  AS INTEGER
@@ -245,6 +259,7 @@ PROCEDURE hello:
 
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cVersion AS CHARACTER NO-UNDO INITIAL "".
+    DEFINE VARIABLE cReal    AS CHARACTER NO-UNDO INITIAL "".
     DEFINE VARIABLE cAliases AS CHARACTER NO-UNDO.
     DEFINE VARIABLE i        AS INTEGER   NO-UNDO.
     DEFINE VARIABLE j        AS INTEGER   NO-UNDO.
@@ -254,6 +269,10 @@ PROCEDURE hello:
 
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
+    IF cDlc BEGINS "/" THEN DO:
+        FILE-INFO:FILE-NAME = cDlc.
+        IF FILE-INFO:FULL-PATHNAME <> ? THEN cReal = FILE-INFO:FULL-PATHNAME.
+    END.
     FILE-INFO:FILE-NAME = cDlc + "/version".
     IF cDlc <> "" AND FILE-INFO:FULL-PATHNAME <> ? THEN DO:
         INPUT STREAM sFile FROM VALUE(FILE-INFO:FULL-PATHNAME).
@@ -265,6 +284,7 @@ PROCEDURE hello:
     RUN putEnv("program", "1").
     RUN putEnv("dlc", cDlc).
     RUN putEnv("dlc_version", cVersion).
+    RUN putEnv("dlc_real", cReal).
     RUN putEnv("proversion", PROVERSION).
     RUN putEnv("opsys", OPSYS).
     RUN putEnv("window_system", SESSION:WINDOW-SYSTEM).
@@ -1037,7 +1057,13 @@ PROCEDURE hashPath:
         pcSha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".
     ELSE DO:
         cPath = FILE-INFO:FULL-PATHNAME.
-        COPY-LOB FROM FILE cPath TO mData.
+        COPY-LOB FROM FILE cPath TO mData NO-ERROR.
+        /* A file that this user cannot read is a fact to report, not a failure of the worker. */
+        IF ERROR-STATUS:ERROR THEN DO:
+            SET-SIZE(mData) = 0.
+            ASSIGN pcKind = "unreadable" pcSize = "-" pcSha = "-".
+            RETURN.
+        END.
         pcSha = LOWER(HEX-ENCODE(MESSAGE-DIGEST("SHA-256", mData))).
         SET-SIZE(mData) = 0.
     END.
@@ -1092,6 +1118,120 @@ PROCEDURE hashSet:
         SET-SIZE(mList) = 0.
     END.
     RUN sendLine("HASHSET-DONE" + gcTab + toWire(pcId) + gcTab + cSha).
+END PROCEDURE.
+
+/* HASHTREE: lists the regular files below a worker-side directory, links
+   followed, with the size and the modification time (seconds since 1970: the
+   local time of the file less the offset of this session today, which is not
+   UTC for a file of the other daylight-saving period) of each. FULL-PATHNAME
+   does not resolve a link, so a link loop is bounded by piDepth levels of
+   directories and piLimit files or directories. The answer is "TREE id tree
+   count now" and count lines "TREE-FILE id path size time"; "none" when the
+   path is not a directory; "limit" when there are more than piLimit files or
+   directories; "deep" when a directory lies more than piDepth levels down. The files are hashed afterwards, with HASH,
+   by the files that the caller does not know. */
+PROCEDURE hashTree:
+    DEFINE INPUT PARAMETER pcId    AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcPath  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER piLimit AS INT64     NO-UNDO.
+    DEFINE INPUT PARAMETER piDepth AS INT64     NO-UNDO.
+
+    DEFINE VARIABLE cDlc    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cRoot   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cDir    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cPrefix AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cName   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cFull   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cAttr   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iHead   AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iTail   AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iLevel  AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iFiles  AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE lOver   AS LOGICAL   NO-UNDO INITIAL FALSE.
+    DEFINE VARIABLE lDeep   AS LOGICAL   NO-UNDO INITIAL FALSE.
+    DEFINE VARIABLE iNow    AS INT64     NO-UNDO.
+
+    EMPTY TEMP-TABLE ttDir.
+    EMPTY TEMP-TABLE ttTreeFile.
+    iNow = INT64(TODAY - DATE(1, 1, 1970)) * 86400 + TIME - TIMEZONE * 60.
+    cDlc = OS-GETENV("DLC").
+    IF cDlc = ? THEN cDlc = "".
+    cRoot = pcPath.
+    IF cRoot = "$DLC" THEN cRoot = cDlc.
+    ELSE IF cRoot BEGINS "$DLC/" THEN cRoot = RIGHT-TRIM(cDlc, "/") + "/" + SUBSTRING(cRoot, 6).
+    /* An absolute name, so that FILE-INFO does not search the PROPATH. */
+    IF NOT cRoot BEGINS "/" THEN cRoot = gcCwd + "/" + cRoot.
+    FILE-INFO:FILE-NAME = cRoot.
+    IF FILE-INFO:FULL-PATHNAME = ? OR INDEX(FILE-INFO:FILE-TYPE, "D") = 0 THEN DO:
+        RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "none" + gcTab + "0" + gcTab + intText(iNow)).
+        RETURN.
+    END.
+    cRoot = FILE-INFO:FULL-PATHNAME.
+
+    CREATE ttDir.
+    ASSIGN ttDir.iSeq = 1 ttDir.cRel = "" ttDir.iDepth = 0.
+    ASSIGN iHead = 1 iTail = 1.
+    DO WHILE iHead <= iTail AND NOT lOver AND NOT lDeep:
+        FIND ttDir WHERE ttDir.iSeq = iHead.
+        ASSIGN cPrefix = IF ttDir.cRel = "" THEN "" ELSE ttDir.cRel + "/"
+               cDir    = IF ttDir.cRel = "" THEN cRoot ELSE cRoot + "/" + ttDir.cRel
+               iLevel  = ttDir.iDepth + 1
+               iHead   = iHead + 1.
+        INPUT STREAM sDir FROM OS-DIR(cDir).
+        REPEAT:
+            IMPORT STREAM sDir cName cFull cAttr.
+            IF cName = "." OR cName = ".." THEN NEXT.
+            FILE-INFO:FILE-NAME = cFull.
+            /* A link to nothing is no file. */
+            IF FILE-INFO:FULL-PATHNAME = ? THEN NEXT.
+            IF INDEX(FILE-INFO:FILE-TYPE, "D") > 0 THEN DO:
+                /* FULL-PATHNAME does not resolve a link, so a link back to a
+                   directory above has a new name at each level: the depth and
+                   the count bound the walk, and either one fails it. */
+                IF iLevel > piDepth THEN DO:
+                    lDeep = TRUE.
+                    LEAVE.
+                END.
+                iTail = iTail + 1.
+                IF iTail > piLimit THEN DO:
+                    lOver = TRUE.
+                    LEAVE.
+                END.
+                CREATE ttDir.
+                ASSIGN ttDir.iSeq = iTail ttDir.cRel = cPrefix + cName
+                       ttDir.iDepth = iLevel.
+                NEXT.
+            END.
+            IF INDEX(FILE-INFO:FILE-TYPE, "F") = 0 THEN NEXT.
+            iFiles = iFiles + 1.
+            IF iFiles > piLimit THEN DO:
+                lOver = TRUE.
+                LEAVE.
+            END.
+            CREATE ttTreeFile.
+            ASSIGN ttTreeFile.iSeq  = iFiles
+                   ttTreeFile.cRel  = cPrefix + cName
+                   ttTreeFile.iSize = FILE-INFO:FILE-SIZE
+                   ttTreeFile.iMod  = INT64(FILE-INFO:FILE-MOD-DATE - DATE(1, 1, 1970)) * 86400
+                                      + FILE-INFO:FILE-MOD-TIME - TIMEZONE * 60.
+        END.
+        INPUT STREAM sDir CLOSE.
+    END.
+    IF lDeep THEN DO:
+        RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "deep" + gcTab + "0" + gcTab + intText(iNow)).
+        RETURN.
+    END.
+    IF lOver THEN DO:
+        RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "limit" + gcTab + "0" + gcTab + intText(iNow)).
+        RETURN.
+    END.
+    RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "tree" + gcTab + intText(iFiles) + gcTab + intText(iNow)).
+    FOR EACH ttTreeFile BY ttTreeFile.iSeq:
+        RUN sendLine("TREE-FILE" + gcTab + toWire(pcId) + gcTab + toWire(ttTreeFile.cRel) + gcTab
+                     + intText(ttTreeFile.iSize) + gcTab + intText(ttTreeFile.iMod)).
+    END.
+    EMPTY TEMP-TABLE ttDir.
+    EMPTY TEMP-TABLE ttTreeFile.
 END PROCEDURE.
 
 /* PROPATH id entry...: the compile part remembers a PROPATH under its id. */
@@ -1326,6 +1466,7 @@ PROCEDURE dispatch:
         WHEN "FINGERPRINT" THEN RUN fingerprint(fromWire(ENTRY(3, pcLine, gcTab))).
         WHEN "HASH" THEN RUN hashOne(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab))).
         WHEN "HASHSET" THEN RUN hashSet(fromWire(ENTRY(3, pcLine, gcTab)), INTEGER(fromWire(ENTRY(4, pcLine, gcTab)))).
+        WHEN "HASHTREE" THEN RUN hashTree(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)), INT64(fromWire(ENTRY(5, pcLine, gcTab))), INT64(fromWire(ENTRY(6, pcLine, gcTab)))).
         WHEN "PROPATH" THEN RUN onPropath(pcLine).
         WHEN "OPTIONS" THEN RUN onOptions(pcLine).
         WHEN "COMPILE" THEN RUN compileRequest(pcLine).

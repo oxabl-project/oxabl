@@ -55,14 +55,29 @@ pub struct ClosureFile<'a> {
     pub hash: [u8; 32],
 }
 
+/// The files below one PROPATH entry, as a key holds them: their number and
+/// one digest over their paths and hashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreePart<'a> {
+    pub entry: &'a str,
+    pub files: u64,
+    pub digest: [u8; 32],
+}
+
 /// Where the closure of a key comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClosureSource {
+pub enum ClosureSource<'a> {
     /// The analysis of the source: section `closure`.
     Parsed,
     /// The files the compiler read at the last compile: section
     /// `observed-closure`, so the two kinds of key are never equal.
     Observed,
+    /// Every file below the workspace entries of the PROPATH, for a unit that
+    /// reaches encrypted source: section `propath-tree`.
+    Tree(&'a [TreePart<'a>]),
+    /// The files that `[build].encrypted_reads` names: section
+    /// `declared-reads`.
+    Declared,
 }
 
 /// Everything one compile key is made of. `closure` is sorted by path bytes.
@@ -71,7 +86,7 @@ pub struct Material<'a> {
     pub compile_name: &'a str,
     pub unit_content: [u8; 32],
     pub closure: &'a [ClosureFile<'a>],
-    pub source: ClosureSource,
+    pub source: ClosureSource<'a>,
     pub propath: &'a [(String, EntryDigest)],
     pub environment: blake3::Hash,
     pub settings: &'a CompileSettings,
@@ -89,6 +104,8 @@ fn sections(material: &Material<'_>) -> [Vec<u8>; SECTIONS] {
     let name = match material.source {
         ClosureSource::Parsed => "closure",
         ClosureSource::Observed => "observed-closure",
+        ClosureSource::Tree(_) => "propath-tree",
+        ClosureSource::Declared => "declared-reads",
     };
     closure.section(name).u64(material.closure.len() as u64);
     for file in material.closure {
@@ -96,6 +113,15 @@ fn sections(material: &Material<'_>) -> [Vec<u8>; SECTIONS] {
             .str(file.path)
             .str(file.algorithm.name())
             .hash(&blake3::Hash::from_bytes(file.hash));
+    }
+    if let ClosureSource::Tree(parts) = material.source {
+        closure.u64(parts.len() as u64);
+        for part in parts {
+            closure
+                .str(part.entry)
+                .u64(part.files)
+                .hash(&blake3::Hash::from_bytes(part.digest));
+        }
     }
     let mut propath = Encoder::new();
     propath

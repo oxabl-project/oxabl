@@ -7,8 +7,9 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
-const FILE: &str = ".gitignore";
-const CONTENT: &str = "# Written by oxabl: this directory holds its build state and output.\n*\n";
+pub(crate) const FILE: &str = ".gitignore";
+pub(crate) const CONTENT: &str =
+    "# Written by oxabl: this directory holds its build state and output.\n*\n";
 
 /// What oxabl keeps below one top directory of the root.
 #[derive(Default)]
