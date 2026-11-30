@@ -3087,24 +3087,21 @@ fn parse_define_variable_decimal_decimals_extent() {
 }
 
 #[test]
-fn parse_var_like() {
-    let source = "VAR LIKE Customer.CustName vCust.";
-    let tokens = tokenize(source);
-    let mut parser = Parser::new(&tokens, source);
-    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
-    match stmt.kind {
-        StatementKind::VariableDeclaration {
-            type_source,
-            name,
-            no_undo,
-            ..
-        } => {
-            assert_eq!(parser.name(name.name), "vCust");
-            assert!(matches!(type_source, TypeSource::Like { .. }));
-            assert!(no_undo); // VAR implies NO-UNDO
-        }
-        _ => panic!("Expected VariableDeclaration"),
+fn var_statement_refuses_like() {
+    for source in [
+        "VAR LIKE y z.",
+        "VAR LIKE Customer.CustName vCust.",
+        "CLASS Box:\n  VAR PROTECTED STATIC LIKE x y.\nEND CLASS.",
+    ] {
+        let program = parse_with_errors(source);
+        assert!(!program.errors.is_empty(), "{source} must not parse");
     }
+}
+
+#[test]
+fn var_variable_still_works_beside_the_refusal_of_like() {
+    let stmts = parse_clean("DEFINE VARIABLE var AS INTEGER NO-UNDO.\nvar = 1.\nMESSAGE var.");
+    assert!(matches!(stmts[1].kind, StatementKind::Assignment { .. }));
 }
 
 #[test]
@@ -10735,6 +10732,60 @@ fn parse_publish_with_from() {
         }
         _ => panic!("Expected Publish statement"),
     }
+}
+
+#[test]
+fn publish_from_handle_keeps_its_parameters() {
+    let cases = [
+        (
+            r#"PUBLISH "evt" FROM THIS-PROCEDURE (INPUT hq)."#,
+            vec![ParameterDirection::Input],
+        ),
+        (
+            r#"PUBLISH "evt" FROM h (x, y)."#,
+            vec![ParameterDirection::Input, ParameterDirection::Input],
+        ),
+        (
+            r#"PUBLISH "evt" FROM h (INPUT x, OUTPUT y)."#,
+            vec![ParameterDirection::Input, ParameterDirection::Output],
+        ),
+        (
+            r#"PUBLISH "evt" FROM h:handle[2] (x)."#,
+            vec![ParameterDirection::Input],
+        ),
+    ];
+    for (source, modes) in cases {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+        assert!(parser.errors.is_empty(), "{source}: {:?}", parser.errors);
+        let StatementKind::Publish {
+            from_handle,
+            arguments,
+            ..
+        } = stmt.kind
+        else {
+            panic!("{source}: expected Publish");
+        };
+        assert!(from_handle.is_some(), "{source}");
+        let got: Vec<_> = run_args_of(&parser, arguments)
+            .iter()
+            .map(|a| a.direction)
+            .collect();
+        assert_eq!(got, modes, "{source}");
+    }
+}
+
+#[test]
+fn publish_without_from_keeps_its_parameters() {
+    let source = r#"PUBLISH "evt" (x, y)."#;
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+    let StatementKind::Publish { arguments, .. } = stmt.kind else {
+        panic!("expected Publish");
+    };
+    assert_eq!(arguments.len(), 2);
 }
 
 #[test]
