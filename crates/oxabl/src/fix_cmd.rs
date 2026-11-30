@@ -3,7 +3,10 @@
 //! The edits are the language server's: `oxabl_pipeline::FormatPipeline::keyword_fix`.
 //! This module reads files, writes them back in their own encoding, and reports.
 //! A file that the fixes refuse (it does not parse, or the guard trips) is left
-//! as it is and does not move the exit code, as for `oxabl format`.
+//! as it is. In write and `--stdout` mode that does not move the exit code, as
+//! for `oxabl format`. Under `--check` a file that was not checked fails the run
+//! with exit 3, because a gate that skipped a file has not passed it; a file
+//! that does not parse may pass with `--allow-unparsed`, a defect never.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -11,12 +14,13 @@ use std::process::ExitCode;
 use oxabl_pipeline::{FormatPipeline, KeywordFixes};
 use oxabl_workspace::SourceDecoding;
 
-use crate::{in_task_order, style_run_inputs, write_stored};
+use crate::{in_task_order, style_run_inputs, write_atomic, write_stored};
 
 pub(crate) struct Options<'a> {
     pub path: &'a Path,
     pub fixes: KeywordFixes,
     pub check: bool,
+    pub allow_unparsed: bool,
     pub stdout: bool,
     pub style: Option<&'a str>,
     pub jobs: usize,
@@ -29,12 +33,18 @@ struct Fixed<'a> {
     stdout: Option<std::io::Result<Vec<u8>>>,
     would_change: bool,
     io_error: bool,
+    /// A parse error kept the file from being checked.
+    unparsed: bool,
+    /// A tripped guard or a contained panic: a defect of oxabl.
+    defect: bool,
 }
 
 /// `oxabl fix`: resolve the configuration once, then fix each file.
 ///
-/// `--check` exits 1 when any file would change and writes nothing. A refusal is
-/// neutral. Only a changed file is written. An I/O failure counts in every mode.
+/// `--check` writes nothing. It exits 3 when a file could not be checked (a
+/// defect, or a parse error without `--allow-unparsed`), else 1 when any file
+/// would change. A refusal is neutral in the other modes. Only a changed file is
+/// written. An I/O failure counts in every mode.
 pub(crate) fn run(options: &Options<'_>) -> ExitCode {
     let (config, files) =
         match style_run_inputs(options.path, options.style, options.stdout, "fixed") {
@@ -51,6 +61,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
     }
 
     let (mut would_change, mut io_error) = (false, false);
+    let (mut unparsed, mut defect) = (false, false);
     in_task_order(
         options.jobs.min(files.len()),
         &files,
@@ -63,6 +74,8 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             }
             would_change |= fixed.would_change;
             io_error |= fixed.io_error;
+            unparsed |= fixed.unparsed;
+            defect |= fixed.defect;
             let written = fixed.stdout.map(|bytes| {
                 bytes.and_then(|bytes| std::io::Write::write_all(&mut std::io::stdout(), &bytes))
             });
@@ -72,6 +85,9 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             }
         },
     );
+    if options.check && (defect || (unparsed && !options.allow_unparsed)) {
+        return ExitCode::from(3);
+    }
     let failed = io_error || (options.check && would_change);
     ExitCode::from(u8::from(failed))
 }
@@ -89,6 +105,8 @@ fn fix_one<'a>(
         stdout: None,
         would_change: false,
         io_error: false,
+        unparsed: false,
+        defect: false,
     };
     let stored = match decoding.read_file(file) {
         Ok(stored) => stored,
@@ -122,7 +140,7 @@ fn fix_one<'a>(
         Ok(Some(fixed)) => {
             if let Err(e) = stored
                 .encode(&fixed)
-                .and_then(|bytes| std::fs::write(file, bytes))
+                .and_then(|bytes| write_atomic(file, &bytes))
             {
                 result
                     .messages
@@ -132,6 +150,8 @@ fn fix_one<'a>(
         }
         refused_or_unchanged => {
             if let Err(failure) = refused_or_unchanged {
+                result.defect = failure.is_defect();
+                result.unparsed = !failure.is_defect();
                 result
                     .messages
                     .push(format!("{}: {failure}", file.display()));

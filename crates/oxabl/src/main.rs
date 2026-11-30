@@ -384,10 +384,12 @@ enum Cli {
     /// `--keyword-case` has nothing to apply and exits 2. An abbreviation that the
     /// file also uses as a name (a variable `term`, a call `LOG(x)`) is left as
     /// written. A file that does not parse is left unchanged, and the reason is
-    /// reported.
+    /// reported. A file is replaced through a temporary file and a rename.
     ///
-    /// Style resolution, the `[workspace.features]` switch and the exit codes are
-    /// those of `oxabl format`.
+    /// Style resolution and the `[workspace.features]` switch are those of
+    /// `oxabl format`. The exit codes are 0, 1 (`--check` and a file would
+    /// change, or an I/O error), 2 (usage) and 3 (`--check` and a file could not
+    /// be checked).
     #[command(group(
         clap::ArgGroup::new("fixes")
             .required(true)
@@ -407,9 +409,16 @@ enum Cli {
         #[arg(long)]
         expand_abbreviations: bool,
 
-        /// CI mode: exit non-zero if any file would change; write nothing.
+        /// CI mode: write nothing. Exit 1 if any file would change, and exit 3
+        /// if a file could not be checked: a file that does not parse (unless
+        /// `--allow-unparsed`), a tripped guard or an internal panic.
         #[arg(long, conflicts_with = "stdout")]
         check: bool,
+
+        /// With `--check`, do not fail the run for a file that does not parse.
+        /// A tripped guard or an internal panic still fails it.
+        #[arg(long, requires = "check")]
+        allow_unparsed: bool,
 
         /// Print the fixed result to stdout; leave the file on disk unchanged.
         /// Single file only.
@@ -920,6 +929,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             keyword_case,
             expand_abbreviations,
             check,
+            allow_unparsed,
             stdout,
             style,
             jobs,
@@ -930,6 +940,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 abbreviations: expand_abbreviations,
             },
             check,
+            allow_unparsed,
             stdout,
             style: style.as_deref(),
             jobs: job_count(jobs),
@@ -1459,7 +1470,7 @@ fn format_one<'a>(
             result.stdout = Some(encoded(formatted));
         } else if let Err(e) = stored
             .encode(formatted)
-            .and_then(|bytes| std::fs::write(file, bytes))
+            .and_then(|bytes| write_atomic(file, &bytes))
         {
             let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
             result.io_error = true;
@@ -3242,6 +3253,35 @@ fn write_stored(
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     out.write_all(&stored.encode(text)?)
+}
+
+/// Replace the file at `path` with `bytes` through a temporary file next to it
+/// and a rename, so a crash or a full disk leaves the old file whole. A symlink
+/// stays a link and its target is replaced; the mode is kept.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let real = std::fs::canonicalize(path)?;
+    let mode = std::fs::metadata(&real)?.permissions();
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned());
+    let tmp = real.with_file_name(format!(
+        ".{}.oxabl-{}.tmp",
+        name.unwrap_or_default(),
+        std::process::id()
+    ));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.set_permissions(mode)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &real)
+    })();
+    if written.is_err() {
+        drop(std::fs::remove_file(&tmp));
+    }
+    written
 }
 
 /// The text of the source file at `path`, decoded as `decoding`.

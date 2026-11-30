@@ -83,9 +83,10 @@ oxabl fix src/orders/post.p --keyword-case --expand-abbreviations --stdout
 ```
 
 - It changes only the spelling of keywords, so a diff holds no layout change. `--keyword-case` writes them in the `keyword_case` of the style; `--expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. At least one flag is required. The language server offers the same edits as the source actions `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`.
-- It never changes an identifier, a string, a comment, the text of a preprocessor line or an include. An abbreviation that the file also uses as a name (a variable `term`, a call `LOG(x)`) stays as written.
+- It never changes an identifier, a string, a comment, the text of a preprocessor line or an include, a word of a file name (`RUN src/init.p` stays), or a class name (`NEW Log()`, `CAST(x, Variable)`, `AS Int` in a file with `USING`). A member after `:` is recased and never expanded. An abbreviation that the file also uses as a name (a variable `term`, a call `LOG(x)`) stays as written.
 - With `keyword_case = "Preserve"` (the default), `--keyword-case` has nothing to apply and exits 2. `--expand-abbreviations` then keeps the letter case of each word it replaces.
-- Paths, `--check` (exit 1 when a file would change), `--stdout`, `--style`, the exit codes and the `[workspace.features]` switch are those of `format`. A file that does not parse is left unchanged with a message, and the exit code stays 0.
+- Paths, `--stdout`, `--style` and the `[workspace.features]` switch are those of `format`. A file is replaced through a temporary file and a rename. A file that does not parse is left unchanged with a message, and the exit code stays 0.
+- `--check` writes nothing. It exits 1 when a file would change, and 3 when a file could not be checked: a tripped guard or an internal panic, or a file that does not parse. `--allow-unparsed` lets the parse case pass; a defect never passes.
 - Run it on a file only when the task asks for keyword spelling to change.
 
 Docs: https://docs.oxabl.org/toolchain/commands/check/, https://docs.oxabl.org/toolchain/commands/format/

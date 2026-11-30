@@ -38,7 +38,7 @@ These are the current high-priority goals for oxabl tooling. As it stands, oxabl
 - Formatter
   - Format ABL code from the CLI or LSP
   - `oxabl format <path> [--check|--stdout] [--style <preset|path>]`
-  - `oxabl fix <path> [--keyword-case] [--expand-abbreviations] [--check|--stdout] [--style <preset|path>]`: the keyword edits of the source actions, applied to files and nothing else (`docs/design/code-actions.md`). `--keyword-case` needs a `keyword_case` other than `Preserve`, and exits 2 without one.
+  - `oxabl fix <path> [--keyword-case] [--expand-abbreviations] [--check [--allow-unparsed]|--stdout] [--style <preset|path>]`: the keyword edits of the source actions, applied to files and nothing else (`docs/design/code-actions.md`). `--keyword-case` needs a `keyword_case` other than `Preserve`, and exits 2 without one. A file is replaced through a temporary file and a rename (`oxabl format` does the same). Under `--check` the exit code is 1 when a file would change and 3 when a file could not be checked: a tripped guard or a panic, or a file that does not parse unless `--allow-unparsed` is set.
   - Status: CLI available (`oxabl format`); LSP integration shipped — format-on-save through the VS Code extension
 - Try-it-yourself
   - A "try it in 10 seconds" demo in the browser

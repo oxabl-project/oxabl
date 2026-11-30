@@ -44,6 +44,22 @@ fn write_mode_reformats_then_is_idempotent() {
     assert_eq!(fs::read_to_string(&file).unwrap(), FORMATTED_4);
 }
 
+/// The file is replaced through a temporary file, so another name for the old
+/// inode keeps the old text: the write is not a truncate and a refill.
+#[test]
+fn write_mode_replaces_the_file_through_a_temporary_file() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    write(&file, MIS_INDENTED);
+    let other_name = tmp.path().join("link.p");
+    fs::hard_link(&file, &other_name).unwrap();
+
+    let out = oxabl().arg("format").arg(&file).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), FORMATTED_4);
+    assert_eq!(fs::read_to_string(&other_name).unwrap(), MIS_INDENTED);
+}
+
 #[test]
 fn check_nonconforming_exits_1_and_does_not_modify() {
     let tmp = TempDir::new().unwrap();

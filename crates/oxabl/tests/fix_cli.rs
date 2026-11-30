@@ -242,3 +242,228 @@ fn the_format_switch_turns_the_command_off() {
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
 }
+
+/// `program` after `oxabl fix` with both fixes, under the upper case style.
+#[track_caller]
+fn fixed(program: &str) -> String {
+    let (_dir, file) = project(UPPER, program);
+    let out = oxabl()
+        .args([
+            "fix",
+            "--keyword-case",
+            "--expand-abbreviations",
+            "--stdout",
+        ])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A file name is found by its spelling, so no word of an unquoted file name is
+/// respelled: `run src/init.p` must not run `src/INITIAL.p`.
+#[test]
+fn no_word_of_an_unquoted_file_name_is_respelled() {
+    let paths = [
+        "run src/init.p.",
+        "run lib/init.p persistent set h.",
+        "run app/var/load.p.",
+        "run sys/disp.r.",
+        "run proc/term.p on server h.",
+        "run util/def.p.",
+        "run input/load.p (input \"x\").",
+        "run init.p.",
+        "run input.p.",
+        "input from data/input.txt.",
+        "input from input.txt.",
+        "output to report/output.txt.",
+        "output to output.txt.",
+        "input from d:\\data\\input.txt.",
+        "input through ls def/x.",
+        "input-output through lib/init.sh.",
+        "compile util/def.p save.",
+        "os-copy a/disp.txt b.txt.",
+    ];
+    for path in paths {
+        let out = fixed(&format!("{path}\n"));
+        // Only the words that touch no part of the name change.
+        let name = path
+            .split_whitespace()
+            .find(|w| w.contains('/') || w.contains('\\') || w.contains('.'))
+            .unwrap()
+            .trim_end_matches('.');
+        let name = name.trim_start_matches('(');
+        assert!(out.contains(name), "`{path}` became `{out}`");
+    }
+}
+
+/// The type of an object is a file name too: on UNIX `Variable.cls` is not
+/// `VARIABLE.cls`, and the compiler reads `AS Variable` as the class.
+#[test]
+fn class_names_are_not_recased_or_expanded() {
+    let source = "\
+using acme.* from propath.
+o = cast(p, Variable).
+if type-of(o, Session) then x = 1.
+o = Format:Instance.
+o = new Log().
+def var a as Log no-undo.
+def var b as Int no-undo.
+def var d as int no-undo.
+x = session:date-format.
+";
+    assert_eq!(
+        fixed(source),
+        "\
+USING acme.* FROM PROPATH.
+o = CAST(p, Variable).
+IF TYPE-OF(o, Session) THEN x = 1.
+o = Format:Instance.
+o = NEW Log().
+DEFINE VARIABLE a AS Log NO-UNDO.
+DEFINE VARIABLE b AS Int NO-UNDO.
+DEFINE VARIABLE d AS INTEGER NO-UNDO.
+x = SESSION:date-format.
+"
+    );
+}
+
+/// A member after `:` is recased and never expanded: `o:Init()` is not
+/// `o:INITIAL()`.
+#[test]
+fn a_member_is_never_expanded() {
+    assert_eq!(
+        fixed("o:init().\nh:term = 1.\n"),
+        "o:INIT().\nh:TERM = 1.\n"
+    );
+}
+
+#[test]
+fn check_exits_3_for_a_file_it_could_not_check() {
+    let (_dir, file) = project(UPPER, "def var a as .\nDO:\n");
+    let check = |extra: &[&str]| {
+        oxabl()
+            .args(["fix", "--keyword-case", "--check"])
+            .args(extra)
+            .arg(&file)
+            .output()
+            .unwrap()
+    };
+    let out = check(&[]);
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("parse errors"),
+        "{out:?}"
+    );
+    let out = check(&["--allow-unparsed"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    // A file that does not parse never moves in write mode, and the flag has no
+    // meaning there.
+    let out = oxabl()
+        .args(["fix", "--keyword-case", "--allow-unparsed"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+}
+
+/// A defect of oxabl is never excused: a gate that crashed has not passed.
+#[test]
+fn check_exits_3_after_a_defect_also_with_allow_unparsed() {
+    let (_dir, file) = project(UPPER, "/* OXABL-TEST-PANIC:format */\ndef var a as int.\n");
+    for extra in [&[][..], &["--allow-unparsed"][..]] {
+        let out = oxabl()
+            .args(["fix", "--keyword-case", "--check"])
+            .args(extra)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("injected test panic"),
+            "{out:?}"
+        );
+    }
+}
+
+/// One file that cannot be checked fails the run, whatever the others say.
+#[test]
+fn check_fails_a_directory_with_one_unchecked_file() {
+    let (dir, _a) = project(UPPER, "DEF VAR a AS INT.\n");
+    write(&dir.path().join("b.p"), "def var a as .\nDO:\n");
+    let out = oxabl()
+        .args(["fix", "--keyword-case", "--check"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+}
+
+/// The file is replaced through a temporary file, so a reader holding another
+/// name for the old inode never sees a half-written file.
+#[test]
+fn a_file_is_replaced_and_not_rewritten_in_place() {
+    let (dir, file) = project(UPPER, "def var a as int.\n");
+    let other_name = dir.path().join("link.p");
+    fs::hard_link(&file, &other_name).unwrap();
+    let out = oxabl()
+        .args(["fix", "--keyword-case"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "DEF VAR a AS INT.\n");
+    assert_eq!(
+        fs::read_to_string(&other_name).unwrap(),
+        "def var a as int.\n"
+    );
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "temporary files left: {left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_stays_a_link_and_the_mode_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = project(UPPER, "def var a as int.\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let link = dir.path().join("sym.p");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let out = oxabl()
+        .args(["fix", "--keyword-case"])
+        .arg(&link)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "DEF VAR a AS INT.\n");
+    let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640);
+}
+
+/// A write that fails leaves the file as it was, and the run exits 1.
+#[cfg(unix)]
+#[test]
+fn a_failed_write_leaves_the_file_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, file) = project(UPPER, "def var a as int.\n");
+    let sub = dir.path().join("locked");
+    fs::create_dir(&sub).unwrap();
+    let target = sub.join("b.p");
+    write(&target, "def var b as int.\n");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+    let out = oxabl()
+        .args(["fix", "--keyword-case"])
+        .arg(&target)
+        .output()
+        .unwrap();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "def var b as int.\n");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "def var a as int.\n");
+}
