@@ -8,9 +8,10 @@ set -euo pipefail
 bin=${1:?usage: check-musl.sh <binary>}
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
 
-docker run --rm -v "$bin:/oxabl:ro" ubuntu:22.04 bash -euc '
-  apt-get update -qq
-  apt-get install -y -qq --no-install-recommends file >/dev/null
+here=$(cd "$(dirname "$0")" && pwd)
+
+# The image needs no package: a gate must not depend on a mirror.
+docker run --rm -v "$bin:/oxabl:ro" -v "$here/elf-is-static.sh:/elf-is-static.sh:ro" ubuntu:22.04 bash -euc '
   /oxabl --version
   /oxabl build --help >/dev/null
   /oxabl self-update --help | grep -q -- --check
@@ -20,9 +21,12 @@ docker run --rm -v "$bin:/oxabl:ro" ubuntu:22.04 bash -euc '
   code=0
   OXABL_UPDATE_API_URL=http://127.0.0.1:9 /oxabl self-update --check >/dev/null 2>&1 || code=$?
   [ "$code" -eq 3 ]
-  file -L /oxabl
-  # file says "static-pie linked" for a static PIE, "statically linked" otherwise.
-  file -L /oxabl | grep -Eq "static-pie linked|statically linked"
+  # A static binary, PIE or not, has no PT_INTERP program header.
+  /elf-is-static.sh /oxabl
+  # The check must be able to fail: a dynamic binary of the image has one.
+  dynamic=0
+  /elf-is-static.sh /bin/ls 2>/dev/null || dynamic=$?
+  [ "$dynamic" -eq 1 ]
   # A static-pie file makes ldd print "statically linked"; a plain static one
   # makes it exit with "not a dynamic executable".
   ldd /oxabl 2>&1 | grep -Eq "statically linked|not a dynamic executable"
