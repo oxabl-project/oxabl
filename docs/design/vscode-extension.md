@@ -593,6 +593,22 @@ hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
 job then builds that tag and uploads. A manual run without `tag` uploads
 nothing, and a new push does not create the release again.
 
+## Compile views
+
+Six commands compile the active ABL file through the language server and the
+worker of `[build.workers]`: `oxabl.compile.listing`, `oxabl.compile.debugList`,
+`oxabl.compile.xref`, `oxabl.compile.xrefXml`, `oxabl.compile.preprocess` and
+`oxabl.checkSyntax`. The design is in [compile-views.md](compile-views.md). The
+modules follow the rule of the build loop: `compileViewModel.ts` has no `vscode`
+import (the answer, its checks, the name of a view and what to tell the person)
+and `compileViews.ts` holds the editor calls. A view is an `oxabl-compile:`
+document with a content provider, so it is read-only, and an XREF has a
+document link provider for the lines that name a source line. The messages of
+the compiler go to a diagnostic collection of its own, `oxabl-compiler`, so they
+sit next to the `oxabl` diagnostics and neither replaces the other. The commands
+refuse in an untrusted workspace, as the build loop does: the worker command is
+code from the folder.
+
 ## The CLI and the build loop
 
 The modules follow one rule: a module with logic has no `vscode` import, and a

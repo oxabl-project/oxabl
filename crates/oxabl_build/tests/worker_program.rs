@@ -2,7 +2,7 @@
 //! it leaves out.
 
 use oxabl_build::worker::program::{
-    COMPILE_PART, DRIVER_PART, compile_digest, hash, key_digest, key_digest_of, source,
+    COMPILE_PART, DRIVER_PART, VIEW_PART, compile_digest, hash, key_digest, key_digest_of, source,
 };
 use oxabl_lexer::{Kind, tokenize};
 
@@ -57,10 +57,13 @@ fn any_other_compile_part_stands_for_itself_in_the_key() {
 }
 
 #[test]
-fn the_program_is_the_header_the_compile_part_and_the_driver_part() {
+fn the_program_is_the_header_and_the_three_parts_in_order() {
     let text = source();
     assert!(text.starts_with("/* oxabl-worker protocol 1 */\n"));
-    assert!(text.contains(COMPILE_PART) && text.ends_with(DRIVER_PART));
+    assert_eq!(
+        text,
+        format!("/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{DRIVER_PART}")
+    );
     assert_eq!(hash(), blake3::hash(text.as_bytes()));
     assert_ne!(
         hash(),
@@ -214,4 +217,118 @@ fn the_lint_sees_the_statements_that_make_the_compile_part_the_compile() {
     ] {
         assert!(found.contains(&rule), "{rule} is not in {found:?}");
     }
+}
+
+/// The statement text that the view part writes into its compile procedure
+/// holds no phrase that makes r-code, and the part has none of its own.
+#[test]
+fn the_view_part_makes_no_rcode() {
+    let upper = VIEW_PART.to_ascii_uppercase();
+    for phrase in ["SAVE", "GENERATE-MD5", "MIN-SIZE"] {
+        assert!(!upper.contains(phrase), "the view part names {phrase}");
+    }
+    assert!(
+        upper.contains("COMPILE VALUE(PCNAME)"),
+        "the view part holds the compile statement the test guards"
+    );
+}
+
+/// The one `RUN VALUE` of the view part: it runs the procedure that the view
+/// writes. Every build worker loads the view part, so no other statement
+/// that can change a compile may sit in it.
+const ALLOWED_RUN: &str = "RUN VALUE(gcCwd + \"/\" + cGen)";
+
+/// The first word of each statement of `text` outside a `PROCEDURE` or
+/// `FUNCTION`, other than `DEFINE`. Such a statement runs when a worker loads
+/// the program.
+fn top_level_statements(text: &str) -> Vec<String> {
+    let tokens: Vec<Token> = tokenize(text)
+        .into_iter()
+        .filter(|token| !matches!(token.kind, Kind::Comment | Kind::Eof))
+        .map(|token| Token {
+            kind: token.kind,
+            text: token.slice(text).to_ascii_lowercase(),
+        })
+        .collect();
+    let mut found = Vec::new();
+    let (mut at, mut start) = (0, true);
+    while at < tokens.len() {
+        let token = &tokens[at];
+        match (start, token.kind) {
+            (true, Kind::Procedure | Kind::Function) => {
+                while at < tokens.len()
+                    && !(tokens[at].kind == Kind::End
+                        && tokens.get(at + 1).is_some_and(|next| {
+                            matches!(next.kind, Kind::Procedure | Kind::Function)
+                        }))
+                {
+                    at += 1;
+                }
+                at += 1;
+                start = false;
+            }
+            (true, Kind::Define) => start = false,
+            (true, _) => {
+                found.push(token.text.clone());
+                start = false;
+            }
+            (false, Kind::Period) => start = true,
+            (false, _) => {}
+        }
+        at += 1;
+    }
+    found
+}
+
+#[test]
+fn the_view_part_holds_no_statement_that_can_change_a_compile() {
+    assert_eq!(
+        VIEW_PART.matches(ALLOWED_RUN).count(),
+        1,
+        "the view part runs its procedure with exactly one RUN VALUE"
+    );
+    let without = VIEW_PART.replace(ALLOWED_RUN, "RUN viewer");
+    assert_eq!(violations(&without), Vec::<&str>::new());
+    assert_eq!(top_level_statements(VIEW_PART), Vec::<String>::new());
+}
+
+#[test]
+fn each_rule_trips_on_a_statement_added_to_the_view_part() {
+    for rule in DENY {
+        for snippet in rule.snippets {
+            let part = VIEW_PART.replace(ALLOWED_RUN, "RUN viewer");
+            let part = format!("{part}\nPROCEDURE other:\n    {snippet}\nEND PROCEDURE.\n");
+            assert!(
+                violations(&part).contains(&rule.name),
+                "`{snippet}` in a procedure of the view part must trip `{}`",
+                rule.name
+            );
+        }
+    }
+    let second = format!("{VIEW_PART}\nPROCEDURE other:\n    {ALLOWED_RUN}.\nEND PROCEDURE.\n");
+    assert_eq!(
+        second.matches(ALLOWED_RUN).count(),
+        2,
+        "a second RUN VALUE is not the allowed one"
+    );
+}
+
+#[test]
+fn a_statement_outside_a_procedure_of_the_view_part_is_found() {
+    for snippet in [
+        "PROPATH = \"x\".",
+        "SESSION:DATE-FORMAT = \"ymd\".",
+        "RUN \"other.p\".",
+        "DISPLAY \"x\".",
+        "ASSIGN gcName = \"x\".",
+    ] {
+        let part = format!("{VIEW_PART}\n{snippet}\n");
+        assert_eq!(
+            top_level_statements(&part).len(),
+            1,
+            "`{snippet}` at the top level of the view part"
+        );
+    }
+    let inside = format!("{VIEW_PART}\nPROCEDURE other:\n    DISPLAY \"x\".\nEND PROCEDURE.\n");
+    assert_eq!(top_level_statements(&inside), Vec::<String>::new());
 }

@@ -39,6 +39,7 @@ import { hierarchy } from "./scenarios/hierarchy.mjs";
 import { referenceLenses } from "./scenarios/reference-lenses.mjs";
 import { documentHighlight } from "./scenarios/document-highlight.mjs";
 import { folding } from "./scenarios/folding.mjs";
+import { compileViews } from "./scenarios/compile-views.mjs";
 import { expandedUnit } from "./scenarios/expanded-unit.mjs";
 import { includeContext } from "./scenarios/include-context.mjs";
 import { inlayHints } from "./scenarios/inlay-hints.mjs";
@@ -71,6 +72,7 @@ const SCENARIOS = [
   ["outline", outline],
   ["include-context", includeContext],
   ["expanded-unit", expandedUnit],
+  ["compile-views", compileViews],
   ["inactive-regions", inactiveRegions],
   ["definition", definition],
   ["multi-root", multiRoot],

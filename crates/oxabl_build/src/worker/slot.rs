@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use super::cancel::Cancel;
 use super::compile::{CompiledUnit, Limits};
 use super::error::WorkerError;
-use super::frame::CompileRequest;
+use super::frame::{CompileRequest, ViewRequest};
 use super::logs::Logs;
 use super::pool::PoolSpec;
 use super::program::Program;
@@ -42,6 +42,15 @@ pub struct Job<'a> {
     pub listing: bool,
     /// The compile names, in compile order.
     pub units: &'a [String],
+}
+
+/// What one view compiles.
+pub struct View<'a> {
+    pub req: u64,
+    pub definitions: Definitions<'a>,
+    pub kind: &'a str,
+    /// The compile name of the unit.
+    pub unit: &'a str,
 }
 
 /// A worker process that finished its handshake.
@@ -120,6 +129,33 @@ impl Worker {
             },
             limits,
             on_done,
+        )
+    }
+
+    /// Puts the files of the next requests in `stage`.
+    pub fn use_stage(&mut self, stage: Stage) {
+        self.stage = stage;
+    }
+
+    /// Defines what a view needs, then makes the view of `unit`: `kind` is
+    /// `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax`.
+    pub fn view(&mut self, view: &View<'_>, limits: Limits) -> Result<CompiledUnit, WorkerError> {
+        let definitions = &view.definitions;
+        let deadline = Instant::now() + limits.unit_timeout;
+        self.session
+            .define_propath(definitions.propath, definitions.entries, deadline)?;
+        self.session
+            .define_options(definitions.options, definitions.pairs, deadline)?;
+        self.session.view(
+            &ViewRequest {
+                req: view.req,
+                propath: definitions.propath,
+                options: definitions.options,
+                stage: self.stage.worker_path(),
+                kind: view.kind,
+                unit: view.unit,
+            },
+            limits,
         )
     }
 

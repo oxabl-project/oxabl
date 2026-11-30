@@ -389,6 +389,47 @@ impl Pool {
         })
     }
 
+    /// Starts one worker and does its handshake, with no schema imaging: a
+    /// view keys nothing, so it need not know the databases.
+    pub fn start_one(
+        spec: &PoolSpec,
+        cancel: &Cancel,
+    ) -> Result<(Pool, Profile, Vec<String>), PoolError> {
+        let program = program::materialize(&spec.state_dir, &spec.host_root, &spec.worker_root)
+            .map_err(|error| {
+                PoolError::Infra(format!("cannot write the worker program: {error}"))
+            })?;
+        let logs = Logs::create_view(&spec.state_dir, &spec.build_id)
+            .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
+        match start_slot(spec, &program, &logs, cancel, 1) {
+            Ok((session, profile, warnings)) => {
+                let restart = Arc::new(Restart {
+                    spec: spec.clone(),
+                    program,
+                    logs,
+                    cancel: cancel.clone(),
+                    profile: profile.clone(),
+                });
+                let pool = Pool {
+                    workers: vec![Worker::new(1, session, spec)],
+                    unit_timeout: spec.unit_timeout,
+                    restart,
+                    dlc_hashing: Duration::ZERO,
+                };
+                Ok((pool, profile, warnings))
+            }
+            Err(SlotFailure::Config(message)) => Err(PoolError::Config(message)),
+            Err(SlotFailure::Cancelled) => Err(PoolError::Cancelled),
+            Err(SlotFailure::Infra { message, .. }) => {
+                let tail = logs::tail(&logs.path(1), LOG_TAIL_LINES);
+                Err(PoolError::Infra(format!(
+                    "the worker could not start: {message}\nlast {LOG_TAIL_LINES} lines of {}:\n{tail}",
+                    logs.path(1).display()
+                )))
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.workers.len()
     }
@@ -542,6 +583,17 @@ impl Pool {
             live[at].retire();
         }
         digests
+    }
+
+    /// Stops every worker at once, with no `QUIT` to wait for: a view that
+    /// nobody waits for any more must not leave its AVM running.
+    pub fn kill(self) {
+        let Pool { mut workers, .. } = self;
+        thread::scope(|scope| {
+            for worker in &mut workers {
+                scope.spawn(move || worker.session.kill());
+            }
+        });
     }
 
     /// Sends `QUIT` to every worker and stops what does not quit.

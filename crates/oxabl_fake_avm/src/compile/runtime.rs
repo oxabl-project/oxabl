@@ -122,6 +122,7 @@ fn compile(
         faults,
         save_strays: false,
         request: &[],
+        latin1: false,
     };
     let out = Compiler::default().compile_found(&context, name, found);
     match out.ok {

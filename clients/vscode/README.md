@@ -347,6 +347,18 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   the view. The top of the view says when the expansion is reduced (an include
   that was not found, a cyclic include, the depth limit) or failed.
 
+- **Compile views and check syntax.** These commands compile the active ABL
+  file on the AVM worker that `[build.workers]` of `oxabl.toml` starts, with no
+  r-code: **oxabl: Show Compiler Listing**, **Show Debug Listing**, **Show
+  XREF (Text)**, **Show XREF (XML)** and **Show Preprocessed Source** open the result in
+  a read-only editor beside the file. In an XREF, each line that names a source
+  line is a link to it. **oxabl: Check Syntax with the Compiler** shows the
+  messages of the compiler in the Problems panel, from the source
+  `oxabl-compiler`, next to the diagnostics of oxabl. The compiler reads the
+  text of the editor, so an unsaved edit counts, and a message in an include
+  file is placed in the include file. The commands need a trusted workspace and
+  a worker command in `oxabl.toml`. See `docs/design/compile-views.md`.
+
 - **Semantic highlighting.** The server colours a name by what it is: a
   variable, a parameter, a property, a procedure or function, a method, a
   class, an interface, an event, a database table, a database field, a

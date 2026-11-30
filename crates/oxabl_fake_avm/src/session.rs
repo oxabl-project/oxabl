@@ -72,7 +72,7 @@ impl Session {
     /// and for `COMPILE` the presence of each watched path.
     fn log_request(&self, line: &Line) {
         let mut what = line.kind.clone();
-        if line.kind == "COMPILE" {
+        if line.kind == "COMPILE" || line.kind == "VIEW" {
             for path in &self.faults.watch {
                 what.push_str(&format!(" watch:{}={}", path.display(), path.exists()));
             }
@@ -307,6 +307,14 @@ impl Session {
                     let dlc = self.dlc();
                     self.compiler
                         .request(input, out, &line, &self.faults, &dlc)?
+                }
+                "VIEW" if handshook => {
+                    let dlc = self.dlc();
+                    self.compiler.latin1 = self
+                        .model
+                        .field("cpstream")
+                        .eq_ignore_ascii_case("ISO8859-1");
+                    self.compiler.view(out, &line, &self.faults, &dlc)?
                 }
                 "PING" if handshook => {
                     emit(out, "PONG", &[Self::text(&line, 0).as_bytes()])?;

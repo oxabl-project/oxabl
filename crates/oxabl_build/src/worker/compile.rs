@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::error::WorkerError;
-use super::frame::{CompileRequest, Reply, Request};
+use super::frame::{CompileRequest, Reply, Request, ViewRequest};
 use super::session::{POLL, Session};
 
 /// How long a compile may wait on the worker.
@@ -88,7 +88,31 @@ impl Session {
         on_done: &mut dyn FnMut(CompiledUnit),
     ) -> Result<(), WorkerError> {
         self.send(&Request::Compile(request))?;
-        let req = request.req.to_string();
+        self.collect(request.req, request.units, limits, on_done)
+    }
+
+    /// Sends one `VIEW` request and reads its answers up to `END`.
+    pub fn view(
+        &mut self,
+        request: &ViewRequest<'_>,
+        limits: Limits,
+    ) -> Result<CompiledUnit, WorkerError> {
+        self.send(&Request::View(request))?;
+        let units = [request.unit.to_string()];
+        let mut done = None;
+        self.collect(request.req, &units, limits, &mut |unit| done = Some(unit))?;
+        done.ok_or_else(|| protocol("END with no DONE"))
+    }
+
+    /// Reads the answers to request `req` up to its `END`.
+    fn collect(
+        &mut self,
+        req: u64,
+        units: &[String],
+        limits: Limits,
+        on_done: &mut dyn FnMut(CompiledUnit),
+    ) -> Result<(), WorkerError> {
+        let req = req.to_string();
         let mut mark = Instant::now();
         let mut next = 0;
         let mut messages = Vec::new();
@@ -110,7 +134,7 @@ impl Session {
             match reply {
                 Reply::Msg(message) => {
                     let name = self.decode(&message.name)?;
-                    if message.req != req || request.units.get(next) != Some(&name) {
+                    if message.req != req || units.get(next) != Some(&name) {
                         return Err(protocol(format!("MSG for {name}, which is not in flight")));
                     }
                     messages.push(CompilerMessage {
@@ -130,7 +154,7 @@ impl Session {
                     messages: counted,
                 } => {
                     let name = self.decode(&name)?;
-                    if got != req || request.units.get(next) != Some(&name) {
+                    if got != req || units.get(next) != Some(&name) {
                         return Err(protocol(format!("DONE for {name}, which is not in flight")));
                     }
                     let ok = match status.as_str() {
@@ -160,10 +184,10 @@ impl Session {
                     mark = Instant::now();
                 }
                 Reply::End { req: got } => {
-                    if got != req || next != request.units.len() {
+                    if got != req || next != units.len() {
                         return Err(protocol(format!(
                             "END after {next} of {} units",
-                            request.units.len()
+                            units.len()
                         )));
                     }
                     return Ok(());

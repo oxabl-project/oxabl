@@ -24,4 +24,4 @@ mod start;
 pub use cancel::Cancel;
 pub use error::{PoolError, WorkerError};
 pub use pool::{Pool, PoolSpec, StartTiming, Started};
-pub use slot::{Definitions, Job, Restart, Worker};
+pub use slot::{Definitions, Job, Restart, View, Worker};

@@ -104,7 +104,7 @@ fn xref_text(name: &str, out: &Outcome) -> Vec<u8> {
 /// Where the compiler opens an XREF file: like the real one, it removes a
 /// leading `.` from a relative name, so `.s/x` lands in `s/x` and `./.s/x` and
 /// absolute names are kept.
-fn xref_path(path: PathBuf) -> PathBuf {
+pub(super) fn xref_path(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix('.') {
         Some(rest) if !rest.starts_with('/') && !text.starts_with("..") => PathBuf::from(rest),

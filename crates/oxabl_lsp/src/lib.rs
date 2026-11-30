@@ -37,6 +37,11 @@ mod call_fill;
 pub mod capabilities;
 mod code_action;
 mod code_lens;
+#[cfg(unix)]
+mod compile_view;
+#[cfg(not(unix))]
+#[path = "compile_view_stub.rs"]
+mod compile_view;
 mod completion;
 pub mod debounce;
 pub mod diagnostics;
@@ -1509,6 +1514,8 @@ struct Server<'c> {
     outline_settings: outline_includes::Settings,
     /// The last outline of each open buffer, for its version.
     outlines: document_symbol::OutlineCache,
+    /// The compile views that run for this client.
+    compile_views: compile_view::Views,
     /// The folding and selection facts of each open buffer, for its version.
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
@@ -1627,6 +1634,7 @@ impl<'c> Server<'c> {
             semantic,
             outline_settings: outline,
             outlines: document_symbol::OutlineCache::default(),
+            compile_views: compile_view::Views::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
             contexts: includer_context::Contexts::default(),
@@ -1746,6 +1754,10 @@ impl<'c> Server<'c> {
                                 self.handle_type_subtypes(req)?;
                             } else if req.method == hierarchy::SUPER_METHOD {
                                 self.handle_super_method(req)?;
+                            } else if req.method == compile_view::VIEW_METHOD
+                                || req.method == compile_view::SYNTAX_METHOD
+                            {
+                                self.handle_compile_view(req)?;
                             } else if req.method == expanded_unit::METHOD {
                                 self.handle_expanded_unit(req)?;
                             } else if req.method == includer_context::LIST_METHOD {
@@ -1974,6 +1986,7 @@ impl<'c> Server<'c> {
                     self.references.cancel(&id);
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
+                    self.compile_views.cancel(&id);
                 }
             }
             DidOpenTextDocument::METHOD => {
@@ -2669,6 +2682,7 @@ impl<'c> Server<'c> {
         if std::mem::replace(&mut self.detached, true) {
             return;
         }
+        self.compile_views.cancel_all();
         let keys: Vec<String> = self
             .documents
             .uris()
