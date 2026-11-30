@@ -146,6 +146,53 @@ impl EffectFile {
     }
 }
 
+/// What one routine does to one table by its own statements, not through a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableUse {
+    /// The unit kind and its name: `main`, `procedure Recalc`, `method Run`.
+    pub routine: String,
+    /// Where the routine starts, in the bytes of the root file. `None` for a
+    /// routine that an include declares.
+    pub at: Option<u32>,
+    /// Each operation once, in summary order: `read NO-LOCK`, `update`.
+    pub operations: Vec<String>,
+}
+
+impl EffectFile {
+    /// The routines of the file that touch `table` themselves. A name that
+    /// starts with `?` in the summary (a table the schema does not have) matches
+    /// the same name without it. Case is ignored.
+    pub fn table_uses(&self, table: &str) -> Vec<TableUse> {
+        let mut uses = Vec::new();
+        for (index, unit) in self.effects.units().iter().enumerate() {
+            let mut operations: Vec<String> = Vec::new();
+            for effect in self.summaries()[index].effects.iter() {
+                let name = effect.table.strip_prefix('?').unwrap_or(&effect.table);
+                if effect.via.is_some() || !name.eq_ignore_ascii_case(table) {
+                    continue;
+                }
+                let text = op_text(effect);
+                if !operations.contains(&text) {
+                    operations.push(text);
+                }
+            }
+            if operations.is_empty() {
+                continue;
+            }
+            let routine = match &unit.name {
+                Some(name) => format!("{} {name}", unit.kind.as_str()),
+                None => unit.kind.as_str().to_string(),
+            };
+            uses.push(TableUse {
+                routine,
+                at: self.root_units[index].map(|span| span.start),
+                operations,
+            });
+        }
+        uses
+    }
+}
+
 impl CalleeSummaries for EffectFile {
     fn callee_summary(&self, at: u32) -> Option<&Summary> {
         self.solved.get(*self.callees.get(&at)? as usize)

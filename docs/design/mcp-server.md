@@ -2,7 +2,7 @@
 
 `oxabl mcp` is a Model Context Protocol server over stdio. A coding agent registers it and asks oxabl about ABL code with tool calls, with no editor. It connects to the workspace daemon as `oxabl lsp` does, so it shares the analysis, the caches and the open buffers of an editor that has the workspace open.
 
-The server only adapts. The tools, their schemas and their answers live in the daemon (`oxabl_daemon::tools`) and are reached through two `oxabl/*` methods, so the VS Code language model tools can call the same methods and give the same answers.
+The server only adapts. The tools, their schemas and their answers live in the daemon (`oxabl_daemon::tools`) and are reached through two `oxabl/*` methods. The VS Code language model tools send the same two methods to the language server, which answers with the same code, so they give the same answers (`vscode-extension.md`, "Language model tools").
 
 ## Transport
 
@@ -46,7 +46,7 @@ A call is sent again only when it never reached a live daemon. Before it sends, 
 
 ## The daemon methods
 
-`oxabl_daemon_protocol` defines the wire (contract 7):
+`oxabl_daemon_protocol` defines the wire (contract 8):
 
 - `oxabl/tools` takes no arguments and answers a list of `{name, description, inputSchema}`, in the shape of MCP. One list for every client, so none keeps its own copy of a description or a schema. A test of the daemon fails when the list and `ToolCall` name different tools.
 - `oxabl/tool` takes a `ToolCall`: the tool name in `tool`, and its arguments beside it. It answers a `ToolResult`: `text`, `truncated` and `is_error`.
@@ -66,10 +66,12 @@ A `path` is absolute, or relative to the workspace root, and the file it names (
 | `outline` | `path` | The declarations of the file, nested, with lines. |
 | `workspace_symbols` | `query`, `limit?` | The programs, classes, procedures, functions and tables whose name matches. `limit` is 50 by default and at most 200. |
 | `explain` | `path`, `line?` | The text of `oxabl explain`. |
+| `expand` | `path` | The compilation unit after preprocessing, as the parser reads it, with a `note:` line for each include that it could not read. |
+| `effects` | `table`, `limit?` | The routines of the workspace that read, write or lock the table: `file:line  routine: operations`, from each routine's own statements. `limit` is 50 by default and at most 200. The walk stops after 25 s, like `check`, and says how many files it analysed. |
 
-Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, and the memoized effect summaries for `explain`. The tools add no second resolver, so an agent and an editor never disagree about a name.
+Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, the memoized effect summaries for `explain`, the expansion of the analysis for `expand`, and the effect summaries of each program for `effects`. The tools add no second resolver, so an agent and an editor never disagree about a name.
 
-Not in this version, because the daemon cannot answer them yet: `build` (it needs a compile through OpenEdge workers), the effects of a table (the pass keeps no index of the programs that touch a table) and the expanded text of a file.
+Not in this version: `build`, which needs a compile through OpenEdge workers. The VS Code language model tools offer it through `oxabl/checkSyntax`. `effects` reads each program's summaries one after the other, with no index of the programs that touch a table, so it costs about as much as a `check` of the workspace.
 
 ## Freshness
 

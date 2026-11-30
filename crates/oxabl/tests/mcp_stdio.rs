@@ -349,6 +349,8 @@ fn initialize_names_the_server_and_lists_the_tools() {
         [
             "check",
             "definition",
+            "effects",
+            "expand",
             "explain",
             "hover",
             "outline",
@@ -478,6 +480,42 @@ fn outline_symbols_and_explain_list_what_the_code_declares_and_does() {
     );
     let one = mcp.text("explain", json!({"path": "main.p", "line": 8}));
     assert!(one.contains("greet"), "got {one}");
+}
+
+#[test]
+fn expand_and_effects_answer_from_the_same_analysis() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+
+    let expanded = mcp.text("expand", json!({"path": "main.p"}));
+    assert!(
+        expanded.contains("DEFINE VARIABLE giCount AS INTEGER NO-UNDO."),
+        "the include is in the text: {expanded}"
+    );
+    assert!(!expanded.contains("{defs.i}"), "got {expanded}");
+    let reduced = mcp.text("expand", json!({"path": "needs_inc.p"}));
+    assert!(
+        reduced.contains("include `shared.i` was not found"),
+        "got {reduced}"
+    );
+
+    let effects = mcp.text("effects", json!({"table": "customer"}));
+    assert!(
+        effects.contains("main.p:4  procedure greet: read NO-LOCK"),
+        "got {effects}"
+    );
+    assert!(
+        !effects.contains("  main:"),
+        "the program that only calls the routine is not listed: {effects}"
+    );
+    let qualified = mcp.text("effects", json!({"table": "shop.Customer"}));
+    assert!(
+        qualified.contains("main.p:4  procedure greet: read NO-LOCK"),
+        "a database prefix is ignored: {qualified}"
+    );
+    let none = mcp.text("effects", json!({"table": "Order"}));
+    assert!(none.starts_with("No routine of the"), "got {none}");
 }
 
 #[test]

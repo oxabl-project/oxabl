@@ -30,6 +30,8 @@
 
 mod browse;
 mod check;
+mod effects;
+mod expand;
 mod navigate;
 mod text;
 mod unit;
@@ -52,10 +54,21 @@ fn call(
     context: &mut ClientContext,
     params: Value,
 ) -> Result<Value, MethodError> {
+    let root = context.workspace_root()?.to_path_buf();
+    answer(host, &root, params)
+}
+
+/// The answer to an `oxabl/tool` request for the workspace `root`: `params` is a
+/// [`ToolCall`], and the answer a [`ToolResult`] as JSON. The language server serves
+/// the same request to an editor's language model tools through this function.
+pub fn answer(
+    host: &SessionHost,
+    root: &std::path::Path,
+    params: Value,
+) -> Result<Value, MethodError> {
     inject_for_tests(&params);
     let call: ToolCall = serde_json::from_value(params).map_err(MethodError::invalid_params)?;
-    let root = context.workspace_root()?.to_path_buf();
-    let result = match run(host, &root, call) {
+    let result = match run(host, root, call) {
         Ok(result) => result,
         Err(reason) => ToolResult {
             text: reason,
@@ -109,6 +122,8 @@ fn run(host: &SessionHost, root: &std::path::Path, call: ToolCall) -> Result<Too
             browse::workspace_symbols(&unit, &query, limit)
         }
         ToolCall::Explain { path, line } => browse::explain(&unit, &path, line),
+        ToolCall::Expand { path } => expand::expand(&unit, &path),
+        ToolCall::Effects { table, limit } => effects::effects(&unit, &table, limit),
     }
 }
 
@@ -146,6 +161,8 @@ pub fn descriptors() -> Value {
         outline_tool(),
         symbols_tool(),
         explain_tool(),
+        expand_tool(),
+        effects_tool(),
     ])
 }
 
@@ -253,6 +270,42 @@ fn explain_tool() -> Value {
     })
 }
 
+fn expand_tool() -> Value {
+    json!({
+        "name": "expand",
+        "description": "The compilation unit of one ABL file after preprocessing: includes, \
+            `&IF` branches and `{&name}` references resolved as the compiler reads them.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": path_property()},
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn effects_tool() -> Value {
+    json!({
+        "name": "effects",
+        "description": "The routines of the workspace that read, write or lock a database \
+            table, with the operations and locks of each.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "table": {"type": "string", "description": "Table name. Case is ignored."},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most routines to list. Default 50."
+                }
+            },
+            "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +329,8 @@ mod tests {
             json!({"tool": "outline", "path": "a.p"}),
             json!({"tool": "workspace_symbols", "query": "x"}),
             json!({"tool": "explain", "path": "a.p"}),
+            json!({"tool": "expand", "path": "a.p"}),
+            json!({"tool": "effects", "table": "Customer"}),
         ];
         assert_eq!(names.len(), calls.len());
         for call in calls {

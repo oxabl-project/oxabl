@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { modeOf, ownerOf, owningFolders } from "./folders";
+import { modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
 
 const folder = (name: string, ...parts: string[]) => ({ name, fsPath: path.join(path.sep, ...parts) });
 
@@ -66,5 +66,36 @@ describe("ownerOf", () => {
 
   it("gives nothing when there is no folder", () => {
     expect(ownerOf(path.join(code.fsPath, "a.p"), [])).toBeUndefined();
+  });
+});
+
+describe("toolFolder", () => {
+  const owning = owningFolders([code, code2]);
+
+  it("takes the folder that the tool names", () => {
+    expect(toolFolder(owning, "code2", undefined)).toEqual({ folder: code2 });
+    expect(toolFolder(owning, "code2", path.join(code.fsPath, "a.p"))).toEqual({ folder: code2 });
+  });
+
+  it("refuses a name that no folder has, and lists the folders", () => {
+    const answer = toolFolder(owning, "nope", undefined);
+    expect(answer).toEqual({ error: "no workspace folder is named `nope` (folders: code, code2)" });
+  });
+
+  it("takes the folder that holds an absolute path", () => {
+    expect(toolFolder(owning, undefined, path.join(code2.fsPath, "a.p"))).toEqual({ folder: code2 });
+  });
+
+  it("refuses an absolute path outside every folder", () => {
+    const answer = toolFolder(owning, undefined, path.join(path.sep, "x", "other", "a.p"));
+    expect(answer).toHaveProperty("error");
+    expect((answer as { error: string }).error).toContain("is outside every workspace folder");
+  });
+
+  it("cannot choose from a relative path or from none, and says what to give", () => {
+    for (const file of ["src/a.p", undefined]) {
+      const answer = toolFolder(owning, undefined, file) as { error: string };
+      expect(answer.error).toContain("give an absolute `path` or the `folder`");
+    }
   });
 });

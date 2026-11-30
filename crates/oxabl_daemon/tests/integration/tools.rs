@@ -104,7 +104,9 @@ fn the_list_of_tools_names_what_the_call_takes() {
             "hover",
             "outline",
             "workspace_symbols",
-            "explain"
+            "explain",
+            "expand",
+            "effects"
         ]
     );
 }
@@ -230,6 +232,74 @@ fn an_answer_with_a_cut_line_says_so() {
         "the answer lost text, so it must say so: {}",
         result.text
     );
+}
+
+#[test]
+fn effects_stops_at_its_limit_and_says_so() {
+    let source: String = (1..=3)
+        .map(|n| {
+            format!("PROCEDURE p{n}:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n")
+        })
+        .collect();
+    let dir = workspace(&[("a.p", &source)]);
+    let mut daemon = Daemon::start(dir.path());
+    let all = daemon.tool(json!({"tool": "effects", "table": "customer"}));
+    assert!(!all.is_error, "got {}", all.text);
+    assert!(!all.truncated, "got {}", all.text);
+    assert!(
+        all.text.starts_with("3 routines in 1 file use `customer`"),
+        "got {}",
+        all.text
+    );
+    let two = daemon.tool(json!({"tool": "effects", "table": "customer", "limit": 2}));
+    assert!(
+        two.truncated,
+        "a list cut at its limit must say so: {}",
+        two.text
+    );
+    assert!(
+        two.text.contains("Showing 2 of 3 routines"),
+        "got {}",
+        two.text
+    );
+    assert!(
+        two.text.contains("a.p:1  procedure p1:"),
+        "got {}",
+        two.text
+    );
+    assert!(!two.text.contains("procedure p3:"), "got {}", two.text);
+    let empty = daemon.tool(json!({"tool": "effects", "table": "  "}));
+    assert!(empty.is_error, "got {}", empty.text);
+}
+
+#[test]
+fn expand_names_each_include_it_could_not_read() {
+    let dir = workspace(&[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"x\"\n[workspace.sources]\ninclude_paths = [\".\"]\n",
+        ),
+        ("a.p", "{missing.i}\nMESSAGE 1.\n"),
+        ("b.p", "{ok.i}\nMESSAGE 2.\n"),
+        ("ok.i", "DEFINE VARIABLE iOk AS INTEGER NO-UNDO.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let reduced = daemon.tool(json!({"tool": "expand", "path": "a.p"}));
+    assert!(!reduced.is_error, "got {}", reduced.text);
+    assert!(
+        reduced
+            .text
+            .contains("note: include `missing.i` was not found"),
+        "got {}",
+        reduced.text
+    );
+    let whole = daemon.tool(json!({"tool": "expand", "path": "b.p"}));
+    assert!(
+        whole.text.contains("DEFINE VARIABLE iOk"),
+        "got {}",
+        whole.text
+    );
+    assert!(!whole.text.contains("note:"), "got {}", whole.text);
 }
 
 #[test]

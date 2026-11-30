@@ -14,7 +14,8 @@
 //! database inlay hints (`docs/design/inlay-hints.md`). An open include can be analysed in a
 //! root that expands it (`oxabl/includerContexts`, `oxabl/selectIncluderContext`), and
 //! `oxabl/expandedUnit` shows the source parsed for a file after preprocessing; see
-//! `docs/design/include-context.md`. `oxabl/schema` and `oxabl/schemaTable`
+//! `docs/design/include-context.md`. `oxabl/tools` and `oxabl/tool` serve an editor's language model tools
+//! from the daemon's tools (`docs/design/vscode-extension.md`). `oxabl/schema` and `oxabl/schemaTable`
 //! answer the configured `.df` files as a tree for a schema browser; see
 //! `docs/design/schema-browser.md`. With each diagnostics publish the server sends
 //! `textDocument/inactiveRegions`, the `&IF` branches that are not compiled, to a
@@ -64,6 +65,7 @@ mod references;
 mod schema;
 mod semantic_tokens;
 mod signature_help;
+mod tools;
 mod watch_scope;
 mod work_progress;
 mod workspace_symbol;
@@ -1786,6 +1788,15 @@ impl<'c> Server<'c> {
                                 self.handle_schema(req)?;
                             } else if req.method == schema::TABLE_METHOD {
                                 self.handle_schema_table(req)?;
+                            } else if req.method == tools::LIST_METHOD {
+                                self.respond(tools::list(req.id))?;
+                            } else if req.method == tools::CALL_METHOD {
+                                tools::spawn(
+                                    req,
+                                    self.host.clone(),
+                                    self.session_root.clone(),
+                                    self.connection.sender.clone(),
+                                );
                             } else if oxabl_common::INJECTION_ENABLED
                                 && req.method == TEST_LEX_PARSE_METHOD
                             {

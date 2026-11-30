@@ -145,7 +145,7 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
 }
 
 /// One file analysed as its own root, over the open buffers.
-fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
+pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
     unit.settle(|snapshot| {
         compute_expansion_inspection(
             &snapshot.db,
