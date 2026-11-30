@@ -117,3 +117,36 @@ impl FormatPipeline {
         Ok((!edits.is_empty()).then(|| apply_edits(source, &edits)))
     }
 }
+
+/// Why a source action that is not a keyword fix gave no edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub message: String,
+    /// Whether the cause is a defect in oxabl (a tripped guard, a panic) and not
+    /// the state of the file.
+    pub defect: bool,
+}
+
+impl Refused {
+    /// The file is in a state that the action does not handle.
+    pub fn state(message: impl Into<String>) -> Self {
+        Refused {
+            message: message.into(),
+            defect: false,
+        }
+    }
+
+    /// A defect of oxabl.
+    pub fn defect(message: impl Into<String>) -> Self {
+        Refused {
+            message: message.into(),
+            defect: true,
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}

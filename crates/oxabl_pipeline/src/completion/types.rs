@@ -21,7 +21,7 @@ use super::{Candidate, Engine, Insertion, ItemData, ItemKind, LIMIT, ListedClass
 /// The documented built-in classes, interfaces and enums, as one list.
 /// The documentation does not say which classes are abstract, so a `NEW`
 /// can offer one.
-fn builtin_listing() -> Arc<[ClassListing]> {
+pub(crate) fn builtin_listing() -> Arc<[ClassListing]> {
     static LIST: OnceLock<Arc<[ClassListing]>> = OnceLock::new();
     LIST.get_or_init(|| {
         all_builtin_classes()
@@ -567,7 +567,7 @@ fn simple_name(qualified: &str) -> &str {
 }
 
 /// The byte at which the line that holds `at` starts.
-fn line_start(text: &str, at: u32) -> Option<u32> {
+pub(crate) fn line_start(text: &str, at: u32) -> Option<u32> {
     let line = text[..at as usize].rfind('\n').map_or(0, |line| line + 1);
     u32::try_from(line).ok()
 }
@@ -575,7 +575,7 @@ fn line_start(text: &str, at: u32) -> Option<u32> {
 /// Read `tokens` up to the end of the statement that is open. `false` when
 /// they end first, a reference interrupts it or the text before the cursor
 /// ends in it.
-fn skip_statement(text: &str, tokens: &mut impl Iterator<Item = Token>) -> bool {
+pub(crate) fn skip_statement(text: &str, tokens: &mut impl Iterator<Item = Token>) -> bool {
     for token in tokens {
         match token.kind {
             Kind::Eof => return false,
@@ -598,15 +598,53 @@ enum Import {
     Other,
 }
 
+/// The `FROM` clause of a `USING` statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UsingFrom {
+    /// No clause: the type comes from the include paths.
+    Unspecified,
+    /// `FROM PROPATH`.
+    Propath,
+    /// `FROM ASSEMBLY`: a .NET type.
+    Assembly,
+}
+
+/// One `USING` statement as the tokens spell it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UsingRead {
+    /// The bytes of the name (`pkg.Name` or `pkg.*`).
+    pub name: (u32, u32),
+    /// The byte after the period that ends the statement.
+    pub end: u32,
+    pub from: UsingFrom,
+}
+
 /// The rest of the `USING` statement whose keyword was read, from `tokens`:
 /// what it imports and the byte at which it ends. `None` when the tokens end
 /// before the period of the statement.
 fn using_statement(text: &str, tokens: &mut impl Iterator<Item = Token>) -> Option<(Import, u32)> {
+    let read = read_using(text, tokens)?;
+    let spelled = &text[read.name.0 as usize..read.name.1 as usize];
+    let import = if read.from == UsingFrom::Assembly {
+        Import::Other
+    } else if let Some(package) = spelled.strip_suffix('*') {
+        Import::Package(package.to_string())
+    } else {
+        Import::Explicit(spelled.to_string())
+    };
+    Some((import, read.end))
+}
+
+/// [`using_statement`] with the bytes of the name and the `FROM` clause.
+pub(crate) fn read_using(
+    text: &str,
+    tokens: &mut impl Iterator<Item = Token>,
+) -> Option<UsingRead> {
     let bytes = text.as_bytes();
     // The name is the tokens that touch each other.
     let mut name: Option<(u32, u32)> = None;
     let mut open = true;
-    let mut assembly = false;
+    let mut from = UsingFrom::Unspecified;
     for token in tokens {
         match token.kind {
             Kind::Eof => return None,
@@ -616,25 +654,25 @@ fn using_statement(text: &str, tokens: &mut impl Iterator<Item = Token>) -> Opti
                     .get(token.end as usize)
                     .is_none_or(|b| !is_word_byte(*b) && *b != b'*') =>
             {
-                let (from, to) = name?;
-                let spelled = &text[from as usize..to as usize];
-                let import = if assembly {
-                    Import::Other
-                } else if let Some(package) = spelled.strip_suffix('*') {
-                    Import::Package(package.to_string())
-                } else {
-                    Import::Explicit(spelled.to_string())
-                };
-                return Some((import, token.end));
+                return Some(UsingRead {
+                    name: name?,
+                    end: token.end,
+                    from,
+                });
             }
             _ => {}
         }
         match name {
             None => name = Some((token.start, token.end)),
-            Some((from, to)) if open && token.start == to => name = Some((from, token.end)),
+            Some((start, to)) if open && token.start == to => name = Some((start, token.end)),
             Some(_) => {
                 open = false;
-                assembly |= token.slice(text).eq_ignore_ascii_case("ASSEMBLY");
+                let word = token.slice(text);
+                if word.eq_ignore_ascii_case("ASSEMBLY") {
+                    from = UsingFrom::Assembly;
+                } else if token.kind == Kind::Propath || word.eq_ignore_ascii_case("PROPATH") {
+                    from = UsingFrom::Propath;
+                }
             }
         }
     }
