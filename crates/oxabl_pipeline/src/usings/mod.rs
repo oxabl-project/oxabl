@@ -135,7 +135,7 @@ fn untaken_define(expanded: &ExpandedFile) -> bool {
     expanded.skipped_text().iter().any(|skipped| {
         expanded.skipped_text_of(skipped).is_some_and(|text| {
             text.match_indices('&').any(|(at, _)| {
-                let word = text[at + 1..].as_bytes();
+                let word = &text.as_bytes()[at + 1..];
                 ["glob", "scop"].iter().any(|prefix| {
                     word.len() >= 4 && word[..4].eq_ignore_ascii_case(prefix.as_bytes())
                 })
