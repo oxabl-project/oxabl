@@ -22,8 +22,8 @@ fn program(width: usize) -> String {
     for i in 0..width {
         text.push_str(&format!("CREATE QUERY a4_{i}.\n"));
     }
-    for layer in 0..4 {
-        for i in 0..widths[layer] {
+    for (layer, n) in widths.iter().enumerate().take(4) {
+        for i in 0..*n {
             for j in 0..width {
                 text.push_str(&format!("a{layer}_{i} = a{}_{j}.\n", layer + 1));
             }

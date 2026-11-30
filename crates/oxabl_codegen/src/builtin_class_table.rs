@@ -379,7 +379,7 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
         }
         let implements: Vec<&str> = row.implements.iter().map(String::as_str).collect();
         out.push_str(&str_slice("implements", &implements, 8));
-        let _ = writeln!(out, "        is_final: {},", row.is_final);
+        out.push_str(&format!("        is_final: {},\n", row.is_final));
         out.push_str(&format!("        page: {:?},\n", row.page));
         out.push_str(&format!("        reference: {},\n", row.reference));
         let end = start + row.members.iter().map(|line| line.len() + 1).sum::<usize>();
