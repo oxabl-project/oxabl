@@ -49,11 +49,20 @@ A range is a selection when it is not empty and does not cover the whole file. T
 
 The rules are in `oxabl_formatter/src/keyword_fix.rs`. In short:
 
-- A token the lexer classed as a keyword, that the formatter's own name rules (`keywords::name_uses`) do not take for a name.
+- A token the lexer classed as a keyword, that the formatter's own name rules (`keywords::name_uses`) do not take for a name. The formatter's keyword pass (`oxabl format` with a `keyword_case`, or `keyword_abbreviation = "AbbreviateNothing"`) reads the same rules, so a rule below holds there too.
 - Never an identifier, literal or comment, an include or macro reference, or a token of a preprocessor directive line (`&SCOPED-DEFINE`, `&GLOBAL-DEFINE`, `&UNDEFINE`, `&MESSAGE`, the condition of `&IF` and `&ELSEIF`). The text of an `&IF` branch is raw text of the file, so a keyword in a branch that is not compiled is fixed too.
+- Never a word of a file name. The compiler finds a file by its spelling (on UNIX the lookup is case-sensitive), and an unquoted name is lexed as several words, so `RUN src/init.p` would become `RUN src/INITIAL.p` and run another program. A run of tokens with no whitespace between them that holds a `/` or a `\` is one file name. So is a run that holds a `.` between two word characters after a word that takes a file name (`RUN`, `COMPILE`, `INPUT FROM`, `OUTPUT TO`, `THROUGH`, `FILE`, the `OS-` file statements). A period between two names (`b.Class`) is a field, not a file.
+- Never a class name. The compiler finds a class by its file name, so `AS Variable` is the class `Variable.cls` and `AS VARIABLE` is an error (a class shadows a keyword). The words that are class names: the operand of `NEW`, the type of `CAST` and `TYPE-OF`, the word before a `:` that a member follows (`Format:Instance`, except a system handle such as `SESSION`), and a word after `AS` or `RETURNS` that is not a built-in data type. An abbreviation of a built-in type that is written in the case of a class (`Log`, `Int`, `Char`) is a class when the file has a `USING` statement, or an include reference that can bring one. `int`, `INT`, `integer` and `Integer` stay keywords. A class of the same package needs no `USING`: for such a file, a class named like a built-in type (`Int`) is a limit that no token can show. The rules are in `oxabl_formatter/src/name_rules.rs`.
+- A member after `:` or `::` is recased and is never expanded (`o:Init()` is not `o:INITIAL()`). The case of a member does not change the program, and a built-in attribute (`h:Label`) cannot be told from a user member by its tokens, so the case fix reaches both.
 - A word that touches a macro reference (`DEF{&x}`) is part of a longer word after expansion, so it is left alone.
-- A word that is only an abbreviation of a keyword (spelled differently from the full keyword) may be a name instead (`term`, `init`), or a function with another meaning (`LOG(x)` is not `LOGICAL(x)`). It is respelled only when the file parses without error, the parser did not take the same word for a name anywhere in the file, it does not touch a `.`, `:` or `::` before it, and it is not in a statement or statement tail that the parser skipped without modelling. The data type after `AS` or `RETURNS` is the exception to the name rule: `AS INT` is a keyword, whatever `int(x)` is elsewhere. A letter case treats a word before `(` as a function and recases it.
+- A word that is only an abbreviation of a keyword (spelled differently from the full keyword) may be a name instead (`term`, `init`), or a function with another meaning (`LOG(x)` is not `LOGICAL(x)`). It is respelled only when the file parses without error, the parser did not take the same word for a name anywhere in the file, the parser reads a member (`customer.term`, `h:persist`) as a name, so that word is left alone by the previous rule, and it is not in a statement or statement tail that the parser skipped without modelling. The data type after `AS` or `RETURNS` is the exception to the name rule: `AS INT` is a keyword, whatever `int(x)` is elsewhere. A letter case treats a word before `(` as a function and recases it.
 - The set of expandable keywords is the generated `canonical_keyword` (`oxabl_formatter/src/keyword_spelling.rs`), which the formatter's `keyword_abbreviation = "AbbreviateNothing"` also uses. It holds the single-word keywords with a documented minimum abbreviation.
+
+## The CLI
+
+`oxabl fix` writes a file through a temporary file in the same directory and a rename, so a crash or a full disk leaves the old file whole. A symlink stays a link and its target is replaced, and the mode is kept. A hard link to the file keeps the old text.
+
+A file that the fixes refuse is left as it is. In write and `--stdout` mode the exit code does not change, as for `oxabl format`. Under `--check` a gate that skipped a file has not passed it: a tripped guard or an internal panic exits 3, and so does a file that does not parse, unless `--allow-unparsed` is set. A defect always exits 3. When a file would change and another could not be checked, the exit code is 3. A file that is encrypted is skipped with a message, as for `oxabl check`. `oxabl format --check` keeps its exit code 0 for a refused file.
 
 ## The guard
 
@@ -84,6 +93,9 @@ Run an action from **Source Action...** in the editor context menu. To apply one
 The extension needs no contribution for this: the kinds come from the server capability.
 
 ## Known limits
+
+- A class of the same package needs no `USING`, so a file with no `USING` that names such a class like a built-in type (`AS Int`) has its `Int` expanded. No token shows the class. A file with a `USING`, or an include, keeps the word.
+- A word that the parser does not accept as a type (`AS Variable`) makes the file a parse error, so it gets no source action. The class rules above protect the words the parser accepts and the formatter's token rules.
 
 - A file that does not parse (also one that only parses after expansion) has no source action, as it has no formatting.
 - A word that is only an abbreviation and that the parser interns as a name gets no fix. The parser interns some keywords as names (`avail` in `IF AVAIL x`, `desc` in `BY x DESC`), so these stay as written, in the case written. A reserved keyword and its abbreviations cannot be names in a program that compiles. A later change can use that fact once the compiler's rule is confirmed.

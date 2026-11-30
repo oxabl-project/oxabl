@@ -10,16 +10,19 @@
 //! # What a fix touches
 //!
 //! A word the lexer classed as a keyword, that the formatter's own name rules
-//! do not take for a name (`keywords::name_uses`). Never an identifier, a
-//! literal, a comment, an include reference or a macro reference, and never a
-//! token of a preprocessor directive line: the name and the text of a
-//! `&SCOPED-DEFINE`, and the condition of an `&IF`, are text that the
-//! preprocessor reads. A word written together with a `{&name}` reference
+//! (`keywords::name_uses`, with the token rules of `name_rules`) do not take for
+//! a name. Never an identifier, a literal, a comment, an include reference or a
+//! macro reference, and never a token of a preprocessor directive line: the name
+//! and the text of a `&SCOPED-DEFINE`, and the condition of an `&IF`, are text
+//! that the preprocessor reads. Never a word of a file name or a class name,
+//! which the compiler finds by their spelling, and never an expansion of a
+//! member after `:`. A word written together with a `{&name}` reference
 //! (`DEF{&x}`) is part of a longer word after expansion, so it is left alone.
 //!
 //! # Why a word that only abbreviates a keyword needs proof
 //!
-//! A letter case never changes what a name means, but a name is not a keyword,
+//! A letter case does not change what a name means (a file or class name, which
+//! is read by its spelling, is left alone above), but a name is not a keyword,
 //! and an expansion changes what a name means: `term` is an abbreviation of
 //! `TERMINAL`, and it is also a legal variable name, and `LOG(x)` is a function
 //! whose name is also the abbreviation of `LOGICAL`. So a word that is only an
@@ -31,8 +34,9 @@
 //! - the file parses without error;
 //! - the parser did not take the same word for a name anywhere in the file,
 //!   unless the word is the data type after `AS` or `RETURNS`. The parser takes
-//!   every field, attribute and member name for a name, so a word after `.`,
-//!   `:` or `::` (`customer.term`, `h:persist`) is left alone by this rule;
+//!   a field, attribute or member name for a name, so a word after `.`, `:` or
+//!   `::` (`customer.term`, `h:persist`) is left alone by this rule, and no
+//!   code looks at the token before it;
 //! - the word is not inside a statement, or the tail of a statement, that the
 //!   parser skipped without modelling it.
 //!
@@ -210,6 +214,8 @@ struct Scan<'a> {
     toks: &'a [Token],
     /// By token: the formatter's verdict that the word is a name.
     is_name: Vec<bool>,
+    /// By token: a member after a `:`, which an expansion must leave alone.
+    is_member: Vec<bool>,
     /// By token: inside a preprocessor directive line, or next to a macro
     /// reference.
     shielded: Vec<bool>,
@@ -235,6 +241,7 @@ impl<'a> Scan<'a> {
             source,
             toks,
             is_name: keywords::name_uses(source, toks),
+            is_member: keywords::member_words(source, toks),
             shielded: shielded_tokens(toks),
             prev,
             unmodelled: unmodelled_spans(program),
@@ -250,8 +257,8 @@ impl<'a> Scan<'a> {
         }
         let raw = tok.slice(self.source);
         // A word that only abbreviates a keyword may be a name, so it needs proof.
-        let abbreviation =
-            canonical_keyword(tok.kind).filter(|full| !raw.eq_ignore_ascii_case(full));
+        let abbreviation = canonical_keyword(tok.kind)
+            .filter(|full| !raw.eq_ignore_ascii_case(full) && !self.is_member[i]);
         let proven = abbreviation.is_none() || self.may_expand(i, raw);
         let mut text = raw.to_string();
         let mut expanded = false;

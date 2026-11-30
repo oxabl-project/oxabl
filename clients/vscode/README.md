@@ -277,9 +277,12 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   default), and **Expand keyword abbreviations** writes `DEF VAR` as
   `DEFINE VARIABLE`, `INT` as `INTEGER` and so on, in the same case. Only
   keywords change: never an identifier, a string, a comment, the text of a
-  preprocessor line or an include, and not an abbreviation that the file also
-  uses as a name (a variable `term`, a call `LOG(x)`). A file that does not
-  parse has no source action. To apply them on save, add their kinds:
+  preprocessor line or an include, a word of a file name (`RUN src/init.p`), a
+  class name (`NEW Log()`, `AS Int` in a file with `USING`), and not an
+  abbreviation that the file also uses as a name (a variable `term`, a call
+  `LOG(x)`). A member after `:` is never expanded. A file that does not parse
+  has no source action, and a client that takes no code action literal gets
+  none. To apply them on save, add their kinds:
 
   ```json
   "editor.codeActionsOnSave": {

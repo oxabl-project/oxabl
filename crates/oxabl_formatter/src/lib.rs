@@ -50,6 +50,7 @@ mod ir;
 mod keyword_fix;
 mod keyword_spelling;
 mod keywords;
+mod name_rules;
 mod printer;
 mod range;
 mod tree;

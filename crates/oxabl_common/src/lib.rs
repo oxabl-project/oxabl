@@ -8,6 +8,7 @@ mod panic_guard;
 mod path_order;
 mod source_map;
 pub mod stack;
+mod system_handles;
 mod test_counts;
 #[doc(hidden)]
 pub mod test_tally;
@@ -28,5 +29,6 @@ pub use panic_guard::{
 };
 pub use path_order::cmp_paths;
 pub use source_map::SourceMap;
+pub use system_handles::SYSTEM_HANDLES;
 pub use test_counts::{schema_file_parsed, schema_files_parsed};
 pub use virtual_span::VirtualSpan;

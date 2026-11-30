@@ -374,3 +374,80 @@ display row Col printer.
 ";
     assert_formats(src, upper, lower);
 }
+
+/// The format pass with a keyword case and full keywords, for the names that the
+/// compiler reads as text.
+fn fmt_full(src: &str) -> String {
+    let tokens = tokenize(src);
+    let program = Parser::new(&tokens, src).parse_program();
+    assert!(program.is_ok(), "{src}: {:?}", program.errors);
+    let mut style = StyleGuide::default_base();
+    style.keyword_case = KeywordCase::Uppercase;
+    style.keyword_abbreviation = oxabl_style::KeywordAbbreviation::AbbreviateNothing;
+    format(src, &program, &style).unwrap_or_else(|e| panic!("unexpected bail: {e}"))
+}
+
+/// `run src/init.p` must not run `src/INITIAL.p`: the compiler finds a file by
+/// its spelling.
+#[test]
+fn the_words_of_an_unquoted_file_name_are_not_respelled() {
+    for (src, expected) in [
+        ("run src/init.p.\n", "RUN src/init.p.\n"),
+        (
+            "run lib/init.p persistent set h.\n",
+            "RUN lib/init.p PERSISTENT SET h.\n",
+        ),
+        ("run app/var/load.p.\n", "RUN app/var/load.p.\n"),
+        ("run sys/disp.r.\n", "RUN sys/disp.r.\n"),
+        ("run util/def.p.\n", "RUN util/def.p.\n"),
+        (
+            "run input/load.p (input \"x\").\n",
+            "RUN input/load.p (INPUT \"x\").\n",
+        ),
+        ("run init.p.\n", "RUN init.p.\n"),
+        (
+            "input from data/input.txt.\n",
+            "INPUT FROM data/input.txt.\n",
+        ),
+        ("input from input.txt.\n", "INPUT FROM input.txt.\n"),
+        (
+            "output to report/output.txt.\n",
+            "OUTPUT TO report/output.txt.\n",
+        ),
+        ("output to output.txt.\n", "OUTPUT TO output.txt.\n"),
+        ("input through ls def/x.\n", "INPUT THROUGH ls def/x.\n"),
+        ("compile util/def.p save.\n", "COMPILE util/def.p SAVE.\n"),
+    ] {
+        assert_eq!(fmt_full(src), expected, "{src}");
+    }
+}
+
+/// `AS Variable` and `NEW Log()` are classes, found by their file names.
+#[test]
+fn class_names_keep_their_spelling_in_the_format_pass() {
+    let src = "\
+using acme.* from propath.
+o = cast(p, Variable).
+if type-of(o, Session) then x = 1.
+o = Format:Instance.
+o = new Log().
+def var a as Log no-undo.
+def var b as Int no-undo.
+def var c as int no-undo.
+o:init().
+";
+    assert_eq!(
+        fmt_full(src),
+        "\
+USING acme.* FROM PROPATH.
+o = CAST(p, Variable).
+IF TYPE-OF(o, Session) THEN x = 1.
+o = Format:Instance.
+o = NEW Log().
+DEFINE VARIABLE a AS Log NO-UNDO.
+DEFINE VARIABLE b AS Int NO-UNDO.
+DEFINE VARIABLE c AS INTEGER NO-UNDO.
+o:INIT().
+"
+    );
+}

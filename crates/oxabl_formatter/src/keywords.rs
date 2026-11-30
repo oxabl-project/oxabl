@@ -15,6 +15,8 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_style::{KeywordAbbreviation, KeywordCase, StyleGuide};
 
 use crate::keyword_spelling::canonical_keyword;
+pub(crate) use crate::name_rules::member_words;
+use crate::name_rules::operand_names;
 
 /// Whether the resolved style asks for any keyword transform at all. When
 /// false, the printer skips the whole-source tokenization.
@@ -84,7 +86,7 @@ fn introduces_class(kind: Kind) -> bool {
 
 /// Keywords that can follow a name-introducing keyword and are still keywords:
 /// built-in types, modifiers and the table/buffer/dataset forms.
-fn is_structural(kind: Kind) -> bool {
+pub(crate) fn is_structural(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Buffer
@@ -297,6 +299,9 @@ pub(crate) fn name_uses(source: &str, toks: &[Token]) -> Vec<bool> {
                 && !is_operator_word(toks[i].kind)
         };
     }
+    for (name, extra) in is_name.iter_mut().zip(operand_names(source, toks, &sig)) {
+        *name |= extra;
+    }
     is_name
 }
 
@@ -356,12 +361,14 @@ pub(crate) fn case_like(word: &str, reference: &str) -> String {
 /// Abbreviation expansion (`AbbreviateNothing`) replaces the token with its
 /// canonical single-word full form when one exists, in the letter case of the
 /// token it replaces; a token already in full form is left as written. Recasing
-/// then applies. Any symbolic operator (no letters) is unaffected.
+/// then applies, unless the token is a `member` of an object, whose expansion
+/// would change the program. Any symbolic operator (no letters) is unaffected.
 /// `AbbreviateEverything` is not shortened in v1 (treated as
 /// `KeepAbbreviations`).
-pub(crate) fn transform_token(raw: &str, kind: Kind, style: &StyleGuide) -> String {
+pub(crate) fn transform_token(raw: &str, kind: Kind, member: bool, style: &StyleGuide) -> String {
     let mut s = raw.to_string();
     if style.keyword_abbreviation == KeywordAbbreviation::AbbreviateNothing
+        && !member
         && let Some(full) = canonical_keyword(kind)
         && !raw.eq_ignore_ascii_case(full)
     {
