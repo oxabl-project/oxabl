@@ -33,6 +33,35 @@ pub(crate) fn next_string_trigger(bytes: &[u8], from: usize, quote: u8, emitting
     found.map_or(bytes.len(), |offset| from + offset)
 }
 
+/// The offsets of the `{` in `string`, a quoted string with its quotes, that
+/// the body scan reads as the start of a reference: `{&name}` and `{N}`. A
+/// `~` escapes the byte after it, so `~{` is text and `~~{` is a reference. A
+/// `{file.i}` in a string stays text, as in the body scan.
+pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = string.as_bytes();
+    let quote = bytes.first().copied().unwrap_or(b'"');
+    let mut from = 1;
+    std::iter::from_fn(move || {
+        while from < bytes.len() {
+            let at = next_string_trigger(bytes, from, quote, true);
+            match bytes.get(at) {
+                Some(b'~') => from = at + 2,
+                Some(b'{') => {
+                    from = at + 1;
+                    if bytes
+                        .get(at + 1)
+                        .is_some_and(|b| *b == b'&' || b.is_ascii_digit())
+                    {
+                        return Some(at);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        None
+    })
+}
+
 /// The position of the first `first` or `second` at or after `from`, or
 /// `bytes.len()`.
 fn find_either(first: u8, second: u8, bytes: &[u8], from: usize) -> usize {
@@ -212,6 +241,45 @@ mod tests {
                     );
                 }
             }
+        });
+    }
+
+    fn references(string: &str) -> Vec<usize> {
+        string_references(string).collect()
+    }
+
+    #[test]
+    fn a_string_reference_is_a_name_or_an_argument_that_no_tilde_escapes() {
+        assert_eq!(references("\"a{&x}b{1}c\""), [2, 7]);
+        assert_eq!(references("'{&x}'"), [1]);
+        // An escaped brace is text; an escaped tilde leaves the brace real.
+        assert!(references("\"~{~{REPEAT_periods~}~}\"").is_empty());
+        assert_eq!(references("\"~~{&x}\""), [3]);
+        assert!(references("\"~~~{&x}\"").is_empty());
+        // An include name, a lone brace and a brace at the end are text.
+        assert!(references("\"{file.i} { {\"").is_empty());
+        assert!(references("\"{").is_empty());
+        assert!(references("").is_empty());
+    }
+
+    #[test]
+    fn a_string_reference_is_never_missed_by_the_body_scan() {
+        // Whatever the body scan replaces in a string, the scan above reports.
+        let fs = oxabl_workspace::InMemoryFileSystem::new();
+        let alphabet = ["{", "&", "~", "1", "a", "}", "x"];
+        for_each_text(&alphabet, 5, &mut |text| {
+            let source = format!("&SCOPED-DEFINE x Q\nMESSAGE \"{text}\".\n");
+            let string = format!("\"{text}\"");
+            let processed = crate::Preprocessor::new(&fs, &[])
+                .process(oxabl_common::FileId::UNKNOWN, &source)
+                .expect("process");
+            let expanded = processed.to_text().to_string();
+            let written = source.split_once('\n').unwrap().1;
+            let changed = !expanded.ends_with(written);
+            assert!(
+                !changed || string_references(&string).next().is_some(),
+                "{text:?} changed the string and was not reported"
+            );
         });
     }
 
