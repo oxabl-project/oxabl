@@ -4,7 +4,7 @@ A lint finding can carry fixes. A fix is a set of text edits that removes the
 finding. `oxabl lsp` offers each fix as a code action of kind `quickfix`
 (`textDocument/codeAction`). `oxabl check --fix` applies the preferred fix of
 each finding and writes the file. `oxabl check --json` shows the fixes of each
-finding. The steps that build it are in `quick-fixes-steps.md`.
+finding.
 
 The first fixes:
 
@@ -161,7 +161,7 @@ Rule 4 and the conditions `OutsideConditionalBranch` and `WholeExpansion` read
 what the preprocessor knows of each `&IF` branch. The expansion records it only
 with branch tracking (`LintPipeline::with_branch_tracking`). Without it they do
 not hold, so the file gets no fixes. The language server always tracks the
-branches. `oxabl check` tracks them with `--json` (and later with `--fix`),
+branches. `oxabl check` tracks them with `--json` and with `--fix`,
 because only those show fixes.
 
 Rule 7 lexes the lines that the edits and their statements touch, not the
@@ -189,8 +189,7 @@ oxabl checks this where it knows the includers:
   no workspace pass yet, the server does not wait for one.
 
 A unit outside the run, or an include edge that is newer than the workspace
-pass, is not seen. This is a known gap. It is in the report of the plan as a
-question for the owner. An `.i` file, the usual include, never gets fixes
+pass, is not seen. This is a known gap. An `.i` file, the usual include, never gets fixes
 (rule 1).
 
 ## The token guard
@@ -217,6 +216,11 @@ runs again in `--fix` for all the fixes of a file together.
 ## `oxabl check --fix`
 
 `--fix` applies the preferred fix of each reported finding, file by file.
+The fix phase is an analysis of its own, with branch tracking, that applies and
+writes the files (`oxabl/src/check_fix.rs`, with the engine in
+`oxabl_pipeline::fix::apply`). The ordinary analysis then runs on the files as
+they are on disk, so the report below is the report of the fixed tree. A run
+with `--fix` therefore analyses the tree twice.
 
 ### Which fixes
 
@@ -297,10 +301,10 @@ with these markers changes the fix engine in builds with the test-only
 `test-panics` feature, and does nothing in any other build:
 
 - `OXABL-TEST-FAULT:fix.conflict`: the engine adds to the first fix of the
-  file an edit that overlaps the edit of the second fix. Step 4 refuses the
-  file.
+  file an edit that overlaps the edit of the second fix. Step 4 of "Several
+  fixes in one file" refuses the file.
 - `OXABL-TEST-FAULT:fix.guard`: the engine adds one `+` token at the end of the
-  fixed text. Step 6 refuses the file.
+  fixed text. Step 6 of that list refuses the file.
 - `OXABL-TEST-PANIC:fix.apply`: the engine panics while it applies the fixes of
   the file. The panic is contained; the file is not written; the run reports
   an internal failure for it (`failures`, exit 1).
@@ -610,7 +614,7 @@ All `NEW Name()` findings of one file get the same fix, so `--fix` adds one
 ## The seams for source actions (#443)
 
 Source actions (keyword case, abbreviations, organize `USING`, AppBuilder
-markup) use this plan's parts:
+markup) use these parts:
 
 - `Edit` and the token guard. A source action is a list of edits with an
   expected token change, like a fix. Keyword recasing keeps each token kind,
