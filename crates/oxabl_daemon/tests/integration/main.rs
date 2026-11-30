@@ -5,6 +5,7 @@
 
 mod cancellation;
 mod context_canonical;
+mod dst;
 mod incremental_graph;
 mod methods;
 mod parity_daemon;

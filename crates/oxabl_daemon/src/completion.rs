@@ -171,6 +171,29 @@ impl Bases {
         self.classes.clear();
     }
 
+    /// Verify that every retained completion slot belongs to a currently open buffer.
+    pub(crate) fn check_invariants(
+        &self,
+        open_keys: &std::collections::HashSet<String>,
+    ) -> Result<usize, String> {
+        let slots = self.slots();
+        for (key, slot) in slots.iter() {
+            if !open_keys.contains(&key.document) {
+                return Err(format!(
+                    "completion base leaked for closed document `{}`",
+                    key.document
+                ));
+            }
+            if slot.newest.is_none() && slot.previous.is_some() {
+                return Err(format!(
+                    "completion slot for `{}` has previous base without newest",
+                    key.document
+                ));
+            }
+        }
+        Ok(slots.len())
+    }
+
     /// The newest base of `key` that was made under `generation`.
     fn newest(&self, key: &BaseKey, generation: (u64, u32)) -> Option<Arc<Base>> {
         self.slots()
