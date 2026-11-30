@@ -103,6 +103,12 @@ arity all return the same class. A link after a call that only the argument
 types can pick stays `Unknown`. The type-check pass still picks the type of
 the last call; see "Overloads".
 
+A `DEFINE VARIABLE` inside a `DO`, `REPEAT`, `FOR`, `CATCH` or `FINALLY` block
+belongs to the routine that holds the block, so its class is found as for a
+variable defined at the top of the routine. `upgrade_class_types` looks the
+declaration up in that routine scope. `block_class_variable_lsp.rs` and
+`block_definitions_cli.rs` test this.
+
 ### Receivers that stay Unknown
 
 - A receiver whose class oxabl cannot resolve: no index attached, an index

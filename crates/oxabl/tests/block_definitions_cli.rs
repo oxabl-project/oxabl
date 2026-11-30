@@ -364,3 +364,73 @@ END CLASS.
         ],
     );
 }
+
+const DECO: &str = "\
+CLASS pk.Deco:
+    METHOD PUBLIC LOGICAL single(INPUT a AS CHARACTER):
+        RETURN TRUE.
+    END METHOD.
+END CLASS.
+";
+
+/// What a LOGICAL method read into a DATE variable reports.
+const MISMATCH: &str = "LINT0004 type mismatch: cannot assign `LOGICAL` to `DATE`";
+
+#[test]
+fn the_members_of_a_class_variable_defined_in_a_block_have_their_types() {
+    let headers = ["DO:", "REPEAT:", "FOR EACH orders NO-LOCK:"];
+    for header in headers {
+        let source = format!(
+            "DEFINE VARIABLE d AS DATE NO-UNDO.\n\
+             {header}\n\
+             \x20   DEFINE VARIABLE b1 AS CLASS pk.Deco NO-UNDO.\n\
+             \x20   b1 = NEW pk.Deco().\n\
+             \x20   d = b1:single(\"x\").\n\
+             \x20   LEAVE.\n\
+             END.\n\
+             MESSAGE d.\n"
+        );
+        let found = findings(&[("pk/Deco.cls", DECO), ("top.p", &source)], "top.p");
+        assert_eq!(
+            found,
+            [format!("5:5 {MISMATCH}")],
+            "header {header}:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn the_members_of_a_class_variable_defined_in_a_block_of_a_routine_have_their_types() {
+    let procedure = "\
+DEFINE VARIABLE d AS DATE NO-UNDO.
+PROCEDURE inner:
+    DO:
+        DEFINE VARIABLE b1 AS CLASS pk.Deco NO-UNDO.
+        b1 = NEW pk.Deco().
+        d = b1:single(\"x\").
+    END.
+    MESSAGE d.
+END PROCEDURE.
+";
+    let found = findings(&[("pk/Deco.cls", DECO), ("proc.p", procedure)], "proc.p");
+    assert_eq!(found, [format!("6:9 {MISMATCH}")]);
+
+    let class = "\
+CLASS pk.User:
+    METHOD PUBLIC VOID run():
+        DEFINE VARIABLE d AS DATE NO-UNDO.
+        DO:
+            DEFINE VARIABLE b1 AS CLASS pk.Deco NO-UNDO.
+            b1 = NEW pk.Deco().
+            d = b1:single(\"x\").
+        END.
+        MESSAGE d.
+    END METHOD.
+END CLASS.
+";
+    let found = findings(
+        &[("pk/Deco.cls", DECO), ("pk/User.cls", class)],
+        "pk/User.cls",
+    );
+    assert_eq!(found, [format!("7:13 {MISMATCH}")]);
+}
