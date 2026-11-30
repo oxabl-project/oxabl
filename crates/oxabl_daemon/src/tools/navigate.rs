@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use oxabl_ast::Span;
 use oxabl_daemon_protocol::ToolResult;
@@ -135,10 +134,9 @@ pub(super) fn references(
         offset: at.offset,
         include_declaration,
     };
-    let cancel = AtomicBool::new(false);
     // No snapshot is held here: the search takes its own.
     let answer = unit.attempts(|| {
-        match answer_references(unit.host, &unit.root, &at.file, &query, &cancel) {
+        match answer_references(unit.host, &unit.root, &at.file, &query, unit.cancel) {
             Ok(answer) => Some(Ok(answer)),
             // An edit replaced the unit that asked: read again.
             Err(ReferenceError::Modified) => None,
@@ -146,7 +144,7 @@ pub(super) fn references(
                 "{} gives no answer: {reason}",
                 unit.display(&at.file)
             ))),
-            Err(ReferenceError::Cancelled) => Some(Err("the search was cancelled".to_string())),
+            Err(ReferenceError::Cancelled) => Some(Err(super::CANCELLED.to_string())),
         }
     })?;
     let mut report = Report::new();

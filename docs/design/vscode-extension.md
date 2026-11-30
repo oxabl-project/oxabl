@@ -4,7 +4,7 @@ The extension (`clients/vscode`) has five parts. A TextMate grammar
 highlights ABL with no other extension and no `oxabl` binary. A language
 client starts `oxabl lsp` for format-on-save, diagnostics, the document
 outline and semantic tokens when the binary
-is there. A self-update keeps the extension current, because it is not on the
+is there, and the language model tools of the extension ask it questions for agents. A self-update keeps the extension current, because it is not on the
 Marketplace. An installer puts the `oxabl` CLI on the machine. A build loop
 runs `oxabl build` at open, on save and on changes on disk. This note records
 how each part works and why.
@@ -608,6 +608,51 @@ the compiler go to a diagnostic collection of its own, `oxabl-compiler`, so they
 sit next to the `oxabl` diagnostics and neither replaces the other. The commands
 refuse in an untrusted workspace, as the build loop does: the worker command is
 code from the folder.
+
+## Language model tools
+
+The extension contributes seven language model tools (`contributes.languageModelTools`, registered with `vscode.lm.registerTool`), so Copilot agent mode and other agents in the editor can ask oxabl. They need VS Code 1.95 or newer, the first version with the stable tool API, so `engines.vscode` is `^1.95.0`.
+
+| Tool | Asks | Runs |
+| --- | --- | --- |
+| `oxabl_check` | The findings of a file, or of every program of the workspace. | `oxabl/tool` `check` |
+| `oxabl_explain` | The database effects of a program, or of one routine. | `oxabl/tool` `explain` |
+| `oxabl_effects` | The routines of the workspace that read, write or lock a table. | `oxabl/tool` `effects` |
+| `oxabl_expand` | The compilation unit of a file after preprocessing. | `oxabl/tool` `expand` |
+| `oxabl_references`, `oxabl_definition` | Where a name is used, or declared. The name is a position (`path`, `line`, `column`) or a `name`. | `oxabl/tool` `references`, `definition` |
+| `oxabl_build` | The messages of the OpenEdge compiler for one file. | `oxabl/checkSyntax` |
+
+### One implementation, reached through the language client
+
+The tools call the daemon's tools, the code that `oxabl mcp` runs (`oxabl_daemon::tools`, [mcp-server.md](mcp-server.md)), so an agent in the editor and an agent on MCP get one answer for one question. There are three ways to reach that code from the extension. The extension takes the first.
+
+- **A custom request of the language client.** The language server serves `oxabl/tools` and `oxabl/tool` for its client (`oxabl_lsp::tools`), with the same function the daemon's `oxabl/tool` method calls (`oxabl_daemon::tools::answer`). The client already has a connection to the session of its folder, so the tools read the unsaved buffers of the editor and the configuration that the editor installed, share its caches, and need no second connection. In a window with several folders each folder has its own client, and `Clients.forTool` starts the client of the folder a tool names.
+- Running the `oxabl` CLI for each call. It starts a process with no unsaved buffers and no caches, and the CLI has no `effects` or `expand`. A tool that answers from the disk while the editor shows other text gives a wrong answer without a sign of it.
+- Connecting to the daemon from TypeScript. It repeats `locate_daemon`, the start lock and the handshake in a second language.
+
+An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 8. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
+
+`oxabl_build` compiles one file with the worker of `[build.workers]` and returns the messages of the compiler. It sends `oxabl/checkSyntax`, the request of the command **oxabl: Check Syntax with the Compiler**, so the compile reads the open buffer and writes no r-code and no build state. It is not `oxabl build`: an agent that changes the output directory of the person is a decision for the person. When no worker command is configured the answer says so and points to `oxabl_check` (the server's refusal names `[build.workers].command`).
+
+A compile starts an AVM that can take a license seat, so `prepareInvocation` asks the person first. The input is the model's, so the question is built from what the extension resolved, and every piece the model can choose is in a Markdown code span that no text of it can end (`codeSpan`): the file after its links are followed, the folder, and the worker command that the language server of the folder reports (`oxabl/compileCommand`, which reads the configuration as the compile does, with the overlay of the server's own environment; the extension runs no CLI and reads no `oxabl.build.args` for it). A line says when none is configured or the server could not say. The question reads the configuration when it is asked; a change of `oxabl.toml` before the compile is not shown. A compile that the tool will refuse asks nothing: an untrusted workspace (the tool does not compile, as the compile commands do not, and says why) and a file outside the folder.
+
+### Cancel and limits
+
+An agent can run several tool calls at once and cancel one. The language server gives each `oxabl/tool` call a thread and a cancel flag (`oxabl_lsp::tools`). `$/cancelRequest` and the end of the client set the flag, and the call answers `RequestCanceled`. The flag goes into `oxabl_daemon::tools::answer`: `check` of the workspace, `effects` and the search of `references` read it before each file and stop. A workspace runs at most four calls at the same time. The count is for the workspace and not for a client: the clients of one daemon (windows and agents) share it, so one agent that sends four calls at once makes a call of another client fail until one ends, and nothing queues a call. A cancelled call frees its place at its next check of the flag, so a retry right after a cancel can be refused; a call over the limit is refused with `RequestFailed`, as a compile view is. A `check` of the workspace and `effects` stop after 25 s and say how far they got.
+
+### Inputs, answers and errors
+
+The input schemas are static, in `package.json`. The extension validates an input against its own schema before any request (`lmToolsModel.ts`: types, ranges, required and unknown properties, and the combinations of `path`, `line`, `column` and `name`), so a model that sends `"line": "3"` or an unknown property reads a precise reason and the server is not asked. A test of the umbrella crate (`crates/oxabl/tests/vscode_lm_tools.rs`) fails when a schema and the daemon's list disagree about an input or its type, and when a tool exists on one side only, so a schema cannot drift from the daemon silently.
+
+An answer is text of at most 32 KiB with at most 300 characters in a line, the bound of the MCP server. The daemon bounds its answers and says when it left something out; the extension holds the text to the same bound again before it returns it, so no version of the server can hand a model more. A question that has no answer (a path outside the workspace, a line outside the file, a file that does not preprocess) and a bad input are errors of the tool, with the reason as the message. A missing worker command and an untrusted workspace are answers of `oxabl_build`, because the model can act on them. A server that does not know the request (an older `oxabl`) gives an error that says to update the CLI.
+
+A relative `path` is relative to the workspace folder. A `path` that the extension reads or compiles itself (a `name` with a `path`, and `oxabl_build`) must be below the folder once its links are followed (`toolPath.ts`, `resolveInside`); this is stricter than the daemon, which also serves a file on an include path outside the folder; the extension checks it before it reads the file, and says the same for a file outside that exists and one that does not. The tools that send a `path` to the server leave the check to the daemon (`Unit::file`: below the root or its include paths). A window with several folders needs an absolute `path` or the `folder` input (the name of the folder); the tool says so when it has neither. A workspace with no `oxabl.toml` is checked with the defaults, and an untrusted workspace is analysed (the language server runs there and reads files only).
+
+### Tests
+
+- Vitest: `lmToolsModel.test.ts` (validation of each tool against the schema in `package.json`, the request of each tool, names and positions with comments and strings skipped, the bound of 32 KiB and 300 characters, the compiler's messages, the question before a compile and its code spans), `lmTools.test.ts` (the real `registerLmTools` over a stand-in for `vscode`: `oxabl_build` has a confirmation that names the command the server reports and the other tools have none, an unsaved buffer that VS Code opened through a link to the folder is read, a file outside the folder or a link to one is refused before it is read or compiled), `toolPath.test.ts` (links and `..`), `folders.test.ts` (which folder a tool asks) and a check that the manifest and the registered tools list the same names and activation events.
+- Rust: `crates/oxabl/tests/tools_lsp.rs` sends `oxabl/tools` and `oxabl/tool` to the real `oxabl lsp` over an unsaved buffer, cancels a held call and fills the limit of calls, and checks the form of the `workspace_symbols` rows that the extension reads; `mcp_stdio.rs` asks `expand` and `effects` of `oxabl mcp` and compares every tool's answer with the language server's; `vscode_lm_tools.rs` compares the manifest with the daemon; the tests of `oxabl_daemon` stop a cancelled walk, the 25 s limit (moved by `OXABL-TEST-LIMIT:daemon.workspace-budget@<ms>` in the root path), and the files that cannot be analysed.
+- End to end: the scenario `lm-tools` invokes each tool through `vscode.lm.invokeTool` against the real server. `vscode.lm.invokeTool` runs only in the extension host, so the scenario loads a small driver extension next to the packaged one (`test/e2e/driver-extension`, `--extensionDevelopmentPath`). It reads request files from a directory and writes the answers beside them, and holds no oxabl logic. The scenario also runs a workspace with no `oxabl.toml` and an untrusted one.
 
 ## The CLI and the build loop
 

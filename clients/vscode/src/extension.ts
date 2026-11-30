@@ -17,6 +17,7 @@ import { VIEWS, type ViewName } from "./compileViewModel";
 import { ExpandedUnits } from "./expandedUnit";
 import { InactiveRegions } from "./inactiveRegions";
 import { IncluderContexts } from "./includerContext";
+import { registerLmTools, schemasOf } from "./lmTools";
 import { installRecordPath, isManaged } from "./install";
 import { SHOW_REFERENCES, readPlaces } from "./referenceLens";
 import { SchemaBrowser } from "./schemaView";
@@ -88,6 +89,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     inactiveRegions,
     schema,
     includerContexts,
+    ...registerLmTools(clients, schemasOf(context.extension.packageJSON)),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     ...(Object.keys(VIEWS) as ViewName[]).map((view) =>
       vscode.commands.registerCommand(VIEWS[view].command, () => compileViews.show(view)),

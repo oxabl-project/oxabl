@@ -70,9 +70,10 @@ pub(super) fn workspace_symbols(
     unit: &Unit<'_>,
     query: &str,
     limit: Option<u32>,
+    exact: bool,
 ) -> Result<ToolResult, String> {
     let limit = limit.unwrap_or(DEFAULT_SYMBOLS).clamp(1, MAX_SYMBOLS);
-    let found = search_symbols_current(unit.host, &unit.root, query, limit as usize)
+    let found = search_symbols_current(unit.host, &unit.root, query, limit as usize, exact)
         .map_err(|error| error.message)?;
     let mut report = Report::new();
     if found.symbols.is_empty() {

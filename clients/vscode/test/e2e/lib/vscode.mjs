@@ -221,9 +221,10 @@ function requireLoopbackApi(url) {
  * The install directory and the data directory of oxabl are inside the profile, so no scenario
  * meets the `oxabl` of the machine or writes its install record. `untrusted` leaves the workspace
  * untrusted (the settings of the profile must then turn workspace trust on). `target` is the folder
- * or `.code-workspace` file VS Code opens (default: the profile's workspace folder).
+ * or `.code-workspace` file VS Code opens (default: the profile's workspace folder). `devExtension` is
+ * the folder of an extension that VS Code loads in development mode next to the installed ones.
  */
-export async function launch(exe, profile, { open = [], env = {}, named, untrusted = false, target = profile.workspace } = {}) {
+export async function launch(exe, profile, { open = [], env = {}, named, untrusted = false, target = profile.workspace, devExtension } = {}) {
   const launchEnv = cleanEnv({
     OXABL_INSTALL_DIR: path.join(profile.root, "bin"),
     XDG_DATA_HOME: path.join(profile.root, "data"),
@@ -238,6 +239,7 @@ export async function launch(exe, profile, { open = [], env = {}, named, untrust
       ...sharedArgs(profile),
       ...profileArgs(named),
       ...(untrusted ? [] : ["--disable-workspace-trust"]),
+      ...(devExtension ? [`--extensionDevelopmentPath=${devExtension}`] : []),
       "--skip-welcome",
       "--skip-release-notes",
       "--disable-gpu",

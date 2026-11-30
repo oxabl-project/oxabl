@@ -8,6 +8,7 @@ use crate::Server;
 
 pub(crate) const VIEW_METHOD: &str = "oxabl/compileView";
 pub(crate) const SYNTAX_METHOD: &str = "oxabl/checkSyntax";
+pub(crate) const COMMAND_METHOD: &str = "oxabl/compileCommand";
 
 /// No compile runs here, so there is nothing to cancel.
 #[derive(Clone)]
@@ -24,6 +25,10 @@ impl Views {
 }
 
 impl Server<'_> {
+    pub(crate) fn handle_compile_command(&mut self, req: Request) -> Result<()> {
+        self.handle_compile_view(req)
+    }
+
     pub(crate) fn handle_compile_view(&mut self, req: Request) -> Result<()> {
         self.respond(Response::new_err(
             req.id,

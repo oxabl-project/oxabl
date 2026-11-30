@@ -26,6 +26,7 @@ use crate::{Server, path_to_uri, uri_to_path};
 
 pub(crate) const VIEW_METHOD: &str = "oxabl/compileView";
 pub(crate) const SYNTAX_METHOD: &str = "oxabl/checkSyntax";
+pub(crate) const COMMAND_METHOD: &str = "oxabl/compileCommand";
 
 /// How many compiles of one workspace run at the same time. Each one starts
 /// an AVM, which may take a license seat and database connections.
@@ -264,6 +265,12 @@ fn compile_unguarded(
     Ok(answer(root, done))
 }
 
+#[derive(Serialize)]
+struct CommandAnswer {
+    /// The worker command the next compile starts; empty when none is configured.
+    command: Vec<String>,
+}
+
 fn failed(id: RequestId, code: ErrorCode, message: String) -> Response {
     Response::new_err(id, code as i32, format!("oxabl-lsp: {message}"))
 }
@@ -313,6 +320,24 @@ fn asked(req: &Request) -> Result<Asked, Response> {
 }
 
 impl Server<'_> {
+    /// Answers `oxabl/compileCommand`: the worker command that a compile of
+    /// this workspace starts, read as `compile` reads it (the same overlay),
+    /// so a client can tell the person what a compile will run. It starts
+    /// nothing.
+    pub(crate) fn handle_compile_command(&mut self, req: Request) -> Result<()> {
+        let root = self.session_root.clone();
+        let response = match BuildWorkspace::open_with(Some(&root), overlay().as_ref()) {
+            Ok(workspace) => Response::new_ok(
+                req.id,
+                CommandAnswer {
+                    command: workspace.settings.worker_command,
+                },
+            ),
+            Err(error) => failed(req.id, ErrorCode::RequestFailed, error.to_string()),
+        };
+        self.respond(response)
+    }
+
     /// Answers `oxabl/compileView` and `oxabl/checkSyntax` on a thread. At most
     /// `MAX_RUNNING` compiles of a workspace run at the same time; another
     /// request is refused. `$/cancelRequest` and the end of the client stop a

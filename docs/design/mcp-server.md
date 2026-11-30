@@ -2,7 +2,7 @@
 
 `oxabl mcp` is a Model Context Protocol server over stdio. A coding agent registers it and asks oxabl about ABL code with tool calls, with no editor. It connects to the workspace daemon as `oxabl lsp` does, so it shares the analysis, the caches and the open buffers of an editor that has the workspace open.
 
-The server only adapts. The tools, their schemas and their answers live in the daemon (`oxabl_daemon::tools`) and are reached through two `oxabl/*` methods, so the VS Code language model tools can call the same methods and give the same answers.
+The server only adapts. The tools, their schemas and their answers live in the daemon (`oxabl_daemon::tools`) and are reached through two `oxabl/*` methods. The VS Code language model tools send the same two methods to the language server, which answers with the same code, so they give the same answers (`vscode-extension.md`, "Language model tools").
 
 ## Transport
 
@@ -29,7 +29,7 @@ Three threads serve the connection, so a call that waits never blocks the protoc
 - The protocol thread reads the queue. It answers `initialize` and `ping` at once, reads a cancellation, and passes `tools/list` and `tools/call` to the worker.
 - The worker runs the calls one at a time, because the server has one connection to the daemon. It looks at the cancellation of the running call every 100 ms while it waits.
 
-When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call.
+When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call. The language server does: it gives each `oxabl/tool` call a cancel flag that `$/cancelRequest` and the end of the client set, and a call of the workspace (`check` with no path, `effects`, `references`) reads it before each file (`vscode-extension.md`, "Language model tools").
 
 ## Reaching the daemon
 
@@ -46,7 +46,7 @@ A call is sent again only when it never reached a live daemon. Before it sends, 
 
 ## The daemon methods
 
-`oxabl_daemon_protocol` defines the wire (contract 7):
+`oxabl_daemon_protocol` defines the wire (contract 8):
 
 - `oxabl/tools` takes no arguments and answers a list of `{name, description, inputSchema}`, in the shape of MCP. One list for every client, so none keeps its own copy of a description or a schema. A test of the daemon fails when the list and `ToolCall` name different tools.
 - `oxabl/tool` takes a `ToolCall`: the tool name in `tool`, and its arguments beside it. It answers a `ToolResult`: `text`, `truncated` and `is_error`.
@@ -64,12 +64,14 @@ A `path` is absolute, or relative to the workspace root, and the file it names (
 | `references` | `path`, `line`, `column`, `include_declaration?` | The uses of the name across the workspace, and one `incomplete:` line for each reason the list can miss one. |
 | `hover` | `path`, `line`, `column` | The Markdown of the hover, with the effects of a routine. |
 | `outline` | `path` | The declarations of the file, nested, with lines. |
-| `workspace_symbols` | `query`, `limit?` | The programs, classes, procedures, functions and tables whose name matches. `limit` is 50 by default and at most 200. |
+| `workspace_symbols` | `query`, `limit?`, `exact?` | The programs, classes, procedures, functions and tables whose name contains the query, or with `exact`, is the query (case is ignored; the limit then applies to the rows of that name only). `limit` is 50 by default and at most 200. |
 | `explain` | `path`, `line?` | The text of `oxabl explain`. |
+| `expand` | `path` | The compilation unit after preprocessing, as the parser reads it, with a `note:` line for each include that it could not read. |
+| `effects` | `table`, `limit?` | The routines of the workspace that read, write or lock the table: `file:line  routine: operations`, from each routine's own statements. `limit` is 50 by default and at most 200. The walk stops after 25 s, like `check`, and says how many files it analysed. |
 
-Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, and the memoized effect summaries for `explain`. The tools add no second resolver, so an agent and an editor never disagree about a name.
+Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, the memoized effect summaries for `explain`, the expansion of the analysis for `expand`, and the effect summaries of each program for `effects`. The tools add no second resolver, so an agent and an editor never disagree about a name.
 
-Not in this version, because the daemon cannot answer them yet: `build` (it needs a compile through OpenEdge workers), the effects of a table (the pass keeps no index of the programs that touch a table) and the expanded text of a file.
+Not in this version: `build`, which needs a compile through OpenEdge workers. The VS Code language model tools offer it through `oxabl/checkSyntax`. `effects` reads each program's summaries one after the other, with no index of the programs that touch a table, so it costs about as much as a `check` of the workspace.
 
 ## Freshness
 
