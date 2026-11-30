@@ -24,7 +24,7 @@ active. A hint shows only when exactly one declaration is known.
 | --- | --- |
 | `f(`, a user function | The `FUNCTION` that the name resolves to. |
 | `obj:m(`, `Cls:m(`, `m(` in a class, `THIS-OBJECT:m(`, `SUPER:m(` | Every declaration of `m` that the receiver's class reaches, in the class and in its supertypes (`class-members.md`). |
-| `NEW cls(` | The constructors of the class. From outside the class, the `PUBLIC` ones, and the `PACKAGE-PRIVATE` and `PACKAGE-PROTECTED` ones when the calling class is in the same package. |
+| `NEW cls(` | The constructors of the class. From outside the class, the `PUBLIC` ones, and the `PACKAGE-PRIVATE` and `PACKAGE-PROTECTED` ones when the calling class is in the same package. A class that declares no constructor has the default one, `cls()`. A class that declares constructors has no default one, so none that the caller reaches gives no signature. |
 | `SUPER(` | The constructors of the parent class, except the `PRIVATE` ones, and the `PACKAGE-PRIVATE` ones when the calling class is in another package. |
 | `THIS-OBJECT(` | The constructors of the class itself. |
 | `RUN p (`, `RUN p IN h (`, `RUN prog.p (` | The `PROCEDURE p` of the unit; the procedure that the program of the handle declares; the `DEFINE ... PARAMETER` statements of the main block of the program. |

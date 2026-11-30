@@ -122,6 +122,14 @@ impl Workspace {
              \x20   END CONSTRUCTOR.\n    METHOD PUBLIC oops oops oops\nEND CLASS.\n",
         );
         ws.write(
+            "app/NoCtor.cls",
+            "CLASS app.NoCtor:\n    METHOD PUBLIC VOID Touch():\n    END METHOD.\nEND CLASS.\n",
+        );
+        ws.write(
+            "app/PrivateCtor.cls",
+            "CLASS app.PrivateCtor:\n    CONSTRUCTOR PRIVATE PrivateCtor():\n    END CONSTRUCTOR.\nEND CLASS.\n",
+        );
+        ws.write(
             "app/IncCtor.cls",
             "CLASS app.IncCtor:\n    CONSTRUCTOR PUBLIC IncCtor():\n    END CONSTRUCTOR.\n\
              {app/ctor.i}\nEND CLASS.\n",
@@ -492,6 +500,18 @@ fn new_shows_the_constructors_the_caller_can_reach() {
         "Scorer(INPUT seed AS INTEGER)"
     );
     assert_eq!(answer["activeSignature"], 0);
+}
+
+#[test]
+fn a_class_with_no_constructor_shows_its_default_one() {
+    let mut ws = Workspace::new();
+    let mut session = session_for(&ws);
+    let case = ws.program(&mut session, "oNone = NEW app.NoCtor(‸).\n");
+    assert_eq!(labels(&help(&mut session, &case)), ["NoCtor()"]);
+    // A class that declares constructors has no default one: a private
+    // constructor that the caller cannot reach leaves none.
+    let case = ws.program(&mut session, "oNone = NEW app.PrivateCtor(‸).\n");
+    assert_eq!(help(&mut session, &case), Value::Null);
 }
 
 #[test]

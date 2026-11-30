@@ -1195,10 +1195,10 @@ The first request after a document opens makes its base and can take longer.
   types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
   .NET type gives `null`.
 - **Signature help and parameter names (#438).** A procedure, a function or
-  a program item writes its call with one placeholder for each parameter
-  (`docs/design/call-fill.md`). A method item writes its name only until
-  member completion takes the seam described there. Signature help reads
-  `SurfaceMember::signatures`.
+  a program, a method or a constructor item writes its call with one
+  placeholder for each parameter (`docs/design/call-fill.md`). The built-in
+  class methods (#154) join it when the catalog of built-in classes gives
+  them signatures. Signature help reads `SurfaceMember::signatures`.
 - **One-line descriptions (#473)** fill `MemberDoc::summary` and the keyword
   documentation of resolve.
 - **Doc comments (#450)** can add the comment of a declaration to resolve.

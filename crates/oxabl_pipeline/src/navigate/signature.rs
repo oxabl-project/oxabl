@@ -963,8 +963,9 @@ impl ConstructorAccess {
 }
 
 /// The non-static constructors in `body` that `access` reaches from the class
-/// `caller`. `None` when one is reached only by a package access that oxabl cannot
-/// compare, or when none is reached.
+/// `caller`. A class that declares none has the default constructor, which
+/// takes no argument. `None` when one is reached only by a package access that
+/// oxabl cannot compare, or when none is reached.
 fn constructors(
     source: &Source,
     class: &str,
@@ -975,6 +976,7 @@ fn constructors(
 ) -> Option<Vec<Sig>> {
     let short = class.rsplit('.').next().unwrap_or(class);
     let mut sigs: Vec<Sig> = Vec::new();
+    let mut any = false;
     for member in source.pools().stmt_iter(body) {
         let StatementKind::Constructor {
             access: declared,
@@ -984,6 +986,7 @@ fn constructors(
         else {
             continue;
         };
+        any = true;
         // A constructor that an include declares is not read.
         if !written_here(member.span.start) {
             continue;
@@ -991,6 +994,9 @@ fn constructors(
         if access.reaches(*declared, class, caller)? {
             sigs.push(sig_of(source, member, StmtList::EMPTY, Some(short), None)?);
         }
+    }
+    if !any {
+        sigs.push(signature(source, short, None, Vec::new(), Some(short))?);
     }
     dedupe(&mut sigs);
     (!sigs.is_empty()).then_some(sigs)
