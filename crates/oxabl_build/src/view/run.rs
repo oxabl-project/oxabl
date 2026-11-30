@@ -157,12 +157,12 @@ fn make(
     let done = ask_worker(pool, (workspace, spec), &job)?;
     let naming = Naming {
         unit,
+        name: &placed.name,
         shadow: shadow.strip_prefix("./").unwrap_or(&shadow),
         host_root: &settings.root.to_string_lossy(),
         worker_root: &spec.worker_root,
     };
-    let output = read_output(&stage, request.kind, &placed.name)
-        .map(|text| naming.text(&text, &placed.name));
+    let output = read_output(&stage, request.kind, &placed.name).map(|text| naming.text(&text));
     let links = match (&output, request.kind) {
         (Some(text), ViewKind::Xref) => text_links(text, &naming),
         (Some(text), ViewKind::XrefXml) => xml_links(text, &naming),

@@ -104,7 +104,7 @@ fn a_file_that_is_not_open_is_compiled_from_disk() {
 
     assert_eq!(
         answer["text"],
-        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDEFINE VARIABLE y AS INTEGER NO-UNDO.\nx = 1.\n"
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDEFINE VARIABLE y AS INTEGER NO-UNDO.\n \nx = 1.\n"
     );
 }
 

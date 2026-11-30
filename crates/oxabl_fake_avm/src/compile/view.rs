@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::outcome::Outcome;
+use super::render::{self, Walk};
 use super::resolve;
 use super::visit::Context;
 use super::{Compiler, output, text};
@@ -13,68 +14,19 @@ use crate::faults::Faults;
 use crate::frame::{self, emit};
 use crate::log;
 
-/// How deep the preprocessed text follows includes.
-const EXPAND_DEPTH: usize = 8;
-
-/// The place of the first line of `source` that holds `needle`, from 1.
-fn line_of(source: &str, needle: &str) -> usize {
-    source
-        .lines()
-        .position(|line| line.contains(needle))
-        .map_or(1, |at| at + 1)
-}
-
-/// The source with each line that is only an include reference replaced by
-/// the text of the file, as `PREPROCESS` writes it.
-fn expand(source: &str, propath: &[String], dlc: &Path, depth: usize) -> String {
-    let mut text = String::new();
-    for line in source.lines() {
-        let inner = line
-            .trim()
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'));
-        let name = inner.and_then(|inner| inner.split_whitespace().next());
-        let included = name
-            .filter(|_| depth < EXPAND_DEPTH)
-            .and_then(|name| resolve::find(propath, name.trim_matches('"'), dlc))
-            .and_then(|found| std::fs::read_to_string(found.real).ok());
-        match included {
-            Some(body) => text.push_str(&expand(&body, propath, dlc, depth + 1)),
-            None => {
-                text.push_str(line);
-                text.push('\n');
-            }
-        }
-    }
-    text
-}
-
-fn numbered(source: &str) -> String {
-    source
-        .lines()
-        .enumerate()
-        .map(|(at, line)| format!("{:>5}  {line}\n", at + 1))
-        .collect()
-}
-
 /// The text of the view `kind`, or `None` for check syntax.
 fn render(kind: &str, name: &str, out: &Outcome, ctx: &Context<'_>) -> Option<Vec<u8>> {
     let shown = out.reads.first().map_or(name, |read| read.shown.as_str());
-    let at = |identifier: &str| line_of(&out.source, identifier);
-    match kind {
-        "listing" => Some(
-            format!(
-                "{shown}  01/01/2026 00:00:00  PROGRESS(R) Page 1\n\n{}",
-                numbered(&out.source)
-            )
-            .into_bytes(),
-        ),
-        "debug-list" => Some(numbered(&expand(&out.source, ctx.propath, ctx.dlc, 0)).into_bytes()),
-        "preprocess" => Some(expand(&out.source, ctx.propath, ctx.dlc, 0).into_bytes()),
-        "xref" => Some(output::xref_text(name, out, &at)),
-        "xref-xml" => Some(output::xref_xml(out, Some(&at)).into_bytes()),
-        _ => None,
-    }
+    let walk = Walk::of(shown, &out.source, ctx.propath, ctx.dlc);
+    let text = match kind {
+        "listing" => render::listing(shown, &walk),
+        "debug-list" => render::debug_list(&walk),
+        "preprocess" => render::preprocessed(&walk),
+        "xref" => render::xref_text(name, shown, &walk),
+        "xref-xml" => render::xref_xml(name, shown, &walk),
+        _ => return None,
+    };
+    Some(text.into_bytes())
 }
 
 impl Compiler {

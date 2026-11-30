@@ -30,40 +30,20 @@ pub(super) fn text_links(text: &str, naming: &Naming<'_>) -> Vec<Link> {
         .collect()
 }
 
-/// The value of the attribute `name` of one tag, without a decoder for the
-/// entities: a file name with `&amp;` keeps it.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let key = format!("{name}=\"");
-    let start = tag.find(&key)? + key.len();
-    let length = tag[start..].find('"')?;
-    Some(&tag[start..start + length])
-}
-
-/// The links of an XML XREF: a `Reference` tag names a file by its number
-/// (`File-num`, listed by the `Source` tags) and a line (`Line-num`).
+/// The links of an XML XREF: each `Reference` names its source file and its
+/// line. The reader is the one `oxabl_effects` reads the compiler's XREF-XML
+/// with.
 pub(super) fn xml_links(text: &str, naming: &Naming<'_>) -> Vec<Link> {
-    let mut sources: Vec<(&str, &str)> = Vec::new();
-    let mut links = Vec::new();
-    for (at, line) in text.lines().enumerate() {
-        let line = line.trim_start();
-        if line.starts_with("<Source ") {
-            if let (Some(number), Some(name)) =
-                (attribute(line, "File-num"), attribute(line, "File-name"))
-            {
-                sources.push((number, name));
-            }
-        } else if line.starts_with("<Reference ")
-            && let (Some(number), Some(row)) =
-                (attribute(line, "File-num"), attribute(line, "Line-num"))
-            && let Ok(row) = row.parse()
-            && let Some((_, name)) = sources.iter().find(|(known, _)| *known == number)
-        {
-            links.push(Link {
-                output_line: u32::try_from(at).unwrap_or(u32::MAX),
-                file: naming.file(name),
-                line: row,
-            });
-        }
-    }
-    links
+    let Ok(references) = oxabl_effects::xref_xml::references(text) else {
+        return Vec::new();
+    };
+    references
+        .into_iter()
+        .map(|reference| Link {
+            output_line: u32::try_from(text[..reference.offset].matches('\n').count())
+                .unwrap_or(u32::MAX),
+            file: naming.file(&reference.file),
+            line: reference.line,
+        })
+        .collect()
 }

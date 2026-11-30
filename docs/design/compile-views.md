@@ -70,7 +70,7 @@ A message has a severity (`error` or `warning`), a number, a file, a line and a 
 
 ## XREF links
 
-A line of an XREF that names a place in a source file is a **link**: the line of the output, the file and the line of the file. The text XREF is read with the row parser of `oxabl_effects::xref` (the one the oracle harness uses): the second column is the file and the third the line. The XML XREF is read for its `Source` tags (`File-num`, `File-name`) and the `File-num` and `Line-num` of each `Reference` tag. The file of a link is mapped as the file of a message is, so an XREF of an unsaved buffer links to the buffer.
+A line of an XREF that names a place in a source file is a **link**: the line of the output, the file and the line of the file. The text XREF is read with the row parser of `oxabl_effects::xref` (the one the oracle harness uses): the second column is the file and the third the line. The XML XREF is read with `oxabl_effects::xref_xml::references`, in the shape that OpenEdge 12.8.9 writes: a default namespace (`uri:schemas-progress-com:XREFD:0005`), a `Source` element with the `File-name` attribute and `File-num` and `Source-guid` child elements, and in it `Reference` elements whose `File-num` and `Line-num` are child elements too. A reference with no `Line-num` has no link. The file of a link is mapped as the file of a message is, so an XREF of an unsaved buffer links to the buffer.
 
 ## The command line
 
@@ -109,7 +109,7 @@ The extension has six commands: `oxabl.compile.listing`, `oxabl.compile.debugLis
 
 ## Tests
 
-- `crates/oxabl/tests/build_view_cli.rs` runs each view and check syntax through the command line with the fake AVM: the content of each view, the links, a message in an include, an unsaved buffer, no r-code and no stage left behind, the compile name, and the usage errors. The fake writes plausible output files and the messages a source asks for (`FAKE-FAIL`, `FAKE-WARN`).
+- `crates/oxabl/tests/build_view_cli.rs` runs each view and check syntax through the command line with the fake AVM: the content of each view, the links, a message in an include, an unsaved buffer, no r-code and no stage left behind, the compile name, and the usage errors. The fake writes the output files in the shape of a real OpenEdge 12.8.9 compile (the listing with its page headers and block table, the debug list, the text XREF rows and the namespaced XML XREF), and the messages a source asks for (`FAKE-FAIL`, `FAKE-WARN`). Its tests hold the real text.
 - `crates/oxabl/tests/compile_view_lsp.rs` does the same through `oxabl lsp`, for an open buffer, an include message, the XREF links and the error responses.
 - `crates/oxabl_build/tests/worker_program.rs` keeps the compile part pinned and the view part free of r-code.
 - `crates/oxabl/tests/build_openedge/view.rs` is the opt-in case against a real AVM (`#[ignore]`, see [Testing against a real AVM](../overview.md#testing-against-a-real-avm)). It prints `EVIDENCE` lines for each fact that the fake models.
@@ -118,6 +118,8 @@ The extension has six commands: `oxabl.compile.listing`, `oxabl.compile.debugLis
 
 ## Open items
 
-- The facts that need a real compiler are in `build_openedge/view.rs`: whether `LISTING` and `XREF` write a file when the compile has errors, the name the compiler gives the shadow file and an include in a message, and the format of the debug list. The fake writes no output for a compile with errors.
+- Whether `LISTING` and `XREF` write a file when the compile has errors is not settled; the fake writes no output for a compile with errors.
+- The listing header of a buffer names the copy, and its width when the copy name is longer than the 38-character name column is not known; the view replaces the name with the unit and keeps the width of the copy.
+- The fake writes the block table of the listing as one `Procedure` row, and numbers each line of an include in the `{}` column; the real listing was checked for an include of one line only.
 - A cancelled request does not stop the worker. It ends at its timeout (`[build.workers].unit_timeout`).
 - A view starts a worker for each request. A pool that stays alive for the editor would make the second view fast.

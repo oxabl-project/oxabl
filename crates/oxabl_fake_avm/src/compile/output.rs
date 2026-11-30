@@ -45,9 +45,7 @@ pub fn rcode(name: &str, out: &Outcome) -> String {
     text
 }
 
-/// `line_of` gives each reference its place in the unit (`File-num`, `Line-num`);
-/// the XML of a build has no place.
-pub(super) fn xref_xml(out: &Outcome, line_of: Option<&dyn Fn(&str) -> usize>) -> String {
+fn xref_xml(out: &Outcome) -> String {
     let mut text = String::from("<?xml version=\"1.0\"?>\n<Cross-reference>\n");
     for (index, read) in out.reads.iter().filter(|read| read.listed).enumerate() {
         text.push_str(&format!(
@@ -57,11 +55,8 @@ pub(super) fn xref_xml(out: &Outcome, line_of: Option<&dyn Fn(&str) -> usize>) -
         ));
     }
     for (kind, identifier) in &out.references {
-        let place = line_of.map_or(String::new(), |line_of| {
-            format!("File-num=\"1\" Line-num=\"{}\" ", line_of(identifier))
-        });
         text.push_str(&format!(
-            "<Reference {place}Reference-type=\"{kind}\" Object-identifier=\"{}\"/>\n",
+            "<Reference Reference-type=\"{kind}\" Object-identifier=\"{}\"/>\n",
             escape(identifier)
         ));
     }
@@ -88,16 +83,12 @@ fn field(text: &str) -> String {
 /// A text XREF like the real one: a `COMPILE` row, an `INCLUDE` or `NEW` row
 /// for each reference, and a row in each other file that was read, which makes
 /// the second column list the files the compiler opened.
-pub(super) fn xref_text(name: &str, out: &Outcome, line_of: &dyn Fn(&str) -> usize) -> Vec<u8> {
+fn xref_text(name: &str, out: &Outcome) -> Vec<u8> {
     let unit = out.reads.first().map_or(name, |read| read.shown.as_str());
     let unit = field(unit);
     let mut text = format!("{unit} {unit} 1 COMPILE {}\n", field(name));
     for (kind, identifier) in &out.references {
-        text.push_str(&format!(
-            "{unit} {unit} {} {kind} {}\n",
-            line_of(identifier),
-            field(identifier)
-        ));
+        text.push_str(&format!("{unit} {unit} 1 {kind} {}\n", field(identifier)));
     }
     for read in out.reads.iter().skip(1).filter(|read| read.listed) {
         text.push_str(&format!(
@@ -130,16 +121,16 @@ pub fn write(ctx: &Context<'_>, name: &str, out: &Outcome) -> io::Result<()> {
     match ctx.xref {
         "xref-xml" => put(
             &xref_path(ctx.stage.join("xref").join(format!("{name}.xref.xml"))),
-            xref_xml(out, None),
+            xref_xml(out),
         )?,
         "xref" => put(
             &xref_path(ctx.stage.join("xref").join(format!("{name}.xref"))),
-            xref_text(name, out, &|_| 1),
+            xref_text(name, out),
         )?,
         "private" if ctx.faults.no_private_xref => {}
         "private" => put(
             &xref_path(ctx.stage.join("verify").join(format!("{name}.xref"))),
-            xref_text(name, out, &|_| 1),
+            xref_text(name, out),
         )?,
         _ => {}
     }

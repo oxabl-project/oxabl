@@ -97,12 +97,20 @@ export async function compileViews(ctx) {
 
     // 2. A command run in a view compiles the file of the view: the preprocessed text holds the include.
     await runCommand(page, "oxabl: Show Preprocessed Source");
-    const preprocessed = await until("the preprocessed text", async () => (lines = await visibleLines(page)).some((l) => l.includes("DEFINE VARIABLE y")), 60_000);
-    check(`${name}: the preprocessed text holds the include`, preprocessed && !lines.some((l) => l.includes("{inc.i}")), `lines: ${lines.join(" | ")}`);
+    const preprocessed = await until(
+      "the preprocessed text",
+      async () => (await activeTab(page)).some((t) => t.includes("a.p (preprocess).i")) && (lines = await visibleLines(page)).some((l) => l.includes("DEFINE VARIABLE y")),
+      60_000,
+    );
+    check(`${name}: the preprocessed text holds the include`, preprocessed && !lines.some((l) => l.includes("{inc.i}") || l.includes("PROGRESS(R)")), `lines: ${lines.join(" | ")}`);
 
     // 3. A line of the XREF is a link to the source line: control-click opens a.p at line 2.
     await runCommand(page, "oxabl: Show XREF (Text)");
-    const xref = await until("the XREF", async () => (lines = await visibleLines(page)).some((l) => l.includes("INCLUDE")), 60_000);
+    const xref = await until(
+      "the XREF",
+      async () => (await activeTab(page)).some((t) => t.includes("a.p (xref).xref")) && (lines = await visibleLines(page)).some((l) => l.includes("INCLUDE")),
+      60_000,
+    );
     check(`${name}: the XREF shows the include reference`, xref, `lines: ${lines.join(" | ")}`);
     await page.locator(".editor-group-container.active .view-line", { hasText: "INCLUDE" }).first().click({ modifiers: ["Control"] });
     const jumped = await until(

@@ -2,6 +2,7 @@
 
 mod outcome;
 mod output;
+mod render;
 mod resolve;
 pub mod runtime;
 mod scan;

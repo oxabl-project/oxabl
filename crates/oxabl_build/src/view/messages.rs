@@ -38,6 +38,8 @@ pub struct Message {
 pub(super) struct Naming<'a> {
     /// The workspace file that was compiled, root-relative.
     pub unit: &'a str,
+    /// The compile name of the unit, which the copy of a buffer is named by.
+    pub name: &'a str,
     /// The directory that holds the text of an unsaved buffer, as the worker
     /// names it, without a leading `./`; empty when the file was compiled as
     /// it is.
@@ -80,11 +82,11 @@ impl Naming<'_> {
     /// `output` with each name of the shadow copy of `name` replaced by the
     /// unit: the header of a listing and the rows of an XREF name the file
     /// that was compiled, and the copy of a buffer is not that file.
-    pub(super) fn text(&self, output: &str, name: &str) -> String {
+    pub(super) fn text(&self, output: &str) -> String {
         if self.shadow.is_empty() {
             return output.to_string();
         }
-        let tail = format!("{}/{name}", self.shadow);
+        let tail = format!("{}/{}", self.shadow, self.name);
         let host = self.host_root.trim_end_matches('/');
         let worker = self.worker_root.trim_end_matches('/');
         [
@@ -94,9 +96,30 @@ impl Naming<'_> {
             tail,
         ]
         .iter()
-        .fold(output.to_string(), |text, copy| {
-            text.replace(copy.as_str(), self.unit)
-        })
+        .fold(output.to_string(), |text, copy| self.replace(&text, copy))
+    }
+
+    /// `text` with each `copy` replaced by the unit. A name that a column
+    /// holds, such as the header of a listing, keeps its width: the unit is
+    /// padded to the width of the copy when text follows it with no space.
+    fn replace(&self, text: &str, copy: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(copy) {
+            out.push_str(&rest[..at]);
+            out.push_str(self.unit);
+            rest = &rest[at + copy.len()..];
+            let tight = rest.chars().next().is_some_and(|c| !c.is_whitespace());
+            if tight {
+                let pad = copy
+                    .chars()
+                    .count()
+                    .saturating_sub(self.unit.chars().count());
+                out.push_str(&" ".repeat(pad));
+            }
+        }
+        out.push_str(rest);
+        out
     }
 }
 
@@ -117,7 +140,37 @@ pub(super) fn map(messages: &[CompilerMessage], naming: &Naming<'_>) -> Vec<Mess
             file: naming.file(&message.file),
             line: number(&message.row),
             column: number(&message.column),
-            text: message.text.clone(),
+            text: naming.text(&message.text),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn naming() -> Naming<'static> {
+        Naming {
+            unit: "src/a.p",
+            name: "a.p",
+            shadow: ".oxabl/build/view/ID/shadow",
+            host_root: "/w",
+            worker_root: "/c",
+        }
+    }
+
+    /// OpenEdge puts the name of the copy into the text of a message, as in
+    /// `** ./.oxabl/build/view/<id>/shadow/a.p Could not understand line 2.`.
+    #[test]
+    fn the_name_of_the_copy_in_a_message_text_is_the_unit() {
+        let text = "** ./.oxabl/build/view/ID/shadow/a.p Could not understand line 2. (196)";
+        assert_eq!(
+            naming().text(text),
+            "** src/a.p Could not understand line 2. (196)"
+        );
+        assert_eq!(naming().text("no name here"), "no name here");
+        // A column keeps its width when text follows the name with no space.
+        let tight = "./.oxabl/build/view/ID/shadow/a.p01/01/2026";
+        assert_eq!(naming().text(tight), format!("{:<33}01/01/2026", "src/a.p"));
+    }
 }

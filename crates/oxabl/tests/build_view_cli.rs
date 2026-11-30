@@ -57,7 +57,7 @@ fn the_listing_is_the_numbered_source_and_nothing_is_built() {
     assert!(run.stdout.contains("PROGRESS(R) Page 1"), "{}", run.stdout);
     assert!(
         run.stdout
-            .contains("    1  DEFINE VARIABLE x AS INTEGER NO-UNDO."),
+            .contains("      1     DEFINE VARIABLE x AS INTEGER NO-UNDO."),
         "{}",
         run.stdout
     );
@@ -84,7 +84,7 @@ fn the_debug_list_and_the_preprocessed_text_hold_the_include() {
     );
     assert_eq!(
         preprocessed.stdout,
-        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDEFINE VARIABLE y AS INTEGER NO-UNDO.\nx = 1.\n"
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDEFINE VARIABLE y AS INTEGER NO-UNDO.\n \nx = 1.\n"
     );
     assert!(!preprocessed.stdout.contains("{inc.i}"));
 }
