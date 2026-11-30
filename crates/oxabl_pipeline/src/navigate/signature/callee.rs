@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use oxabl_ast::{NodeId, ParameterType, Statement, StatementKind};
-use oxabl_semantic::{ParamMode, SymbolId, SymbolKind};
+use oxabl_semantic::{ParamMode, SymbolId, SymbolKind, call_candidates};
 
 use super::super::hover::{Source, find_declaration, find_doc, full_function_name};
 use super::{CalleeKind, Resolver, Sig, builtin_table_sigs, class_of};
@@ -34,6 +34,9 @@ pub struct CalleeParameter {
     pub keyword: ArgumentKeyword,
     /// The syntax of a built-in function puts it in brackets.
     pub optional: bool,
+    /// An include of shared parameters, which stands for every parameter it
+    /// declares. `name` is its reference as the declaration writes it.
+    pub include: bool,
 }
 
 /// One declaration that a call may reach, with the parameters signature help
@@ -53,31 +56,40 @@ pub struct CallAt {
 }
 
 impl Sig {
-    /// `None` when an entry is a parameter include: its fill is one
-    /// placeholder (`docs/design/call-fill.md`), which is not built yet, and
-    /// its expanded parameters do not line up with the entries of the label.
+    /// One parameter for each entry of the label: a parameter include is one
+    /// entry, as the fill writes it (`docs/design/call-fill.md`).
     fn callee(&self) -> Option<Callee> {
-        if self.slots.iter().any(|slot| slot.include.is_some()) {
-            return None;
-        }
-        assert_eq!(self.params.len(), self.info.parameters.len());
+        assert_eq!(self.slots.len(), self.info.parameters.len());
         let label = &self.info.label;
         // Only the syntax of a built-in function marks optional parts.
         let optional_from = label.find('[').filter(|_| !self.modes_known);
-        let parameters = self
-            .params
-            .iter()
-            .zip(&self.info.parameters)
-            .map(|(param, range)| {
-                let text = label.get(range.clone()).unwrap_or_default();
-                CalleeParameter {
-                    name: param.name.clone().unwrap_or_else(|| without_mode(text)),
-                    mode: param.mode,
-                    keyword: param.keyword,
-                    optional: optional_from.is_some_and(|at| range.start > at),
+        let mut params = self.params.iter();
+        let mut parameters = Vec::with_capacity(self.slots.len());
+        for (slot, range) in self.slots.iter().zip(&self.info.parameters) {
+            if let Some((reference, _)) = &slot.include {
+                // The include takes the arguments of all its parameters.
+                for _ in 0..slot.width {
+                    params.next()?;
                 }
-            })
-            .collect();
+                parameters.push(CalleeParameter {
+                    name: reference.clone(),
+                    mode: None,
+                    keyword: ArgumentKeyword::None,
+                    optional: false,
+                    include: true,
+                });
+                continue;
+            }
+            let param = params.next()?;
+            let text = label.get(range.clone()).unwrap_or_default();
+            parameters.push(CalleeParameter {
+                name: param.name.clone().unwrap_or_else(|| without_mode(text)),
+                mode: param.mode,
+                keyword: param.keyword,
+                optional: optional_from.is_some_and(|at| range.start > at),
+                include: false,
+            });
+        }
         Some(Callee {
             label: label.clone(),
             parameters,
@@ -154,6 +166,53 @@ impl Navigation<'_, '_> {
         let span = found.statement.span.start..found.statement.span.end;
         let sig = Resolver::new(self).unit_sig(symbol.name_span)?;
         Some((sig.callee()?, span))
+    }
+
+    /// Whether a class of the unit names a parent class. The analysis knows
+    /// the overloads that a parent adds to a method only for a call it
+    /// resolved, so the declarations of such a unit's methods are not whole
+    /// before the call is written.
+    pub(crate) fn unit_inherits(&self) -> bool {
+        let symbols = &self.model.semantic.symbols;
+        symbols.iter().any(|(sym, symbol)| {
+            symbol.kind == SymbolKind::Class
+                && symbols
+                    .supertypes(sym)
+                    .is_some_and(|supers| supers.inherits.is_some())
+        })
+    }
+
+    /// The declarations of the method set that `sym` names, with the bytes of
+    /// each statement in the expanded text. `None` unless the unit declares
+    /// every member of the set itself: a method of a class file or a built-in
+    /// class is read from its file after the insert. The caller checks
+    /// [`Self::unit_inherits`] first.
+    pub(crate) fn declared_method_callees(
+        &self,
+        sym: SymbolId,
+    ) -> Option<(Vec<Callee>, Vec<Range<u32>>)> {
+        let symbols = &self.model.semantic.symbols;
+        if !symbols.is_method(sym) {
+            return None;
+        }
+        let parsed = self.parsed();
+        let resolver = Resolver::new(self);
+        let mut callees = Vec::new();
+        let mut spans = Vec::new();
+        for candidate in call_candidates(symbols, sym) {
+            let symbol = symbols.get(candidate);
+            if symbol.declaration == NodeId::DUMMY || symbols.member_file(candidate).is_some() {
+                return None;
+            }
+            let found = find_declaration(
+                &parsed.program.pools,
+                parsed.program.statements,
+                symbol.name_span,
+            )?;
+            spans.push(found.statement.span.start..found.statement.span.end);
+            callees.push(resolver.unit_sig(symbol.name_span)?.callee()?);
+        }
+        (!callees.is_empty()).then_some((callees, spans))
     }
 
     /// The syntaxes of the built-in function `name` that signature help
