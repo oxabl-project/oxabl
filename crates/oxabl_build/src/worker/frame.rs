@@ -233,10 +233,7 @@ impl Request<'_> {
                 path,
                 limit,
                 depth,
-            } => Ok(vec![line(
-                "HASHTREE",
-                &[number(*id), text(path)?, number(*limit), number(*depth)],
-            )?]),
+            } => hash_tree_lines([*id, *limit, *depth], path, codec),
             Request::Ping { n } => Ok(vec![line("PING", &[number(*n)])?]),
             Request::Propath { id, entries } => {
                 let mut fields = vec![number(*id)];
@@ -276,6 +273,15 @@ impl Request<'_> {
             Request::Quit => Ok(vec![line("QUIT", &[])?]),
         }
     }
+}
+
+/// The `HASHTREE` line; `numbers` are the id, the limit and the depth.
+fn hash_tree_lines(numbers: [u64; 3], path: &str, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+    let [id, limit, depth] = numbers.map(|value| value.to_string().into_bytes());
+    Ok(vec![line(
+        "HASHTREE",
+        &[id, codec.encode(path)?, limit, depth],
+    )?])
 }
 
 /// A message from the worker to oxabl, with text fields still as bytes.
