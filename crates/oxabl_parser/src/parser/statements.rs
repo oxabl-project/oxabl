@@ -3171,6 +3171,17 @@ impl Parser<'_> {
         }
     }
 
+    /// `USE-INDEX <name>` and `NO-PREFETCH` of `FIND`, in any order.
+    fn skip_find_index_options(&mut self) {
+        while matches!(self.peek().kind, Kind::UseIndex | Kind::NoPrefetch) {
+            if self.check(Kind::NoPrefetch) {
+                self.advance();
+            } else {
+                self.skip_use_index_clauses();
+            }
+        }
+    }
+
     /// Optional explicit or implicit `WHERE` clause on `FOR EACH`.
     fn parse_for_each_where(&mut self, used_index_early: bool) -> ParseResult<Option<ExprId>> {
         // optional WHERE clause — skip if WHERE is immediately followed by ':' / '.' / sort clause
@@ -3360,7 +3371,7 @@ impl Parser<'_> {
         // Parse an optional leading lock type, then WHERE, then trailing lock type.
         let lock_type_before = self.parse_lock_type();
         // USE-INDEX may also come before WHERE
-        self.skip_use_index_clauses();
+        self.skip_find_index_options();
         let lock_type_before = if lock_type_before != LockType::ShareLock {
             self.parse_lock_type();
             lock_type_before
@@ -3384,8 +3395,8 @@ impl Parser<'_> {
             lock_type_after
         };
 
-        // parse optional USE-INDEX clause
-        self.skip_use_index_clauses();
+        // parse optional USE-INDEX and NO-PREFETCH
+        self.skip_find_index_options();
         // lock type may also appear after USE-INDEX
         let lock_type_post = self.parse_lock_type();
         let lock_type = if lock_type != LockType::ShareLock {
@@ -6305,6 +6316,7 @@ impl Parser<'_> {
                 | Kind::NoError
                 | Kind::NoWait
                 | Kind::UseIndex
+                | Kind::NoPrefetch
                 | Kind::Period
         )
     }
