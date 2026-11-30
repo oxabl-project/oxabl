@@ -1,6 +1,6 @@
 # The call fill
 
-When a person chooses a procedure, a function or a program from completion, the item writes the call: one snippet placeholder for each parameter, named after it, and Tab moves from one to the next. `RUN DoWork` becomes `RUN DoWork (${1:piCount}, OUTPUT ${2:pcName}).`, and a function `Twice(${1:piValue})`. This is what rust-analyzer does with its `callable.snippets` setting. Signature help still opens after the insert, because its popup shows the types.
+When a person chooses a procedure, a function, a method, a constructor or a program from completion, the item writes the call: one snippet placeholder for each parameter, named after it, and Tab moves from one to the next. `RUN DoWork` becomes `RUN DoWork (${1:piCount}, OUTPUT ${2:pcName}).`, and a function `Twice(${1:piValue})`. This is what rust-analyzer does with its `callable.snippets` setting. Signature help still opens after the insert, because its popup shows the types.
 
 ## The rule that decides every case
 
@@ -15,7 +15,9 @@ The parameters come from the resolution of signature help (`docs/design/signatur
 | Built-in function in the table of syntaxes | An expression, a `WHERE` | The table of `builtin_signatures.rs` (inline) |
 | Program on the include path | `RUN` | An analysis after the insert (the command) |
 | `PROCEDURE` that only the text after the cursor shows | `RUN` | An analysis after the insert (the command) |
-| Method | Member completion | The seam below |
+| Method of the unit's class | After `obj:`, `THIS-OBJECT:` or `Class:`; a name in a class body, also at a statement start | The completion base (inline), when the unit declares every overload |
+| Method of another class file, or of a class that the unit inherits from | The same | An analysis after the insert (the command) |
+| Class | After `NEW` | An analysis after the insert (the command) |
 
 Other items (variables, keywords, tables, a directory) write their name only.
 
@@ -69,14 +71,36 @@ The setting applies with no restart: the extension sends it in `workspace/didCha
 
 ## A parameter include
 
-A parameter list can start with an include of shared parameters (`{params.i}`), which often declares a dozen parameters or more, the same for every routine. Signature help gives the include as one entry (`docs/design/signature-help.md`, "A parameter include"). Until the fill below is built, a callee with a parameter include gets no fill: `Sig::callee` answers `None` for it, because its expanded parameters do not line up with the entries of the label.
+A parameter list can start with an include of shared parameters (`{params.i}`), which often declares a dozen parameters or more, the same for every routine. Signature help gives the include as one entry (`docs/design/signature-help.md`, "A parameter include").
 
-The fill writes it as **one** placeholder, not one for each parameter it declares. Its default text is the include reference that the callers of the workspace pass at that place most often, when one reference is clear (more than half of the calls that the workspace pass knows write it). Else it is the include reference as the declaration writes it. `CalleeParameter` then carries the include entry, and `call_fill::render` writes its text as the placeholder. The callers come from the reference graph of the daemon's workspace pass (`docs/design/workspace-pass.md`), so only the command path can read them: an item whose callee has an include entry takes the command path.
+The fill writes it as **one** placeholder, not one for each parameter it declares. `Sig::callee` gives the include as one `CalleeParameter` with `include` set and the reference as the declaration writes it (`{params.i}`) as its name, and `call_fill::render` writes that text as the placeholder. A routine, method or constructor with such an include gets its fill by the same paths as one with none, and the other parameters follow the include: `RUN Ship ({params.i}, pcTail).`.
+
+**As built:** the placeholder text is always the include reference as the declaration writes it. The other default that the issue asks for, the include reference that most callers of the workspace pass at that place, is not built: it needs the reference graph of the daemon's workspace pass (`docs/design/workspace-pass.md`), so only the command path could read it. It is a later change to `render`, which then takes the text from the command.
 
 
-## The seam for methods
+## Methods
 
-Member completion (#614) lists the methods of a receiver. A method item that names the method's symbol of the base gets its fill from the same resolution through `call_fill::Engine::fill`: its match on the item kind has one arm to add, `ItemKind::Method` with `ItemData::Symbol`, which reads the declarations as `Resolver::symbol_sigs` reads them (all overloads: one gives a fill, several give the parentheses). A method of another class file, whose declarations the base does not hold, takes the command path (`ItemAction::FillCall`), and `Navigation::callees_at` already resolves `obj:Name(` and `NEW Class(`. No other design is needed.
+Member completion (`docs/design/completion.md`, "Members") lists the methods of a receiver, and the names of a class body list the methods of the class. A method item is filled in these places: after `obj:`, `THIS-OBJECT:`, `SUPER:` and `Class:` (a static method after a type name), and as a name in the expression or at a statement start of a class body. The text is the one of a function (`Add(${1:piLeft}, OUTPUT ${2:pcNote})$0`). It has no period: the statement around a member access is not known.
+
+There are two paths, as for the other items.
+
+**Inline.** An item of a method that the unit's own class declares carries its symbol. The completion base keeps the declarations of every method of the unit (`DeclaredCallees`), read as `Resolver::symbol_sigs` reads them, one for each overload (`Navigation::declared_method_callees`). One declaration gives the fill, several give the parentheses. The inline path is read only when the unit declares the whole overload set. So `Navigation::unit_inherits` is false: the analysis learns the overloads that a parent class adds only for a call that it resolved, and no call is written yet. A unit whose class has `INHERITS` takes the command for all its methods.
+
+**The command.** A method of another class file (the item carries `ItemData::Member`), and a method of a unit that inherits, take `ItemAction::FillCall`. `Navigation::callees_at` resolves `obj:Name(` as signature help does, with every overload of the class and its parents.
+
+The methods of the built-in classes (`Progress.Lang.*`, #154) have no signature yet, so they get no fill. They join when `Resolver::builtin_class_sigs` answers.
+
+## Constructors
+
+The class items of type completion after `NEW` (`docs/design/completion.md`, "Types") carry the command. The server cannot hold the constructors of every class that the list shows, and the base does not hold the class of another file. After the insert (and the `USING` edit), `callees_at` resolves `NEW Class(`:
+
+| The class declares | The fill writes |
+| --- | --- |
+| One constructor with parameters | `(${1:pcName}, OUTPUT ${2:piSize})$0` |
+| One constructor with no parameter, or none: the default one | `()$0` |
+| Several | `($0)` and signature help |
+
+A class that declares no constructor has the default one, which takes no argument (`constructors` in `navigate/signature.rs` gives it; signature help shows it too). A class whose constructors an include may declare gets no fill, as it gets no signature. Class items after `AS`, `INHERITS` and the other slots write their name only.
 
 ## Cost
 
@@ -86,9 +110,11 @@ Member completion (#614) lists the methods of a receiver. A method item that nam
 
 ## Gaps
 
+- The methods of the built-in classes get no fill (see "Methods").
+- A parameter include is one placeholder with the reference as the declaration writes it; the reference that most callers pass is not read (see "A parameter include").
 - Signature help does not resolve a `RUN` of a path with a directory (`RUN util/helper.p (`): its call finder joins only the dotted parts of a name. So such a program gets no fill. The fill follows when signature help resolves it.
 - A procedure of the unit whose include oxabl cannot find has its other parameters in the expanded text, and signature help shows those. The fill follows.
 
 ## Tests
 
-`crates/oxabl/tests/completion_call_fill_lsp.rs` runs through `oxabl lsp`: the text for a procedure, a function, a built-in function, the modes and keywords, the keyword case, the period, a call with its parentheses, overloads, a callee with no known signature, the three values of the setting and its change, a client with no snippets, the command for a program and its answer, a stale version, a client with no command, and an edit of the declaration. The VS Code scenario `call-fill` chooses a procedure, types in the first placeholder, presses Tab and types in the second, then chooses a program and sees the command fill it.
+`crates/oxabl/tests/completion_call_fill_lsp.rs` runs through `oxabl lsp`: the text for a procedure, a function, a built-in function, the modes and keywords, the keyword case, the period, a call with its parentheses, overloads, a callee with no known signature, the three values of the setting and its change, a client with no snippets, the command for a program and its answer, a stale version, a client with no command, and an edit of the declaration. The same file tests a method of `THIS-OBJECT`, of the class body (also at a statement start), after a type name and of another class file (through the command), an overloaded method, a method that overloads an inherited one, the modes and the keyword case, the three values of the setting, an edit of a method, the constructors after `NEW` (one, several, the default one), and a parameter include in a program, a procedure, a method and a constructor. `signature_help_lsp.rs` tests the default constructor. The VS Code scenario `call-fill` chooses a procedure, types in the first placeholder, presses Tab and types in the second, then chooses a program and sees the command fill it.

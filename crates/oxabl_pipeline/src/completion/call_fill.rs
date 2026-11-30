@@ -19,7 +19,7 @@ use oxabl_style::KeywordCase;
 
 use super::base::Mapped;
 use super::case::Case;
-use super::context::Context;
+use super::context::{Context, TypeSlot};
 use super::tokens::TokenStream;
 use super::{CompletionBase, CompletionItem, Engine, ItemData, ItemKind};
 use crate::keyword_docs::KEYWORD_DOCS;
@@ -74,6 +74,9 @@ enum Form {
 /// Where the parameters of an item come from.
 enum Source {
     Declared(SymbolId),
+    /// A method of the unit: every overload, or the command when the unit
+    /// does not declare them all.
+    DeclaredMethod(SymbolId),
     Builtin(&'static str),
     /// Only an analysis of the call can tell: the editor asks after the
     /// insert.
@@ -90,7 +93,12 @@ impl Engine<'_, '_, '_, '_> {
         }
         let form = match self.found.context {
             Context::Run => Form::Run,
-            Context::Values { .. } | Context::Where => Form::Function,
+            Context::Values { .. }
+            | Context::Where
+            | Context::Members
+            | Context::Types(TypeSlot::New) => Form::Function,
+            // Only a method is a statement of its own there.
+            Context::StatementStart if item.kind == ItemKind::Method => Form::Function,
             _ => return,
         };
         let text = self.request.text;
@@ -101,6 +109,9 @@ impl Engine<'_, '_, '_, '_> {
         }
         let source = match (item.kind, &item.data, form) {
             (ItemKind::Function, ItemData::Symbol(sym), _) => Source::Declared(SymbolId::new(*sym)),
+            (ItemKind::Method, ItemData::Symbol(sym), _) => {
+                Source::DeclaredMethod(SymbolId::new(*sym))
+            }
             (ItemKind::Function, ItemData::Doc(at), Form::Function) => {
                 match KEYWORD_DOCS.get(*at as usize) {
                     Some(doc) => Source::Builtin(doc.words[0]),
@@ -110,18 +121,27 @@ impl Engine<'_, '_, '_, '_> {
             // A `PROCEDURE` that only the text shows, and a program.
             (ItemKind::Function, ItemData::None, Form::Run)
             | (ItemKind::File, ItemData::Path(_), Form::Run) => Source::Later,
-            // A method gets its fill from `Navigation::callees_at` through
-            // `Source::Later`, or from the declarations its item names, when
-            // member completion offers it.
+            // A method of a class file, and the constructors of a class that
+            // `NEW` names: their declarations are in files the base does not
+            // hold.
+            (ItemKind::Method, ItemData::Member(_), _) => Source::Later,
+            (ItemKind::Class, ItemData::None, _)
+                if self.found.context == Context::Types(TypeSlot::New) =>
+            {
+                Source::Later
+            }
             _ => return,
         };
         let callees = match source {
             Source::Later => None,
-            Source::Declared(sym) => match self.declared(sym) {
-                Some(Ok(callee)) => Some(vec![callee]),
-                Some(Err(())) => None,
-                None => return,
-            },
+            Source::Declared(sym) | Source::DeclaredMethod(sym) => {
+                let method = matches!(source, Source::DeclaredMethod(_));
+                match self.declared(sym, method) {
+                    Some(Ok(callees)) => Some(callees),
+                    Some(Err(())) => None,
+                    None => return,
+                }
+            }
             Source::Builtin(name) => match self.based() {
                 Some((base, _)) => match base.navigation.builtin_callees(name) {
                     Some(callees) => Some(callees),
@@ -143,42 +163,69 @@ impl Engine<'_, '_, '_, '_> {
         item.action = action;
     }
 
-    /// The declaration of `sym` in the base. `Some(Err(()))` when the base
-    /// may hold an older text of it, or has no table of its declarations:
-    /// the editor asks after the insert. `None` when signature help would
-    /// not read it either.
-    fn declared(&self, sym: SymbolId) -> Option<Result<Callee, ()>> {
+    /// The declarations of `sym` in the base. `Some(Err(()))` when the base
+    /// may hold an older text of them, or has no table of its declarations:
+    /// the editor asks after the insert. So it does for a method that the
+    /// unit does not declare whole (`method`). `None` when signature help
+    /// would not read a procedure or function either.
+    fn declared(&self, sym: SymbolId, method: bool) -> Option<Result<Vec<Callee>, ()>> {
         let (base, mapped) = self.based()?;
         let Some(callees) = base.callees else {
             return Some(Err(()));
         };
-        let (callee, span) = callees.0.get(&sym.raw())?.as_ref()?;
-        if base.stale || touches_change(base, mapped, span.clone()) {
+        let Some(declared) = callees.0.get(&sym.raw()).and_then(Option::as_ref) else {
+            return method.then_some(Err(()));
+        };
+        let changed = declared
+            .spans
+            .iter()
+            .any(|span| touches_change(base, mapped, span.clone()));
+        if base.stale || changed {
             return Some(Err(()));
         }
-        Some(Ok(callee.clone()))
+        Some(Ok(declared.callees.clone()))
     }
 }
 
-/// The declarations of the internal procedures and user functions of one
-/// analysis, as signature help reads them, by the raw id of their symbol,
-/// each with the bytes of its statement in the expanded text. `None` for a
-/// declaration that signature help does not read. Made once for each base,
-/// off the request path: it parses the expanded text again.
+/// The declarations of the internal procedures, user functions and methods of
+/// one analysis, as signature help reads them, by the raw id of their symbol.
+/// `None` for a declaration that signature help does not read. Made once for
+/// each base, off the request path: it parses the expanded text again.
 #[derive(Debug, Default)]
-pub struct DeclaredCallees(HashMap<u32, Option<(Callee, Range<u32>)>>);
+pub struct DeclaredCallees(HashMap<u32, Option<Declared>>);
+
+/// The declarations a name reaches, each with the bytes of its statement in
+/// the expanded text. A procedure or function has one; a method has one for
+/// each overload.
+#[derive(Debug)]
+struct Declared {
+    callees: Vec<Callee>,
+    spans: Vec<Range<u32>>,
+}
 
 impl DeclaredCallees {
     pub fn of(navigation: &Navigation<'_, '_>) -> DeclaredCallees {
         let symbols = &navigation.model.semantic.symbols;
+        let inherits = navigation.unit_inherits();
         DeclaredCallees(
             symbols
                 .iter()
-                .filter(|(sym, symbol)| {
+                .filter(|(_, symbol)| {
                     matches!(symbol.kind, SymbolKind::Procedure | SymbolKind::Function)
-                        && !symbols.is_method(*sym)
                 })
-                .map(|(sym, _)| (sym.raw(), navigation.declared_callee(sym)))
+                .map(|(sym, _)| {
+                    let declared = if symbols.is_method(sym) {
+                        (!inherits)
+                            .then(|| navigation.declared_method_callees(sym))
+                            .flatten()
+                    } else {
+                        navigation
+                            .declared_callee(sym)
+                            .map(|(callee, span)| (vec![callee], vec![span]))
+                    };
+                    let declared = declared.map(|(callees, spans)| Declared { callees, spans });
+                    (sym.raw(), declared)
+                })
                 .collect(),
         )
     }

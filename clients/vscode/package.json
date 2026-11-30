@@ -241,7 +241,7 @@
             "Write the name only."
           ],
           "default": "fill",
-          "markdownDescription": "What a procedure, function or program chosen from completion writes after its name. With `fill`, `RUN DoWork` becomes `RUN DoWork (piCount, OUTPUT pcName).`, with one placeholder for each parameter, and a function `Twice(piValue)`. A routine whose parameters oxabl does not know gets no arguments, and one with several declarations (`DATE`) gets its parentheses and signature help. Applied automatically when changed; no window reload needed."
+          "markdownDescription": "What a procedure, function, program, method or constructor chosen from completion writes after its name. With `fill`, `RUN DoWork` becomes `RUN DoWork (piCount, OUTPUT pcName).`, with one placeholder for each parameter, a function `Twice(piValue)` and a method `oCalc:Add(piLeft)`. A routine whose parameters oxabl does not know gets no arguments, and one with several declarations (`DATE`, an overloaded method or constructor) gets its parentheses and signature help. Applied automatically when changed; no window reload needed."
         },
         "oxabl.semanticTokens.enable": {
           "type": "boolean",
