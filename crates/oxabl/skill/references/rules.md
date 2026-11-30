@@ -45,7 +45,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | TX004 | `transaction-spans-call` | `strict.transactions` | A RUN inside a transaction whose callee is not in the file. |
 | TX005 | `scope-widened` | `strict.transactions` | A reference outside a FOR block that raises the block's buffer scope to the procedure. |
 | TX006 | `missing-no-undo` | `strict.transactions` | A variable, parameter, temp-table or property without NO-UNDO. Has a fix (not for a shared definition). |
-| LK001 | `default-lock` | `strict.locks` | A database read with no lock phrase, which takes SHARE-LOCK. |
+| LK001 | `default-lock` | `strict.locks` | A database read with no lock phrase, which takes SHARE-LOCK. Has two fixes, `Add NO-LOCK` and `Add EXCLUSIVE-LOCK`; `--fix` applies the one that the help names, and neither when the help names no lock. A `CAN-FIND` has `Add NO-LOCK` only. |
 | LK002 | `lock-outlives-transaction` | `strict.locks` | A record still locked after its transaction, because the buffer scope is wider. |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | A NO-LOCK read upgraded to EXCLUSIVE-LOCK on every iteration of a loop. |
 | DB001 | `find-in-loop` | `strict.access` | A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop (N+1). |

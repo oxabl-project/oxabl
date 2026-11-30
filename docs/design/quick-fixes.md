@@ -489,9 +489,17 @@ The preferred fix follows the help line of the finding:
 A `CAN-FIND` gets only `Add NO-LOCK`, preferred: ABL does not allow
 `EXCLUSIVE-LOCK` in a `CAN-FIND`.
 
-The scope model does not keep the end of a record phrase today (`RecordRead`
-has `at`, the table name). The step adds the end of the phrase to
-`RecordRead`, from the parser. No fix when that end is not known.
+The scope model keeps where the lock goes in `RecordRead::phrase`, the span
+from the start of the statement to that place. The scope collector finds it
+from the tokens that it already scans for the lock phrase, not from the parser:
+after the last token that follows the table name, cut before `NO-WAIT`,
+`NO-PREFETCH`, `NO-ERROR`, `TRANSACTION`, the words that follow an `OPEN QUERY`
+phrase (`MAX-ROWS`, `INDEXED-REPOSITION`, `QUERY-TUNING`) and the period or
+colon that ends the statement or the block header. A colon in the middle of the
+phrase is part of an expression (`o:Name`), so only the last token of the
+statement can end it. No fix when the file does not show the text there (an
+include or a `{&name}` may stand where a lock phrase would), and none for a
+`GET`.
 
 ### Remove an unused variable (LINT0002)
 

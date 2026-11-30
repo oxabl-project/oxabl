@@ -125,6 +125,9 @@ pub(crate) struct RawRead {
     pub query: Option<String>,
     /// Text the file does not show may stand where a lock phrase would.
     pub hidden: bool,
+    /// The statement's start up to where a lock phrase goes, when that place
+    /// is known and the file shows the text there.
+    pub phrase: Option<Span>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -532,6 +535,15 @@ impl<'a> Collector<'a> {
                 let lock = self.lock_in(s.span, Some(buffer.span));
                 let end = self.phrase_end(self.range(s.span), s.span.end);
                 let hidden = self.hidden(s.span.start, buffer.span.end, end);
+                let statement = &self.tokens[self.range(s.span)];
+                let after_name = statement.partition_point(|t| (t.start as u32) < buffer.span.end);
+                let phrase = self.lock_place(
+                    &statement[after_name..],
+                    s.span.start,
+                    buffer.span.end,
+                    hidden,
+                    false,
+                );
                 let r = self.buffer_ref(unit, block, buffer, None, context);
                 self.out.contexts[context as usize]
                     .phrase
@@ -547,6 +559,7 @@ impl<'a> Collector<'a> {
                     target: ReadTarget::Ref(r),
                     query: None,
                     hidden,
+                    phrase,
                 });
                 let spans = Spans {
                     consumed: &[buffer.span],
@@ -1089,6 +1102,63 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// Where a lock phrase goes in the record phrase whose tokens after the
+    /// table name are `rest`: after the last token that belongs to the phrase,
+    /// before `NO-WAIT`, `NO-PREFETCH`, `NO-ERROR` and `TRANSACTION`, and before
+    /// the period or colon that ends the statement or the block header. The
+    /// answer is the span from the start of the statement to that place, `None`
+    /// when text the file does not show may stand there (`hidden`).
+    ///
+    /// A colon or period inside the phrase is part of an expression
+    /// (`obj:Name`), so only the last token of `rest` can end it. `extra`
+    /// stops at the words that follow an `OPEN QUERY` record phrase.
+    fn lock_place(
+        &self,
+        rest: &[Token],
+        start: u32,
+        name_end: u32,
+        hidden: bool,
+        extra: bool,
+    ) -> Option<Span> {
+        if hidden {
+            return None;
+        }
+        let rest = match rest.last() {
+            Some(t) if matches!(t.kind, Kind::Period | Kind::Colon) => &rest[..rest.len() - 1],
+            _ => rest,
+        };
+        let mut depth = 0i32;
+        let mut end = name_end;
+        for t in rest {
+            match t.kind {
+                Kind::LeftParen | Kind::LeftBracket => depth += 1,
+                Kind::RightParen | Kind::RightBracket => depth -= 1,
+                _ if depth > 0 => {}
+                Kind::NoWait
+                | Kind::NoPrefetch
+                | Kind::NoError
+                | Kind::Transaction
+                | Kind::QueryTuning => break,
+                _ if extra && self.is_query_option(t) => break,
+                _ => {}
+            }
+            if depth < 0 {
+                return None;
+            }
+            end = t.end as u32;
+        }
+        (depth == 0).then_some(Span { start, end })
+    }
+
+    /// Whether `t` starts a part of an `OPEN QUERY` statement that comes after
+    /// its record phrases.
+    fn is_query_option(&self, t: &Token) -> bool {
+        let text = self.text(t);
+        ["MAX-ROWS", "INDEXED-REPOSITION", "QUERY-TUNING"]
+            .iter()
+            .any(|word| text.eq_ignore_ascii_case(word))
+    }
+
     /// The lock phrase of a one-buffer statement, at paren depth 0, outside
     /// `skip`.
     fn lock_in(&self, span: Span, skip: Option<Span>) -> Option<LockMode> {
@@ -1274,6 +1344,14 @@ impl<'a> Collector<'a> {
                 None => self.phrase_end(range.clone(), header.end),
             };
             let hidden = self.hidden(s.span.start, span.end, end);
+            let after = self.skip_name(toks, *j);
+            let phrase = self.lock_place(
+                toks.get(after..prange.end.max(after)).unwrap_or(&[]),
+                s.span.start,
+                span.end,
+                hidden,
+                false,
+            );
             self.out.reads.push(RawRead {
                 unit,
                 block: b,
@@ -1285,6 +1363,7 @@ impl<'a> Collector<'a> {
                 target: ReadTarget::Ref(r),
                 query: None,
                 hidden,
+                phrase,
             });
         }
         for &r in &own {
@@ -1549,6 +1628,14 @@ impl<'a> Collector<'a> {
                 None => self.phrase_end(base..base + toks.len(), s.span.end),
             };
             let hidden = self.hidden(s.span.start, span.end, end);
+            let after = self.skip_name(toks, *j);
+            let phrase = self.lock_place(
+                toks.get(after..prange.end.max(after)).unwrap_or(&[]),
+                s.span.start,
+                span.end,
+                hidden,
+                true,
+            );
             self.out.reads.push(RawRead {
                 unit,
                 block,
@@ -1560,6 +1647,7 @@ impl<'a> Collector<'a> {
                 target: ReadTarget::Ref(r),
                 query: qname.as_deref().map(fold),
                 hidden,
+                phrase,
             });
         }
         if let Some(name) = qname {
@@ -1616,6 +1704,7 @@ impl<'a> Collector<'a> {
             target: ReadTarget::Query(q),
             query,
             hidden,
+            phrase: None,
         });
     }
 
@@ -1871,6 +1960,15 @@ impl<'a> Collector<'a> {
         let hidden = self.hidden(self.tokens[i].start as u32, span.end, end);
         self.out.privates.push((sc.unit, fold(last_segment(&name))));
         let private = (self.out.privates.len() - 1) as u32;
+        let phrase = self.lock_place(
+            self.tokens
+                .get(after..close.saturating_sub(1).max(after))
+                .unwrap_or(&[]),
+            sc.origin,
+            span.end,
+            hidden,
+            false,
+        );
         self.out.reads.push(RawRead {
             unit: sc.unit,
             block: sc.block,
@@ -1882,6 +1980,7 @@ impl<'a> Collector<'a> {
             target: ReadTarget::Private,
             query: None,
             hidden,
+            phrase,
         });
         let mut inner = self.out.contexts[sc.context as usize].clone();
         inner.phrase.insert(0, Phrase::Private(private));
