@@ -337,6 +337,29 @@ pub fn includer_contexts(
     Ok(Ok(IncluderContexts { roots, gaps }))
 }
 
+/// Whether the newest workspace pass of `root`'s session shows an include edge
+/// to `file`: another unit expands it, directly or through other includes.
+///
+/// `None` when there is no pass yet, or the workspace cannot know. It never
+/// waits for a pass and never starts one, so a request that must answer at a
+/// cursor can ask. An edge that is newer than the pass is not seen.
+pub fn included_by_another_unit(host: &SessionHost, root: &Path, file: &Path) -> Option<bool> {
+    if cross_file_refusal(root).is_some() {
+        return None;
+    }
+    let workspace = host.with(|sessions| sessions.get(root)?.workspace())?;
+    let file = crate::session::canonical_path(file);
+    let dependents = workspace
+        .graph
+        .dependents(&oxabl_pipeline::Subject::file(&file));
+    Some(dependents.all().iter().any(|row| {
+        matches!(
+            row.kind,
+            EdgeKind::DirectInclude | EdgeKind::TransitiveInclude
+        ) && row.file != file
+    }))
+}
+
 /// The workspace dependency graph for a references search, and why it can be
 /// short.
 pub struct ReferenceGraph {

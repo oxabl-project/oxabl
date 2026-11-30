@@ -163,9 +163,16 @@ pub struct Expansion {
     /// The directory the root-relative paths were resolved against; see
     /// [`PipelineConfig::search_base`].
     search_base: Option<PathBuf>,
+    /// The root's own text, which the fixes of its findings edit.
+    source: Arc<str>,
 }
 
 impl Expansion {
+    /// The root's own text, as [`LintPipeline::expand`] read it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// The directory the root-relative paths were resolved against: the
     /// file's own directory, or for a class its package root. `None` with no
     /// file or no root-relative path.
@@ -249,6 +256,7 @@ impl Expansion {
         Expansion {
             inner: Err(diagnostics),
             search_base: None,
+            source: Arc::from(""),
         }
     }
 }
@@ -290,6 +298,8 @@ enum Outcome {
         diagnostics: CollectedDiagnostics,
         semantic: Option<Box<Semantic>>,
         dependency_paths: Vec<PathBuf>,
+        /// The names of the include references the run did not read.
+        unread_includes: Vec<String>,
     },
     /// The run never produced a result: a contained panic (R3, R20).
     Failed(InternalPanic),
@@ -335,7 +345,50 @@ impl LintResult {
                 diagnostics,
                 semantic,
                 dependency_paths,
+                unread_includes: Vec::new(),
             },
+        }
+    }
+
+    /// The result with the include names of `expanded` that the run did not
+    /// read: unresolved, unreadable, or in a branch that was not taken.
+    fn with_unread_includes(mut self, expanded: &ExpandedFile) -> Self {
+        if let Outcome::Computed {
+            unread_includes, ..
+        } = &mut self.outcome
+        {
+            unread_includes.extend(
+                expanded
+                    .unresolved_includes()
+                    .iter()
+                    .chain(expanded.nested_unresolved_includes())
+                    .map(|include| include.name.clone())
+                    .chain(
+                        expanded
+                            .unreadable_includes()
+                            .iter()
+                            .map(|include| include.name.clone()),
+                    )
+                    .chain(
+                        expanded
+                            .skipped_includes()
+                            .iter()
+                            .map(|include| include.name.clone()),
+                    ),
+            );
+        }
+        self
+    }
+
+    /// The names, as written, of the include references the run did not read:
+    /// those that did not resolve or could not be read, and those in an `&IF`
+    /// branch that was not taken. Empty on a failed run.
+    pub fn unread_includes(&self) -> &[String] {
+        match &self.outcome {
+            Outcome::Computed {
+                unread_includes, ..
+            } => unread_includes,
+            Outcome::Failed(_) => &[],
         }
     }
 
@@ -511,11 +564,13 @@ impl std::fmt::Debug for LintResult {
                 diagnostics,
                 semantic,
                 dependency_paths,
+                unread_includes,
             } => f
                 .debug_struct("LintResult::Computed")
                 .field("diagnostics", diagnostics)
                 .field("semantic", &semantic.as_ref().map(|_| "<Semantic>"))
                 .field("dependency_paths", dependency_paths)
+                .field("unread_includes", unread_includes)
                 .finish(),
         }
     }
@@ -576,6 +631,8 @@ pub struct LintPipeline<'a> {
     /// [`SharedRun`]; `None` for any other handle, which analyses each target
     /// once per file.
     closures: Option<&'a ClosureCache>,
+    /// See [`LintPipeline::with_class_catalog`].
+    class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
 }
 
 /// What the run handles of one walk share across threads: one cross-file index
@@ -661,6 +718,7 @@ impl<'a> SharedRun<'a> {
             summaries: Arc::default(),
             known_files: self.known_files,
             closures: Some(&self.closures),
+            class_catalog: None,
         }
     }
 
@@ -855,6 +913,7 @@ impl<'a> LintPipeline<'a> {
             summaries: Arc::default(),
             known_files: &[],
             closures: None,
+            class_catalog: None,
         }
     }
 
@@ -875,6 +934,20 @@ impl<'a> LintPipeline<'a> {
     #[must_use]
     pub fn with_branch_tracking(mut self, track: bool) -> Self {
         self.track_branches = track;
+        self
+    }
+
+    /// Fill the `USING` fixes of the findings from the classes that `catalog`
+    /// lists under the include paths of the file. Off by default: without a
+    /// catalog the fix is left for the client to fill, or dropped when none
+    /// does. The catalog may be asked once for each file with such a finding,
+    /// so it should keep its listing.
+    #[must_use]
+    pub fn with_class_catalog(
+        mut self,
+        catalog: &'a (dyn crate::completion::ClassCatalog + Sync),
+    ) -> Self {
+        self.class_catalog = Some(catalog);
         self
     }
 
@@ -1106,6 +1179,7 @@ impl<'a> LintPipeline<'a> {
             summaries: Arc::clone(&self.summaries),
             known_files: self.known_files,
             closures: self.closures,
+            class_catalog: self.class_catalog,
         }
     }
 
@@ -1714,6 +1788,7 @@ impl<'a> LintPipeline<'a> {
             return Expansion {
                 inner: Err(vec![encrypted_diagnostic()]),
                 search_base: None,
+                source: Arc::from(""),
             };
         }
         let search_base = self.config.search_base(self.file(), source);
@@ -1735,6 +1810,7 @@ impl<'a> LintPipeline<'a> {
                 },
             ),
             search_base,
+            source: Arc::from(source),
         }
     }
 
@@ -1863,6 +1939,29 @@ impl<'a> LintPipeline<'a> {
         }
     }
 
+    /// Write the keyword case and line breaks of the fixes of `diagnostics`,
+    /// fill their `USING` edits from the class catalog, and drop each fix that
+    /// fails the token guard.
+    fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
+        let entries = self.class_catalog.map(|_| {
+            self.config
+                .include_paths_for(self.file(), expansion.source())
+        });
+        let using = self
+            .class_catalog
+            .zip(entries.as_deref())
+            .map(|(catalog, entries)| crate::fix::UsingLookup { catalog, entries });
+        crate::fix::place_fixes(
+            diagnostics
+                .diagnostics
+                .iter_mut()
+                .map(|c| &mut c.diagnostic),
+            expansion.source(),
+            self.config.style.keyword_case,
+            using,
+        );
+    }
+
     /// [`collect`](Self::collect) with a choice of what to report.
     ///
     /// With `raw`, an expansion that is the identity reads the tokens and the
@@ -1899,7 +1998,7 @@ impl<'a> LintPipeline<'a> {
                     .as_ref()
                     .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
                     .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
-                let (semantic, diagnostics) = self.with_run_index(|index| match unit {
+                let (semantic, mut diagnostics) = self.with_run_index(|index| match unit {
                     Some((tokens, program)) => collect_from_parsed(
                         expanded,
                         tokens,
@@ -1925,7 +2024,9 @@ impl<'a> LintPipeline<'a> {
                         provider,
                     ),
                 });
+                self.place_fixes(expansion, &mut diagnostics);
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
+                    .with_unread_includes(expanded)
             }
             // Fatal preprocessing failure: no model, and the preprocessor's own
             // loud errors are the whole diagnostic set.

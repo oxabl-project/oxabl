@@ -1090,6 +1090,7 @@ impl<'a> Resolver<'a> {
                         lock: lock_for(&table),
                         table,
                         written: Written::No,
+                        phrase: read.phrase,
                     });
                     continue;
                 }
@@ -1140,6 +1141,7 @@ impl<'a> Resolver<'a> {
                     at: read.at,
                     lock,
                     written: Written::No,
+                    phrase: read.phrase,
                 });
             }
         }

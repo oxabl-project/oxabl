@@ -218,13 +218,13 @@ fn apply(text: &str, path: &Path, action: &Value) -> String {
 }
 
 #[test]
-fn the_capability_lists_the_source_kinds() {
+fn the_capability_lists_the_quick_fix_and_source_kinds() {
     let dir = project("");
     let session = Session::start(dir.path());
     let provider = &session.initialized["result"]["capabilities"]["codeActionProvider"];
     assert_eq!(
         provider["codeActionKinds"],
-        json!([CASE_KIND, EXPAND_KIND]),
+        json!(["quickfix", CASE_KIND, EXPAND_KIND]),
         "{provider}"
     );
 }

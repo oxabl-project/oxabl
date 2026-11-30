@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use oxabl_lexer::{Kind, Lexer, Token};
 use oxabl_semantic::{ClassKind, ClassListing, all_builtin_classes};
 
+use super::case::Case;
 use super::context::{TypeSlot, is_directive, is_word_byte};
 use super::header::{ends_statement, kind_of, read_header};
 use super::rank::{self, Quality, fit, nearness};
@@ -69,7 +70,7 @@ enum EditAt {
 
 /// The `USING` statements at the top of the current text.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Preamble {
+pub(crate) struct Preamble {
     /// `USING pkg.Name`: the qualified names.
     explicit: Vec<String>,
     /// `USING pkg.*`: the packages, each with its last `.`.
@@ -80,6 +81,84 @@ struct Preamble {
 }
 
 impl Preamble {
+    /// The `USING` statements at the top of `text`, from its `tokens`, which
+    /// start at its first byte.
+    pub(crate) fn read(text: &str, tokens: impl Iterator<Item = Token>) -> Preamble {
+        let mut tokens = tokens.filter(|token| token.kind != Kind::Comment);
+        let mut preamble = Preamble::default();
+        let mut last_end = None;
+        let mut blocked = false;
+        let mut first = None;
+        while let Some(token) = tokens.next() {
+            match token.kind {
+                Kind::Eof => break,
+                Kind::Using => match using_statement(text, &mut tokens) {
+                    Some((import, end)) => {
+                        last_end = Some(end);
+                        match import {
+                            Import::Explicit(name) => preamble.explicit.push(name),
+                            Import::Package(name) => preamble.packages.push(name),
+                            Import::Other => {}
+                        }
+                    }
+                    // The statement of the cursor, which has no end yet.
+                    None => break,
+                },
+                Kind::IncludeReference | Kind::IncludeArgReference | Kind::Preprop => {
+                    blocked = true;
+                    break;
+                }
+                kind if is_directive(kind) => {
+                    blocked = true;
+                    break;
+                }
+                // The compiler takes these before or after the `USING`
+                // statements.
+                Kind::BlockLevel | Kind::RoutineLevel => {
+                    first.get_or_insert(token.start);
+                    if !skip_statement(text, &mut tokens) {
+                        break;
+                    }
+                }
+                _ => {
+                    first.get_or_insert(token.start);
+                    break;
+                }
+            }
+        }
+        preamble.edit = match (last_end, blocked, first) {
+            (Some(end), _, _) => Some(EditAt::After(end)),
+            (None, false, Some(at)) => line_start(text, at).map(EditAt::BeforeLine),
+            _ => None,
+        };
+        preamble
+    }
+
+    /// The edit that adds `USING qualified.` to `text`, in the keyword case
+    /// `case` and the line break of the text. `None` when oxabl cannot tell
+    /// where a `USING` is valid.
+    pub(crate) fn insertion(&self, text: &str, case: Case, qualified: &str) -> Option<Insertion> {
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let using = case.apply("USING");
+        Some(match self.edit? {
+            EditAt::After(at) => Insertion {
+                at,
+                text: format!("{newline}{using} {qualified}."),
+            },
+            EditAt::BeforeLine(at) => Insertion {
+                at,
+                text: format!("{using} {qualified}.{newline}"),
+            },
+        })
+    }
+
+    /// Whether a `USING` names a class of the simple name `name`.
+    pub(crate) fn names_class(&self, name: &str) -> bool {
+        self.explicit
+            .iter()
+            .any(|qualified| simple_name(qualified).eq_ignore_ascii_case(name))
+    }
+
     /// Whether a type named `qualified` is written by its simple name with no
     /// `USING` of its own: a type of the root of the include paths, or one
     /// that a `USING` imports.
@@ -249,74 +328,12 @@ impl Engine<'_, '_, '_, '_> {
         if super::is_include(self.request.path) {
             return None;
         }
-        let text = self.request.text;
-        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-        let using = self.case.apply("USING");
-        Some(match preamble.edit? {
-            EditAt::After(at) => Insertion {
-                at,
-                text: format!("{newline}{using} {qualified}."),
-            },
-            EditAt::BeforeLine(at) => Insertion {
-                at,
-                text: format!("{using} {qualified}.{newline}"),
-            },
-        })
+        preamble.insertion(self.request.text, self.case, qualified)
     }
 
     /// The `USING` statements at the top of the current text.
     fn preamble(&self) -> Preamble {
-        let text = self.request.text;
-        let mut tokens = self
-            .head_tokens()
-            .filter(|token| token.kind != Kind::Comment);
-        let mut preamble = Preamble::default();
-        let mut last_end = None;
-        let mut blocked = false;
-        let mut first = None;
-        while let Some(token) = tokens.next() {
-            match token.kind {
-                Kind::Eof => break,
-                Kind::Using => match using_statement(text, &mut tokens) {
-                    Some((import, end)) => {
-                        last_end = Some(end);
-                        match import {
-                            Import::Explicit(name) => preamble.explicit.push(name),
-                            Import::Package(name) => preamble.packages.push(name),
-                            Import::Other => {}
-                        }
-                    }
-                    // The statement of the cursor, which has no end yet.
-                    None => break,
-                },
-                Kind::IncludeReference | Kind::IncludeArgReference | Kind::Preprop => {
-                    blocked = true;
-                    break;
-                }
-                kind if is_directive(kind) => {
-                    blocked = true;
-                    break;
-                }
-                // The compiler takes these before or after the `USING`
-                // statements.
-                Kind::BlockLevel | Kind::RoutineLevel => {
-                    first.get_or_insert(token.start);
-                    if !skip_statement(text, &mut tokens) {
-                        break;
-                    }
-                }
-                _ => {
-                    first.get_or_insert(token.start);
-                    break;
-                }
-            }
-        }
-        preamble.edit = match (last_end, blocked, first) {
-            (Some(end), _, _) => Some(EditAt::After(end)),
-            (None, false, Some(at)) => line_start(text, at).map(EditAt::BeforeLine),
-            _ => None,
-        };
-        preamble
+        Preamble::read(self.request.text, self.head_tokens())
     }
 
     /// The tokens of the current text from its start: those the request has,

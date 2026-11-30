@@ -86,7 +86,7 @@ fn is_end_type_keyword(kind: Kind) -> bool {
 /// Column of every TAB byte inside a string literal, modulo 8 (the compiler's
 /// tab stop), in source order. Two layouts expand every such literal to the same
 /// value iff these sequences are equal.
-fn literal_tab_columns(src: &str, toks: &[Token]) -> Vec<u8> {
+pub fn literal_tab_columns(src: &str, toks: &[Token]) -> Vec<u8> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     for t in toks.iter().filter(|t| t.kind == Kind::StringLiteral) {
@@ -105,6 +105,28 @@ fn literal_tab_columns(src: &str, toks: &[Token]) -> Vec<u8> {
         }
     }
     out
+}
+
+/// One non-trivia token of a comparison stream with the text it indexes.
+#[derive(Debug, Clone, Copy)]
+pub struct Tok<'a> {
+    pub src: &'a str,
+    pub token: Token,
+}
+
+/// The non-trivia tokens of `toks`, each with its source text `src`.
+pub fn token_stream<'a>(src: &'a str, toks: &[Token]) -> Vec<Tok<'a>> {
+    toks.iter()
+        .copied()
+        .filter(|t| t.kind != Kind::Comment && t.kind != Kind::Eof)
+        .map(|token| Tok { src, token })
+        .collect()
+}
+
+/// Whether two stream tokens are the same: keywords and punctuation by kind,
+/// literals by value, identifiers and references by text.
+pub fn stream_tokens_equal(a: &Tok, b: &Tok) -> bool {
+    tokens_equal(a.src, a.token, b.src, b.token)
 }
 
 /// Filter trivia from a pre-computed token slice.

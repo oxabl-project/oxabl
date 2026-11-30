@@ -16,27 +16,49 @@ oxabl check src --include-findings --json
 - Preprocessing is on by default. `--no-preprocess` skips includes and `&IF` and floods `LINT0001`; use it only when include paths are not set up.
 - `--no-lint` hides lint findings; parse and semantic errors still fail the gate. `--no-format` skips the drift channel.
 - `--include-findings`: also report findings inside includes, once per including program, at the include's own path and line. They count toward the exit code. Not combinable with `--baseline`.
+- `--fix` writes the preferred quick fixes (see Fix below).
 - Exit: `0` clean; `1` any finding, drift or failed file; `2` usage or `oxabl.toml` error, a missing baseline, or nothing to check (both `[workspace.features]` off, or no ABL files found).
 
-### JSON (`version` 3)
+### JSON (`version` 6)
 
 ```text
-{ "version": 3, "files_checked": 1, "lint_enabled": true,
-  "diagnostics": [ { "path": "src/update.p", "code": "LK001", "severity": "warning",
-      "source": "lint", "message": "the `FOR` phrase reads `Customer` with no lock phrase, so it takes SHARE-LOCK, the default",
-      "help": "The record is changed later in its scope: add `EXCLUSIVE-LOCK`, the lock the change takes.",
-      "span": { "start": 63, "end": 71 },
-      "start": { "byte": 63, "line": 4, "column": 10 },
-      "end": { "byte": 71, "line": 4, "column": 18 } } ],
+{ "version": 6, "files_checked": 1, "lint_enabled": true,
+  "diagnostics": [ { "path": "src/update.p", "code": "TX006", "severity": "warning",
+      "source": "lint", "message": "variable `iCount` is defined without NO-UNDO",
+      "help": "Add `NO-UNDO` to the definition.",
+      "span": { "start": 16, "end": 22 },
+      "start": { "byte": 16, "line": 1, "column": 17 },
+      "end": { "byte": 22, "line": 1, "column": 23 },
+      "fixes": [ { "title": "Add NO-UNDO", "preferred": true,
+          "edits": [ { "path": "src/update.p", "span": { "start": 33, "end": 33 },
+              "start": { "byte": 33, "line": 1, "column": 34 },
+              "end": { "byte": 33, "line": 1, "column": 34 },
+              "new_text": " NO-UNDO" } ] } ] } ],
   "format_enabled": true, "format": { "drifted": ["src/update.p"], "drifted_count": 1 },
   "preproc": [], "unjudged_symbols": 0, "failures": [] }
 ```
 
 - `path` is as you passed it (relative to your current directory). Lines and columns are one-based. `help` is present only when the rule gives one.
 - `severity`: `error`, `warning`, `info` or `hint`. All of them fail the gate.
+- `fixes`: the quick fixes of a finding, preferred first, only when it has one. Each edit replaces the bytes `span` of its `path` with `new_text`; an empty span is an insertion. Apply all edits of one fix together. A finding in an include file, in an include file checked alone, in a file with a parse error, or in a file that another checked file includes has no fix. A fix never edits text that an include or a preprocessor name writes.
 - `failures`: files that could not be read or analysed (exit 1).
 - `preproc`: include and preprocessor coverage warnings (no exit effect).
-- Optional keys: `include_files_checked`, `include_diagnostics` (`--include-findings`), `baseline` (`--baseline`; then `diagnostics` holds only new findings), `fragment_roots`.
+- Optional keys: `related`, `includers`, `fixes` on a row; `include_files_checked`, `include_diagnostics` (`--include-findings`), `baseline` (`--baseline`; then `diagnostics` holds only new findings), `summary` (`--summary`), `fragment_roots`.
+
+### Fix
+
+```sh
+oxabl check src --fix
+oxabl check src --fix --fix-only TX006
+oxabl check src --fix --fix-only missing-no-undo,unused-variable --json
+```
+
+- `--fix` applies the preferred fix of each reported finding and writes the file. A finding that `--baseline` hides is not fixed. A finding with no preferred fix (a choice of two fixes) is not fixed.
+- A file is written only when all its fixes apply: no two edits change the same text, the token guard of the formatter holds for the whole file, the fixed text parses, and the file did not change on disk during the run. Otherwise it stays as it is and stderr says `not fixed <path>: <reason>`. The write goes through a temporary file and a rename, in the encoding of the file.
+- stderr has one line for each file with fixes: `fixed <path>: 2 fixes`. With `--json` the report has `fix`: `{ "fixed": [ { "path": ..., "fixes": 2 } ], "not_fixed": [ { "path": ..., "reason": ... } ] }`.
+- One pass. The findings, the format channel and the exit code are those of the files as they are after the fixes, so exit `0` means no finding is left.
+- `--fix-only RULE` limits the fixes to these rules, by code or by name; repeat it or separate the rules with commas. An unknown rule is exit 2. `--fix` is not combinable with `--no-lint`, `--update-baseline` or `--watch`, and `--fix-only` needs `--fix` (exit 2).
+- A fix is never offered in an include file, in a file with a parse error, in a file that another checked file includes, or in text that an include or a preprocessor name writes.
 
 ### Include files
 

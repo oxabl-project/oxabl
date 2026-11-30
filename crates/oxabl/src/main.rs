@@ -21,6 +21,7 @@ mod build_probe;
 mod build_run;
 #[cfg(unix)]
 mod build_view;
+mod check_fix;
 mod display_path;
 mod explain;
 mod fix_cmd;
@@ -226,6 +227,29 @@ enum Cli {
         /// (exit 0). Not combinable with `--json` or `--baseline`.
         #[arg(long, conflicts_with_all = ["json", "baseline"])]
         watch: bool,
+
+        /// Apply the preferred fix of each reported finding, and write the files.
+        ///
+        /// A fix is a text edit that removes its finding: `NO-UNDO` added to a
+        /// definition, an unused variable removed, a lock added to a read, a
+        /// `USING` added. Only findings that the run reports are fixed, so a
+        /// baselined finding is not. A file is written only when all its fixes
+        /// apply, the token guard of the formatter holds for the whole file, and
+        /// the fixed text parses; otherwise it stays as it is and a `not fixed`
+        /// line on stderr says why. The write goes through a temporary file and
+        /// a rename.
+        ///
+        /// One pass: the findings, the format channel and the exit code are those
+        /// of the files as they are on disk after the fixes. `--json` adds a `fix`
+        /// object. Not combinable with `--no-lint`, `--update-baseline` or
+        /// `--watch`.
+        #[arg(long, conflicts_with_all = ["no_lint", "update_baseline", "watch"])]
+        fix: bool,
+
+        /// Fix only these rules, by code or by name (`TX006`, `missing-no-undo`).
+        /// Repeat the option or separate the rules with commas.
+        #[arg(long, requires = "fix", value_name = "RULE", value_delimiter = ',')]
+        fix_only: Vec<String>,
     },
     /// Walk a tree and report the parser's conformance: how many files parse,
     /// which ones fail and where, and the ranked error patterns behind the
@@ -905,8 +929,19 @@ fn dispatch(cli: Cli) -> ExitCode {
             summary_top,
             jobs,
             watch,
+            fix,
+            fix_only,
         } => {
             let jobs = job_count(jobs);
+            let fix = match fix.then(|| check_fix::resolve_only(&fix_only)).transpose() {
+                Ok(only) => only.map_or(FixPhase::Off, |only| {
+                    FixPhase::Fixing(check_fix::Mode { only })
+                }),
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::from(2);
+                }
+            };
             if watch {
                 return watch::run(&watch::Options {
                     path: &path,
@@ -936,6 +971,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 fail_on_encrypted,
                 summary.then_some(summary_top as usize),
                 jobs,
+                fix,
             )
         }
         Cli::Conformance {
@@ -1635,6 +1671,10 @@ struct CheckJsonReport {
     /// Present only with `--summary`.
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<CheckJsonSummary>,
+    /// Present only with `--fix`: the files that were written and the files
+    /// that were not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<check_fix::JsonReport>,
 }
 
 /// One lint finding, carrying the pipeline's **byte** span and, when the span is
@@ -1673,6 +1713,29 @@ struct CheckJsonDiagnostic {
     /// Present since version 5. The baseline key does not read it.
     #[serde(skip_serializing_if = "Option::is_none")]
     includers: Option<CheckJsonIncluders>,
+    /// The quick fixes of the finding, preferred first. Present since version
+    /// 6, when there are any. The baseline key does not read it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fixes: Vec<CheckJsonFix>,
+}
+
+/// A quick fix of a finding: edits that remove it.
+#[derive(Serialize)]
+struct CheckJsonFix {
+    title: String,
+    preferred: bool,
+    edits: Vec<CheckJsonEdit>,
+}
+
+/// One edit of a fix, in the coordinates of a diagnostic row. An empty span is
+/// an insertion.
+#[derive(Serialize)]
+struct CheckJsonEdit {
+    path: String,
+    span: CheckJsonSpan,
+    start: CheckJsonPosition,
+    end: CheckJsonPosition,
+    new_text: String,
 }
 
 /// A related location of a finding, in the file that holds it: the checked
@@ -1907,6 +1970,18 @@ struct CheckJsonFailure {
     reason: String,
 }
 
+/// Which phase of `oxabl check --fix` a run is.
+enum FixPhase {
+    /// No `--fix`.
+    Off,
+    /// The fix phase: analyse, apply the fixes of each file, write what can be
+    /// written, and print nothing.
+    Fixing(check_fix::Mode),
+    /// The run after the fix phase, over the files as they are now. It reports
+    /// what the fix phase did.
+    Fixed(check_fix::Report),
+}
+
 /// `oxabl check`: lint every discovered file and report formatting drift, in two
 /// channels (R14, KTD7).
 ///
@@ -1956,7 +2031,14 @@ fn run_check(
     fail_on_encrypted: bool,
     summary: Option<usize>,
     jobs: usize,
+    fix: FixPhase,
 ) -> ExitCode {
+    let (fixing, fixed) = match fix {
+        FixPhase::Off => (None, None),
+        FixPhase::Fixing(mode) => (Some(mode), None),
+        FixPhase::Fixed(report) => (None, Some(report)),
+    };
+    let mut fixed = fixed;
     // Config once, not once per file: a resolution reads `oxabl.toml` and every
     // `.df` it names, so doing it inside the loop would re-parse the schema for
     // every file in the tree.
@@ -2005,10 +2087,16 @@ fn run_check(
         );
         return ExitCode::from(2);
     }
-    for warning in &warnings {
-        eprintln!("warning: {warning}");
+    // The run after the fix phase says what the fix phase did, and not what the
+    // run before it already said.
+    if let Some(report) = &fixed {
+        report.print();
+    } else {
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
+        note_disabled_features(config.features);
     }
-    note_disabled_features(config.features);
 
     // Discovery through the shared walker: a named file is checked regardless of
     // extension, a directory is walked under the configured root extensions
@@ -2056,10 +2144,22 @@ fn run_check(
     // Each thread has an index of its own, but a file that many roots reach is
     // indexed once for the run, by the first thread that reaches it.
     let facts = oxabl_pipeline::SharedFacts::default();
+    // The fixes of a finding need what is known of each `&IF` branch; only
+    // the JSON report and `--fix` use them.
+    let track_branches = json_output || fixing.is_some();
+    // The classes of the include paths, walked once and only when a finding
+    // asks for them (a `USING` fix).
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
     let lint = LintPipeline::new(&config, &fs)
         .with_preprocess(preprocess)
+        .with_branch_tracking(track_branches)
         .with_deferred_producers(&producers)
         .with_shared_facts(&facts);
+    let lint = if track_branches {
+        lint.with_class_catalog(&classes)
+    } else {
+        lint
+    };
     // The format pipeline is built from the resolved style and nothing else, so
     // it *cannot* see expanded macro text however this walk is configured (R4).
     let format = FormatPipeline::new(config.style.clone());
@@ -2142,6 +2242,7 @@ fn run_check(
         decoding: config.decoding,
         collect_includers: preprocess && !fragments.is_empty(),
         includers: std::sync::OnceLock::new(),
+        keep_sources: fixing.is_some(),
     };
     // Files first, then include fragments, so the output order is the serial
     // order whatever the thread count. The fragments run as a second batch:
@@ -2176,6 +2277,7 @@ fn run_check(
     };
 
     let mut totals = Totals {
+        silent: fixing.is_some(),
         includers: pass.collect_includers.then(|| {
             IncludersBuilder::new(
                 fragments
@@ -2197,8 +2299,14 @@ fn run_check(
             || {
                 let handle = LintPipeline::new(&config, &fs)
                     .with_preprocess(preprocess)
+                    .with_branch_tracking(track_branches)
                     .with_deferred_producers(&producers)
                     .with_shared_facts(&facts);
+                let handle = if track_branches {
+                    handle.with_class_catalog(&classes)
+                } else {
+                    handle
+                };
                 match &summaries {
                     Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                     None => handle,
@@ -2208,6 +2316,32 @@ fn run_check(
             |lint, texts, task| pass.run(lint, texts, task),
             |unit| totals.absorb(unit),
         );
+    }
+    let included_roots = included_roots(&totals);
+    drop_fixes_of(&mut totals, &included_roots);
+    if let Some(mode) = fixing {
+        // The fix phase wrote what it could. The run starts again over the
+        // files as they are on disk, so its findings, its format channel and its
+        // exit code describe what a person finds after the fixes.
+        let applied = check_fix::apply(&mode, &totals, &lint, config.decoding);
+        return run_check(
+            path,
+            json_output,
+            preprocess,
+            include_paths,
+            schema_path,
+            no_lint,
+            no_format,
+            baseline_file,
+            include_findings,
+            fail_on_encrypted,
+            summary,
+            jobs,
+            FixPhase::Fixed(applied),
+        );
+    }
+    if let Some(report) = &mut fixed {
+        totals.failures.append(&mut report.failures);
     }
     let Totals {
         diagnostics,
@@ -2221,6 +2355,11 @@ fn run_check(
         encrypted_files,
         withheld_files,
         includers: _,
+        row_files: _,
+        included: _,
+        unread: _,
+        silent: _,
+        fix_sources: _,
     } = totals;
     let not_checked = encrypted_files + withheld_files;
 
@@ -2250,7 +2389,9 @@ fn run_check(
             // 4: a diagnostic row carries its `related` locations.
             // 5: a finding in an include carries its `includers`, and `summary`
             // is there with `--summary`.
-            version: 5,
+            // 6: a diagnostic row carries its quick `fixes`, and `--fix` adds
+            // the `fix` object.
+            version: 6,
             files_checked: files.len() - not_checked,
             include_files_checked,
             encrypted_files,
@@ -2269,6 +2410,7 @@ fn run_check(
             failures,
             baseline,
             summary,
+            fix: fixed.as_ref().map(check_fix::Report::json),
         };
         match serde_json::to_string_pretty(&report) {
             Ok(s) => println!("{s}"),
@@ -2394,6 +2536,69 @@ fn outside_root_note(report: &baseline::Report) -> String {
     )
 }
 
+/// The file name of an include reference as written, in lower case.
+fn include_file_name(name: &str) -> String {
+    name.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// The files that have rows with fixes and that another root of the run
+/// includes, or may include: a root reads the file, or names an include of
+/// the same file name that it did not read. The paths are compared in their
+/// canonical spelling.
+fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rows = totals.diagnostics.iter();
+    let with_fixes: Vec<PathBuf> = totals
+        .row_files
+        .iter()
+        .filter_map(|(file, count)| {
+            let has_fixes = rows.by_ref().take(*count).any(|row| !row.fixes.is_empty());
+            file.as_deref().filter(|_| has_fixes).map(canonical)
+        })
+        .collect();
+    if with_fixes.is_empty() {
+        return HashSet::new();
+    }
+    let included: HashSet<PathBuf> = totals.included.iter().map(|p| canonical(p)).collect();
+    let named = |file: &Path| {
+        file.file_name().is_some_and(|name| {
+            totals
+                .unread
+                .contains(&name.to_string_lossy().to_ascii_lowercase())
+        })
+    };
+    with_fixes
+        .into_iter()
+        .filter(|file| included.contains(file) || named(file))
+        .collect()
+}
+
+/// Drop the fixes of the rows of each file in `files`: an edit there changes
+/// the root that includes it too.
+fn drop_fixes_of(totals: &mut Totals, files: &HashSet<PathBuf>) {
+    if files.is_empty() {
+        return;
+    }
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rows = totals.diagnostics.iter_mut();
+    for (file, count) in &totals.row_files {
+        let drop = file
+            .as_deref()
+            .is_some_and(|f| files.contains(&canonical(f)));
+        for row in rows.by_ref().take(*count) {
+            if drop {
+                row.fixes.clear();
+            }
+        }
+    }
+}
+
 /// `check`'s exit code (R15): `1` when either channel produced something or a
 /// file failed, `0` otherwise.
 ///
@@ -2475,6 +2680,15 @@ struct Unit {
     /// path and the line of the root's `{...}` site. Only when the run looks
     /// for includers.
     includes: Option<(String, Vec<(PathBuf, usize)>)>,
+    /// The file the rows of `diagnostics` belong to, and every file its
+    /// expansion read. A file that another root reads gets no fixes.
+    file: Option<PathBuf>,
+    reads: Vec<PathBuf>,
+    /// The names of the includes the root's expansion did not read.
+    unread: Vec<String>,
+    /// The text of the root, when the run keeps it for `--fix` and the root
+    /// has findings with fixes.
+    fix_source: Option<String>,
 }
 
 /// The run's report, built from its units in file order.
@@ -2491,11 +2705,31 @@ struct Totals {
     encrypted_files: usize,
     withheld_files: usize,
     includers: Option<IncludersBuilder>,
+    /// The file of each run of rows of `diagnostics`, with the number of rows.
+    row_files: Vec<(Option<PathBuf>, usize)>,
+    /// Every file that a root of the run read through an include.
+    included: Vec<PathBuf>,
+    /// The file names of the includes that a root of the run did not read, in
+    /// lower case.
+    unread: HashSet<String>,
+    /// The fix phase prints nothing: the analysis after it does.
+    silent: bool,
+    /// The text that a root with fixes was analysed from, by file.
+    fix_sources: HashMap<PathBuf, String>,
 }
 
 impl Totals {
     fn absorb(&mut self, unit: Unit) {
-        unit.output.flush();
+        if !self.silent {
+            unit.output.flush();
+        }
+        if let (Some(file), Some(text)) = (&unit.file, unit.fix_source) {
+            self.fix_sources.insert(file.clone(), text);
+        }
+        self.row_files.push((unit.file, unit.diagnostics.len()));
+        self.included.extend(unit.reads);
+        self.unread
+            .extend(unit.unread.iter().map(|name| include_file_name(name)));
         if let (Some(builder), Some((root, includes))) = (&mut self.includers, unit.includes) {
             builder.add(&root, includes);
         }
@@ -2546,6 +2780,8 @@ struct CheckPass<'a> {
     collect_includers: bool,
     /// Set once every root has run; the include files read it.
     includers: std::sync::OnceLock<Includers>,
+    /// Whether a root keeps its text when its findings have fixes (`--fix`).
+    keep_sources: bool,
 }
 
 impl CheckPass<'_> {
@@ -2710,6 +2946,9 @@ impl CheckPass<'_> {
             (lint.with_file(indexed_path).run_with_unit(raw).0, None)
         };
         let root = Lines::new(source);
+        unit.file = Some(indexed_path.to_path_buf());
+        unit.reads = result.dependency_paths().to_vec();
+        unit.unread = result.unread_includes().to_vec();
         if let Some(origins) = origins {
             let map = root.map();
             let lines = origins
@@ -2769,6 +3008,9 @@ impl CheckPass<'_> {
                 reported
             };
             report_findings(self, &display, indexed_path, &root, reported, None, unit);
+            if self.keep_sources && unit.diagnostics.iter().any(|row| !row.fixes.is_empty()) {
+                unit.fix_source = Some(source.to_string());
+            }
 
             if self.include_findings {
                 let no_lint = self.no_lint;
@@ -3523,7 +3765,44 @@ fn check_json_diagnostic(
         end: resolved.map(|r| r.end.into()),
         related: places.map(|p| p.rows(d)).unwrap_or_default(),
         includers: None,
+        fixes: if places.is_some() {
+            check_json_fixes(path, map, d)
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// The fixes of a finding of the checked file. A fix with an edit outside that
+/// file is left out.
+fn check_json_fixes(path: &str, map: &SourceMap, d: &Diagnostic) -> Vec<CheckJsonFix> {
+    d.fixes
+        .iter()
+        .filter(|fix| {
+            !fix.edits.is_empty() && fix.edits.iter().all(|e| e.span.file == ROOT_FILE_ID)
+        })
+        .map(|fix| CheckJsonFix {
+            title: fix.title.clone(),
+            preferred: fix.preferred,
+            edits: fix
+                .edits
+                .iter()
+                .map(|edit| {
+                    let resolved = position::resolve_file_span(map, &edit.span);
+                    CheckJsonEdit {
+                        path: path.to_string(),
+                        span: CheckJsonSpan {
+                            start: edit.span.span.start,
+                            end: edit.span.span.end,
+                        },
+                        start: resolved.start.into(),
+                        end: resolved.end.into(),
+                        new_text: edit.new_text.clone(),
+                    }
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// `oxabl analyze`: dump one file's resolved semantic model, in the versioned

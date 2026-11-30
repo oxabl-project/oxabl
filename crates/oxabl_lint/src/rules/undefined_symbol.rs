@@ -18,6 +18,11 @@
 //! `PresentButUnusable` is silent too, and that one is load-bearing rather than
 //! conservative: the name exists, so "undefined symbol" would be false.
 //!
+//! A `NEW Name()` of the second kind, with a simple name, gets a deferred
+//! `USING` fix: the class may be one of a package that the file does not
+//! import. The pipeline makes its edit from the classes it can list, or drops
+//! it (`docs/design/quick-fixes.md`, "Add a `USING`").
+//!
 //! The match below is **exhaustive and wildcard-free**, deliberately. It used to
 //! match positively on the single reason it reported, which made a new reason
 //! silent without an edit here — convenient, and exactly backwards: whether a
@@ -27,7 +32,7 @@ use oxabl_ast::{
     ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StmtList,
     StreamOperation, SubscribeTarget,
 };
-use oxabl_common::{Diagnostic, FileSpan};
+use oxabl_common::{Deferred, Diagnostic, FileSpan, Fix, FixCondition};
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
 
 use super::LINT0001;
@@ -534,7 +539,7 @@ impl Visitor<'_> {
                 // own — the same gap that keeps the `AS CLASS` declaration
                 // spelling out of this rule, except here there is at least an
                 // enclosing node to underline.
-                self.check(expr.id.to_owned_id(), pools.name(*class_name), expr.span);
+                self.check_class(expr.id.to_owned_id(), pools.name(*class_name), expr.span);
                 self.walk_exprs(*arguments);
             }
             ExpressionKind::CanFind {
@@ -608,6 +613,24 @@ impl Visitor<'_> {
     }
 
     fn check(&mut self, expr_id: oxabl_ast::NodeId, name: &str, span: oxabl_ast::Span) {
+        self.report(expr_id, name, span, false);
+    }
+
+    /// [`check`](Self::check) for the class of a `NEW`. A class that no file of
+    /// the search paths declares, written by its simple name, may be a class of
+    /// a package that the file does not import: the finding then gets a
+    /// `USING` fix, which the pipeline fills from the classes it can list.
+    fn check_class(&mut self, expr_id: oxabl_ast::NodeId, name: &str, span: oxabl_ast::Span) {
+        self.report(expr_id, name, span, !name.contains('.'));
+    }
+
+    fn report(
+        &mut self,
+        expr_id: oxabl_ast::NodeId,
+        name: &str,
+        span: oxabl_ast::Span,
+        class: bool,
+    ) {
         let Some(Resolution::Unresolved { reason, .. }) = self.sem.references.get(expr_id) else {
             return;
         };
@@ -641,6 +664,20 @@ impl Visitor<'_> {
             )
         } else {
             Diagnostic::error(LINT0001, format!("undefined symbol `{name}`"), span)
+        };
+        let diag = if workspace_miss && class {
+            diag.with_fix(
+                Fix::deferred(
+                    format!("Add `USING` for `{name}`"),
+                    Deferred::AddUsing {
+                        name: name.to_string(),
+                    },
+                    true,
+                )
+                .with_condition(FixCondition::WholeExpansion),
+            )
+        } else {
+            diag
         };
         self.diags.push(diag);
     }
