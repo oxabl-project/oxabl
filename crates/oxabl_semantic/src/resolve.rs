@@ -3165,7 +3165,9 @@ impl<'a> ResolveWalker<'a> {
         decl_name: &Identifier,
     ) -> Option<ClassTypedDecl> {
         let decl_name_id = self.fid(decl_name)?;
-        let decl_sym = self.tree.get(scope).get_in(decl_ns, decl_name_id)?;
+        // A definition inside a `DO` or `FOR` block is bound in its routine.
+        let bound_in = self.tree.var_binding_scope(scope);
+        let decl_sym = self.tree.get(bound_in).get_in(decl_ns, decl_name_id)?;
         self.class_upgrade_of(class_name, scope, decl_sym, decl_name)
     }
 
