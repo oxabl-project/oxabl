@@ -107,7 +107,7 @@ Requirements:
   - Postfix operations, and
   - Has error recovery via synchronization on period boundaries
   - Still getting new features, bug fixes, and improvements.
-- CLI entry points in `crates/oxabl`. The advertised surface is eight commands — `check`, `explain`, `format`, `lsp`, `mcp`, `schema`, `skill`, and `build` (experimental) — plus four **hidden** ones described below. `oxabl --version` (and `-V`) prints the crate version.
+- CLI entry points in `crates/oxabl`. The advertised surface is nine commands — `check`, `explain`, `format`, `fix`, `lsp`, `mcp`, `schema`, `skill`, and `build` (experimental) — plus four **hidden** ones described below. `oxabl --version` (and `-V`) prints the crate version.
   - `check` walks a directory (or single file) for ABL files and reports lint findings plus formatting drift in two channels. This is the pre-commit gate: exit 1 when either channel has something to say.
     - Each thread of a walk has a cross-file index of its own, and the run has one `SharedFacts`: a `RUN` target or a class that many roots reach is read, parsed and declared once for the run, and its parameter lists (`strict.calls`) come from the same parse unless an include or a directive may hold a parameter (one more read for the run). Besides the scan for `SHARED` producers, a root that is already formatted is lexed and parsed once for its analysis and once for its format check. `docs/design/shared-unit.md` has the plan to lex and parse each text once for each run, and `crates/oxabl/tests/check_lex_parse_counts.rs` holds the counts.
   - `format` fixes layout in place, or reports/prints without writing (`--check`, `--stdout`). Like `check`, it exits 2 on an `oxabl.toml` it cannot use; `--style` skips the file.
