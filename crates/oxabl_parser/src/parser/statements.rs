@@ -610,7 +610,7 @@ impl Parser<'_> {
             // Check for traditional define statement
             // def var name as type [no-undo] [initial value] [extent n].
             Kind::Define => Some(self.parse_define_statement()),
-            // VAR statement: positive lookahead for data type keyword, LIKE, or class name (Identifier)
+            // VAR statement: positive lookahead for data type keyword or class name (Identifier); LIKE is taken so that it is refused
             Kind::Variable if self.starts_var_statement() => Some(self.parse_var_statement()),
             // FUNCTION definition: negative lookahead (not an assignment)
             Kind::Function if !self.check_at(1, Kind::Equals) => Some(self.parse_function()),
@@ -838,6 +838,8 @@ impl Parser<'_> {
     }
 
     /// Positive lookahead for `VAR [modifiers] type name ...` declarations.
+    /// `LIKE` counts as a start so that `parse_var_statement` refuses it, rather
+    /// than the text parsing as something else.
     fn starts_var_statement(&self) -> bool {
         // Step over the access mode, STATIC and the serialization word, so
         // that `VAR = 1.` stays an assignment to a variable named `var`.
@@ -1494,16 +1496,14 @@ impl Parser<'_> {
         self.advance(); // consume VAR
         let (access, is_static) = self.parse_var_modifiers()?;
 
-        // Parse type source (AS type | LIKE field).
-        // VAR has no AS keyword — the type comes positionally after VAR.
-        let type_source = if self.check(Kind::Like) {
-            self.advance(); // consume LIKE
-            TypeSource::Like {
-                source: self.parse_qualified_identifier()?,
-            }
-        } else {
-            TypeSource::Explicit(self.parse_data_type()?)
-        };
+        // VAR has no AS keyword and no LIKE: the type comes positionally after VAR.
+        if self.check(Kind::Like) {
+            return Err(ParseError {
+                message: "VAR takes a data type, not LIKE".to_string(),
+                span: self.current_span(),
+            });
+        }
+        let type_source = TypeSource::Explicit(self.parse_data_type()?);
         let extent = self.parse_var_extent()?;
         let shape = VarShape {
             type_source,
@@ -7850,7 +7850,8 @@ impl Parser<'_> {
 
         let from_handle = if self.check(Kind::From) {
             self.advance();
-            Some(self.parse_expression()?)
+            // The `(` after the handle opens the parameter list, not a call.
+            Some(self.parse_run_in_handle()?)
         } else {
             None
         };
