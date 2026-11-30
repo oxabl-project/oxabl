@@ -1536,6 +1536,20 @@ The field solve runs only over the units that reference a nullable field, and on
 that reads it is enabled. One unit of the first corpus runs past its work budget, as it did
 before this change, and none of the second.
 
+### 9.13 The rule NL005 `missing-return`
+
+A method, user function or computed property getter with a return type returns `?` on a path that reaches its end with no `RETURN`. The rule reads the flow graph of the unit (section 5) and asks whether a `Normal` edge from a reachable node enters the `Return` exit. A `RETURN`, `RETURN ERROR`, `UNDO, RETURN`, `UNDO, THROW`, `THROW`, `STOP` and `QUIT` use other edges, so they end a path. The facts the rule needs, with their confidence:
+
+| # | Fact | Confidence |
+|---|---|---|
+| R1 | The compiler accepts a method or function that can reach its end, and the caller gets `?`. | Seen in real code. High. |
+| R2 | A bare `RETURN.` in a method with a return type is not a path to the end. The rule leaves it alone, whatever the compiler does with it. | Not asked. A wrong answer here hides a finding, and never makes one. |
+| R3 | An error reaches the end of the unit only through a `CATCH` block or an `ON ... UNDO, LEAVE` or `NEXT` phrase. The default handling of a block (F1 and F2 of section 5: `UNDO, RETRY`, turned into a leave) is not followed. | The default is recalled, not checked (section 5). The rule stays on the safe side: with the default followed, every `DO TRANSACTION` block that holds the only `RETURN` would be reported. |
+| R4 | `DO WHILE TRUE:` and `DO WHILE YES:` do not end by their test. The flow graph keeps the exit edge of the test, so the rule skips it. | High. |
+| R5 | A unit with an unexpanded include, an elided `{&name}` or an `&IF` in its body, and a file with a recovered parse, is not judged. | Fail closed. |
+
+The getter of a property falls off its end in the same way as a method. The rule reports it, on the `END GET`. A `SET` accessor, a constructor and a destructor have no value to return.
+
 ## 10. Calls and signatures
 
 The call rules CL003 (`signature-mismatch`) and CL004 (`unresolved-call`) judge a static `RUN`

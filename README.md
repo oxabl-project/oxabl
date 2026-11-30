@@ -120,6 +120,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unknown-in-comparison
     - unknown-propagation
     - nullable-db-field
+    - missing-return
 - Calls and shared state (strict.calls, CL)
     - signature-mismatch
     - unresolved-call
