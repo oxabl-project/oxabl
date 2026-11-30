@@ -4664,7 +4664,9 @@ impl Parser<'_> {
             // A lone name directly before `(` would read as a call.
             if open == start + 1 && Self::can_be_identifier(self.peek().kind) {
                 let id = self.parse_identifier().ok()?;
-                return Some(self.expr(ExpressionKind::Identifier(id)));
+                // This path skips the expression funnels that set a span.
+                let (lo, hi) = (id.span.start, id.span.end);
+                return Some(self.spanned_expr(lo, hi, ExpressionKind::Identifier(id)));
             }
             match self.parse_expression() {
                 Ok(e) if self.current == open => Some(e),

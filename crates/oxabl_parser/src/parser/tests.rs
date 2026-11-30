@@ -16387,6 +16387,19 @@ fn accumulate_is_head_parsed_with_expression_and_breaks() {
 }
 
 #[test]
+fn the_name_of_an_accumulate_has_the_span_of_its_text() {
+    // A lone name before the parenthesis is read without the expression
+    // funnels, so it must set its own span.
+    let source = "ACCUMULATE v-total (TOTAL).";
+    let stmts = assert_parses_clean(source);
+    let StatementKind::Accumulate { expression, .. } = &stmts[0].kind else {
+        panic!("expected Accumulate, got {:?}", stmts[0].kind);
+    };
+    let span = stmts.expr(*expression).span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "v-total");
+}
+
+#[test]
 fn an_accumulate_the_head_cannot_split_stays_skipped() {
     // No aggregate, and an expression whose last operand a call would swallow.
     for source in ["ACCUMULATE v-total.", "ACCUMULATE v-price * v-qty (TOTAL)."] {

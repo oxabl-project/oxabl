@@ -16,6 +16,7 @@ mod edge_history;
 mod effect_summaries;
 mod encrypted_source;
 mod highlight_cost;
+mod highlight_spans;
 mod include_escaped_brace;
 mod include_origin;
 mod observations;
