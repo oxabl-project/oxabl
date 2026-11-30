@@ -284,6 +284,10 @@ fn no_word_of_an_unquoted_file_name_is_respelled() {
         "input-output through lib/init.sh.",
         "compile util/def.p save.",
         "os-copy a/disp.txt b.txt.",
+        "input stream s from init.txt.",
+        "output stream s to var.txt append.",
+        "input from init.",
+        "os-copy init.txt var.txt.",
     ];
     for path in paths {
         let out = fixed(&format!("{path}\n"));
@@ -329,13 +333,54 @@ x = SESSION:date-format.
     );
 }
 
-/// A member after `:` is recased and never expanded: `o:Init()` is not
-/// `o:INITIAL()`.
+/// A member after `:` keeps its spelling: `o:Init()` is not `o:INITIAL()`, and
+/// `JsonObject:Add` is not `:ADD`.
 #[test]
-fn a_member_is_never_expanded() {
+fn a_member_keeps_its_spelling() {
     assert_eq!(
-        fixed("o:init().\nh:term = 1.\n"),
-        "o:INIT().\nh:TERM = 1.\n"
+        fixed("o:init().\nh:term = 1.\no:Add(\"a\", 1).\n"),
+        "o:init().\nh:term = 1.\no:Add(\"a\", 1).\n"
+    );
+}
+
+/// The compiler keeps the spelling of a declared name at run time, so a name
+/// spelled like a keyword stays at its declaration and at every use.
+#[test]
+fn a_declared_name_spelled_like_a_keyword_keeps_its_spelling() {
+    let source = "\
+Def var Procedure as charact format \"x(76)\" Label \"L\".
+def var Term as int no-undo.
+def temp-table tt no-undo field Init as int field Input as char.
+procedure p1:
+  def input param Image as char no-undo.
+  message Image.
+end.
+procedure Input:
+  message \"a\".
+end.
+Update Procedure.
+if Procedure matches \"*.p\" then message Term.
+run Input.
+";
+    // A word that is a declared name stays everywhere, also where it is a keyword
+    // (`procedure p1:`, `def input param`): no token tells the two apart.
+    assert_eq!(
+        fixed(source),
+        "\
+DEFINE VARIABLE Procedure AS CHARACTER FORMAT \"x(76)\" LABEL \"L\".
+DEFINE VARIABLE Term AS INTEGER NO-UNDO.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD Init AS INTEGER FIELD Input AS CHARACTER.
+procedure p1:
+  DEFINE input PARAMETER Image AS CHARACTER NO-UNDO.
+  MESSAGE Image.
+END.
+procedure Input:
+  MESSAGE \"a\".
+END.
+UPDATE Procedure.
+IF Procedure MATCHES \"*.p\" THEN MESSAGE Term.
+RUN Input.
+"
     );
 }
 
@@ -444,6 +489,25 @@ fn a_symlink_stays_a_link_and_the_mode_is_kept() {
     assert_eq!(fs::read_to_string(&file).unwrap(), "DEF VAR a AS INT.\n");
     let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o640);
+}
+
+/// A read-only file is refused, as a write in place would refuse it: a rename
+/// does not look at the write bit of the file it replaces.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_is_not_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, file) = project(UPPER, "def var a as int.\n");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    let out = oxabl()
+        .args(["fix", "--keyword-case"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "def var a as int.\n");
+    let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o444);
 }
 
 /// A write that fails leaves the file as it was, and the run exits 1.

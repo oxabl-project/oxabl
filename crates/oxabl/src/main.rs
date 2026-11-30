@@ -383,8 +383,12 @@ enum Cli {
     /// letter case is the `keyword_case` of the resolved style; with `Preserve`,
     /// `--keyword-case` has nothing to apply and exits 2. An abbreviation that the
     /// file also uses as a name (a variable `term`, a call `LOG(x)`) is left as
-    /// written. A file that does not parse is left unchanged, and the reason is
-    /// reported. A file is replaced through a temporary file and a rename.
+    /// written, and so is a word that names something in the file (a variable
+    /// `procedure`), a member after `:`, a file name and a class name. A file that
+    /// does not parse is left unchanged, and the reason is reported. A file is
+    /// replaced through a temporary file and a rename: the new file belongs to the
+    /// user who runs the command (owner, group and ACLs are not copied), a hard
+    /// link keeps the old text, and a file that is not writable is refused.
     ///
     /// Style resolution and the `[workspace.features]` switch are those of
     /// `oxabl format`. The exit codes are 0, 1 (`--check` and a file would
@@ -3257,10 +3261,16 @@ fn write_stored(
 
 /// Replace the file at `path` with `bytes` through a temporary file next to it
 /// and a rename, so a crash or a full disk leaves the old file whole. A symlink
-/// stays a link and its target is replaced; the mode is kept.
+/// stays a link and its target is replaced; the mode is kept. The file must be
+/// writable, as for a write in place: a rename does not look at the write bit of
+/// the file it replaces. The new file belongs to the user who runs the command
+/// (owner, group and ACLs of the old file are not copied), and a hard link to the
+/// old file keeps the old text.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let real = std::fs::canonicalize(path)?;
+    // Opens with no truncation: only the permission check matters.
+    drop(std::fs::OpenOptions::new().write(true).open(&real)?);
     let mode = std::fs::metadata(&real)?.permissions();
     let name = real.file_name().map(|n| n.to_string_lossy().into_owned());
     let tmp = real.with_file_name(format!(
