@@ -34,6 +34,10 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../skill/references/explain.md"),
     ),
     (
+        "references/mcp.md",
+        include_str!("../skill/references/mcp.md"),
+    ),
+    (
         "references/rules.md",
         include_str!("../skill/references/rules.md"),
     ),

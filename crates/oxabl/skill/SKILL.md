@@ -60,6 +60,10 @@ To list the units a change to an include or class reaches (no OpenEdge, no compi
 oxabl build --plan --files src/inc/ledger.i
 ```
 
+## With an MCP host
+
+When the host has the oxabl MCP server registered, its tools (`check`, `definition`, `references`, `hover`, `outline`, `workspace_symbols`, `explain`) answer the same questions as the commands above, by file and position, and read the editor's unsaved text. Prefer them to a grep for a name's uses. Register the server (`oxabl mcp`) as `references/mcp.md` shows.
+
 ## Compile
 
 `oxabl build` compiles in dependency order on OpenEdge workers. It needs `[build.workers].command` and `[build].output` (or `rcode = "beside-source"`) in `oxabl.toml`, and an OpenEdge install that command can start.
@@ -96,7 +100,7 @@ Only update a baseline when the person asks; it hides findings.
 - Without a schema, `LINT0003` (unknown field) and most strict rules on database tables (e.g. `LK001`, `TX001`, `DB001`, `NL003`) stay silent, and `explain` cannot pick indexes. A clean `check` with no schema says nothing about field names.
 - `check DIR` checks `.i` files only for context-free strict rules. A file you name is always checked, whatever its extension; an `.i` is then a fragment (no unused-variable rules). `--include-findings` reports findings inside includes per including program.
 - `oxabl build --plan` writes its graph under `.oxabl/build` (by default). Keep it out of commits.
-- `oxabl lsp` is for editors. `check --watch` never ends. Do not run either.
+- `oxabl lsp` is for editors and `oxabl mcp` for an agent host. `check --watch` never ends. Do not run any of them in a shell.
 
 ## More
 
@@ -104,6 +108,7 @@ Only update a baseline when the person asks; it hides findings.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
 - `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback.
+- `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/
 - This skill ships with oxabl. Print a file of it, or refresh installed copies after an upgrade:
 

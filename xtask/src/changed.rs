@@ -73,6 +73,7 @@ pub const AREAS: [Area; 4] = [
             "connection_queue_daemon",
             "lsp_*",
             "lsp",
+            "mcp_*",
         ],
         jobs: &[],
     },

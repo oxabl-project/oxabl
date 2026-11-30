@@ -227,7 +227,28 @@ pub fn search_symbols_located(
     query: &str,
     limit: usize,
 ) -> Result<LocatedSymbols, MethodError> {
-    let workspace = ensure_workspace(host, root, Refresh::IfMoved)?;
+    search_located(host, root, query, limit, Refresh::IfMoved)
+}
+
+/// [`search_symbols_located`] for a client that sends no file events: the pass
+/// analyses again the files that changed on disk.
+pub(crate) fn search_symbols_current(
+    host: &SessionHost,
+    root: &Path,
+    query: &str,
+    limit: usize,
+) -> Result<LocatedSymbols, MethodError> {
+    search_located(host, root, query, limit, Refresh::Again)
+}
+
+fn search_located(
+    host: &SessionHost,
+    root: &Path,
+    query: &str,
+    limit: usize,
+    refresh: Refresh,
+) -> Result<LocatedSymbols, MethodError> {
+    let workspace = ensure_workspace(host, root, refresh)?;
     let (rows, total_matches) = select_symbols(&workspace.symbols, query, limit);
     let fs = OverlayFileSystem {
         overlay: host.with(|sessions| sessions.for_root(root).buffer_overlay()),

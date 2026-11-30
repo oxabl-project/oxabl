@@ -1,0 +1,309 @@
+//! The questions of a coding agent about ABL code: `oxabl/tools` lists them and
+//! `oxabl/tool` answers one.
+//!
+//! The logic lives here, in the daemon, so every client that offers these to an
+//! agent shares it: the MCP server (`oxabl mcp`) and, later, an editor's language
+//! model tools only adapt the wire. Each tool reads the session's database, so it
+//! shares the analysis, the open buffers and the caches of an attached editor, and
+//! each answer is text that an agent reads.
+//!
+//! # Bounds
+//!
+//! An answer holds at most [`text::MAX_TEXT_BYTES`] bytes and 300 characters in a
+//! line. When something was left out, the text says so and `truncated` is set.
+//!
+//! # Failures
+//!
+//! A question that cannot be answered (a file that does not exist, a position that
+//! is outside the file, an analysis that failed) is a [`ToolResult`] with
+//! `is_error` and the reason as its text, so the agent reads why. A request that is
+//! not a tool of this list, or whose arguments have the wrong shape, is an
+//! `InvalidParams` error of the method.
+//!
+//! # Freshness
+//!
+//! A client of these tools need not send file events. Before a call, the tools
+//! resolve the configuration of the root when no client installed one (and again
+//! when its files change), and the index bumps each file that changed on disk since
+//! it was read. A workspace pass for `workspace_symbols` analyses again the files
+//! that changed.
+
+mod browse;
+mod check;
+mod navigate;
+mod text;
+mod unit;
+
+use oxabl_daemon_protocol::{ToolCall, ToolResult, method};
+use serde_json::{Value, json};
+
+use crate::dispatch::{ClientContext, Dispatch, MethodError};
+use crate::session::SessionHost;
+use unit::Unit;
+
+/// Register `oxabl/tools` and `oxabl/tool`.
+pub fn register_tools(dispatch: &mut Dispatch) {
+    dispatch.register(method::TOOLS, |_, _, _| Ok(descriptors()));
+    dispatch.register(method::TOOL, call);
+}
+
+fn call(
+    host: &SessionHost,
+    context: &mut ClientContext,
+    params: Value,
+) -> Result<Value, MethodError> {
+    inject_for_tests(&params);
+    let call: ToolCall = serde_json::from_value(params).map_err(MethodError::invalid_params)?;
+    let root = context.workspace_root()?.to_path_buf();
+    let result = match run(host, &root, call) {
+        Ok(result) => result,
+        Err(reason) => ToolResult {
+            text: reason,
+            truncated: false,
+            is_error: true,
+        },
+    };
+    serde_json::to_value(result).map_err(MethodError::internal)
+}
+
+/// Test builds only: a call whose text carries a marker of the site
+/// [`DAEMON_TOOL`](oxabl_common::panic_sites::DAEMON_TOOL) reports that it started
+/// (`OXABL-TEST-COUNT`), waits (`OXABL-TEST-HOLD`) or ends the daemon
+/// (`OXABL-TEST-ABORT`), so a test sees what a client does with a call that is
+/// slow, or that the daemon does not survive.
+fn inject_for_tests(params: &Value) {
+    if !oxabl_common::INJECTION_ENABLED {
+        return;
+    }
+    let site = oxabl_common::panic_sites::DAEMON_TOOL;
+    let text = params.to_string();
+    if oxabl_common::count_requested(site, &text) {
+        eprintln!("oxabl-test: tool call started");
+    }
+    oxabl_common::hold_if_injected(site, &text);
+    oxabl_common::abort_if_injected(site, &text);
+}
+
+fn run(host: &SessionHost, root: &std::path::Path, call: ToolCall) -> Result<ToolResult, String> {
+    let unit = Unit::open(host, root)?;
+    match call {
+        ToolCall::Check { path } => check::check(&unit, path.as_deref()),
+        ToolCall::Definition { path, line, column } => {
+            navigate::definition(&unit, &path, line, column)
+        }
+        ToolCall::References {
+            path,
+            line,
+            column,
+            include_declaration,
+        } => navigate::references(
+            &unit,
+            &path,
+            line,
+            column,
+            include_declaration.unwrap_or(true),
+        ),
+        ToolCall::Hover { path, line, column } => navigate::hover(&unit, &path, line, column),
+        ToolCall::Outline { path } => browse::outline(&unit, &path),
+        ToolCall::WorkspaceSymbols { query, limit } => {
+            browse::workspace_symbols(&unit, &query, limit)
+        }
+        ToolCall::Explain { path, line } => browse::explain(&unit, &path, line),
+    }
+}
+
+/// The tools, each with its name, a short description and the JSON Schema of its
+/// arguments, in the shape of the Model Context Protocol (`inputSchema`).
+///
+/// One list for every client, so a client does not keep its own copy of a
+/// description or a schema that could drift from the arguments `oxabl/tool` takes.
+pub fn descriptors() -> Value {
+    json!([
+        check_tool(),
+        place_tool(
+            "definition",
+            "Where the ABL name at a position is declared: variable, procedure, function, \
+             class member, include file, table or field.",
+            json!({})
+        ),
+        place_tool(
+            "references",
+            "Where the ABL name at a position is used, across the workspace. Says when the \
+             list can be incomplete.",
+            json!({
+                "include_declaration": {
+                    "type": "boolean",
+                    "description": "Also list the declaration. Default true."
+                }
+            })
+        ),
+        place_tool(
+            "hover",
+            "What the ABL name or keyword at a position is: its kind, type or signature, and \
+             the database effects of a routine.",
+            json!({})
+        ),
+        outline_tool(),
+        symbols_tool(),
+        explain_tool(),
+    ])
+}
+
+fn path_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "File path, absolute or relative to the workspace root."
+    })
+}
+
+fn check_tool() -> Value {
+    json!({
+        "name": "check",
+        "description": "Diagnostics (parse errors, semantic errors, lint findings) of one ABL \
+            file, or of every program in the workspace when `path` is absent, as text.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": path_property()},
+            "additionalProperties": false
+        }
+    })
+}
+
+/// A tool that asks about the name at a file, a line and a column, with the
+/// `extra` properties of its own.
+fn place_tool(name: &str, description: &str, extra: Value) -> Value {
+    let mut properties = json!({
+        "path": path_property(),
+        "line": {"type": "integer", "minimum": 1, "description": "1-based line."},
+        "column": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1-based column, counted in characters."
+        }
+    });
+    if let (Some(properties), Some(extra)) = (properties.as_object_mut(), extra.as_object()) {
+        properties.extend(extra.clone());
+    }
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": ["path", "line", "column"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn outline_tool() -> Value {
+    json!({
+        "name": "outline",
+        "description": "The declarations of one ABL file, nested: procedures, functions, \
+            classes, members, variables, temp-tables, with their lines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": path_property()},
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn symbols_tool() -> Value {
+    json!({
+        "name": "workspace_symbols",
+        "description": "Search the workspace for programs, classes, procedures, functions and \
+            database tables whose name contains the query.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Part of a name. Case is ignored."},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most matches to return. Default 50."
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn explain_tool() -> Value {
+    json!({
+        "name": "explain",
+        "description": "The database effects of one ABL program, as `oxabl explain` gives them: \
+            for each routine, the tables it reads, writes and locks, and what it calls.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": path_property(),
+                "line": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Only the routine that contains this 1-based line."
+                }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The list names exactly the tools that `ToolCall` can carry: a tool added
+    /// to one and not to the other fails here.
+    #[test]
+    fn every_listed_tool_deserializes_and_every_call_is_listed() {
+        let listed = descriptors();
+        let names: Vec<&str> = listed
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("a name"))
+            .collect();
+        let calls = [
+            json!({"tool": "check"}),
+            json!({"tool": "definition", "path": "a.p", "line": 1, "column": 1}),
+            json!({"tool": "references", "path": "a.p", "line": 1, "column": 1}),
+            json!({"tool": "hover", "path": "a.p", "line": 1, "column": 1}),
+            json!({"tool": "outline", "path": "a.p"}),
+            json!({"tool": "workspace_symbols", "query": "x"}),
+            json!({"tool": "explain", "path": "a.p"}),
+        ];
+        assert_eq!(names.len(), calls.len());
+        for call in calls {
+            let parsed: ToolCall = serde_json::from_value(call.clone()).expect("a tool call");
+            let name = call["tool"].as_str().expect("a tool");
+            assert!(names.contains(&name), "{name} is not listed");
+            let again = serde_json::to_value(&parsed).expect("serializes");
+            assert_eq!(
+                serde_json::from_value::<ToolCall>(again).expect("reads again"),
+                parsed
+            );
+        }
+    }
+
+    #[test]
+    fn a_schema_requires_what_the_call_requires() {
+        for tool in descriptors().as_array().expect("a list") {
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            assert_eq!(schema["additionalProperties"], false);
+            for required in schema["required"].as_array().into_iter().flatten() {
+                let name = required.as_str().expect("a name");
+                assert!(
+                    schema["properties"].get(name).is_some(),
+                    "{} requires {name}, which has no property",
+                    tool["name"]
+                );
+            }
+        }
+    }
+}

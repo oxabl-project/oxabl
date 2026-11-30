@@ -1,0 +1,112 @@
+# The MCP server
+
+`oxabl mcp` is a Model Context Protocol server over stdio. A coding agent registers it and asks oxabl about ABL code with tool calls, with no editor. It connects to the workspace daemon as `oxabl lsp` does, so it shares the analysis, the caches and the open buffers of an editor that has the workspace open.
+
+The server only adapts. The tools, their schemas and their answers live in the daemon (`oxabl_daemon::tools`) and are reached through two `oxabl/*` methods, so the VS Code language model tools can call the same methods and give the same answers.
+
+## Transport
+
+MCP over stdio is JSON-RPC 2.0, one message on each line of stdin and of stdout. The server writes nothing else to stdout. Its own diagnostics, and those of the daemon that it starts, go to stderr.
+
+The server speaks these protocol versions: `2025-06-18`, `2025-03-26` and `2024-11-05`. It answers `initialize` with the version the client asked for when it knows it, and with `2025-06-18` otherwise. It implements:
+
+- `initialize`: the capability `tools` (with `listChanged: false`), `serverInfo`, and short `instructions`.
+- `notifications/initialized` and every other notification: read and ignored.
+- `ping`.
+- `tools/list`: the tools of the daemon, with their `inputSchema`.
+- `tools/call`: one tool, answered as one `text` content item and `isError`.
+
+- `notifications/cancelled`: the call with that `requestId` is stopped and gets no answer. A call that is cancelled while it waits behind another one never starts.
+- `notifications/progress` to the client, for a `tools/call` whose `_meta` has a `progressToken`: one every 5 s while the call waits for the daemon, with a `progress` that grows and a `message` with the seconds waited. A client that resets its own timeout on progress then keeps a slow call alive.
+
+It implements no resources, prompts, logging or sampling. A request for another method is a `-32601` error. A line that is not JSON gives `-32700`, and so does a line that is not UTF-8 (the `id` is `null`, and the server reads the next line). A message that is not an object gives `-32600`. A line over 16 MiB ends the server, because its end cannot be found without reading it all.
+
+### Threads
+
+Three threads serve the connection, so a call that waits never blocks the protocol:
+
+- One reads stdin and queues each line. It never waits for anything else.
+- The protocol thread reads the queue. It answers `initialize` and `ping` at once, reads a cancellation, and passes `tools/list` and `tools/call` to the worker.
+- The worker runs the calls one at a time, because the server has one connection to the daemon. It looks at the cancellation of the running call every 100 ms while it waits.
+
+When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call.
+
+## Reaching the daemon
+
+The workspace root is `--root DIR`, or the current directory. It must be a directory. The server uses the root as given, as `oxabl lsp` uses the root of the editor: it does not search upward for an `oxabl.toml`. The daemon, not the server, finds the configuration above the root.
+
+The server finds or starts the daemon by `oxabl_lsp::locate_daemon`, which is the code of `oxabl lsp` (`find_or_start_daemon`): the same registration, the same start lock, the same replacement of an older daemon, the same refusal of a newer one, and the same limit of 60 s. A start that takes more than 1 s is written to stderr. The server connects when the first question needs the daemon, so `initialize` is answered at once, and a start that fails is the error of that call and is tried again at the next.
+
+It then sends `oxabl/handshake` as a `cli` client (it contributes no buffers) and waits for each answer for 10 minutes at most: the first `workspace_symbols` or `references` call of a large workspace runs a workspace pass. A client with a shorter limit of its own cancels the call, or answers `progress` with a longer one.
+
+A call is sent again only when it never reached a live daemon. Before it sends, the server checks that the daemon of the link has not ended and that the connection is open; when it has, the server connects again (for up to 5 s, because a daemon that was stopped can be found for a moment while it ends) and sends the call once. A call that was sent is never sent again:
+
+- A call that gets no answer within 10 minutes is a `-32603` error that says so. The link is dropped, and the next call connects again. A timeout is not a lost connection: the daemon still runs the call, and a second call would run the same work twice, and make the agent wait again.
+- A daemon that was alive when the call was sent and ended before it answered may have ended because of the call (a stack overflow in the analysis ends the process, and no panic guard stops it). The call is a `-32603` error that says so, and the next call starts a new daemon. The server does not send it again, so one input cannot end the daemon of an editor twice.
+
+## The daemon methods
+
+`oxabl_daemon_protocol` defines the wire (contract 7):
+
+- `oxabl/tools` takes no arguments and answers a list of `{name, description, inputSchema}`, in the shape of MCP. One list for every client, so none keeps its own copy of a description or a schema. A test of the daemon fails when the list and `ToolCall` name different tools.
+- `oxabl/tool` takes a `ToolCall`: the tool name in `tool`, and its arguments beside it. It answers a `ToolResult`: `text`, `truncated` and `is_error`.
+
+`ToolCall` is an enum with one variant for each tool, so an unknown tool, a missing argument, an argument of the wrong type and an unknown argument all fail to deserialize. The daemon answers such a call with `InvalidParams` (`-32602`), and the server passes the code on. The server checks the tool name against the list before it sends the call, and a name outside the list is `-32602` too.
+
+## The tools
+
+A `path` is absolute, or relative to the workspace root, and the file it names (with symlinks resolved) is below the root or below an include path of the configuration. The daemon serves one root, so a tool reads no other file: a path outside is an error result (`is outside the workspace`), also for a file an editor has open. This keeps a tool from reading, and the index from registering, a file such as `/etc/passwd` or a key. A `line` and a `column` count from 1, and a column counts characters (Unicode scalar values). A tool reads the open buffers of the attached editors over the files on disk.
+
+| Tool | Arguments | Answer |
+| --- | --- | --- |
+| `check` | `path?` | The findings of one file, or of each program of the workspace. One line each: `file:line:column: severity CODE: message`, and `help:` below it. A finding in an include names the include. |
+| `definition` | `path`, `line`, `column` | Where the name is declared: `file:line:column` and the line of source. |
+| `references` | `path`, `line`, `column`, `include_declaration?` | The uses of the name across the workspace, and one `incomplete:` line for each reason the list can miss one. |
+| `hover` | `path`, `line`, `column` | The Markdown of the hover, with the effects of a routine. |
+| `outline` | `path` | The declarations of the file, nested, with lines. |
+| `workspace_symbols` | `query`, `limit?` | The programs, classes, procedures, functions and tables whose name matches. `limit` is 50 by default and at most 200. |
+| `explain` | `path`, `line?` | The text of `oxabl explain`. |
+
+Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, and the memoized effect summaries for `explain`. The tools add no second resolver, so an agent and an editor never disagree about a name.
+
+Not in this version, because the daemon cannot answer them yet: `build` (it needs a compile through OpenEdge workers), the effects of a table (the pass keeps no index of the programs that touch a table) and the expanded text of a file.
+
+## Freshness
+
+An agent edits files and asks again. It sends no file event, so the tools do not wait for one. Before each call the daemon does this:
+
+- It resolves the configuration of the root and installs it, when no attached editor has installed one. It remembers the files that the configuration was read from (`oxabl.toml`, schema files), and resolves it again when one changes. A configuration that an attached editor installed is never replaced by a tool: a query must not change the rules that another client chose (`Session::install_config`), and the editor sends file events for its own configuration. When that editor has left, nothing watches the files of the configuration any more, so the configuration is treated as the tools' own: the next call resolves it again (the warnings of the resolution are shown from then on) and follows its files.
+- It bumps the index input of each file that changed on disk since it was read. The index keeps the state of each file (`DiskState`: length, times and inode, without the path, which already keys the registry), taken before the file was first read and again at each bump. The paths and states are copied out under the registry lock; the `stat` of each file runs with **no lock held**, because a large workspace registers tens of thousands of files; only the files that changed are bumped, under the session lock. A session whose client watches the files of the workspace (`Session::files_watched`) is not looked at at all: that client says when a file changes. (An include with an extension that the client's watch does not cover, such as `.inc`, is then seen only after an event or a restart.)
+
+`workspace_symbols` runs the workspace pass with `Refresh::Again`, which analyses again the files that changed. The other tools read each file when they run.
+
+## No snapshot across the lock
+
+Every write in the daemon (`didOpen` and `didChange`, a bump, a new configuration) runs under the lock of the session host, and a write waits until every database snapshot is dropped. A thread that holds a snapshot and then asks for the lock waits for the writer, which waits for it, and every later request of every client waits too. A tool call therefore never keeps a snapshot while it calls `SessionHost::with`, and never takes a second one on its thread:
+
+- A call is a `Unit` with no database handle in it: the configuration, the open buffers and the warnings, as the call began.
+- `Unit::settle` takes a snapshot for one read and drops it when the read returns, and takes a new one (after a new look at the disk) when an edit cancelled the read, up to three times.
+- A `check` of the workspace reads each file with its own `settle`, so an editor's edit waits for one file at most, not for the whole call.
+- A call that asks the host for its own snapshot, such as the search of references, runs in `Unit::attempts`, which holds none.
+
+The tests `an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon` and `an_edit_during_a_search_of_references_never_deadlocks_the_daemon` edit a buffer every 5 ms during the call, on threads of their own, and fail with a message when the call or an edit does not end within 45 s.
+
+## Bounds and truncation
+
+An answer holds at most 32 KiB of text, with its closing line, and 300 characters in a line (a longer line of source ends with `…`). `truncated` is set when lines were left out, when a line was cut, and when a tool stopped at its own limit. When lines were left out, the last line says how many and how to ask for less; the bound keeps room for it. A list that stops at its own limit says `N of M matches`. A `check` of the workspace stops after 25 s or after more findings than an answer can hold, and says how many files it checked.
+
+An answer is never silently short: the gaps of a references search are lines of the answer, and a file that cannot be analysed is a line of the `check` answer.
+
+## Errors
+
+- A path outside the workspace is a `ToolResult` with `is_error`.
+- A question that has no answer is a `ToolResult` with `is_error`, and the server returns it as `isError: true` with the reason as text: a path that is not a file, a line or a column outside the file, a file whose preprocessing failed, an analysis that an edit replaced three times in a row, a daemon that panicked on the file (the panic is that request's failure and the daemon keeps serving).
+- An unknown tool, a missing or mistyped argument, and `arguments` that is not an object are JSON-RPC errors `-32602`.
+- A daemon that cannot be reached is a `-32603` error that names the cause.
+
+## Tests
+
+- `crates/oxabl/tests/mcp_stdio.rs` spawns `oxabl mcp` with a small MCP client: the handshake, the list of tools, each tool on a fixture workspace, the errors and the bounds, an edit on disk, a daemon that went away, the root from the current directory. Run it with a short `TMPDIR`, as the other tests that start a daemon. The client stops the daemon by its pid at the end.
+- `crates/oxabl_daemon/tests/integration/tools.rs` asks the daemon in the process: an open buffer, a configuration that a client installed and one whose editor left, a path outside the workspace, the flag of a cut answer and of a cut line, and an editor's edits during a check and a search.
+- The unit tests of `crates/oxabl/src/mcp.rs` run the protocol layer, on threads and channels, on a stub backend: cancellation, the end of the input, progress and a message that is not UTF-8.
+- A test build of the daemon acts on markers in the text of a call (`OXABL-TEST-COUNT:daemon.tool`, `OXABL-TEST-HOLD:daemon.tool@<ms>`, `OXABL-TEST-ABORT:daemon.tool`), and a test build of the server reads `OXABL-TEST-LIMIT:mcp.answer@<ms>` and `OXABL-TEST-LIMIT:mcp.progress@<ms>` from the root path, so `mcp_stdio` reaches a slow call, a timeout and a daemon that aborts. Those of `oxabl_daemon::tools` check the positions, the bound and the list of tools.
