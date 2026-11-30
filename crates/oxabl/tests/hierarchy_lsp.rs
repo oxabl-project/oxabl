@@ -2496,6 +2496,17 @@ fn a_record_name_that_a_preprocessor_name_writes_can_name_the_table() {
             "    DEFINE PROTECTED TEMP-TABLE other NO-UNDO FIELD code AS INTEGER {&MORE}.\n\
              \x20   METHOD PRIVATE VOID y():\n        MESSAGE {&OPSYS}.\n    END METHOD.\n",
         ),
+        (
+            "a value in a string that ends the string",
+            "&SCOPED-DEFINE X a\". END METHOD. DEFINE PROTECTED TEMP-TABLE item NO-UNDO FIELD \
+             code AS INTEGER. METHOD PRIVATE VOID z(): MESSAGE \"b\n",
+            "    METHOD PRIVATE VOID y():\n        MESSAGE \"{&X}\".\n    END METHOD.\n",
+        ),
+        (
+            "a definition with no period, ended by the text, in a file that does not expand",
+            "&SCOPED-DEFINE DEF DEFINE PROTECTED TEMP-TABLE item NO-UNDO FIELD code AS INTEGER\n",
+            "    {&DEF}.\n    METHOD PRIVATE VOID y():\n        MESSAGE {&OPSYS}.\n    END METHOD.\n",
+        ),
     ];
     let class = like_class("app.LC INHERITS app.LG IMPLEMENTS app.LI", "").replace("OVERRIDE ", "");
     for (what, define, body) in variants {

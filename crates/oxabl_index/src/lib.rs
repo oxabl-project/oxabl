@@ -368,19 +368,24 @@ impl KnownValues {
         KnownValues(values)
     }
 
-    /// Whether the reference at `start` has a known value that cannot end a
-    /// statement or open a block, so it cannot add a declaration.
+    /// Whether the reference at `start` has a known value that cannot add a
+    /// declaration: nothing, or one token that is not a period, a colon, a
+    /// comment, a reference or an unended string. Any longer value can start a
+    /// statement that the written text after the reference ends.
     fn harmless(&self, start: usize) -> bool {
         let Some(value) = self.0.get(&(start as u32)) else {
             return false;
         };
-        let bytes = value.as_bytes();
-        !bytes.iter().enumerate().any(|(at, b)| {
-            matches!(b, b'.' | b':')
-                && bytes
-                    .get(at + 1)
-                    .is_none_or(|next| next.is_ascii_whitespace())
-        })
+        let mut tokens = oxabl_lexer::tokenize(value);
+        tokens.retain(|t| t.kind != Kind::Eof);
+        match tokens.as_slice() {
+            [] => true,
+            [only] => !matches!(
+                only.kind,
+                Kind::Period | Kind::Colon | Kind::Comment | Kind::IncludeReference | Kind::Invalid
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -792,21 +797,31 @@ fn members_readable(
     };
     !hides_members(body, pools)
         && !references(class, tokens, source)
-            .any(|t| !values.is_some_and(|values| values.harmless(t.start as usize)))
+            .any(|at| !values.is_some_and(|values| values.harmless(at)))
 }
 
-/// The `{...}` references in the text of `stmt`.
+/// The offsets of the `{...}` references in the text of `stmt`, also those in
+/// a quoted string: the preprocessor expands them there, and a value can end
+/// the string. A `~{` counts too: a miss here is a false answer, a count only
+/// costs an expansion.
 fn references<'t>(
     stmt: &Statement,
     tokens: &'t [Token],
     source: &'t str,
-) -> impl Iterator<Item = &'t Token> {
+) -> impl Iterator<Item = usize> {
     let (start, end) = (stmt.span.start, stmt.span.end);
     let from = tokens.partition_point(|t| t.start < start);
     tokens[from..]
         .iter()
         .take_while(move |t| t.start < end)
-        .filter(move |t| t.slice(source).starts_with('{'))
+        .flat_map(move |t| {
+            let text = t.slice(source);
+            let in_string = t.kind == Kind::StringLiteral;
+            text.bytes()
+                .enumerate()
+                .filter(move |&(at, b)| b == b'{' && (in_string || at == 0))
+                .map(move |(at, _)| t.start as usize + at)
+        })
 }
 
 /// Whether a `{...}` reference stands in the text of `stmt`.
@@ -1435,6 +1450,90 @@ END CLASS.
             members_complete(&in_a_body, "orders.built"),
             "an &IF inside a method body declares no member"
         );
+    }
+
+    #[test]
+    fn a_reference_in_a_string_is_expanded_and_can_close_the_string() {
+        let source = "&SCOPED-DEFINE X a\". END METHOD. METHOD PRIVATE VOID z(): MESSAGE \"b\n\
+CLASS orders.built:
+    METHOD PRIVATE VOID y():
+        MESSAGE \"{&X}\".
+    END METHOD.
+END CLASS.
+";
+        let facts = index_file(FILE, source);
+        assert_eq!(
+            member_names(&facts, "orders.built"),
+            ["y", "z"],
+            "the value of the reference in the string adds a method"
+        );
+    }
+
+    #[test]
+    fn a_string_with_a_reference_that_adds_nothing_keeps_the_list_whole() {
+        let facts = index_file(
+            FILE,
+            "CLASS orders.built:
+    METHOD PRIVATE VOID y():
+        MESSAGE \"{&FILE-NAME} {&OPSYS}\".
+    END METHOD.
+END CLASS.
+",
+        );
+        assert!(members_complete(&facts, "orders.built"));
+    }
+
+    #[test]
+    fn a_value_with_no_period_can_start_a_definition_that_the_text_ends() {
+        let define =
+            "&SCOPED-DEFINE DEF DEFINE PROTECTED TEMP-TABLE item NO-UNDO FIELD code AS INTEGER\n";
+        // The expanded text does not parse (`MESSAGE UNIX.`), so the facts are
+        // read as written, and `{&DEF}.` adds a temp-table there.
+        let facts = index_file(
+            FILE,
+            &format!(
+                "{define}CLASS orders.built:
+    {{&DEF}}.
+    METHOD PRIVATE VOID y():
+        MESSAGE {{&OPSYS}}.
+    END METHOD.
+END CLASS.
+"
+            ),
+        );
+        assert!(!members_complete(&facts, "orders.built"));
+
+        let one_token = index_file(
+            FILE,
+            "CLASS orders.built:
+    METHOD PRIVATE VOID y():
+        MESSAGE {&OPSYS}.
+    END METHOD.
+END CLASS.
+",
+        );
+        assert!(
+            members_complete(&one_token, "orders.built"),
+            "a value of one word adds nothing"
+        );
+    }
+
+    #[test]
+    fn an_include_that_does_not_resolve_in_a_body_leaves_the_list_open() {
+        // The include can close the method and start others, so the list
+        // is not whole although the include stands in a body.
+        let (facts, _) = index_through(
+            "CLASS orders.built:
+    METHOD PUBLIC CHARACTER name():
+        {gone.i}
+        RETURN \"\".
+    END METHOD.
+END CLASS.
+",
+            &[],
+        );
+        assert_eq!(member_names(&facts, "orders.built"), ["name"]);
+        assert!(!members_complete(&facts, "orders.built"));
     }
 
     #[test]
