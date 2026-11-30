@@ -597,3 +597,101 @@ IF Procedure MATCHES \"*.p\" THEN MESSAGE \"x\".
 "
     );
 }
+
+/// `VAR` is a statement of its own, and `VARIABLE` after it is a compile error
+/// (`VAR CHARACTER c.`). Only `DEF VAR` abbreviates `VARIABLE`.
+#[test]
+fn the_var_statement_is_never_expanded() {
+    assert_eq!(
+        fix_all(
+            "\
+var logical a, b.
+var char c.
+var int n = 5, m.
+var char[3] arr = \"x\".
+procedure p1:
+  var logical a1, b1.
+  var char c1 = \"x\".
+end.
+def var x1 as int.
+define new shared var y1 as int.
+"
+        ),
+        "\
+VAR LOGICAL a, b.
+VAR CHARACTER c.
+VAR INTEGER n = 5, m.
+VAR CHARACTER[3] arr = \"x\".
+PROCEDURE p1:
+  VAR LOGICAL a1, b1.
+  VAR CHARACTER c1 = \"x\".
+END.
+DEFINE VARIABLE x1 AS INTEGER.
+DEFINE NEW SHARED VARIABLE y1 AS INTEGER.
+"
+    );
+    assert_eq!(
+        fix_all(
+            "\
+class acme.Foo:
+  var private char pc.
+  var public static int sn = 3.
+  var protected int[3] arr.
+  method public void M():
+    var logical a, b.
+    var char c = \"x\".
+    def var d as int.
+  end method.
+end class.
+"
+        ),
+        "\
+CLASS acme.Foo:
+  VAR PRIVATE CHARACTER pc.
+  VAR PUBLIC STATIC INTEGER sn = 3.
+  VAR PROTECTED INTEGER[3] arr.
+  METHOD PUBLIC VOID M():
+    VAR LOGICAL a, b.
+    VAR CHARACTER c = \"x\".
+    DEFINE VARIABLE d AS INTEGER.
+  END METHOD.
+END CLASS.
+"
+    );
+    // The case fix and the expansion alone.
+    assert_eq!(
+        fix(
+            "var char c.\ndef var d as int.\n",
+            KeywordCase::Preserve,
+            EXPAND
+        ),
+        "var character c.\ndefine variable d as integer.\n"
+    );
+    assert_eq!(
+        fix(
+            "var char c.\ndef var d as int.\n",
+            KeywordCase::Uppercase,
+            CASE
+        ),
+        "VAR CHAR c.\nDEF VAR d AS INT.\n"
+    );
+}
+
+/// A spelling that is a keyword of its own in the index and also abbreviates a
+/// longer keyword: it expands only where it abbreviates.
+#[test]
+fn a_spelling_that_is_also_a_keyword_of_its_own_expands_only_as_an_abbreviation() {
+    assert_eq!(
+        fix_all("def var n as int no-undo.\nn = int(n) + log(10).\nmessage n view-as alert-box.\n"),
+        "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nn = INT(n) + LOG(10).\nMESSAGE n VIEW-AS alert-box.\n"
+    );
+    // `ASC(x)` is a function, not `ASCENDING`.
+    assert_eq!(
+        fix_all("def var n as int no-undo.\nn = asc(\"a\").\n"),
+        "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nn = ASC(\"a\").\n"
+    );
+    assert_eq!(
+        fix_all("def var n as int no-undo.\nvar int k.\ndisp n.\n"),
+        "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nVAR INTEGER k.\nDISPLAY n.\n"
+    );
+}

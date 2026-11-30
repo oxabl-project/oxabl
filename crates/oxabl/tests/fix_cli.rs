@@ -531,3 +531,12 @@ fn a_failed_write_leaves_the_file_whole() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "def var b as int.\n");
     assert_eq!(fs::read_to_string(&file).unwrap(), "def var a as int.\n");
 }
+
+/// `VAR CHARACTER c.` is not valid ABL: the `VAR` statement keeps its head.
+#[test]
+fn the_var_statement_is_never_expanded() {
+    assert_eq!(
+        fixed("var logical a, b.\nvar char c = \"x\".\ndef var d as int.\n"),
+        "VAR LOGICAL a, b.\nVAR CHARACTER c = \"x\".\nDEFINE VARIABLE d AS INTEGER.\n"
+    );
+}

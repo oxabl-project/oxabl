@@ -496,3 +496,65 @@ o:Add(\"a\", 1).
 "
     );
 }
+
+/// The format pass never expands the `VAR` statement either.
+#[test]
+fn the_var_statement_is_never_expanded_in_the_format_pass() {
+    let tidy = |src: &str| fmt_full(src).replace("    ", "  ");
+    assert_eq!(
+        tidy(
+            "\
+var logical a, b.
+var char c.
+var int n = 5, m.
+var char[3] arr = \"x\".
+procedure p1:
+  var logical a1, b1.
+  var char c1 = \"x\".
+end.
+def var x1 as int.
+define new shared var y1 as int.
+"
+        ),
+        "\
+VAR LOGICAL a, b.
+VAR CHARACTER c.
+VAR INTEGER n = 5, m.
+VAR CHARACTER[3] arr = \"x\".
+PROCEDURE p1:
+  VAR LOGICAL a1, b1.
+  VAR CHARACTER c1 = \"x\".
+END.
+DEFINE VARIABLE x1 AS INTEGER.
+DEFINE NEW SHARED VARIABLE y1 AS INTEGER.
+"
+    );
+    assert_eq!(
+        tidy(
+            "\
+class acme.Foo:
+  var private char pc.
+  var public static int sn = 3.
+  var protected int[3] arr.
+  method public void M():
+    var logical a, b.
+    var char c = \"x\".
+    def var d as int.
+  end method.
+end class.
+"
+        ),
+        "\
+CLASS acme.Foo:
+  VAR PRIVATE CHARACTER pc.
+  VAR PUBLIC STATIC INTEGER sn = 3.
+  VAR PROTECTED INTEGER[3] arr.
+  METHOD PUBLIC VOID M():
+    VAR LOGICAL a, b.
+    VAR CHARACTER c = \"x\".
+    DEFINE VARIABLE d AS INTEGER.
+  END METHOD.
+END CLASS.
+"
+    );
+}

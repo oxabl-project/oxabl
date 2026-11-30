@@ -17,6 +17,7 @@ use oxabl_style::{KeywordAbbreviation, KeywordCase, StyleGuide};
 
 use crate::declared::Declared;
 use crate::keyword_spelling::canonical_keyword;
+pub(crate) use crate::name_rules::var_statements;
 use crate::name_rules::{member_words, operand_names};
 
 /// Whether the resolved style asks for any keyword transform at all. When
@@ -371,12 +372,19 @@ pub(crate) fn case_like(word: &str, reference: &str) -> String {
 /// Abbreviation expansion (`AbbreviateNothing`) replaces the token with its
 /// canonical single-word full form when one exists, in the letter case of the
 /// token it replaces; a token already in full form is left as written. Recasing
-/// then applies. Any symbolic operator (no letters) is unaffected.
+/// then applies, unless the token is not `expandable` (the `VAR` statement).
+/// Any symbolic operator (no letters) is unaffected.
 /// `AbbreviateEverything` is not shortened in v1 (treated as
 /// `KeepAbbreviations`).
-pub(crate) fn transform_token(raw: &str, kind: Kind, style: &StyleGuide) -> String {
+pub(crate) fn transform_token(
+    raw: &str,
+    kind: Kind,
+    expandable: bool,
+    style: &StyleGuide,
+) -> String {
     let mut s = raw.to_string();
     if style.keyword_abbreviation == KeywordAbbreviation::AbbreviateNothing
+        && expandable
         && let Some(full) = canonical_keyword(kind)
         && !raw.eq_ignore_ascii_case(full)
     {

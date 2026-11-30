@@ -214,6 +214,8 @@ struct Scan<'a> {
     toks: &'a [Token],
     /// By token: the formatter's verdict that the word is a name.
     is_name: Vec<bool>,
+    /// By token: the `VAR` statement, which no expansion may reach.
+    var_heads: Vec<bool>,
     /// By token: inside a preprocessor directive line, or next to a macro
     /// reference.
     shielded: Vec<bool>,
@@ -239,6 +241,7 @@ impl<'a> Scan<'a> {
             source,
             toks,
             is_name: keywords::name_uses(source, toks, program),
+            var_heads: keywords::var_statements(source, toks),
             shielded: shielded_tokens(toks),
             prev,
             unmodelled: unmodelled_spans(program),
@@ -254,8 +257,8 @@ impl<'a> Scan<'a> {
         }
         let raw = tok.slice(self.source);
         // A word that only abbreviates a keyword may be a name, so it needs proof.
-        let abbreviation =
-            canonical_keyword(tok.kind).filter(|full| !raw.eq_ignore_ascii_case(full));
+        let abbreviation = canonical_keyword(tok.kind)
+            .filter(|full| !raw.eq_ignore_ascii_case(full) && !self.var_heads[i]);
         let proven = abbreviation.is_none() || self.may_expand(i, raw);
         let mut text = raw.to_string();
         let mut expanded = false;

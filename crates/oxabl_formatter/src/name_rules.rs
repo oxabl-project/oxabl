@@ -289,6 +289,32 @@ impl Rules<'_> {
     }
 }
 
+/// By token: whether the token is `VAR`, the statement of its own (`VAR CHARACTER
+/// c.`), and not the abbreviation of `VARIABLE` in `DEFINE VAR`. `VARIABLE` after
+/// `VAR` is an error, so a pass must never expand it. `VAR` stays unless only
+/// modifiers lie between it and a `DEFINE`: when in doubt it is the statement.
+pub(crate) fn var_statements(source: &str, toks: &[Token]) -> Vec<bool> {
+    let mut heads = vec![false; toks.len()];
+    let mut define_chain = false;
+    for (i, t) in toks.iter().enumerate() {
+        match t.kind {
+            // A macro between the words (`DEF{&x} VAR`) is part of the `DEFINE`.
+            Kind::Comment | Kind::Eof | Kind::Preprop => continue,
+            Kind::Define => {
+                define_chain = true;
+                continue;
+            }
+            k if crate::declared::is_modifier(k) => continue,
+            Kind::Variable => {
+                heads[i] = !define_chain && t.slice(source).eq_ignore_ascii_case("var");
+            }
+            _ => {}
+        }
+        define_chain = false;
+    }
+    heads
+}
+
 /// By token: whether a word follows a `:` or `::` that touches it, so it is a
 /// member whose spelling a keyword pass must not change.
 pub(crate) fn member_words(source: &str, toks: &[Token]) -> Vec<bool> {

@@ -167,7 +167,7 @@ fn is_word(source: &str, tok: &Token) -> bool {
         .is_some_and(|c| c.is_alphabetic() || c == '_')
 }
 
-fn is_modifier(kind: Kind) -> bool {
+pub(crate) fn is_modifier(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::New

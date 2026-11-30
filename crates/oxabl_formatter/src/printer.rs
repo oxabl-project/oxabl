@@ -583,6 +583,7 @@ pub(crate) fn print(
     if keywords::wants_transform(style) {
         let mut edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); n];
         let is_name = keywords::name_uses(source, toks, program);
+        let var_heads = keywords::var_statements(source, toks);
         for (ti, t) in toks.iter().enumerate() {
             if t.kind == Kind::Eof {
                 break;
@@ -591,7 +592,7 @@ pub(crate) fn print(
                 continue;
             }
             let raw = t.slice(source);
-            let new_text = keywords::transform_token(raw, t.kind, style);
+            let new_text = keywords::transform_token(raw, t.kind, !var_heads[ti], style);
             if new_text == raw {
                 continue;
             }

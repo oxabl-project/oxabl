@@ -691,3 +691,22 @@ o:Add(\"a\", 1).
 "
     );
 }
+
+/// The expand action never writes `VAR` in full: `VAR CHARACTER c.` is a
+/// statement, and `VARIABLE CHARACTER c.` does not compile.
+#[test]
+fn the_var_statement_is_not_expanded() {
+    let text = "var char c.\ndef var d as int.\n";
+    let (_dir, mut session, path) = open(UPPER, text);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(EXPAND_KIND),
+        None,
+    );
+    assert_eq!(
+        apply(text, &path, &the_action(&offered, EXPAND_KIND)),
+        "var CHARACTER c.\nDEFINE VARIABLE d as INTEGER.\n"
+    );
+}
