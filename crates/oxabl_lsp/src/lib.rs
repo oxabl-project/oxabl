@@ -2332,6 +2332,10 @@ impl<'c> Server<'c> {
             .with(|sessions| Some(sessions.get(&self.session_root)?.completion_bases()))
         {
             bases.forget_listings(&changed);
+            let classes = created_or_deleted_class_files(&params);
+            if !classes.is_empty() {
+                bases.forget_classes(&classes);
+            }
         }
         // A file on disk changed: no session generation says so.
         self.reference_cache.clear();
@@ -2819,6 +2823,26 @@ impl Drop for Server<'_> {
     fn drop(&mut self) {
         self.detach();
     }
+}
+
+/// The class files that `params` says were created or deleted: the type
+/// listing of completion drops what they are under.
+fn created_or_deleted_class_files(params: &DidChangeWatchedFilesParams) -> Vec<PathBuf> {
+    params
+        .changes
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.typ,
+                lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED
+            )
+        })
+        .filter_map(|event| uri_to_path(&event.uri))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cls"))
+        })
+        .collect()
 }
 
 /// Best-effort conversion of a `file:` URI to a filesystem path. Returns `None`

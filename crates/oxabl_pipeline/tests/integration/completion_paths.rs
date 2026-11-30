@@ -79,6 +79,7 @@ fn ask(fs: &dyn FileSystem, name: &str, marked: &str) -> Option<CompletionList> 
         trigger: None,
         config: &config,
         listing: &FreshListing(fs),
+        classes: None,
     };
     complete(&request, Some(&base))
 }

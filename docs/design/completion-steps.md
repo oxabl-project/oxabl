@@ -252,7 +252,7 @@ of the open file, the inherited names of a class body, the method detail, the
 receivers that give `null`, and the facts a base keeps until a file changes)
 are in `crates/oxabl/tests/completion_members_extra_lsp.rs`.
 
-## Step 6. Types and the `USING` edit
+## Step 6. Types and the `USING` edit (done)
 
 - `crates/oxabl_daemon/src/completion/listing.rs` (or a module beside
   `completion.rs`): `ClassListing` (the walk of each include path entry with
@@ -270,6 +270,23 @@ Tests (tester): `crates/oxabl/tests/completion_types_lsp.rs`.
 Verify: `cargo test -p oxabl_daemon -p oxabl_pipeline -p oxabl_semantic` and
 the test file; clippy. Break: add the `USING` edit in an include file, and see
 the include case fail.
+
+As built: the files are `crates/oxabl_pipeline/src/completion/types.rs` (the
+collector and the `USING` edit), `header.rs` (`class_header`, the scan of the
+first statements of a class file) and
+`crates/oxabl_daemon/src/completion/listing.rs` (`ClassListings`, one listing
+for each include path entry). The collector reads a `ClassCatalog` of the
+request, not `ClassSource::classes_in`, and a types request makes no base; the
+details, and the places where the design left a choice (`USING` and its `pkg.*`,
+an interface that inherits, `kind not known`), are in `completion.md`,
+"Types", "As built". `Context::Types` carries a `TypeSlot`, which tells the
+data types and the kinds of class a position takes. The finder also gives the
+word of a type as the whole dotted name, and starts the window after a
+`&SCOPED-DEFINE` line at the next line (it started one line late, so no context
+was found right after such a line). `CompletionItem::additional_edits` is new,
+and the server writes it as `additionalTextEdits`. The class listing is
+dropped on a created or deleted `.cls` file that the client reports
+(`Bases::forget_classes`), and on a change of the configuration or schema.
 
 ## Step 7. `RUN`, include files, preprocessor names and include arguments
 

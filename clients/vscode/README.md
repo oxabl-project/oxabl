@@ -90,7 +90,11 @@ you also get, with no setup:
   `CAST(x, Cls):`, a class name or a chain (`obj:Child:`) come the members that
   the receiver reaches: the public ones, and the private and protected ones of
   the class you are in; a class name gives only the `STATIC` ones. The members
-  of the built-in classes (`Progress.Lang.*`) do not come yet. After `FIND FIRST` or `FOR EACH` come the
+  of the built-in classes (`Progress.Lang.*`) do not come yet. After `AS`,
+  `NEW`, `INHERITS`, `IMPLEMENTS`, `CAST(x,`, `CATCH e AS` and `USING` come the
+  data types and the classes, interfaces and enums of the include path; a type
+  of a package the file does not import is written with its simple name and
+  adds the `USING` line. After `FIND FIRST` or `FOR EACH` come the
   buffers, temp-tables and tables of the schema; after `Customer.` its fields;
   in a `WHERE` the fields of the statement's records first. After `RUN` come
   the internal procedures and the programs on the include path, after `{` the

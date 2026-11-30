@@ -222,7 +222,7 @@ its use.
 | --- | --- | --- |
 | The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
-| The class listing of the include paths | One per session (`ClassListing`) | A watched `.cls` file created or deleted, a change of `oxabl.toml` or of the include paths, or 60 seconds for directories outside the watched folders |
+| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file created or deleted under the entry, a change of `oxabl.toml` or of the include paths, or 60 seconds for an entry outside the watched folders (or when the client watches no files) |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
 | The directory listings of `RUN` and `{` | `ListingCache` in `oxabl_pipeline::completion` (one per session, in `oxabl_daemon::completion::Bases`), at most 256 directories, the oldest goes first | A watched file created, changed or deleted in the directory (`workspace/didChangeWatchedFiles`), a change of the configuration or schema, or 3 seconds. A listing found older than that is freed and read again, never used |
 | Keyword tables and snippets | Static data | Never |
@@ -637,8 +637,8 @@ pub fn member_class(source: &dyn ClassSource, member: &SurfaceMember, call: bool
 
 `WorkspaceIndex` already answers `class` and `class_members`.
 `WorkspaceClasses` is the `ClassSource` over it; its `classes_in` answers an
-empty, incomplete list until the class listing of the daemon (step 6) answers
-it. The type hierarchy's own trait, which reads the class files of a
+empty, incomplete list. Type completion does not read it (see "Types", "As
+built"). The type hierarchy's own trait, which reads the class files of a
 workspace, is `oxabl_index::hierarchy::ClassFiles`, so the two names differ. `class_surface` walks `INHERITS` and
 `IMPLEMENTS` with `lookup_supertype` and the imports of each declaring file,
 with a visited set, as `walk_member_surface` and `inherited.rs` do, and
@@ -715,6 +715,58 @@ the compiler searches the PROPATH).
 
 Until #154, `Progress.Lang` and the other built-in packages give no items,
 so every type list gets `isIncomplete: true`.
+
+**As built.**
+
+- The collector reads the request's `ClassCatalog` (`oxabl_pipeline::completion`),
+  not `ClassSource::classes_in`: a types request reads the text and the
+  listing and makes no base (`wants_base` is false), and the listing is made
+  for each include path entry of the open file, with no workspace index. The
+  daemon's `ClassListings` is the catalog. #154 adds a catalog for the built-in
+  classes next to it. `ClassSource::classes_in` stays as it was.
+- The listing is made for each entry, not for the whole path, because the
+  entries of a class file differ (its package root). The first request that
+  needs an entry starts its walk on a worker thread and answers with what it
+  has. The walk reads each `.cls` file once (`class_header` in
+  `oxabl_pipeline::completion`: the first statements, up to the `CLASS`,
+  `INTERFACE` or `ENUM` statement). It skips a directory or a file whose name
+  holds a `.` or a space, and a name that starts with `.`. The limits are
+  50,000 class files, 50,000 directories and 32 levels of packages for each
+  entry; a walk that meets one says that its list is incomplete. An entry that
+  exists and cannot be listed (a procedure library) is incomplete; a missing
+  one is not. A `.cls` file whose header holds no `CLASS`, `INTERFACE` or `ENUM`
+  statement is not listed.
+- A header with an include reference or a directive before it has no known
+  kind: it is listed under the name its path gives, and its item has the
+  detail `kind not known`. Such a file cannot be checked against its path, so
+  it also appears under an entry above its package root (`lib.app.Odd` for
+  `lib/app/Odd.cls` under the entry `.`).
+- The word of a type is the whole dotted name, so the replace range starts at
+  its first part. A word with no `.` gives: the data types of the position,
+  the class of the file, the types the file writes with their simple names (a
+  type of the root of the include paths, an explicit `USING`, a type of a
+  `USING pkg.*` package), and, once the word has a character, the other types
+  by their simple name with the `USING` edit. A package of the root is not an
+  item: the word `app` finds `app.Util` by its simple name.
+- A word with a `.` gives the types and packages under its part before the
+  last `.`. A prefix that holds no package and no type (`CHARACTER.` at the
+  end of a statement) gives `null`.
+- `USING` with no `.` gives the first part of each package and the types of
+  the root; with a character it also gives each type, qualified. With a `.` it
+  gives the packages and the types under the prefix, and `pkg.*` for the
+  prefix itself. `pkg.*` is a package item that writes the `*` and asks for no
+  new list; the other package items write a `.` and ask for one.
+- An `INHERITS` in an `INTERFACE` header (and a `,` after it) gives interfaces:
+  an interface inherits interfaces. In a class header it gives classes.
+- `RETURNS CLASS` and `AS CLASS` give every type, with no data types.
+- No class is offered as the parent of the class of the file, whether the file
+  is in the listing or not.
+- The `USING` statements, the class of the file and the place of the edit come
+  from the tokens of the current text, with the lexer continuing past the
+  tokens a request has when the cursor is inside the preamble.
+  `ItemData::Using` carries the edit through the engine and the answer moves it
+  to `additional_edits`; the server writes it as `additionalTextEdits`.
+- A package item writes a `.` and has the command `editor.action.triggerSuggest`.
 
 ### The `USING` edit
 
@@ -1085,6 +1137,15 @@ It is measured in two ways:
   | `this_object`: `THIS-OBJECT:`, 360 members of three levels | 3.0 ms | 0.87 ms | 1.3 ms |
   | `inherited_names`: `Util` in a class body | 4.3 ms | 1.7 ms | 2.2 ms |
 
+  The `types` benches ask a catalog of 50,000 classes in 500 packages (the
+  most one entry lists) in a small file, with no base: `simple_name` is
+  `AS Class12` with `USING pkg1.*.` above it (every class matches, the best 200
+  are kept), `imported` is `AS ` after the same `USING`, `new_dotted` is
+  `NEW pkg7.`, and `using` is `USING pkg`. The names are 4.2 ms, 0.6 ms, 0.7 ms
+  and 3.0 ms, in a bench build. A request keeps no more candidates than the
+  answer holds, so a word that matches every class does not cost the ranking of
+  50,000 items.
+
   Measured on a quiet machine, release build (wall time of criterion; the
   `run_large` rows are bound by the directory listing, not by lexing). Before a
   base kept its tokens, a request lexed the 10,000 lines (2.2 to 4.6 ms fresh),
@@ -1110,8 +1171,9 @@ The first request after a document opens makes its base and can take longer.
 
 - **Built-in classes (#154).** Members of `Progress.Lang.*` and the other
   built-in types, and built-in types in type completion. They plug into
-  `ClassSource` (see "The class source"). Until then, member and type lists
-  have `isIncomplete: true`.
+  `ClassSource` (see "The class source") for members and into `ClassCatalog`
+  for the types of a package. Until then, member and type lists have
+  `isIncomplete: true`.
 - **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
   types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
   .NET type gives `null`.

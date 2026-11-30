@@ -19,11 +19,13 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use oxabl_pipeline::completion::{
-    CachedListing, CallArguments, ClassMemo, CompletionBase, CompletionRequest, DeclaredCallees,
-    DirListing, FreshListing, ListingCache, Prior, complete, lex, wants_base,
+    CachedListing, CallArguments, ClassCatalog, ClassMemo, CompletionBase, CompletionRequest,
+    DeclaredCallees, DirListing, FreshListing, ListedClasses, ListingCache, Prior, complete, lex,
+    wants_base,
 };
 use oxabl_pipeline::{LintPipeline, PipelineConfig};
 use oxabl_schema::test_support::schema_from_df;
+use oxabl_semantic::{ClassKind, ClassListing};
 use oxabl_style::KeywordCase;
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -131,6 +133,7 @@ fn bench_completion(c: &mut Criterion) {
             trigger: None,
             config: &config,
             listing: &listing,
+            classes: None,
         };
         let base_tokens = lex(&text);
         // The daemon makes the table once for each base, off the request path.
@@ -249,6 +252,7 @@ fn bench_large_directory(c: &mut Criterion) {
             trigger: None,
             config: &config,
             listing,
+            classes: None,
         };
         let tokens = lex(&text);
         let callees = DeclaredCallees::of(
@@ -363,6 +367,7 @@ fn bench_members(c: &mut Criterion) {
             trigger: None,
             config: &config,
             listing: &listing,
+            classes: None,
         };
         let base_run = LintPipeline::new(&config, &fs).with_define_record(true);
         let base_handle = base_run.with_file(path);
@@ -418,10 +423,71 @@ fn bench_members(c: &mut Criterion) {
     group.finish();
 }
 
+/// A catalog of 50,000 classes, the most one entry lists, in 500 packages.
+struct Catalog(ListedClasses);
+
+impl ClassCatalog for Catalog {
+    fn classes(&self, _: &[PathBuf]) -> ListedClasses {
+        self.0.clone()
+    }
+}
+
+/// The types: a catalog of 50,000 classes and a small file. A types request
+/// reads the text and the catalog, with no base.
+fn bench_types(c: &mut Criterion) {
+    let classes: Vec<ClassListing> = (0..50_000)
+        .map(|k| ClassListing {
+            name: format!("pkg{}.Class{k}", k % 500),
+            kind: Some(ClassKind::Class),
+            is_abstract: k % 7 == 0,
+        })
+        .collect();
+    let catalog = Catalog(ListedClasses {
+        lists: vec![classes.into()],
+        complete: true,
+    });
+    let fs = InMemoryFileSystem::new();
+    let config = PipelineConfig {
+        include_paths: vec![PathBuf::from("/ws")],
+        ..PipelineConfig::default()
+    };
+    let path = PathBuf::from("/ws/t.p");
+    let listing = FreshListing(&fs);
+    let mut group = c.benchmark_group("types");
+    for (name, text) in [
+        ("simple_name", "USING pkg1.*.\nDEFINE VARIABLE o AS Class12"),
+        ("imported", "USING pkg1.*.\nDEFINE VARIABLE o AS "),
+        ("new_dotted", "x = NEW pkg7."),
+        ("using", "USING pkg"),
+    ] {
+        let request = CompletionRequest {
+            text,
+            offset: text.len() as u32,
+            path: &path,
+            keyword_case: KeywordCase::Uppercase,
+            snippets: true,
+            call_arguments: CallArguments::Fill,
+            trigger: None,
+            config: &config,
+            listing: &listing,
+            classes: Some(&catalog),
+        };
+        assert!(
+            !wants_base(&request, None),
+            "{name}: a types request reads no base"
+        );
+        let items = complete(&request, None).expect("a list").items.len();
+        assert!(items > 0, "{name}: no items");
+        group.bench_function(name, |b| b.iter(|| black_box(complete(&request, None))));
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_completion,
     bench_large_directory,
-    bench_members
+    bench_members,
+    bench_types
 );
 criterion_main!(benches);

@@ -14,6 +14,7 @@ mod base;
 mod call_fill;
 mod case;
 mod context;
+mod header;
 mod keywords;
 mod listing_cache;
 mod members;
@@ -23,18 +24,20 @@ mod rank;
 mod records;
 mod snippets;
 mod tokens;
+mod types;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_lexer::Kind;
-use oxabl_semantic::{ScopeId, ScopeKind};
+use oxabl_semantic::{ClassListing, ScopeId, ScopeKind};
 use oxabl_style::KeywordCase;
 use oxabl_workspace::{DirEntry, FileSystem};
 
 pub use call_fill::{
     CallArguments, CallFillRequest, DeclaredCallees, ItemAction, OpenedCall, fill_call, open_call,
 };
+pub use header::{ClassHeader, class_header};
 pub use listing_cache::{CachedListing, LISTING_TTL, ListingCache, MAX_LISTINGS};
 pub use members::{ClassMemo, MemoView, member_documentation};
 pub use oxabl_lexer::Token;
@@ -76,6 +79,28 @@ pub struct CompletionRequest<'r> {
     pub config: &'r PipelineConfig,
     /// What lists the directories of the include paths.
     pub listing: &'r dyn DirListing,
+    /// The classes of the include paths, for the types. `None`: no class is
+    /// listed and a list of types is incomplete.
+    pub classes: Option<&'r dyn ClassCatalog>,
+}
+
+/// The classes, interfaces and enums of the include paths, for type
+/// completion. The workspace listing of the daemon is one catalog; the
+/// built-in classes of #154 are another.
+pub trait ClassCatalog {
+    /// The classes of the include path `entries`: one list for each entry, in
+    /// order, with the qualified name of a class under its entry. The first
+    /// entry that holds a name wins, so a later list can repeat it.
+    fn classes(&self, entries: &[PathBuf]) -> ListedClasses;
+}
+
+/// The answer of [`ClassCatalog::classes`].
+#[derive(Debug, Clone, Default)]
+pub struct ListedClasses {
+    pub lists: Vec<Arc<[ClassListing]>>,
+    /// False while the catalog is being made, and when it stopped at its
+    /// limit.
+    pub complete: bool,
 }
 
 /// The entries of a directory, for the paths of `RUN` and `{`.
@@ -174,6 +199,17 @@ pub struct CompletionItem {
     pub data: ItemData,
     /// What the client does after it inserts the item.
     pub action: ItemAction,
+    /// Text the item inserts elsewhere in the document when it is accepted: the
+    /// `USING` line of a type.
+    pub additional_edits: Vec<Insertion>,
+}
+
+/// Text inserted at one place of the current text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Insertion {
+    /// The byte of the current text.
+    pub at: u32,
+    pub text: String,
 }
 
 /// What an item is, for its icon.
@@ -219,6 +255,10 @@ pub enum ItemData {
     /// A member of a class of the workspace. Boxed, so the other items stay
     /// small.
     Member(Box<MemberData>),
+    /// The item adds a `USING` line when it is accepted. The answer moves the
+    /// insertion to [`CompletionItem::additional_edits`]; resolve reads no
+    /// data of it.
+    Using(Box<Insertion>),
 }
 
 /// A member of a class file of the workspace, by the class that declares it.
@@ -408,8 +448,10 @@ fn collector(context: &Context) -> Option<Collector> {
         Context::PreprocessorNames => |engine, _| engine.preprocessor_names(),
         Context::IncludeArguments => |engine, _| engine.include_arguments(),
         Context::Members => |engine, _| engine.members(),
-        // The other contexts have no collector yet.
-        _ => return None,
+        Context::Types(_) => |engine, context| match context {
+            Context::Types(slot) => engine.types(*slot),
+            _ => None,
+        },
     })
 }
 
@@ -434,6 +476,8 @@ pub fn wants_base(request: &CompletionRequest<'_>, prior: Option<Prior<'_>>) -> 
             && match found.context {
                 Context::Qualified { after_record, .. } => !after_record,
                 Context::IncludeFiles => is_include(request.path),
+                // The types come from the text and the class listing.
+                Context::Types(_) => false,
                 _ => true,
             }
     })
@@ -689,6 +733,10 @@ impl Engine<'_, '_, '_, '_> {
             items: ranked
                 .into_iter()
                 .map(|(sort_text, candidate)| {
+                    let (data, additional_edits) = match candidate.data {
+                        ItemData::Using(edit) => (ItemData::None, vec![*edit]),
+                        data => (data, Vec::new()),
+                    };
                     let mut item = CompletionItem {
                         label: candidate.label,
                         kind: candidate.kind,
@@ -696,8 +744,9 @@ impl Engine<'_, '_, '_, '_> {
                         sort_text,
                         insert: candidate.insert,
                         snippet: candidate.snippet,
-                        data: candidate.data,
+                        data,
                         action: ItemAction::None,
+                        additional_edits,
                     };
                     self.fill(&mut item);
                     item

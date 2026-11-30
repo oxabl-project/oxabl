@@ -39,7 +39,9 @@ pub trait ClassSource {
 pub struct ClassListing {
     /// The qualified name as the source spells it.
     pub name: String,
-    pub kind: ClassKind,
+    /// `None` when the file reads no kind from its header (an include
+    /// reference or a directive comes before it).
+    pub kind: Option<ClassKind>,
     pub is_abstract: bool,
 }
 
@@ -51,8 +53,9 @@ pub struct ClassList {
     pub complete: bool,
 }
 
-/// A [`ClassSource`] over a [`WorkspaceIndex`]. The index cannot list classes
-/// yet, so [`ClassSource::classes_in`] answers an empty, incomplete list.
+/// A [`ClassSource`] over a [`WorkspaceIndex`]. The index cannot list classes:
+/// [`ClassSource::classes_in`] answers an empty, incomplete list, and type
+/// completion reads the class listing of the daemon instead.
 pub struct WorkspaceClasses<'a>(pub &'a dyn WorkspaceIndex);
 
 impl ClassSource for WorkspaceClasses<'_> {

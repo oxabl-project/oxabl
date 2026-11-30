@@ -584,6 +584,7 @@ impl ProjectState {
             trigger: trigger_char,
             config: &self.pipeline_config,
             listing: &listing,
+            classes: None,
         };
         let list = completion::complete(&request, Some(&base))?;
         Some(completion_list_to_wire(
@@ -1086,7 +1087,8 @@ fn completion_item_data(
     rel_path: &str,
 ) -> Option<WireResolveData> {
     match data {
-        completion::ItemData::None => None,
+        // An edit of the answer, never data to resolve.
+        completion::ItemData::None | completion::ItemData::Using(_) => None,
         completion::ItemData::Doc(doc) => Some(WireResolveData::Doc { doc }),
         completion::ItemData::Symbol(symbol) => Some(WireResolveData::Symbol {
             generation,
