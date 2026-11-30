@@ -440,6 +440,7 @@ fn bench_types(c: &mut Criterion) {
             name: format!("pkg{}.Class{k}", k % 500),
             kind: Some(ClassKind::Class),
             is_abstract: k % 7 == 0,
+            is_final: false,
         })
         .collect();
     let catalog = Catalog(ListedClasses {

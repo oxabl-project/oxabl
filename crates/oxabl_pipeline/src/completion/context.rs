@@ -32,8 +32,10 @@ pub(crate) enum TypeSlot {
     Declared { field: bool },
     /// The return type of a `METHOD` header: data types, `VOID` and all types.
     MethodReturn,
-    /// `AS CLASS`, `CAST(x,`, `TYPE-OF(x,`, `CATCH e AS`: all types.
+    /// `AS CLASS`, `CAST(x,` and `TYPE-OF(x,`: all types.
     Any,
+    /// `CATCH e AS`: the classes (an error is an object of a class).
+    Catch,
     /// `NEW`: the classes that are not abstract.
     New,
     /// `INHERITS`: the classes of a class header, the interfaces of an
@@ -501,7 +503,11 @@ fn classify(
     }
 
     // Types.
-    if let Some(slot) = type_slot(&kinds) {
+    let is_word = |at: usize| {
+        let part = tokens[window[at]].slice(text);
+        !part.is_empty() && part.bytes().all(is_word_byte)
+    };
+    if let Some(slot) = type_slot(&kinds, is_word) {
         return Some(Context::Types(slot));
     }
 
@@ -640,20 +646,32 @@ fn phrase_after_where(
     })
 }
 
-/// The type position that the window ends with, if it does.
-fn type_slot(kinds: &[Kind]) -> Option<TypeSlot> {
+/// The type position that the window ends with, if it does. `is_word` says
+/// whether the token at an index of `kinds` is spelled as a word, whatever its
+/// kind: a package or class name can lex as a keyword.
+fn type_slot(kinds: &[Kind], is_word: impl Fn(usize) -> bool) -> Option<TypeSlot> {
     let last = *kinds.last()?;
     let prev = kinds.len().checked_sub(2).map(|at| kinds[at]);
     let first = kinds[0];
     let interface = first == Kind::Interface;
     Some(match last {
-        Kind::New => TypeSlot::New,
-        Kind::Using => TypeSlot::Using,
+        // `NEW` after `IF`, `NOT`, `AND`, `OR`, `WHEN` or `WHERE` is the record
+        // function (`IF NEW customer`).
+        Kind::New
+            if !matches!(
+                prev,
+                Some(Kind::KwIf | Kind::Not | Kind::And | Kind::Or | Kind::When | Kind::KwWhere)
+            ) =>
+        {
+            TypeSlot::New
+        }
+        // The `USING` phrase of `FIND` and `BUFFER-COPY` is not a type slot.
+        Kind::Using if kinds.len() == 1 => TypeSlot::Using,
         Kind::Inherits => TypeSlot::Inherits { interface },
         Kind::Implements => TypeSlot::Implements,
         Kind::Returns => TypeSlot::Declared { field: false },
         Kind::KwAs => match first {
-            Kind::Catch => TypeSlot::Any,
+            Kind::Catch => TypeSlot::Catch,
             Kind::Define | Kind::Function | Kind::Procedure | Kind::Method | Kind::Constructor => {
                 TypeSlot::Declared {
                     field: kinds.contains(&Kind::Field),
@@ -662,7 +680,7 @@ fn type_slot(kinds: &[Kind]) -> Option<TypeSlot> {
             _ => TypeSlot::Any,
         },
         Kind::Class if matches!(prev, Some(Kind::KwAs | Kind::Returns)) => TypeSlot::Any,
-        Kind::Comma => return comma_slot(kinds, interface),
+        Kind::Comma => return comma_slot(kinds, interface, is_word),
         _ if first == Kind::Method && kinds[1..].iter().all(|kind| is_method_modifier(*kind)) => {
             TypeSlot::MethodReturn
         }
@@ -672,15 +690,18 @@ fn type_slot(kinds: &[Kind]) -> Option<TypeSlot> {
 
 /// A `,` in a list of types: after `IMPLEMENTS` or, in an interface header,
 /// after `INHERITS`; or in `CAST(x,` and `TYPE-OF(x,`.
-fn comma_slot(kinds: &[Kind], interface: bool) -> Option<TypeSlot> {
+fn comma_slot(
+    kinds: &[Kind],
+    interface: bool,
+    is_word: impl Fn(usize) -> bool,
+) -> Option<TypeSlot> {
     let head = kinds
         .iter()
         .rposition(|k| matches!(k, Kind::Implements | Kind::Inherits));
     if let Some(at) = head {
         let list = kinds[at];
-        let only_names = kinds[at..]
-            .iter()
-            .all(|k| matches!(k, Kind::Comma | Kind::Identifier | Kind::Period) || *k == list);
+        let only_names = (at..kinds.len())
+            .all(|i| matches!(kinds[i], Kind::Comma | Kind::Period) || i == at || is_word(i));
         if only_names && (list == Kind::Implements || interface) {
             return Some(if list == Kind::Implements {
                 TypeSlot::Implements
@@ -1055,7 +1076,7 @@ mod tests {
         assert_eq!(slot("METHOD PUBLIC VOID m(INPUT n AS |"), Some(declared));
         assert_eq!(slot("METHOD PUBLIC STATIC |"), Some(MethodReturn));
         assert_eq!(slot("METHOD PUBLIC VOID |"), None, "the name of the method");
-        assert_eq!(slot("CATCH e AS |"), Some(Any));
+        assert_eq!(slot("CATCH e AS |"), Some(Catch));
         assert_eq!(slot("x = CAST(y, |"), Some(Any));
         assert_eq!(slot("IF TYPE-OF(y, |"), Some(Any));
         assert_eq!(slot("x = NEW |"), Some(New));
@@ -1074,8 +1095,62 @@ mod tests {
         assert_eq!(slot("CLASS a.B INHERITS c.D, |"), None, "one parent class");
         assert_eq!(slot("CLASS a.B IMPLEMENTS |"), Some(Implements));
         assert_eq!(slot("CLASS a.B IMPLEMENTS c.D, |"), Some(Implements));
+        assert_eq!(
+            slot("CLASS a.B IMPLEMENTS app.query.D, |"),
+            Some(Implements),
+            "a package that lexes as a keyword"
+        );
+        assert_eq!(
+            slot("INTERFACE a.B INHERITS app.table.D, |"),
+            Some(Inherits { interface: true })
+        );
         assert_eq!(slot("USING |"), Some(Using));
         assert_eq!(slot("MESSAGE foo, |"), None);
+    }
+
+    #[test]
+    fn a_using_phrase_and_the_new_record_function_are_no_type_slots() {
+        // The `USING` phrase of `FIND` and `BUFFER-COPY` is followed by fields.
+        assert_eq!(slot("FIND FIRST customer USING |"), None);
+        assert_eq!(slot("BUFFER-COPY customer USING |"), None);
+        // `NEW` after a condition keyword is the record function.
+        for source in [
+            "IF NEW |",
+            "IF NOT NEW |",
+            "IF a AND NEW |",
+            "IF a OR NEW |",
+            "FIND FIRST c WHERE NEW |",
+        ] {
+            assert_eq!(slot(source), None, "{source}");
+        }
+        assert_eq!(slot("x = IF a THEN NEW |"), Some(TypeSlot::New));
+        assert_eq!(slot("RETURN NEW |"), Some(TypeSlot::New));
+        assert_eq!(slot("foo(NEW |"), Some(TypeSlot::New));
+    }
+
+    #[test]
+    fn a_qualified_field_after_the_using_phrase_is_a_qualified_name() {
+        let found = |source: &str| {
+            let at = source.find('|').expect("a cursor");
+            let text = source.replacen('|', "", 1);
+            let tokens = oxabl_lexer::tokenize(&text);
+            find(&text, &TokenStream::from_slice(&tokens), at as u32).map(|f| f.context)
+        };
+        for source in [
+            "FIND FIRST customer USING customer.|",
+            "BUFFER-COPY customer USING customer.| TO b.",
+        ] {
+            assert!(
+                matches!(found(source), Some(Context::Qualified { .. })),
+                "{source}: {:?}",
+                found(source)
+            );
+        }
+        assert_eq!(
+            found("USING app.|"),
+            Some(Context::Types(TypeSlot::Using)),
+            "a `USING` statement is a type slot"
+        );
     }
 
     #[test]

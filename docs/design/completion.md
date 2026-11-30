@@ -222,7 +222,7 @@ its use.
 | --- | --- | --- |
 | The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
-| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file created or deleted under the entry, a change of `oxabl.toml` or of the include paths, or 60 seconds for an entry outside the watched folders (or when the client watches no files) |
+| The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it. A `.cls` file changed under it makes it stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), and for an entry whose walk was not whole; after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
 | The directory listings of `RUN` and `{` | `ListingCache` in `oxabl_pipeline::completion` (one per session, in `oxabl_daemon::completion::Bases`), at most 256 directories, the oldest goes first | A watched file created, changed or deleted in the directory (`workspace/didChangeWatchedFiles`), a change of the configuration or schema, or 3 seconds. A listing found older than that is freed and read again, never used |
 | Keyword tables and snippets | Static data | Never |
@@ -677,11 +677,12 @@ Classes, interfaces and enums, and data types where the position allows them.
 | --- | --- |
 | `AS` in `DEFINE VARIABLE`, `PARAMETER`, `PROPERTY`, `FIELD`, a routine parameter, `RETURNS` | Data types (`CHARACTER`, `INTEGER`, `INT64`, `DECIMAL`, `LOGICAL`, `DATE`, `DATETIME`, `DATETIME-TZ`, `HANDLE`, `ROWID`, `RECID`, `LONGCHAR`, `MEMPTR`, `RAW`, `COM-HANDLE`; `BLOB` and `CLOB` only for `FIELD`) and all types |
 | The return type of a `METHOD` header | Data types, `VOID`, and all types |
-| `AS CLASS`, `CAST(x,`, `TYPE-OF(x,`, `CATCH e AS` | All types |
-| `NEW` | Classes that are not abstract (enums and interfaces are not offered) |
-| `INHERITS` | Classes |
+| `AS CLASS`, `CAST(x,`, `TYPE-OF(x,` | All types |
+| `CATCH e AS` | Classes (an enum or an interface is no error type) |
+| `NEW` | Classes that are not abstract (enums and interfaces are not offered). After `IF`, `NOT`, `AND`, `OR`, `WHEN` and `WHERE` it is the record function and offers no type |
+| `INHERITS` | Classes that are not `FINAL` |
 | `IMPLEMENTS`, and `,` after it | Interfaces |
-| `USING` | Packages and types, inserted qualified; `pkg.*` for a package |
+| `USING` (the first word of a statement) | Packages and types, inserted qualified; `pkg.*` for a package. The `USING` phrase of `FIND` and `BUFFER-COPY` is no type position: a qualified name after it gives fields |
 
 The types come from:
 
@@ -702,13 +703,13 @@ files under each include path entry (and each root-relative entry of the
 analysed file), made once on a worker thread, with the qualified name, the
 path and the kind of each class. The kind and the declared name come from a
 scan of the first tokens of the file up to the `CLASS`, `INTERFACE` or `ENUM`
-keyword and its name, with `ABSTRACT`. A file whose declared name is not its
+keyword and its name, with `ABSTRACT` and `FINAL`. A file whose declared name is not its
 path under the entry (`lib/app/Circle.cls` seen from the entry `.` declares
 `app.Circle`, not `lib.app.Circle`) is not listed under that entry, because
 the compiler cannot load it by that name. A package is a directory that holds
 a listed class at some depth. A file with an include reference or a directive
 before the header has no known kind: it is offered in each position, with the
-detail `kind not known`. The listing stops at 50,000 files and is then incomplete. While it is
+detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the first 64 KiB of a file; a file that is cut and holds no header there makes the list incomplete. While it is
 being made, and when it is incomplete, type lists get `isIncomplete: true`.
 The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).
@@ -750,7 +751,9 @@ so every type list gets `isIncomplete: true`.
   item: the word `app` finds `app.Util` by its simple name.
 - A word with a `.` gives the types and packages under its part before the
   last `.`. A prefix that holds no package and no type (`CHARACTER.` at the
-  end of a statement) gives `null`.
+  end of a statement) gives `null` when the listing is whole, and an empty
+  list with `isIncomplete: true` while it is not: `null` would tell the client
+  that no list is coming, and it would not ask again.
 - `USING` with no `.` gives the first part of each package and the types of
   the root; with a character it also gives each type, qualified. With a `.` it
   gives the packages and the types under the prefix, and `pkg.*` for the
@@ -760,9 +763,23 @@ so every type list gets `isIncomplete: true`.
   an interface inherits interfaces. In a class header it gives classes.
 - `RETURNS CLASS` and `AS CLASS` give every type, with no data types.
 - No class is offered as the parent of the class of the file, whether the file
-  is in the listing or not.
+  is in the listing or not, and no `FINAL` class is offered after `INHERITS` of a class header.
+- The listing of an entry has one walk at a time. An event that arrives during a
+  walk makes it walk again when it ends, so a drop never starts a second walk
+  of the same entry. The session keeps at most 64 entries (with
+  `root_relative_include_paths` each directory of an open file adds some), and an
+  entry whose walk runs is never dropped; a request that finds no room lists
+  nothing and says so.
+- A `.cls` file that a client reports as changed makes the listings under which
+  it is stale: they are served as incomplete, with the old classes, until a
+  new walk ends. A created or deleted path that has a `.cls` extension, or no
+  extension (it can be a folder, which a client may report alone), drops them.
+  The server registers the glob `**/*.cls` and the other root extensions, which
+  match no folder: a client that reports nothing for a folder that goes is covered
+  by the 10 minutes of the backstop.
 - The `USING` statements, the class of the file and the place of the edit come
-  from the tokens of the current text, with the lexer continuing past the
+  from the tokens of the current text, with `BLOCK-LEVEL` and `ROUTINE-LEVEL`
+  statements skipped before or between the `USING` statements, with the lexer continuing past the
   tokens a request has when the cursor is inside the preamble.
   `ItemData::Using` carries the edit through the engine and the answer moves it
   to `additional_edits`; the server writes it as `additionalTextEdits`.
@@ -780,7 +797,7 @@ and the item has an `additionalTextEdits` entry that adds
 - No edit, and the simple name, when a `USING pkg.Name` or a `USING pkg.*`
   of the file already imports the type.
 - No edit, and the qualified name, when the simple name would mean another
-  type (an import or a root type of that name, or the class of the file), when
+  type (an import, an explicit `USING` of a type that the listing does not hold, or a root type of that name, or the class of the file), when
   the cursor is in an include file, and when an include reference or a
   preprocessor directive comes before the first statement (oxabl cannot tell
   where a `USING` is valid).

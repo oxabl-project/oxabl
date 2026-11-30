@@ -285,8 +285,10 @@ word of a type as the whole dotted name, and starts the window after a
 `&SCOPED-DEFINE` line at the next line (it started one line late, so no context
 was found right after such a line). `CompletionItem::additional_edits` is new,
 and the server writes it as `additionalTextEdits`. The class listing is
-dropped on a created or deleted `.cls` file that the client reports
-(`Bases::forget_classes`), and on a change of the configuration or schema.
+dropped on a created or deleted `.cls` file or folder that the client reports
+(`Bases::forget_classes`), made stale on a changed `.cls` file
+(`Bases::refresh_classes`), and dropped on a change of the configuration or
+schema. See `completion.md`, "Types", "As built", for the bounds.
 
 ## Step 7. `RUN`, include files, preprocessor names and include arguments
 

@@ -1,12 +1,17 @@
 //! The class listing: the classes, interfaces and enums under each include
 //! path entry, for type completion. See `docs/design/completion.md`, "Types".
 //!
-//! Each entry is walked once on a worker thread, which the first type request
-//! that needs the entry starts. A request never waits for the walk: it reads
-//! the listing that exists, and says that it is incomplete. A created or
-//! deleted class file that a client reports drops the listings it is under.
-//! An entry outside the folders the client watches is walked again after
-//! [`RELIST`], because nothing tells the daemon that it changed.
+//! Each entry is walked on a worker thread, which the first type request that
+//! needs the entry starts. A request never waits for the walk: it reads the
+//! listing that exists, and says that it is incomplete. A created or deleted
+//! class file or folder that a client reports drops the listings it is under,
+//! and a changed class file makes them stale: the old list is served, marked
+//! incomplete, until a new walk ends. An entry outside the folders the client
+//! watches is walked again after [`RELIST`], because nothing tells the daemon
+//! that it changed; one under them after [`WATCHED_RELIST`], as a backstop for
+//! an event that never came, and after [`RELIST`] when its walk was not whole.
+//! At most one walk runs for an entry, and at most [`MAX_ENTRIES`] entries are
+//! kept.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,9 +22,9 @@ use oxabl_pipeline::completion::{ClassCatalog, ClassHeader, ListedClasses, class
 use oxabl_semantic::ClassListing;
 use oxabl_workspace::FileSystem;
 
-/// The most class files one entry lists. A walk that meets more stops and says
-/// that its list is incomplete.
-pub const MAX_CLASSES: usize = 50_000;
+/// The most class files one walk reads. A walk that meets more stops and says
+/// that its list is incomplete. A file that is read and not listed counts.
+pub const MAX_FILES: usize = 50_000;
 
 /// The most directories one walk reads.
 const MAX_DIRECTORIES: usize = 50_000;
@@ -27,28 +32,44 @@ const MAX_DIRECTORIES: usize = 50_000;
 /// The deepest package a walk reads.
 const MAX_DEPTH: usize = 32;
 
+/// The most bytes of a class file that the header scan reads: the header is
+/// among the first statements.
+const HEAD_BYTES: usize = 64 * 1024;
+
+/// The most entries the session keeps. An entry per directory of the open
+/// files (`root_relative_include_paths`) would otherwise grow without a bound.
+pub const MAX_ENTRIES: usize = 64;
+
 /// How long the listing of an entry that no file event covers is kept.
 pub const RELIST: Duration = Duration::from_secs(60);
+
+/// How long the listing of an entry that file events cover is kept, as a
+/// backstop for an event that a client never sent.
+pub const WATCHED_RELIST: Duration = Duration::from_secs(600);
 
 /// The listings of the include path entries of one session.
 #[derive(Default)]
 pub struct ClassListings {
     state: Arc<Mutex<State>>,
-    /// [`RELIST`], unless a test sets another.
-    relist: Option<Duration>,
+    /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
+    relist: Option<(Duration, Duration)>,
 }
 
 #[derive(Default)]
 struct State {
-    /// Numbers the slots, so a walk that a drop overtook keeps nothing.
-    next_token: u64,
+    /// Orders the entries by their last use.
+    tick: u64,
     entries: HashMap<PathBuf, Slot>,
 }
 
 struct Slot {
-    token: u64,
+    /// Counts the events that made the listing wrong: a walk that started
+    /// before the last one keeps nothing.
+    generation: u64,
+    used: u64,
     built: Option<Built>,
-    /// A walk of this entry runs now.
+    /// A walk of this entry runs now. It lives as long as the slot does, so a
+    /// drop never makes a second walk of the same entry.
     walking: bool,
 }
 
@@ -56,6 +77,9 @@ struct Built {
     at: Instant,
     classes: Arc<[ClassListing]>,
     complete: bool,
+    /// A class file changed since the walk: the list is served as incomplete
+    /// until a new walk ends.
+    stale: bool,
 }
 
 /// What a walk found under one entry.
@@ -70,16 +94,16 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 impl ClassListings {
     #[cfg(test)]
-    fn with_relist(relist: Duration) -> ClassListings {
+    fn with_relist(relist: Duration, watched: Duration) -> ClassListings {
         ClassListings {
-            relist: Some(relist),
+            relist: Some((relist, watched)),
             ..ClassListings::default()
         }
     }
 
     /// The classes of `entries`. An entry with no listing starts its walk, and
     /// so does one that went stale. `watched` is the folder whose file events
-    /// the client reports: an entry under it is never stale.
+    /// the client reports.
     pub fn classes(
         &self,
         fs: &Arc<dyn FileSystem>,
@@ -90,38 +114,46 @@ impl ClassListings {
             lists: Vec::with_capacity(entries.len()),
             complete: true,
         };
-        let relist = self.relist.unwrap_or(RELIST);
+        let (relist, watched_relist) = self.relist.unwrap_or((RELIST, WATCHED_RELIST));
         let mut guard = lock(&self.state);
         let State {
-            next_token,
+            tick,
             entries: slots,
         } = &mut *guard;
         for entry in entries {
-            let token = *next_token + 1;
+            *tick += 1;
+            if !slots.contains_key(entry) && !make_room(slots) {
+                // Every kept entry has a walk running: nothing is listed for
+                // this one yet.
+                answer.complete = false;
+                continue;
+            }
             let slot = slots.entry(entry.clone()).or_insert(Slot {
-                token,
+                generation: 0,
+                used: *tick,
                 built: None,
                 walking: false,
             });
-            if slot.token == token {
-                *next_token = token;
-            }
-            let kept = watched.is_some_and(|root| entry.starts_with(root));
-            let fresh = slot
-                .built
-                .as_ref()
-                .is_some_and(|built| kept || built.at.elapsed() < relist);
+            slot.used = *tick;
+            let covered = watched.is_some_and(|root| entry.starts_with(root));
+            let fresh = slot.built.as_ref().is_some_and(|built| {
+                let limit = if covered && built.complete {
+                    watched_relist
+                } else {
+                    relist
+                };
+                !built.stale && built.at.elapsed() < limit
+            });
             match &slot.built {
                 Some(built) => {
                     answer.lists.push(Arc::clone(&built.classes));
-                    answer.complete &= built.complete;
+                    answer.complete &= built.complete && !built.stale;
                 }
                 None => answer.complete = false,
             }
             if !fresh && !slot.walking {
                 slot.walking = true;
-                let started = self.start(Arc::clone(fs), entry.clone(), slot.token);
-                if !started {
+                if !self.start(Arc::clone(fs), entry.clone(), slot.generation) {
                     slot.walking = false;
                 }
             }
@@ -129,52 +161,98 @@ impl ClassListings {
         answer
     }
 
-    fn start(&self, fs: Arc<dyn FileSystem>, entry: PathBuf, token: u64) -> bool {
+    /// Start the walk of `entry`. It walks again while an event made its
+    /// result wrong, so the entry has one walk at a time.
+    fn start(&self, fs: Arc<dyn FileSystem>, entry: PathBuf, mut generation: u64) -> bool {
         let state = Arc::clone(&self.state);
         oxabl_common::stack::builder()
             .name("oxabl-class-listing".to_string())
             .spawn(move || {
-                let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry));
-                let mut state = lock(&state);
-                let Some(slot) = state.entries.get_mut(&entry) else {
-                    return;
-                };
-                if slot.token != token {
+                loop {
+                    let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, MAX_FILES));
+                    let mut state = lock(&state);
+                    let Some(slot) = state.entries.get_mut(&entry) else {
+                        return;
+                    };
+                    if slot.generation != generation {
+                        generation = slot.generation;
+                        continue;
+                    }
+                    slot.walking = false;
+                    slot.built = Some(match walked {
+                        Ok(walked) => Built {
+                            at: Instant::now(),
+                            classes: walked.classes.into(),
+                            complete: walked.complete,
+                            stale: false,
+                        },
+                        // The old classes stay, marked incomplete. A request
+                        // after the relist time walks again.
+                        Err(_) => Built {
+                            at: Instant::now(),
+                            classes: slot.built.as_ref().map_or_else(
+                                || Arc::from(Vec::new()),
+                                |built| built.classes.clone(),
+                            ),
+                            complete: false,
+                            stale: false,
+                        },
+                    });
                     return;
                 }
-                slot.walking = false;
-                slot.built = Some(match walked {
-                    Ok(walked) => Built {
-                        at: Instant::now(),
-                        classes: walked.classes.into(),
-                        complete: walked.complete,
-                    },
-                    // The next request after `RELIST` walks again.
-                    Err(_) => Built {
-                        at: Instant::now(),
-                        classes: slot
-                            .built
-                            .as_ref()
-                            .map_or_else(|| Arc::from(Vec::new()), |built| built.classes.clone()),
-                        complete: false,
-                    },
-                });
             })
             .is_ok()
     }
 
-    /// Drop the listings that a class file at one of `paths`, created or
-    /// deleted, makes wrong: those of the entries the path is under.
+    /// Drop the listings that a class file or folder at one of `paths`,
+    /// created or deleted, makes wrong: those of the entries the path is under.
     pub fn forget(&self, paths: &[PathBuf]) {
-        lock(&self.state)
-            .entries
-            .retain(|entry, _| !paths.iter().any(|path| path.starts_with(entry)));
+        self.invalidate(paths, false);
+    }
+
+    /// Mark stale the listings that a class file at one of `paths` that
+    /// changed may make wrong (its header): they stay until a new walk ends.
+    pub fn refresh(&self, paths: &[PathBuf]) {
+        self.invalidate(paths, true);
+    }
+
+    fn invalidate(&self, paths: &[PathBuf], keep: bool) {
+        for (entry, slot) in &mut lock(&self.state).entries {
+            if !paths.iter().any(|path| path.starts_with(entry)) {
+                continue;
+            }
+            slot.generation += 1;
+            if keep {
+                if let Some(built) = &mut slot.built {
+                    built.stale = true;
+                }
+            } else {
+                slot.built = None;
+            }
+        }
     }
 
     /// Drop every listing: the configuration changed.
     pub fn clear(&self) {
-        lock(&self.state).entries.clear();
+        for slot in lock(&self.state).entries.values_mut() {
+            slot.generation += 1;
+            slot.built = None;
+        }
     }
+}
+
+/// Make room for one more entry: drop the entry used longest ago that has no
+/// walk. `false` when every entry has one.
+fn make_room(slots: &mut HashMap<PathBuf, Slot>) -> bool {
+    if slots.len() < MAX_ENTRIES {
+        return true;
+    }
+    let oldest = slots
+        .iter()
+        .filter(|(_, slot)| !slot.walking)
+        .min_by_key(|(_, slot)| slot.used)
+        .map(|(entry, _)| entry.clone());
+    oldest.is_some_and(|entry| slots.remove(&entry).is_some())
 }
 
 /// The listings of a session, as the engine asks for them.
@@ -190,14 +268,15 @@ impl ClassCatalog for Catalog<'_> {
     }
 }
 
-/// The classes under `entry`. The walk is bounded: by files, directories and
-/// depth.
-fn walk(fs: &dyn FileSystem, entry: &Path) -> Walked {
+/// The classes under `entry`. The walk is bounded: by the files it reads
+/// (`max_files`), the directories and the depth.
+fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
     let mut walked = Walked {
         classes: Vec::new(),
         complete: true,
     };
     let mut directories = 0usize;
+    let mut files = 0usize;
     // The directory, its package with a `.` after it, and its depth.
     let mut stack = vec![(entry.to_path_buf(), String::new(), 0usize)];
     while let Some((dir, package, depth)) = stack.pop() {
@@ -229,10 +308,11 @@ fn walk(fs: &dyn FileSystem, entry: &Path) -> Walked {
                     walked.complete = false;
                 }
             } else if let Some(stem) = class_stem(&found.name) {
-                if walked.classes.len() >= MAX_CLASSES {
+                if files >= max_files {
                     walked.complete = false;
                     return walked;
                 }
+                files += 1;
                 list_class(
                     fs,
                     &dir.join(&found.name),
@@ -260,25 +340,44 @@ fn list_class(fs: &dyn FileSystem, path: &Path, qualified: &str, walked: &mut Wa
         walked.complete = false;
         return;
     };
-    let listing = match class_header(&text) {
+    let (head, cut) = head(&text);
+    let listing = match class_header(head) {
         // The compiler cannot load a file by a name other than its path.
         ClassHeader::Known {
             name,
             kind,
             is_abstract,
+            is_final,
         } if name.eq_ignore_ascii_case(qualified) => ClassListing {
             name,
             kind: Some(kind),
             is_abstract,
+            is_final,
         },
+        // A file that is cut may have its header after the cut.
+        ClassHeader::NotAClass if cut => {
+            walked.complete = false;
+            return;
+        }
         ClassHeader::Known { .. } | ClassHeader::NotAClass => return,
         ClassHeader::Unknown => ClassListing {
             name: qualified.to_string(),
             kind: None,
             is_abstract: false,
+            is_final: false,
         },
     };
     walked.classes.push(listing);
+}
+
+/// The first [`HEAD_BYTES`] of `text`, cut at a character, and whether it is
+/// cut.
+fn head(text: &str) -> (&str, bool) {
+    let mut end = text.len().min(HEAD_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], end < text.len())
 }
 
 #[cfg(test)]
@@ -317,7 +416,7 @@ mod tests {
             ("/w/app/Color.cls", "ENUM app.Color:\n"),
             ("/w/Root.cls", "CLASS Root:\n"),
         ]);
-        let walked = walk(&fs, Path::new("/w"));
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
         assert!(walked.complete);
         assert_eq!(
             names(&walked),
@@ -342,14 +441,14 @@ mod tests {
             ("/w/app/Square.cls", "CLASS other.Square:\n"),
             ("/w/app/Plain.cls", "x = 1.\n"),
         ]);
-        let walked = walk(&fs, Path::new("/w"));
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
         assert!(names(&walked).is_empty(), "{:?}", names(&walked));
     }
 
     #[test]
     fn a_file_with_an_include_before_its_header_has_no_known_kind() {
         let fs = fs(&[("/w/app/Odd.cls", "{inc.i}\nCLASS app.Odd:\n")]);
-        let walked = walk(&fs, Path::new("/w"));
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
         assert_eq!(names(&walked), vec![("app.Odd".to_string(), None, false)]);
     }
 
@@ -372,8 +471,81 @@ mod tests {
         }
     }
 
+    /// Wait until no walk runs.
+    fn settle(listings: &ClassListings) {
+        let limit = Instant::now() + Duration::from_secs(20);
+        while lock(&listings.state)
+            .entries
+            .values()
+            .any(|slot| slot.walking)
+        {
+            assert!(Instant::now() < limit, "a walk does not end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn shared(files: &[(&str, &str)]) -> Arc<dyn FileSystem> {
         Arc::new(fs(files))
+    }
+
+    /// A file system that tests change and watch: its files, a gate that holds
+    /// the listing of `/w`, the number of those listings, and a switch that
+    /// fails every read.
+    #[derive(Default)]
+    struct Probe {
+        files: Mutex<InMemoryFileSystem>,
+        /// While true, the listing of `/w` waits.
+        gate: Mutex<bool>,
+        lists_of_root: std::sync::atomic::AtomicUsize,
+        fail_reads: std::sync::atomic::AtomicBool,
+    }
+
+    impl Probe {
+        fn with(files: &[(&str, &str)]) -> Arc<Probe> {
+            let probe = Probe::default();
+            for (path, text) in files {
+                probe
+                    .files
+                    .lock()
+                    .unwrap()
+                    .insert(PathBuf::from(path), *text);
+            }
+            Arc::new(probe)
+        }
+
+        fn put(&self, path: &str, text: &str) {
+            self.files.lock().unwrap().insert(PathBuf::from(path), text);
+        }
+
+        fn lists(&self) -> usize {
+            self.lists_of_root.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl FileSystem for Probe {
+        fn read(&self, path: &Path) -> Result<Arc<str>, std::io::Error> {
+            if self.fail_reads.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            self.files.lock().unwrap().read(path)
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.files.lock().unwrap().exists(path)
+        }
+        fn list_dir(&self, dir: &Path) -> Option<Vec<oxabl_workspace::DirEntry>> {
+            if dir == Path::new("/w") {
+                self.lists_of_root
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                while *self.gate.lock().unwrap() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            self.files.lock().unwrap().list_dir(dir)
+        }
+    }
+
+    fn count(answer: &ListedClasses) -> usize {
+        answer.lists.iter().map(|list| list.len()).sum()
     }
 
     #[test]
@@ -386,12 +558,14 @@ mod tests {
         assert!(first.lists.is_empty() && !first.complete);
         let ready = listed(&listings, &fs, None, 1);
         assert!(ready.complete);
+        settle(&listings);
         // A drop of a path under the entry makes the next request walk again.
         listings.forget(&[PathBuf::from("/w/app/Other.cls")]);
         let again = listings.classes(&fs, &entries, None);
         assert!(again.lists.is_empty() && !again.complete);
         // A path elsewhere drops nothing.
         listed(&listings, &fs, None, 1);
+        settle(&listings);
         listings.forget(&[PathBuf::from("/elsewhere/X.cls")]);
         assert_eq!(listings.classes(&fs, &entries, None).lists.len(), 1);
         listings.clear();
@@ -399,49 +573,170 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_outside_the_watched_folder_is_walked_again_when_stale() {
-        let mut memory = InMemoryFileSystem::new();
-        memory.insert(PathBuf::from("/w/app/Util.cls"), "CLASS app.Util:\n");
-        let memory = Arc::new(std::sync::Mutex::new(memory));
-        struct Shared(Arc<std::sync::Mutex<InMemoryFileSystem>>);
-        impl FileSystem for Shared {
-            fn read(&self, path: &Path) -> Result<Arc<str>, std::io::Error> {
-                self.0.lock().unwrap().read(path)
-            }
-            fn exists(&self, path: &Path) -> bool {
-                self.0.lock().unwrap().exists(path)
-            }
-            fn list_dir(&self, dir: &Path) -> Option<Vec<oxabl_workspace::DirEntry>> {
-                self.0.lock().unwrap().list_dir(dir)
-            }
-        }
-        let fs: Arc<dyn FileSystem> = Arc::new(Shared(Arc::clone(&memory)));
+    fn a_stale_entry_is_walked_again_and_a_covered_one_only_after_the_backstop() {
         for (watched, expected) in [(None, 2), (Some(Path::new("/w")), 1)] {
-            let listings = ClassListings::with_relist(Duration::ZERO);
+            let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+            let fs: Arc<dyn FileSystem> = probe.clone();
+            let listings = ClassListings::with_relist(Duration::ZERO, Duration::from_secs(3600));
             listed(&listings, &fs, watched, 1);
-            memory
-                .lock()
-                .unwrap()
-                .insert(PathBuf::from("/w/app/Part.cls"), "CLASS app.Part:\n");
-            // Stale at once: each request starts a walk, and the next sees it.
-            let limit = Instant::now() + Duration::from_secs(5);
-            let mut count = 0;
-            while Instant::now() < limit && count < expected {
-                count = listed(&listings, &fs, watched, expected)
-                    .lists
-                    .iter()
-                    .map(|list| list.len())
-                    .sum();
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(count, expected, "watched: {watched:?}");
-            memory.lock().unwrap().remove(Path::new("/w/app/Part.cls"));
+            settle(&listings);
+            probe.put("/w/app/Part.cls", "CLASS app.Part:\n");
+            // Each request of a stale entry starts a walk.
+            let entries = [PathBuf::from("/w")];
+            listings.classes(&fs, &entries, watched);
+            settle(&listings);
+            let answer = listings.classes(&fs, &entries, watched);
+            assert_eq!(count(&answer), expected, "watched: {watched:?}");
+            settle(&listings);
         }
     }
 
     #[test]
+    fn a_walk_that_was_not_whole_is_walked_again_also_under_the_watched_folder() {
+        let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+        probe
+            .fail_reads
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::with_relist(Duration::ZERO, Duration::from_secs(3600));
+        let watched = Some(Path::new("/w"));
+        let entries = [PathBuf::from("/w")];
+        listings.classes(&fs, &entries, watched);
+        settle(&listings);
+        let failed = listings.classes(&fs, &entries, watched);
+        assert!(!failed.complete);
+        settle(&listings);
+        probe
+            .fail_reads
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        listings.classes(&fs, &entries, watched);
+        settle(&listings);
+        let healed = listings.classes(&fs, &entries, watched);
+        assert!(healed.complete);
+        assert_eq!(count(&healed), 1);
+    }
+
+    #[test]
+    fn a_forget_during_a_walk_makes_no_second_walk_and_the_result_is_new() {
+        let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+        *probe.gate.lock().unwrap() = true;
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let entries = [PathBuf::from("/w")];
+        listings.classes(&fs, &entries, None);
+        while probe.lists() == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        probe.put("/w/app/Part.cls", "CLASS app.Part:\n");
+        listings.forget(&[PathBuf::from("/w/app/Part.cls")]);
+        // The next requests find the walk that runs and start none.
+        for _ in 0..3 {
+            listings.classes(&fs, &entries, None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(probe.lists(), 1, "a second walk of the entry started");
+        *probe.gate.lock().unwrap() = false;
+        let answer = listed(&listings, &fs, None, 2);
+        assert_eq!(
+            count(&answer),
+            2,
+            "the walk that the event overtook was kept"
+        );
+        settle(&listings);
+        assert_eq!(probe.lists(), 2, "one walk for the event");
+    }
+
+    #[test]
+    fn a_changed_file_serves_the_old_list_as_incomplete_until_a_new_walk_ends() {
+        let probe = Probe::with(&[("/w/app/Fresh.cls", "")]);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let entries = [PathBuf::from("/w")];
+        listed(&listings, &fs, Some(Path::new("/w")), 0);
+        settle(&listings);
+        assert!(
+            listings
+                .classes(&fs, &entries, Some(Path::new("/w")))
+                .complete
+        );
+        probe.put("/w/app/Fresh.cls", "CLASS app.Fresh:\n");
+        probe.put("/w/app/Other.cls", "CLASS app.Other:\n");
+        listings.classes(&fs, &entries, Some(Path::new("/w")));
+        settle(&listings);
+        // The first list stays until the event: the file has an empty header.
+        assert_eq!(
+            count(&listings.classes(&fs, &entries, Some(Path::new("/w")))),
+            0
+        );
+        *probe.gate.lock().unwrap() = true;
+        listings.refresh(&[PathBuf::from("/w/app/Fresh.cls")]);
+        let during = listings.classes(&fs, &entries, Some(Path::new("/w")));
+        assert!(!during.complete, "a stale list is incomplete");
+        *probe.gate.lock().unwrap() = false;
+        let after = listed(&listings, &fs, Some(Path::new("/w")), 2);
+        assert_eq!(count(&after), 2);
+        settle(&listings);
+        assert!(
+            listings
+                .classes(&fs, &entries, Some(Path::new("/w")))
+                .complete
+        );
+    }
+
+    #[test]
+    fn the_session_keeps_a_bounded_number_of_entries_and_the_newest() {
+        let fs = shared(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+        let listings = ClassListings::default();
+        for k in 0..MAX_ENTRIES * 2 {
+            listings.classes(&fs, &[PathBuf::from(format!("/d{k}"))], None);
+            settle(&listings);
+        }
+        let state = lock(&listings.state);
+        assert!(
+            state.entries.len() <= MAX_ENTRIES,
+            "{}",
+            state.entries.len()
+        );
+        assert!(
+            state
+                .entries
+                .contains_key(Path::new(&format!("/d{}", MAX_ENTRIES * 2 - 1))),
+            "the newest entry is kept"
+        );
+        assert!(!state.entries.contains_key(Path::new("/d0")));
+    }
+
+    #[test]
+    fn a_walk_counts_the_files_it_reads_also_when_it_lists_none() {
+        let files: Vec<(String, String)> = (0..10)
+            .map(|k| (format!("/w/a/F{k}.cls"), "CLASS other.Name:\n".to_string()))
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let fs = fs(&files);
+        let walked = walk(&fs, Path::new("/w"), 4);
+        assert!(!walked.complete, "10 files were read against a limit of 4");
+        assert!(walk(&fs, Path::new("/w"), 10).complete);
+    }
+
+    #[test]
+    fn a_class_file_is_read_by_its_head_and_a_cut_one_with_no_header_is_not_whole() {
+        let mut long = "/* x */\n".repeat(HEAD_BYTES / 8 + 10);
+        long.push_str("CLASS app.Late:\n");
+        let fs = fs(&[
+            ("/w/app/Late.cls", &long),
+            ("/w/app/Util.cls", "CLASS app.Util:\n"),
+        ]);
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
+        assert!(!walked.complete, "the header is after the head");
+        assert_eq!(names(&walked).len(), 1);
+    }
+
+    #[test]
     fn a_missing_entry_lists_nothing_and_is_complete() {
-        let walked = walk(&fs(&[]), Path::new("/nowhere"));
+        let walked = walk(&fs(&[]), Path::new("/nowhere"), MAX_FILES);
         assert!(walked.classes.is_empty());
         assert!(walked.complete);
     }

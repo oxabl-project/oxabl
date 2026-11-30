@@ -183,6 +183,23 @@ impl Files {
         self.start_with(capabilities())
     }
 
+    /// Start as VS Code does: the client registers file watchers
+    /// (`workspace/didChangeWatchedFiles` with `dynamicRegistration`) and
+    /// accepts the registration of the server, so the daemon trusts the file
+    /// events and relists a class folder only on one.
+    pub fn start_watching(self) -> Ws {
+        let mut capabilities = capabilities();
+        capabilities["workspace"] = json!({"didChangeWatchedFiles": {"dynamicRegistration": true}});
+        let mut ws = self.start_with(capabilities);
+        let request = ws
+            .session
+            .wait_for(|m| m["method"] == json!("client/registerCapability"));
+        ws.session.send(json!({
+            "jsonrpc": "2.0", "id": request["id"].clone(), "result": null
+        }));
+        ws
+    }
+
     pub fn start_with(self, capabilities: Value) -> Ws {
         self.start_with_options(capabilities, Value::Null)
     }

@@ -71,6 +71,21 @@ fn until(ws: &mut Ws, file: &str, marked: &str, trigger: Option<&str>, wanted: &
     }
 }
 
+/// Ask until the listing of the include paths is whole: a dotted word that no
+/// package has gives `null` then, and an incomplete empty list before.
+#[track_caller]
+fn wait_for_whole_listing(ws: &mut Ws) {
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        let answer = ws.complete_trigger("whole.p", "x = NEW nopackage.|", ".");
+        if matches!(answer, Answer::Null) {
+            return;
+        }
+        assert!(Instant::now() < limit, "the listing is never whole");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn has(list: &List, name: &str) -> bool {
     list.items.iter().any(|item| label(item) == name)
 }
@@ -386,7 +401,8 @@ fn implements_offers_interfaces_after_each_comma() {
     ws.complete("f.p", marked).list().lacks(&["Shape"]);
 }
 
-/// T15: `AS CLASS`, `CAST(x,`, `TYPE-OF(x,` and `CATCH e AS` offer every type.
+/// T15: `AS CLASS`, `CAST(x,` and `TYPE-OF(x,` offer every type; `CATCH e AS`
+/// the classes.
 #[test]
 fn the_other_type_positions_offer_every_type() {
     let mut ws = files(Case::Upper).start();
@@ -394,7 +410,6 @@ fn the_other_type_positions_offer_every_type() {
         ("a.p", "DEFINE VARIABLE o AS CLASS Co|"),
         ("b.p", "x = CAST(y, Co|"),
         ("c.p", "IF TYPE-OF(y, Co|"),
-        ("d.p", "CATCH e AS Co|"),
         ("e.p", "FUNCTION f RETURNS CLASS Co|"),
     ] {
         let answer = until(&mut ws, file, marked, None, "Color");
@@ -501,6 +516,9 @@ fn a_type_in_a_class_file_adds_its_using_before_the_class_statement() {
 #[test]
 fn no_type_prefix_gives_null() {
     let mut ws = files(Case::Upper).start();
+    // The listing is whole once a class has come and its walk has ended.
+    until(&mut ws, "z.p", "DEFINE VARIABLE o AS Pa|", None, "Part");
+    wait_for_whole_listing(&mut ws);
     ws.complete_trigger("a.p", "DEFINE VARIABLE x AS CHARACTER.|", ".")
         .assert_null();
     ws.complete_trigger("b.p", "x = NEW nopackage.|", ".")
@@ -532,6 +550,37 @@ fn a_qualified_record_name_is_still_a_qualified_name() {
     answer.list().contains(completion::FIELD, &["CustNum"]);
     let answer = ws.complete_trigger("u.p", "FIND FIRST Customer WHERE Customer.|", ".");
     answer.list().contains(completion::FIELD, &["Name"]);
+    // The `USING` phrase of `FIND` and `BUFFER-COPY` takes fields, not types.
+    for (file, marked) in [
+        ("v.p", "FIND FIRST customer USING customer.|"),
+        (
+            "w.p",
+            "DEFINE BUFFER b FOR Customer.\nBUFFER-COPY customer USING customer.| TO b.",
+        ),
+    ] {
+        let answer = ws.complete_trigger(file, marked, ".");
+        answer
+            .list()
+            .contains(completion::FIELD, &["CustNum", "Name"]);
+    }
+}
+
+/// T22b: the record function `NEW` is no type position.
+#[test]
+fn the_new_record_function_is_no_type_position() {
+    let mut ws = files(Case::Upper).start();
+    until(&mut ws, "a.p", "x = NEW C|", None, "Circle");
+    wait_for_whole_listing(&mut ws);
+    for (file, marked) in [("b.p", "IF NEW Ci|"), ("c.p", "IF a AND NOT NEW Ci|")] {
+        match ws.complete(file, marked) {
+            Answer::Null => {}
+            Answer::List(list) => list.lacks(&["Circle", "Util", "Part"]),
+        }
+    }
+    // The class constructor still is one.
+    ws.complete("d.p", "x = NEW C|")
+        .list()
+        .contains(CLASS, &["Circle"]);
 }
 
 /// T23: a class file that appears on disk and is reported is in the next
@@ -619,4 +668,138 @@ END CLASS.
         .filter(|item| label(item).eq_ignore_ascii_case("this-object"))
         .count();
     assert_eq!(matching, 1, "{}", in_expression.summary());
+}
+
+/// T25: `BLOCK-LEVEL` and `ROUTINE-LEVEL` come before or after the `USING`
+/// statements: the imports count in each order.
+#[test]
+fn block_level_and_using_in_either_order_give_no_duplicate_using() {
+    let mut ws = files(Case::Upper).start();
+    let block = "BLOCK-LEVEL ON ERROR UNDO, THROW.\n";
+    until(&mut ws, "z.p", "DEFINE VARIABLE o AS Pa|", None, "Part");
+    for (file, marked) in [
+        (
+            "a.p",
+            format!("{block}USING app.*.\nDEFINE VARIABLE o AS Pa|"),
+        ),
+        (
+            "b.p",
+            format!("USING app.*.\n{block}DEFINE VARIABLE o AS Pa|"),
+        ),
+        (
+            "c.cls",
+            "ROUTINE-LEVEL ON ERROR UNDO, THROW.\nUSING app.*.\nCLASS b INHERITS Pa|".to_string(),
+        ),
+    ] {
+        let answer = ws.complete(file, &marked);
+        let part = item(answer.list(), "Part");
+        assert_eq!(edits(part), vec![], "{file}");
+        assert_eq!(new_text(part), "Part", "{file}");
+    }
+    // Another package: the line goes after the last `USING`.
+    let marked = format!("{block}USING other.*.\nDEFINE VARIABLE o AS Pa|");
+    let answer = ws.complete("d.p", &marked);
+    assert_eq!(
+        edits(item(answer.list(), "Part")),
+        vec![(1, 14, "\nUSING app.Part.".to_string())]
+    );
+}
+
+/// T26: a package or class name that lexes as a keyword (`query`) does not
+/// end the list after a `,`; a final class is no parent, an enum no catch
+/// type.
+#[test]
+fn keyword_names_final_classes_and_catch_types() {
+    let mut ws = files(Case::Upper)
+        .file(
+            "lib/app/query/IFoo.cls",
+            "INTERFACE app.query.IFoo:\nEND INTERFACE.\n",
+        )
+        .file("lib/app/Fin.cls", "CLASS app.Fin FINAL:\nEND CLASS.\n")
+        .file("lib/app/Fine.cls", "CLASS app.Fine:\nEND CLASS.\n")
+        .start();
+    let marked = "CLASS app.Foo IMPLEMENTS app.query.IFoo, I|";
+    let answer = until(&mut ws, "a.p", marked, None, "IDrawable");
+    answer.list().contains(INTERFACE, &["IDrawable"]);
+    let answer = until(&mut ws, "b.p", "CLASS app.Foo INHERITS Fi|", None, "Fine");
+    assert!(!has(answer.list(), "Fin"), "{}", answer.summary());
+    let answer = ws.complete("c.p", "DEFINE VARIABLE o AS Fi|");
+    assert!(has(answer.list(), "Fin"));
+    let answer = ws.complete("d.p", "CATCH e AS Co|");
+    assert!(!has(answer.list(), "Color"), "{}", answer.summary());
+    let answer = ws.complete("e.p", "DEFINE VARIABLE o AS Co|");
+    assert!(has(answer.list(), "Color"));
+    let answer = ws.complete("f.p", "CATCH e AS Ci|");
+    assert!(has(answer.list(), "Circle"), "{}", answer.summary());
+}
+
+/// T27: a client that watches files (VS Code): a class file that was created
+/// empty and then written is in the list after its change event.
+#[test]
+fn a_changed_class_file_refreshes_the_list_under_a_watched_client() {
+    let mut ws = files(Case::Upper).start_watching();
+    until(&mut ws, "a.p", "DEFINE VARIABLE o AS Pa|", None, "Part");
+    wait_for_whole_listing(&mut ws);
+    // A new, empty file: no header, so no class.
+    std::fs::write(ws.path("lib/app/Fresh.cls"), "").unwrap();
+    file_event(&mut ws, "lib/app/Fresh.cls", 1);
+    let marked = "DEFINE VARIABLE o AS Fre|";
+    let answer = ws.complete("b.p", marked);
+    assert!(!has(answer.list(), "Fresh"));
+    wait_for_whole_listing(&mut ws);
+    std::fs::write(
+        ws.path("lib/app/Fresh.cls"),
+        "CLASS app.Fresh:\nEND CLASS.\n",
+    )
+    .unwrap();
+    file_event(&mut ws, "lib/app/Fresh.cls", 2);
+    let answer = until(&mut ws, "b.p", marked, None, "Fresh");
+    assert!(has(answer.list(), "Fresh"), "{}", answer.summary());
+    // A header that turns the class abstract takes it out of `NEW`.
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW Fre|";
+    assert!(has(ws.complete("c.p", marked).list(), "Fresh"));
+    std::fs::write(
+        ws.path("lib/app/Fresh.cls"),
+        "CLASS app.Fresh ABSTRACT:\nEND CLASS.\n",
+    )
+    .unwrap();
+    file_event(&mut ws, "lib/app/Fresh.cls", 2);
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        let answer = ws.complete("c.p", marked);
+        if !has(answer.list(), "Fresh") {
+            break;
+        }
+        assert!(
+            Instant::now() < limit,
+            "the abstract class is still offered"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// T28: a client that reports only the folder of a deleted folder.
+#[test]
+fn a_deleted_folder_takes_its_classes_out_of_the_list() {
+    let mut ws = files(Case::Upper)
+        .file("lib/app/sub/Gone.cls", "CLASS app.sub.Gone:\nEND CLASS.\n")
+        .start_watching();
+    let answer = until(&mut ws, "a.p", "x = NEW app.sub.Go|", None, "app.sub.Gone");
+    assert!(has(answer.list(), "app.sub.Gone"), "{}", answer.summary());
+    std::fs::remove_dir_all(ws.path("lib/app/sub")).unwrap();
+    file_event(&mut ws, "lib/app/sub", 3);
+    let limit = Instant::now() + Duration::from_secs(20);
+    loop {
+        let answer = ws.complete("a.p", "x = NEW app.sub.Go|");
+        let still = match &answer {
+            Answer::List(list) => has(list, "app.sub.Gone"),
+            Answer::Null => false,
+        };
+        if !still {
+            break;
+        }
+        assert!(Instant::now() < limit, "Gone is still listed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

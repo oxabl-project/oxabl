@@ -146,12 +146,20 @@ impl Bases {
         self.listings.forget(paths);
     }
 
-    /// Drop the class listings that class files at `paths`, created or
-    /// deleted, make wrong.
+    /// Drop the class listings that class files or folders at `paths`,
+    /// created or deleted, make wrong.
     pub fn forget_classes(&self, paths: &[PathBuf]) {
         let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
         self.classes.forget(paths);
         self.classes.forget(&canonical);
+    }
+
+    /// Mark stale the class listings that a change of the class files at
+    /// `paths` may make wrong (the header of a file).
+    pub fn refresh_classes(&self, paths: &[PathBuf]) {
+        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
+        self.classes.refresh(paths);
+        self.classes.refresh(&canonical);
     }
 
     /// Drop every base and listing: the configuration or the schema changed.

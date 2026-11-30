@@ -43,6 +43,8 @@ pub struct ClassListing {
     /// reference or a directive comes before it).
     pub kind: Option<ClassKind>,
     pub is_abstract: bool,
+    /// A class that no class inherits.
+    pub is_final: bool,
 }
 
 /// The answer of [`ClassSource::classes_in`].

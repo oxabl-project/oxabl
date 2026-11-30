@@ -6,6 +6,7 @@
 mod class_name_span;
 mod completion_listing_cache;
 mod completion_paths;
+mod completion_types;
 mod conditional_references;
 mod databases;
 mod dependency_section;

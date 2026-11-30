@@ -12,7 +12,7 @@ use oxabl_lexer::{Kind, Lexer, Token};
 use oxabl_semantic::{ClassKind, ClassListing};
 
 use super::context::{TypeSlot, is_directive, is_word_byte};
-use super::header::{kind_of, read_header};
+use super::header::{ends_statement, kind_of, read_header};
 use super::rank::{self, Quality, fit, nearness};
 use super::{Candidate, Engine, Insertion, ItemData, ItemKind, LIMIT, ListedClasses};
 
@@ -79,6 +79,7 @@ struct Own {
     name: String,
     kind: ClassKind,
     is_abstract: bool,
+    is_final: bool,
 }
 
 impl Engine<'_, '_, '_, '_> {
@@ -93,8 +94,9 @@ impl Engine<'_, '_, '_, '_> {
         if let Some(dot) = word.rfind('.') {
             dotted(slot, word, &word[..=dot], &listed, &mut items);
             // A prefix that no package or type has, such as `CHARACTER.` at the
-            // end of a statement.
-            if items.is_empty() {
+            // end of a statement. A listing that is not whole may still hold
+            // it: the answer is then an incomplete list, never `null`.
+            if items.is_empty() && listed.complete {
                 return None;
             }
         } else {
@@ -163,6 +165,7 @@ impl Engine<'_, '_, '_, '_> {
             name: own.name,
             kind: Some(own.kind),
             is_abstract: own.is_abstract,
+            is_final: own.is_final,
         });
         let is_own = |class: &ClassListing| {
             own.as_ref()
@@ -189,7 +192,9 @@ impl Engine<'_, '_, '_, '_> {
         let simple: HashSet<String> = own
             .iter()
             .chain(all(listed).filter(|class| preamble.imports(&class.name)))
-            .map(|class| simple_name(&class.name).to_ascii_lowercase())
+            .map(|class| class.name.as_str())
+            .chain(preamble.explicit.iter().map(String::as_str))
+            .map(|name| simple_name(name).to_ascii_lowercase())
             .collect();
         let elsewhere = matching(listed, word, slot, |class| {
             (!preamble.imports(&class.name) && !is_own(class)).then(|| simple_name(&class.name))
@@ -260,8 +265,16 @@ impl Engine<'_, '_, '_, '_> {
                     blocked = true;
                     break;
                 }
+                // The compiler takes these before or after the `USING`
+                // statements.
+                Kind::BlockLevel | Kind::RoutineLevel => {
+                    first.get_or_insert(token.start);
+                    if !skip_statement(text, &mut tokens) {
+                        break;
+                    }
+                }
                 _ => {
-                    first = Some(token.start);
+                    first.get_or_insert(token.start);
                     break;
                 }
             }
@@ -308,12 +321,13 @@ impl Engine<'_, '_, '_, '_> {
             }
             previous = Some(token.kind);
         };
-        let (name, is_abstract) = read_header(text, &mut tokens.copied());
-        let (from, to) = name?;
+        let read = read_header(text, &mut tokens.copied());
+        let (from, to) = read.name?;
         Some(Own {
             name: text[from as usize..to as usize].to_string(),
             kind: kind_of(header.kind),
-            is_abstract,
+            is_abstract: read.is_abstract,
+            is_final: read.is_final,
         })
     }
 }
@@ -434,7 +448,8 @@ fn takes(slot: TypeSlot, class: &ClassListing) -> bool {
     };
     match slot {
         TypeSlot::New => kind == ClassKind::Class && !class.is_abstract,
-        TypeSlot::Inherits { interface: false } => kind == ClassKind::Class,
+        TypeSlot::Inherits { interface: false } => kind == ClassKind::Class && !class.is_final,
+        TypeSlot::Catch => kind == ClassKind::Class,
         TypeSlot::Inherits { interface: true } | TypeSlot::Implements => {
             kind == ClassKind::Interface
         }
@@ -506,6 +521,22 @@ fn simple_name(qualified: &str) -> &str {
 fn line_start(text: &str, at: u32) -> Option<u32> {
     let line = text[..at as usize].rfind('\n').map_or(0, |line| line + 1);
     u32::try_from(line).ok()
+}
+
+/// Read `tokens` up to the end of the statement that is open. `false` when
+/// they end first, a reference interrupts it or the text before the cursor
+/// ends in it.
+fn skip_statement(text: &str, tokens: &mut impl Iterator<Item = Token>) -> bool {
+    for token in tokens {
+        match token.kind {
+            Kind::Eof => return false,
+            Kind::IncludeReference | Kind::IncludeArgReference | Kind::Preprop => return false,
+            kind if is_directive(kind) => return false,
+            Kind::Period if ends_statement(text.as_bytes(), token) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// What a `USING` statement imports.

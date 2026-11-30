@@ -1,5 +1,5 @@
-//! The header of a class file: its kind, its declared name and `ABSTRACT`,
-//! read from the first tokens of the text.
+//! The header of a class file: its kind, its declared name, `ABSTRACT` and
+//! `FINAL`, read from the first tokens of the text.
 
 use oxabl_lexer::{Kind, Lexer, Token};
 use oxabl_semantic::ClassKind;
@@ -21,6 +21,7 @@ pub enum ClassHeader {
         name: String,
         kind: ClassKind,
         is_abstract: bool,
+        is_final: bool,
     },
     /// An include reference or a directive comes before the header: the text
     /// the compiler reads is not the text of the file.
@@ -38,12 +39,13 @@ pub fn class_header(text: &str) -> ClassHeader {
     while let Some(token) = tokens.next() {
         match token.kind {
             Kind::Class | Kind::Interface | Kind::KwEnum => {
-                let (name, is_abstract) = read_header(text, &mut tokens);
-                return match name {
+                let read = read_header(text, &mut tokens);
+                return match read.name {
                     Some((from, to)) => ClassHeader::Known {
                         name: text[from as usize..to as usize].to_string(),
                         kind: kind_of(token.kind),
-                        is_abstract,
+                        is_abstract: read.is_abstract,
+                        is_final: read.is_final,
                     },
                     None => ClassHeader::NotAClass,
                 };
@@ -78,14 +80,20 @@ pub(super) fn kind_of(keyword: Kind) -> ClassKind {
     }
 }
 
-/// The declared name (the byte range of the dotted name) and `ABSTRACT` of a
-/// header, from the tokens after its keyword, with no comment among them.
-pub(super) fn read_header(
-    text: &str,
-    tokens: &mut impl Iterator<Item = Token>,
-) -> (Option<(u32, u32)>, bool) {
+/// What a header says besides its keyword.
+pub(super) struct HeaderRead {
+    /// The byte range of the dotted name.
+    pub name: Option<(u32, u32)>,
+    pub is_abstract: bool,
+    pub is_final: bool,
+}
+
+/// The declared name, `ABSTRACT` and `FINAL` of a header, from the tokens
+/// after its keyword, with no comment among them.
+pub(super) fn read_header(text: &str, tokens: &mut impl Iterator<Item = Token>) -> HeaderRead {
     let mut name: Option<(u32, u32)> = None;
     let mut is_abstract = false;
+    let mut is_final = false;
     for token in tokens.take(HEADER_TOKENS) {
         match name {
             None => name = Some((token.start, token.end)),
@@ -93,10 +101,17 @@ pub(super) fn read_header(
                 name = Some((from, token.end));
             }
             Some(_) if token.kind == Kind::Colon => break,
-            Some(_) => is_abstract |= token.kind == Kind::Abstract,
+            Some(_) => {
+                is_abstract |= token.kind == Kind::Abstract;
+                is_final |= token.kind == Kind::Final;
+            }
         }
     }
-    (name, is_abstract)
+    HeaderRead {
+        name,
+        is_abstract,
+        is_final,
+    }
 }
 
 /// Whether `token` is a part of a dotted name: a word or a `.`.
@@ -114,7 +129,7 @@ fn is_reference(kind: Kind) -> bool {
 
 /// A period that no part of a name follows ends a statement (`app.Util.`
 /// holds periods that a word follows).
-fn ends_statement(bytes: &[u8], period: Token) -> bool {
+pub(super) fn ends_statement(bytes: &[u8], period: Token) -> bool {
     bytes
         .get(period.end as usize)
         .is_none_or(|b| !is_word_byte(*b) && *b != b'*')
@@ -129,6 +144,7 @@ mod tests {
             name: name.to_string(),
             kind,
             is_abstract,
+            is_final: false,
         }
     }
 
@@ -154,10 +170,32 @@ mod tests {
 
     #[test]
     fn statements_and_comments_before_the_header_are_skipped() {
-        let text = "/* header */\nUSING app.*.\nUSING Foo.Bar.\nBLOCK-LEVEL ON ERROR UNDO, THROW.\n// c\nCLASS app.Util FINAL:\n";
+        let text = "/* header */\nUSING app.*.\nUSING Foo.Bar.\nBLOCK-LEVEL ON ERROR UNDO, THROW.\n// c\nCLASS app.Util:\n";
         assert_eq!(
             class_header(text),
             known("app.Util", ClassKind::Class, false)
+        );
+    }
+
+    #[test]
+    fn the_header_says_final() {
+        assert_eq!(
+            class_header("CLASS app.Util FINAL:\n"),
+            ClassHeader::Known {
+                name: "app.Util".to_string(),
+                kind: ClassKind::Class,
+                is_abstract: false,
+                is_final: true,
+            }
+        );
+        assert_eq!(
+            class_header("CLASS app.Util INHERITS app.Base IMPLEMENTS app.I FINAL:\n"),
+            ClassHeader::Known {
+                name: "app.Util".to_string(),
+                kind: ClassKind::Class,
+                is_abstract: false,
+                is_final: true,
+            }
         );
     }
 
