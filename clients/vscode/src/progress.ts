@@ -325,7 +325,8 @@ function unkeyedTooltip(n: number): string {
 /**
  * Whether units without a key deserve a warning: the reason names a setting
  * that is missing, or a tenth of the workspace or more has no key. A few units
- * of encrypted source only show in the tooltip and the build log.
+ * with no key (such as encrypted source whose PROPATH has an entry that the
+ * build cannot hash) only show in the tooltip and the build log.
  */
 export function shouldWarnUnkeyed(u: Unkeyed, units: number): boolean {
   return /needs \[/.test(u.reason) || (units > 0 && u.count * 10 >= units);

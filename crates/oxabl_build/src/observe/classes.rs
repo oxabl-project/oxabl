@@ -28,7 +28,18 @@ pub fn class_listing<'a>(
             continue;
         }
         for item in walkdir::WalkDir::new(&directory).follow_links(true) {
-            let item = item.map_err(|error| format!("cannot list {entry}: {error}"))?;
+            let item = match item {
+                Ok(item) => item,
+                // A link to nothing is no class source.
+                Err(error)
+                    if error
+                        .io_error()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(format!("cannot list {entry}: {error}")),
+            };
             if !item.file_type().is_file() {
                 continue;
             }

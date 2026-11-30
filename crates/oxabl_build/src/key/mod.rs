@@ -5,6 +5,7 @@ pub mod compile_key;
 pub mod compute;
 pub mod digest;
 pub mod encode;
+pub mod encrypted;
 pub mod environment;
 pub mod image_store;
 pub mod keyability;
@@ -16,6 +17,7 @@ pub mod raw_digest;
 pub mod record;
 pub mod resolution;
 pub mod schema_image;
+pub mod tree;
 
 pub use digest::FileDigest;
 pub use environment::{Database, DatabaseInfo, Environment, Facts, Fingerprint, Library, Profile};

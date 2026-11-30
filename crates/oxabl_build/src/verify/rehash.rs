@@ -8,6 +8,7 @@ use rustc_hash::FxHashMap;
 
 use crate::key::FileDigest;
 use crate::key::digest::sha256_bytes;
+use crate::key::tree::{ReadSet, Verifier};
 use crate::refresh::{Content, Outcome};
 use crate::worker::{Worker, WorkerError};
 
@@ -28,6 +29,10 @@ pub struct Rehasher<'a> {
     dlc: &'a FxHashMap<String, [u8; 32]>,
     seen: Mutex<FxHashMap<u32, (Instant, Seen)>>,
     timeout: Duration,
+    /// The files that the keys of the units that reach encrypted source hold,
+    /// and the scan that checks them again.
+    sets: &'a [ReadSet],
+    tree: Option<&'a Verifier>,
 }
 
 impl<'a> Rehasher<'a> {
@@ -43,6 +48,24 @@ impl<'a> Rehasher<'a> {
             dlc,
             seen: Mutex::new(FxHashMap::default()),
             timeout,
+            sets: &[],
+            tree: None,
+        }
+    }
+
+    /// Also checks the read sets `sets` with `tree`.
+    pub fn with_sets(mut self, sets: &'a [ReadSet], tree: Option<&'a Verifier>) -> Rehasher<'a> {
+        self.sets = sets;
+        self.tree = tree;
+        self
+    }
+
+    /// `Ok` when every file of the read set `index` has the hash the key used,
+    /// measured after `done_at`. `Err` names the first that differs.
+    pub fn check_set(&self, index: usize, done_at: Instant) -> Result<(), String> {
+        match (self.tree, self.sets.get(index)) {
+            (Some(tree), Some(set)) => tree.check(index, set, done_at),
+            _ => Err("the files the key holds cannot be checked".to_string()),
         }
     }
 

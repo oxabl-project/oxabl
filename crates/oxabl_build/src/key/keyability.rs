@@ -114,6 +114,20 @@ impl Verdict {
     pub fn is_observable(&self) -> bool {
         !self.is_keyable() && !self.blocking
     }
+
+    /// Whether the only reasons are that an analysis failed or an include
+    /// could not be read or found, in the unit or in a class it reaches: what
+    /// encrypted source causes. A file on the PROPATH that oxabl did not find
+    /// is in the tree of the key. The caller checks that an encrypted file is
+    /// there.
+    pub fn is_unreadable_only(&self) -> bool {
+        let unreadable = |reason: &String| {
+            reason.ends_with(": analysis-failed") || reason.ends_with(": unreadable-include")
+        };
+        !self.is_keyable()
+            && self.reasons(1).iter().all(unreadable)
+            && (3..=11).all(|rule| self.reasons(rule).is_empty())
+    }
 }
 
 fn degraded_name(code: u8) -> &'static str {

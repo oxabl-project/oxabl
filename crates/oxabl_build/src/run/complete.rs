@@ -27,11 +27,13 @@ fn check_reads(
     let Some(verify) = ctx.verify.as_ref() else {
         return Ok(());
     };
-    let path = &ctx.infos[&done.unit].path;
+    let info = &ctx.infos[&done.unit];
+    let path = &info.path;
+    let set = info.read_set.and_then(|index| verify.sets.get(index));
     match done.reads.as_ref() {
         Some(Ok(xref)) => verify
             .reads
-            .check(done.unit, closure, &xref.sources)
+            .check(done.unit, closure, (&xref.sources, set))
             .map_err(|file| {
                 state.notes.push(format!(
                     "{path}: the compiler opened {file}, which is not in the closure of the unit; the unit is not cached and compiles at each build. This is a bug in the analysis of oxabl: please report it"

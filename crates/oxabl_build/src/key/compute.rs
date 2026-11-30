@@ -9,11 +9,13 @@ use super::compile_key::{
     Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, compile_key, components,
 };
 use super::digest::{FileDigest, sha256_bytes, sha256_hex};
+use super::encrypted;
 use super::environment::Environment;
 use super::keyability::{ExternalPackage, Resolved, Rules, Verdict};
 use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
+use super::tree::{ReadSet, ReadsKind, Verifier};
 use crate::config::BuildWorkspace;
 use crate::graph::Scratch;
 use crate::observe::class_listing;
@@ -45,9 +47,17 @@ pub struct UnitKey {
     pub observable: bool,
     /// The key holds the closure observed at the last compile.
     pub observed: bool,
-    /// With `observed`: the files of that closure, the listed classes and
-    /// their closures included.
+    /// With `observed` or `read_set`: the files of the closure that the key
+    /// holds, the listed classes and their closures included.
     pub observed_closure: Vec<u32>,
+    /// The unit reaches encrypted source: the key holds the files that it
+    /// could read ([`Keyed::read_sets`]), in place of a closure.
+    pub reads: Option<ReadsKind>,
+    /// With `reads`: the index of the set in [`Keyed::read_sets`].
+    pub read_set: Option<usize>,
+    /// The compile can read class r-code from `$OUT`, so it starts after
+    /// every class unit of the build.
+    pub after_classes: bool,
     /// How the class names the unit reaches resolve under every PROPATH id;
     /// only when K9 applies to it.
     pub class_resolution: Option<ClassResolution>,
@@ -84,7 +94,7 @@ impl KeyBase {
         &self,
         unit: (&str, &str, [u8; 32]),
         closure: &[ClosureFile<'_>],
-        source: ClosureSource,
+        source: ClosureSource<'_>,
         propath: usize,
     ) -> ([u8; 32], Components) {
         let (unit_path, compile_name, unit_content) = unit;
@@ -121,6 +131,11 @@ pub struct Keyed {
     pub classes: FxHashMap<usize, ClassPart>,
     /// The counts of the class resolutions; only with more than one PROPATH id.
     pub class_resolution: Option<ResolutionSummary>,
+    /// The file sets that the keys of the units that reach encrypted source
+    /// hold.
+    pub read_sets: Vec<ReadSet>,
+    /// Checks a read set again after a compile.
+    pub tree: Option<std::sync::Arc<Verifier>>,
 }
 
 fn config_error(message: String) -> PoolError {
@@ -431,8 +446,18 @@ pub fn compute(
             "class {name} is accepted as external ({entry}) but {file} also has that name; {units} units that use it are compiled without a key"
         ));
     }
+    let observable: Vec<bool> = (0..active.len())
+        .map(|k| is_observable(&verdicts[k], &layout.units[active[k]]))
+        .collect();
+    // A unit that encrypted source may stop: its read set needs the class part
+    // too.
+    let candidates: Vec<bool> = (0..active.len())
+        .map(|k| {
+            observable[k] || (verdicts[k].is_unreadable_only() && !layout.units[active[k]].class)
+        })
+        .collect();
     let wanted: BTreeSet<usize> = (0..active.len())
-        .filter(|k| is_observable(&verdicts[*k], &layout.units[active[*k]]))
+        .filter(|k| candidates[*k])
         .filter_map(|k| layout.units[active[k]].propath)
         .collect();
     let mut class_parts = class_parts(outcome, &paths, &layout, &rules, &classes, &wanted);
@@ -475,6 +500,26 @@ pub fn compute(
         propaths: propath_digests,
     };
 
+    let routes = encrypted::routes(
+        outcome,
+        &paths,
+        &settings.encrypted_reads,
+        (&active_ids, &closures),
+        &candidates,
+    );
+    let routed: Vec<_> = routes
+        .into_iter()
+        .zip(&active)
+        .map(|(route, at)| (route, layout.units[*at].propath))
+        .collect();
+    let (read_sets, set_of) = encrypted::read_sets(workspace, &base.propaths, &routed);
+    let reads = encrypted::Inputs {
+        outcome,
+        dlc_sha: &dlc_sha,
+        base: &base,
+        sets: &read_sets,
+    };
+
     let keys = parallel::map(&positions, |k| {
         let verdict = &verdicts[*k];
         let at = active[*k];
@@ -486,6 +531,13 @@ pub fn compute(
             return Err(Vec::new());
         };
         let propath = layout.units[at].propath.ok_or_else(Vec::new)?;
+        if let Some(set) = &set_of[*k] {
+            let index = set.clone().map_err(|why| vec![why])?;
+            let part = class_parts.get(&propath);
+            let unit = (outcome.name(unit), name.as_str(), unit_content);
+            let (made, ids) = reads.key(unit, (&closures[*k], part), index, propath)?;
+            return Ok((made, Made::Reads(index), ids));
+        }
         let mut ids = Vec::new();
         let (files, source) = if verdict.is_keyable() {
             let mut files = Vec::with_capacity(closures[*k].len());
@@ -522,7 +574,11 @@ pub fn compute(
             return Err(Vec::new());
         };
         let unit = (outcome.name(unit), name.as_str(), unit_content);
-        Ok((base.key(unit, &files, source, propath), source, ids))
+        let made = match source {
+            ClosureSource::Observed => Made::Observed,
+            _ => Made::Parsed,
+        };
+        Ok((base.key(unit, &files, source, propath), made, ids))
     });
 
     let mut units: Vec<UnitKey> = layout
@@ -548,14 +604,19 @@ pub fn compute(
     {
         let unit = &mut units[active[k]];
         unit.class_resolution = resolution;
-        unit.observable = is_observable(&verdict, &layout.units[active[k]]);
+        unit.observable = observable[k] && routed[k].0.is_none();
+        unit.after_classes = observable[k] || routed[k].0.is_some();
         let reasons = verdict.into_reasons();
         match key {
-            Ok(((key, parts), source, closure)) => {
+            Ok(((key, parts), made, closure)) => {
                 unit.key = Some(key);
                 unit.components = Some(parts);
-                unit.observed = source == ClosureSource::Observed;
+                unit.observed = made == Made::Observed;
                 unit.observed_closure = closure;
+                if let Made::Reads(index) = made {
+                    unit.read_set = Some(index);
+                    unit.reads = Some(read_sets.sets[index].kind);
+                }
             }
             Err(extra) => {
                 let differing: Vec<&str> = reasons
@@ -615,7 +676,18 @@ pub fn compute(
         base: Some(base),
         classes: class_parts,
         class_resolution,
+        read_sets: read_sets.sets,
+        tree: read_sets.verifier,
     })
+}
+
+/// Which kind of closure a key holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    Parsed,
+    Observed,
+    /// The set of [`Keyed::read_sets`] at this index.
+    Reads(usize),
 }
 
 /// What the resolver needs to know about the units that compile: their

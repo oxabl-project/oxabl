@@ -200,13 +200,15 @@ pub fn build(
         raw: raw_baseline.is_some(),
     });
     let verify = verifying.then(|| Verify {
-        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout),
+        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout)
+            .with_sets(&keys.keyed.read_sets, keys.keyed.tree.as_deref()),
         reads: Reads::new(
             &outcome.names,
             environment.facts.get("dlc"),
             &spec.worker_root,
             layout.rcode_directory(),
         ),
+        sets: &keys.keyed.read_sets,
     });
     let observer = observer(
         &plan,
@@ -412,6 +414,8 @@ fn info(layout: &OutputLayout, path: &str, key: &UnitKey) -> UnitInfo {
         observable: key.observable,
         observed: key.observed,
         observed_closure: key.observed_closure.clone(),
+        read_set: key.read_set,
+        after_classes: key.after_classes,
     }
 }
 
@@ -514,7 +518,7 @@ pub(crate) fn closure_of(
     unit: u32,
     scratch: &mut Scratch,
 ) -> Vec<u32> {
-    match info.observed {
+    match info.observed || info.read_set.is_some() {
         true => info.observed_closure.clone(),
         false => outcome.after.closure(unit, scratch),
     }

@@ -5,6 +5,7 @@ use super::reasons::Reason;
 use super::time::now_rfc3339;
 use crate::key::compute::UnitKey;
 use crate::key::resolution::ClassResolution;
+use crate::key::tree::ReadsKind;
 
 /// The `format` number of the plan document.
 pub const FORMAT: u32 = 1;
@@ -73,10 +74,17 @@ fn unit(plan: &Plan, path: &str, action: &str, reasons: Vec<Value>) -> Value {
     });
     if plan.keys.is_some() {
         unit["propath"] = json!(state.and_then(|s| s.propath));
-        unit["closure"] = json!(state.filter(|s| s.key.is_some()).map(|s| match s.observed {
-            true => "observed",
-            false => "parsed",
-        }));
+        unit["closure"] =
+            json!(
+                state
+                    .filter(|s| s.key.is_some())
+                    .map(|s| match (s.observed, s.reads) {
+                        (true, _) => "observed",
+                        (_, Some(ReadsKind::Tree)) => "propath-tree",
+                        (_, Some(ReadsKind::Declared)) => "declared-reads",
+                        (false, None) => "parsed",
+                    })
+            );
         if let Some(resolution) = state.and_then(|s| s.class_resolution.as_ref()) {
             unit["class_resolution"] = class_resolution(resolution);
         }

@@ -23,8 +23,14 @@ pub struct UnitInfo {
     pub observable: bool,
     /// The key holds the closure observed at the last compile.
     pub observed: bool,
-    /// With `observed`: the files of that closure, classes included.
+    /// With `observed` or `read_set`: the files of the closure that the key
+    /// holds, classes included.
     pub observed_closure: Vec<u32>,
+    /// The key holds a set of files that the unit could read, in place of a
+    /// closure: the index in `Keyed::read_sets`.
+    pub read_set: Option<usize>,
+    /// The unit starts after every class unit of the build.
+    pub after_classes: bool,
 }
 
 /// The end of one unit's compile.

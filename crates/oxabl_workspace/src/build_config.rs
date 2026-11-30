@@ -43,6 +43,12 @@ pub struct BuildConfig {
     /// Class name prefix to the library entries that supply it.
     pub external_packages: BTreeMap<String, Vec<String>>,
 
+    /// The files each encrypted file reads, by the root-relative path of the
+    /// encrypted file. An empty list says it reads none. The build trusts
+    /// this list, so it keys the unit by those files only, in place of every
+    /// file on the PROPATH.
+    pub encrypted_reads: BTreeMap<String, Vec<String>>,
+
     /// Directories for the optional compiler outputs.
     pub outputs: BuildOutputs,
 
@@ -72,6 +78,7 @@ impl Default for BuildConfig {
                 ("OpenEdge.".to_string(), vec!["$DLC".to_string()]),
                 ("Progress.".to_string(), vec!["$DLC".to_string()]),
             ]),
+            encrypted_reads: BTreeMap::new(),
             outputs: BuildOutputs::default(),
             compile: BuildCompile::default(),
             workers: BuildWorkers::default(),

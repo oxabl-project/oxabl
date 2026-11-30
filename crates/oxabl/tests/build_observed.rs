@@ -2,7 +2,8 @@
 //! analysis does not model, an include whose name it cannot compute) gets a
 //! key from the closure that its compiler reported at the last compile: the
 //! observed closure. Encrypted source never does: the compiler reports no
-//! include made inside it.
+//! include made inside it, so such a unit is keyed by the files on its PROPATH
+//! (`build_encrypted.rs`).
 
 mod common;
 
@@ -484,7 +485,7 @@ fn a_class_unit_that_cannot_compile_where_it_is_leaves_the_observed_key_in_place
 }
 
 #[test]
-fn an_encrypted_unit_never_gets_an_observed_key_and_compiles_at_each_build() {
+fn an_encrypted_unit_never_gets_an_observed_key() {
     let workspace = Built::new();
     workspace.write("src/inc/seen.i", "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n");
     workspace.write("src/enc.p", &format!("{ENCRYPTED}{{inc/seen.i}}\n"));
@@ -493,17 +494,16 @@ fn an_encrypted_unit_never_gets_an_observed_key_and_compiles_at_each_build() {
     let first = workspace.build();
     first.succeeded();
     assert!(
-        first.stderr.contains("src/enc.p looks encrypted"),
-        "{}",
+        !first.stderr.contains("no key from what the compiler read"),
+        "no closure is observed for it: {}",
         first.stderr
     );
     let plan = workspace.plan();
-    let enc = unit(&plan, "src/enc.p");
-    assert_eq!(enc["key"], Value::Null, "{plan}");
-    assert_eq!(enc["action"], "rebuild", "{plan}");
-    workspace.clear_log();
-    workspace.build().succeeded();
-    assert_eq!(workspace.compiled(), ["enc.p"], "it compiles again");
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
 }
 
 #[test]
@@ -514,19 +514,17 @@ fn a_unit_that_includes_an_encrypted_file_gets_no_observed_key() {
     workspace.write("src/use.p", &format!("{UNREADABLE}{{inc/locked.i}}\n"));
     settle();
 
-    let first = workspace.build();
-    first.succeeded();
-    assert!(
-        first.stderr.contains("src/inc/locked.i looks encrypted"),
-        "{}",
-        first.stderr
-    );
+    workspace.build().succeeded();
     let plan = workspace.plan();
-    assert_eq!(unit(&plan, "src/use.p")["key"], Value::Null, "{plan}");
+    assert_eq!(
+        unit(&plan, "src/use.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
 }
 
 #[test]
-fn a_file_of_an_observed_closure_that_turns_encrypted_takes_the_key_away() {
+fn a_file_of_an_observed_closure_that_turns_encrypted_leaves_the_observed_key() {
     let workspace = Built::new();
     workspace.write("src/inc/seen.i", "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n");
     workspace.write("src/enc.p", &format!("{UNREADABLE}{{inc/seen.i}}\n"));
@@ -541,13 +539,8 @@ fn a_file_of_an_observed_closure_that_turns_encrypted_takes_the_key_away() {
     );
     let plan = workspace.plan();
     let enc = unit(&plan, "src/enc.p");
-    assert_eq!(enc["key"], Value::Null, "{plan}");
-    assert!(
-        strings(&enc["unkeyable"])
-            .iter()
-            .any(|reason| reason == "observed-encrypted: src/inc/seen.i"),
-        "{plan}"
-    );
+    assert_eq!(enc["closure"], "propath-tree", "{plan}");
+    assert_eq!(enc["action"], "rebuild", "{plan}");
 }
 
 /// The XREF mode of each compiled unit's request, from the fake's log.

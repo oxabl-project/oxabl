@@ -1,0 +1,710 @@
+//! A unit that is XCODE-encrypted, or that reaches an encrypted file, reads
+//! includes that the compiler does not report. Its key holds every file that
+//! an include name can reach on its PROPATH, in a key kind of its own, or only
+//! the files that `[build].encrypted_reads` declares.
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::built::{Built, of_kind, unit};
+use common::cache::entries;
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// The header of the encrypted files seen so far, then bytes with the profile
+/// of random data, then text the fake AVM can read includes from.
+const ENCRYPTED: &str = "\u{13}Y/%\u{7}\t1I;%\u{11}\u{2}\u{5}\u{1b}\u{3} ((( %%% .\n";
+
+const PLAIN_INCLUDE: &str = "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n";
+
+fn encrypted(include: &str) -> String {
+    format!("{ENCRYPTED}{{{include}}}\n")
+}
+
+fn holds(cache: &Path, artifact: &str) -> bool {
+    entries(cache)
+        .iter()
+        .any(|entry| entry.join("files").join(artifact).is_file())
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("not a list: {value}"))
+        .iter()
+        .map(|item| item.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `src/enc.p` is encrypted and includes `inc/seen.i`; `src/other.p` is a
+/// plain unit.
+fn workspace() -> Built {
+    let workspace = Built::new();
+    workspace.write("src/inc/seen.i", PLAIN_INCLUDE);
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    workspace.write("src/other.p", "MESSAGE \"other\".\n");
+    workspace
+}
+
+fn key_of(plan: &Value, path: &str) -> String {
+    unit(plan, path)["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{path} has no key: {plan}"))
+        .to_string()
+}
+
+#[test]
+fn an_encrypted_unit_has_a_key_of_its_own_kind_and_a_second_build_compiles_nothing() {
+    let workspace = workspace();
+
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert!(enc["key"].is_string(), "{plan}");
+    assert_eq!(enc["closure"], "propath-tree", "{plan}");
+    assert!(strings(&enc["unkeyable"]).is_empty(), "{plan}");
+    assert_eq!(unit(&plan, "src/other.p")["closure"], "parsed", "{plan}");
+
+    workspace.build().succeeded();
+    assert_eq!(workspace.compiled(), ["enc.p", "other.p"]);
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+    workspace.clear_log();
+    workspace.build().succeeded();
+    assert!(
+        workspace.compiled().is_empty(),
+        "the second build compiles nothing: {:?}",
+        workspace.compiled()
+    );
+}
+
+#[test]
+fn an_encrypted_unit_is_written_to_a_cache_and_fetched_from_it() {
+    let cache = TempDir::new().unwrap();
+    let workspace = workspace();
+    workspace.cache_in(cache.path());
+
+    workspace.build().succeeded();
+    assert!(
+        holds(cache.path(), "r/enc.r"),
+        "a compile under a tree key is verified and cached"
+    );
+
+    workspace.remove("build/r/enc.r");
+    workspace.clear_log();
+    let run = workspace.build_with(&["--events"]);
+    run.succeeded();
+    assert!(
+        workspace.compiled().is_empty(),
+        "{:?}",
+        workspace.compiled()
+    );
+    let events = run.events();
+    let fetched: Vec<&str> = of_kind(&events, "unit-fetched")
+        .iter()
+        .map(|event| event["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(fetched, ["src/enc.p"], "{events:?}");
+}
+
+#[test]
+fn a_change_of_a_file_on_the_propath_compiles_the_unit_again() {
+    let workspace = workspace();
+    workspace.build().succeeded();
+    let before = key_of(&workspace.plan(), "src/enc.p");
+
+    for (path, text) in [
+        ("src/inc/seen.i", "DEFINE VARIABLE c AS INTEGER NO-UNDO.\n"),
+        // An include name can have any extension, and name any file below an
+        // entry.
+        ("src/inc/data.txt", "one\n"),
+        ("src/inc/data.txt", "two\n"),
+        ("src/deep/er/new.xyz", "new\n"),
+    ] {
+        workspace.write(path, text);
+        let plan = workspace.plan();
+        let enc = unit(&plan, "src/enc.p");
+        assert_eq!(enc["action"], "rebuild", "{path}: {plan}");
+        assert_ne!(key_of(&plan, "src/enc.p"), before, "{path}");
+        workspace.clear_log();
+        workspace.build().succeeded();
+        assert!(
+            workspace.compiled().contains(&"enc.p".to_string()),
+            "{path}: {:?}",
+            workspace.compiled()
+        );
+        let after = workspace.plan();
+        assert_eq!(unit(&after, "src/enc.p")["action"], "up-to-date", "{path}");
+    }
+
+    workspace.remove("src/inc/data.txt");
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "rebuild", "{plan}");
+}
+
+#[test]
+fn a_change_of_a_file_off_the_propath_does_not() {
+    let workspace = workspace();
+    workspace.write("notes/readme.txt", "one\n");
+    workspace.write("other/include.i", PLAIN_INCLUDE);
+    workspace.build().succeeded();
+    let before = key_of(&workspace.plan(), "src/enc.p");
+
+    workspace.write("notes/readme.txt", "two\n");
+    workspace.write("other/include.i", "MESSAGE \"changed\".\n");
+    workspace.write("other/new.p", "MESSAGE \"new\".\n");
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+    assert_eq!(key_of(&plan, "src/enc.p"), before);
+    workspace.clear_log();
+    workspace.build().succeeded();
+    assert!(
+        workspace.compiled().is_empty(),
+        "{:?}",
+        workspace.compiled()
+    );
+}
+
+#[test]
+fn the_state_and_the_output_of_the_build_are_not_in_the_tree() {
+    // `build` holds the r-code and the cross-reference of the build.
+    let workspace = Built::with(
+        "include_paths = [\"src\", \"build\"]",
+        "[build.outputs]\nxref = \"build/xref\"\n",
+    );
+    workspace.write("src/inc/seen.i", PLAIN_INCLUDE);
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    // `build` is absent until the first build, and its entry digest then moves
+    // once, for every unit.
+    workspace.build().succeeded();
+    assert!(workspace.exists("build/xref"), "the build wrote its xref");
+    let before = key_of(&workspace.plan(), "src/enc.p");
+
+    workspace.build().succeeded();
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+    assert_eq!(key_of(&plan, "src/enc.p"), before);
+}
+
+#[test]
+fn the_r_code_beside_the_source_is_not_in_the_tree() {
+    let workspace = workspace();
+    workspace.beside_source();
+    workspace.build().succeeded();
+    assert!(
+        workspace.exists("src/enc.r"),
+        "the r-code is beside the source"
+    );
+    let before = key_of(&workspace.plan(), "src/enc.p");
+    workspace.build().succeeded();
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+    assert_eq!(key_of(&plan, "src/enc.p"), before);
+}
+
+#[test]
+fn a_unit_that_includes_an_encrypted_file_is_keyed_by_the_tree_too() {
+    let workspace = Built::new();
+    workspace.write("src/inc/inner.i", PLAIN_INCLUDE);
+    workspace.write("src/inc/locked.i", &encrypted("inc/inner.i"));
+    workspace.write("src/use.p", "{inc/locked.i}\nMESSAGE \"use\".\n");
+    workspace.build().succeeded();
+
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/use.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
+    assert_eq!(unit(&plan, "src/use.p")["action"], "up-to-date", "{plan}");
+
+    workspace.write("src/inc/inner.i", "DEFINE VARIABLE z AS INTEGER NO-UNDO.\n");
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/use.p")["action"], "rebuild", "{plan}");
+}
+
+#[test]
+fn the_same_workspace_at_another_path_gets_the_same_key() {
+    let first = workspace();
+    let second = workspace();
+    assert_eq!(
+        key_of(&first.plan(), "src/enc.p"),
+        key_of(&second.plan(), "src/enc.p")
+    );
+}
+
+#[test]
+fn the_key_of_a_tree_is_not_the_key_of_the_same_unit_by_another_closure() {
+    let first = workspace();
+    let tree = key_of(&first.plan(), "src/enc.p");
+    first.build().succeeded();
+    // The same unit bytes with a readable include: no tree, a parsed key.
+    let second = Built::new();
+    second.write("src/inc/seen.i", PLAIN_INCLUDE);
+    second.write("src/enc.p", "{inc/seen.i}\n");
+    second.write("src/other.p", "MESSAGE \"other\".\n");
+    let parsed = key_of(&second.plan(), "src/enc.p");
+    assert_ne!(tree, parsed);
+}
+
+#[test]
+fn a_propath_entry_that_is_a_directory_under_dlc_gives_no_key_and_says_why() {
+    let workspace = workspace();
+    // The worker's own startup PROPATH holds a directory under its `$DLC`.
+    workspace.write("dlc/tty/readme", "a directory");
+    workspace.set_environment(&serde_json::json!({
+        "dlc_dir": "dlc",
+        "env": { "dlc": "/usr/dlc", "propath": "/usr/dlc/tty" },
+    }));
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"]).iter().any(|reason| reason
+            == "encrypted-propath: $DLC/tty is a directory that the build does not hash"),
+        "{plan}"
+    );
+    assert_eq!(enc["action"], "rebuild", "{plan}");
+    workspace.build().succeeded();
+    workspace.clear_log();
+    workspace.build().succeeded();
+    assert!(
+        workspace.compiled().contains(&"enc.p".to_string()),
+        "a unit with no key compiles at each build"
+    );
+    assert_eq!(
+        key_of(&plan, "src/other.p").len(),
+        64,
+        "a unit that is not encrypted keeps its key"
+    );
+}
+
+#[test]
+fn a_propath_entry_outside_the_workspace_gives_no_key_and_says_why() {
+    let parent = TempDir::new().unwrap();
+    let workspace = Built::new_in(parent.path());
+    workspace.reconfigure(
+        "root_relative_include_paths = [\"../../outside\"]\ninclude_paths = [\"src\"]",
+        "",
+    );
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    std::fs::create_dir_all(parent.path().join("outside")).unwrap();
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason.starts_with("outside-workspace: ")),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_library_directory_on_the_propath_gives_no_key_and_says_why() {
+    let workspace = Built::with(
+        "include_paths = [\"src\", \"$LIB:acme\"]",
+        "[build.libraries]\nacme = \"acme-r-code\"\n",
+    );
+    workspace.write("acme-r-code/x.r", "r-code");
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason == "unhashable-library: $LIB:acme"),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_library_file_on_the_propath_is_covered_by_its_bytes_in_the_key() {
+    let workspace = Built::with(
+        "include_paths = [\"src\", \"$LIB:acme\"]",
+        "[build.libraries]\nacme = \"libs/acme.pl\"\n",
+    );
+    workspace.write("libs/acme.pl", "library bytes");
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
+    let before = key_of(&plan, "src/enc.p");
+    workspace.write("libs/acme.pl", "another library");
+    assert_ne!(key_of(&workspace.plan(), "src/enc.p"), before);
+}
+
+#[test]
+fn a_walk_that_a_limit_cuts_gives_no_key_and_says_why() {
+    let parent = TempDir::new().unwrap();
+    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@3");
+    std::fs::create_dir_all(&marked).unwrap();
+    let workspace = Built::new_in(&marked);
+    for name in ["a", "b", "c", "d"] {
+        workspace.write(&format!("src/inc/{name}.i"), PLAIN_INCLUDE);
+    }
+    workspace.write("src/enc.p", &encrypted("inc/a.i"));
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason == "encrypted-propath: src holds more than 3 files"),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_directory_the_build_cannot_list_gives_no_key_and_says_why() {
+    if rustix::process::geteuid().is_root() {
+        // A directory with no mode can still be listed by the superuser.
+        eprintln!("skipped: the superuser lists any directory");
+        return;
+    }
+    let workspace = workspace();
+    workspace.write("src/locked/x.i", PLAIN_INCLUDE);
+    let locked = workspace.path("src/locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let plan = workspace.plan();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason.starts_with("encrypted-propath: cannot list src: ")),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_file_the_build_cannot_read_gives_no_key_and_says_why() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: the superuser reads any file");
+        return;
+    }
+    let workspace = workspace();
+    workspace.write("src/inc/secret.dat", "x\n");
+    let secret = workspace.path("src/inc/secret.dat");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let plan = workspace.plan();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason.starts_with("encrypted-propath: cannot read src/inc/secret.dat")),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_dangling_link_is_no_file_and_does_not_take_the_key_away() {
+    let workspace = workspace();
+    std::os::unix::fs::symlink("missing.i", workspace.path("src/inc/dangling.i")).unwrap();
+    let plan = workspace.plan();
+    assert!(unit(&plan, "src/enc.p")["key"].is_string(), "{plan}");
+}
+
+#[test]
+fn a_hash_cache_that_is_damaged_costs_a_read_and_not_a_wrong_key() {
+    let workspace = workspace();
+    let before = key_of(&workspace.plan(), "src/enc.p");
+    let cache = workspace.path(".oxabl/build/tree-hashes.bin");
+    assert!(cache.is_file(), "the scan keeps its hashes");
+    let mut bytes = std::fs::read(&cache).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&cache, &bytes).unwrap();
+    assert_eq!(key_of(&workspace.plan(), "src/enc.p"), before);
+    std::fs::write(&cache, b"not a cache").unwrap();
+    assert_eq!(key_of(&workspace.plan(), "src/enc.p"), before);
+}
+
+fn declared() -> Built {
+    let workspace = Built::new();
+    workspace.write("src/inc/declared.i", PLAIN_INCLUDE);
+    workspace.write("src/inc/other.i", PLAIN_INCLUDE);
+    workspace.write("src/enc.p", &encrypted("inc/declared.i"));
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = [\"src/inc/declared.i\"]\n",
+    );
+    workspace
+}
+
+#[test]
+fn a_declared_read_set_keys_the_unit_by_those_files_only() {
+    let workspace = declared();
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["closure"], "declared-reads", "{plan}");
+    assert!(enc["key"].is_string(), "{plan}");
+    workspace.build().succeeded();
+
+    workspace.write("src/inc/other.i", "MESSAGE \"undeclared\".\n");
+    workspace.write("src/more.p", "MESSAGE \"more\".\n");
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+
+    workspace.write(
+        "src/inc/declared.i",
+        "DEFINE VARIABLE d AS INTEGER NO-UNDO.\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "rebuild", "{plan}");
+    workspace.clear_log();
+    workspace.build().succeeded();
+    assert!(workspace.compiled().contains(&"enc.p".to_string()));
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "up-to-date", "{plan}");
+}
+
+#[test]
+fn a_declared_read_set_is_a_key_kind_of_its_own() {
+    let declared = declared();
+    let key = key_of(&declared.plan(), "src/enc.p");
+    let tree = Built::new();
+    tree.write("src/inc/declared.i", PLAIN_INCLUDE);
+    tree.write("src/inc/other.i", PLAIN_INCLUDE);
+    tree.write("src/enc.p", &encrypted("inc/declared.i"));
+    assert_ne!(key, key_of(&tree.plan(), "src/enc.p"));
+}
+
+#[test]
+fn a_declaration_that_reads_none_keys_the_unit_by_its_own_bytes() {
+    let workspace = declared();
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = []\n",
+    );
+    let before = key_of(&workspace.plan(), "src/enc.p");
+    workspace.write("src/inc/declared.i", "MESSAGE \"changed\".\n");
+    assert_eq!(key_of(&workspace.plan(), "src/enc.p"), before);
+    workspace.write("src/enc.p", &encrypted("inc/other.i"));
+    assert_ne!(key_of(&workspace.plan(), "src/enc.p"), before);
+}
+
+#[test]
+fn a_declared_file_that_is_missing_gives_no_key_and_says_why() {
+    let workspace = declared();
+    workspace.remove("src/inc/declared.i");
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason.starts_with("encrypted-reads: src/inc/declared.i cannot be read")),
+        "{plan}"
+    );
+}
+
+#[test]
+fn an_encrypted_file_that_is_not_declared_keeps_the_tree() {
+    let workspace = declared();
+    workspace.write("src/enc2.p", &encrypted("inc/other.i"));
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["closure"],
+        "declared-reads",
+        "{plan}"
+    );
+    assert_eq!(
+        unit(&plan, "src/enc2.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_declaration_of_a_file_that_is_not_encrypted_changes_nothing() {
+    let workspace = declared();
+    workspace.write("src/plain.p", "{inc/other.i}\n");
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/plain.p\" = []\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/plain.p")["closure"], "parsed", "{plan}");
+}
+
+#[test]
+fn a_declared_read_set_is_not_a_setting_for_an_overlay_or_a_path_outside_the_root() {
+    let workspace = declared();
+    workspace.write(
+        "overlay.toml",
+        "[build.encrypted_reads]\n\"src/enc.p\" = []\n",
+    );
+    let run = workspace.build_with(&["--plan", "--config-overlay", "overlay.toml"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("encrypted_reads"), "{}", run.stderr);
+
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = [\"../outside.i\"]\n",
+    );
+    let run = workspace.build_with(&["--plan"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("encrypted_reads"), "{}", run.stderr);
+}
+
+#[test]
+fn an_encrypted_unit_compiles_after_every_class_unit_of_the_build() {
+    let workspace = Built::new();
+    workspace.workers("count = 2");
+    workspace.write(
+        "src/pkg/Slow.cls",
+        "CLASS pkg.Slow:\n/* FAKE-SLOW */\nEND CLASS.\n",
+    );
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    workspace.write("src/inc/seen.i", PLAIN_INCLUDE);
+
+    let run = workspace.build_with(&["--events"]);
+    run.succeeded();
+
+    let events = run.events();
+    let position = |kind: &str, path: &str| {
+        events
+            .iter()
+            .position(|event| event["event"] == kind && event["path"] == path)
+            .unwrap_or_else(|| panic!("no {kind} for {path}: {events:?}"))
+    };
+    assert!(
+        position("unit-finished", "src/pkg/Slow.cls") < position("unit-started", "src/enc.p"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_class_that_includes_an_encrypted_file_gives_its_users_a_tree_key() {
+    let workspace = Built::new();
+    workspace.write("src/inc/inner.i", PLAIN_INCLUDE);
+    workspace.write("src/inc/locked.i", &encrypted("inc/inner.i"));
+    workspace.write(
+        "src/pkg/Holder.cls",
+        "CLASS pkg.Holder:\n{inc/locked.i}\nEND CLASS.\n",
+    );
+    workspace.write(
+        "src/use.p",
+        "DEFINE VARIABLE h AS pkg.Holder NO-UNDO.\nh = NEW pkg.Holder().\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/use.p")["closure"],
+        "propath-tree",
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_class_the_compile_could_read_that_has_no_key_takes_the_tree_key_away() {
+    let workspace = workspace();
+    workspace.write(
+        "src/pkg/Bad.cls",
+        "CLASS pkg.Bad:\n{{&computed}.i}\nEND CLASS.\n",
+    );
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason.starts_with("observed-class: src/pkg/Bad.cls")),
+        "{plan}"
+    );
+}
+
+/// Waits until the fake logged the start of `name`.
+fn wait_for_compile(workspace: &Built, name: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let suffix = format!(" {name}");
+    while Instant::now() < deadline {
+        let text = std::fs::read_to_string(workspace.log()).unwrap_or_default();
+        if text.lines().any(|line| line.ends_with(&suffix)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{name} never started");
+}
+
+#[test]
+fn a_file_added_to_the_propath_while_the_unit_compiles_blocks_the_cache_write() {
+    let cache = TempDir::new().unwrap();
+    let workspace = Built::new();
+    workspace.cache_in(cache.path());
+    workspace.write("src/inc/seen.i", PLAIN_INCLUDE);
+    workspace.write(
+        "src/enc.p",
+        &format!("/* FAKE-SLOW */\n{ENCRYPTED}{{inc/seen.i}}\n"),
+    );
+    workspace.write("src/other.p", "MESSAGE \"other\".\n");
+
+    let child = workspace.spawn(&[]);
+    wait_for_compile(&workspace, "enc.p");
+    workspace.write("src/inc/late.i", "DEFINE VARIABLE l AS INTEGER NO-UNDO.\n");
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        holds(cache.path(), "r/other.r"),
+        "the untouched unit is cached"
+    );
+    assert!(
+        !holds(cache.path(), "r/enc.r"),
+        "a file that appeared while it compiled may have been read"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("a file changed while they compiled"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    workspace.clear_log();
+    workspace.build().succeeded();
+    assert!(workspace.compiled().contains(&"enc.p".to_string()));
+    assert!(holds(cache.path(), "r/enc.r"), "and now caches it");
+}
+
+#[test]
+fn a_read_outside_the_propath_tree_blocks_the_cache_write() {
+    let cache = TempDir::new().unwrap();
+    let workspace = Built::new();
+    workspace.cache_in(cache.path());
+    workspace.write("data/secret.txt", "off the PROPATH\n");
+    workspace.write(
+        "src/enc.p",
+        &format!("{ENCRYPTED}\n/* FAKE-READ data/secret.txt */\n"),
+    );
+
+    let run = workspace.build();
+
+    run.succeeded();
+    assert!(!holds(cache.path(), "r/enc.r"));
+    assert!(run.stderr.contains("data/secret.txt"), "{}", run.stderr);
+}
+
+#[test]
+fn a_read_of_an_undeclared_file_blocks_the_cache_write_of_a_declared_unit() {
+    let cache = TempDir::new().unwrap();
+    let workspace = declared();
+    workspace.cache_in(cache.path());
+    workspace.write(
+        "src/enc.p",
+        &format!("{ENCRYPTED}{{inc/declared.i}}\n/* FAKE-READ src/inc/other.i */\n"),
+    );
+
+    let run = workspace.build();
+
+    run.succeeded();
+    assert!(!holds(cache.path(), "r/enc.r"));
+    assert!(run.stderr.contains("src/inc/other.i"), "{}", run.stderr);
+}
