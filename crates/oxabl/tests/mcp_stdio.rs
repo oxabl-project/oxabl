@@ -1178,11 +1178,8 @@ fn a_cancelled_build_stops_and_frees_the_workspace() {
         "a cancelled call gets no answer"
     );
     let pids = common::started_pids(&built.log());
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while pids.iter().any(|pid| common::process_exists(*pid)) {
-        assert!(Instant::now() < deadline, "a worker is still alive");
-        thread::sleep(Duration::from_millis(50));
-    }
+    assert!(!pids.is_empty(), "the log names the worker");
+    common::assert_gone(&pids, Duration::from_secs(15));
     built.remove("src/slow.p");
     let after = mcp.text("build", json!({}));
     assert!(
@@ -1192,8 +1189,85 @@ fn a_cancelled_build_stops_and_frees_the_workspace() {
 }
 
 #[test]
+fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
+    let built = project("");
+    built.workers("count = 1\ncancel_grace = \"1s\"");
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut mcp = builder(&built);
+    mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let pids = common::started_pids(&built.log());
+    assert!(!pids.is_empty(), "the log names the worker");
+
+    mcp.close_stdin();
+    let status = session_wait(&mut mcp.child);
+
+    assert!(status.success(), "{status}");
+    // The server ended only after its build: nothing is left with no owner.
+    common::assert_gone(&pids, Duration::from_secs(1));
+    built.remove("src/slow.p");
+    let next = built.build_with(&["--wait-lock", "0"]);
+    assert_eq!(next.code, 0, "the lock is free again: {}", next.stderr);
+}
+
+#[test]
+fn a_cancel_that_outlasts_the_grace_of_the_server_stops_the_workers_with_a_second_sigint() {
+    // The grace of the project is far longer than the server's wait, so the build
+    // is still stopping its workers the soft way when the wait ends.
+    let built = project("-OXABL-TEST-LIMIT:mcp.stop-grace@1500");
+    built.workers("count = 1\ncancel_grace = \"120s\"");
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut mcp = builder(&built);
+    let id = mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let pids = common::started_pids(&built.log());
+    assert!(!pids.is_empty(), "the log names the worker");
+
+    mcp.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+
+    // A `SIGKILL` of the build at the end of the wait would leave the worker alive.
+    common::assert_gone(&pids, Duration::from_secs(20));
+    built.remove("src/slow.p");
+    let after = mcp.text("build", json!({}));
+    assert!(
+        after.contains("succeeded"),
+        "the lock is free again: {after}"
+    );
+}
+
+#[test]
+fn a_build_of_a_server_that_was_killed_stops_with_its_workers() {
+    let built = project("");
+    built.workers("count = 1\ncancel_grace = \"1s\"");
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut mcp = builder(&built);
+    mcp.send_request("tools/call", json!({"name": "build", "arguments": {}}));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+    let pids = common::started_pids(&built.log());
+    assert!(!pids.is_empty(), "the log names the worker");
+
+    mcp.child.kill().unwrap();
+    mcp.child.wait().unwrap();
+
+    common::assert_gone(&pids, Duration::from_secs(15));
+}
+
+#[test]
 fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     let built = project("-OXABL-TEST-LIMIT:mcp.lock-wait@0");
+    built.workers("count = 1\ncancel_grace = \"1s\"");
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut holder = built.spawn(&[]);
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -1201,13 +1275,20 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
         assert!(Instant::now() < deadline, "the other build never started");
         thread::sleep(Duration::from_millis(25));
     }
+    let workers = common::started_pids(&built.log());
+    assert!(!workers.is_empty(), "the log names the worker");
     built.clear_log();
     let mut mcp = builder(&built);
 
     let answer = mcp.call("build", json!({}));
 
-    let _ = holder.kill();
-    let _ = holder.wait();
+    // `SIGINT` lets the build stop its workers; a kill would leave them running.
+    Command::new("kill")
+        .args(["-INT", &holder.id().to_string()])
+        .status()
+        .unwrap();
+    holder.wait().unwrap();
+    common::assert_gone(&workers, Duration::from_secs(15));
     assert_eq!(answer["isError"], true, "{answer}");
     let text = answer["content"][0]["text"].as_str().unwrap();
     assert!(

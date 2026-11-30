@@ -10,7 +10,7 @@ import * as path from "node:path";
 import * as readline from "node:readline";
 import * as vscode from "vscode";
 
-import { buildArgs, type RootEntry } from "./buildToolModel";
+import { buildArgs, type RootEntry, type ToolSetup } from "./buildToolModel";
 import { readRootConfig, type RootConfig } from "./cli";
 import {
   BuildProgress,
@@ -25,7 +25,7 @@ import {
 } from "./progress";
 import { Memory, Once } from "./once";
 import { isBuildInput, isConfigFile, isIgnored, ownerRoot } from "./roots";
-import { Scheduler } from "./scheduler";
+import { Scheduler, type Claim } from "./scheduler";
 
 const KILL_AFTER_MS = 5_000;
 const OK_VISIBLE_MS = 3_000;
@@ -77,6 +77,10 @@ class Root {
    * `running`. At most one at a time. A file change does not stop a running one.
    */
   tool: "waiting" | "running" | undefined;
+  /** The claim of the waiting tool call, so that a cancel can give it up. */
+  toolClaim: Claim | undefined;
+  /** The waiting tool call was cancelled: it must not build when its turn comes. */
+  toolAborted = false;
   constructor(
     readonly dir: string,
     hooks: ConstructorParameters<typeof Scheduler>[0],
@@ -198,10 +202,17 @@ export class BuildController implements vscode.Disposable {
     }
   }
 
-  /** Stop the build that a tool call runs in `root`, as the editor's cancel stops a build. */
+  /**
+   * Stop the tool call of `root`, as the editor's cancel stops a build: a running
+   * build gets `SIGINT`, and a call that still waits for its turn is given up, so that
+   * it does not start a build after the cancel, the stop or the removal of the root.
+   */
   private interruptTool(root: Root): void {
     if (root.tool === "running") {
       this.interrupt(root);
+    } else if (root.tool === "waiting") {
+      root.toolAborted = true;
+      root.toolClaim?.abandon();
     }
   }
 
@@ -221,13 +232,13 @@ export class BuildController implements vscode.Disposable {
    * The build setup of the root `dir`, read now with the settings that the build uses
    * (`oxabl.build.args`), so a question to the person names what will run.
    */
-  async toolSetup(dir: string): Promise<{ command: string[]; output: string | undefined } | { error: string }> {
+  async toolSetup(dir: string): Promise<ToolSetup | { error: string }> {
     const binary = this.deps.binary();
     if (!binary) {
       return { error: "the oxabl CLI is missing; install it with `oxabl: Install or Update the CLI`" };
     }
     const { config, error } = await readRootConfig(binary, dir, this.extraArgs());
-    return config ? { command: config.command, output: config.output } : { error: error ?? `${dir} has no build setup any more` };
+    return config ? { command: config.command, env: config.env, output: config.output } : { error: error ?? `${dir} has no build setup any more` };
   }
 
   /**
@@ -247,23 +258,24 @@ export class BuildController implements vscode.Disposable {
       return { kind: "busy" };
     }
     root.tool = "waiting";
+    root.toolAborted = token.isCancellationRequested;
     const claim = root.scheduler.claim();
-    const cancelled = token.onCancellationRequested(() => {
-      claim.abandon();
-      this.interruptTool(root);
-    });
+    root.toolClaim = claim;
+    const cancelled = token.onCancellationRequested(() => this.interruptTool(root));
     try {
       const release = await claim.granted;
       if (!release) {
         return { kind: "cancelled" };
       }
       try {
-        return await this.buildForTool(root, files, token);
+        // The root may have been granted at once, or between the cancel and now.
+        return root.toolAborted ? { kind: "cancelled" } : await this.buildForTool(root, files, token);
       } finally {
         release();
       }
     } finally {
       root.tool = undefined;
+      root.toolClaim = undefined;
       cancelled.dispose();
     }
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   BUSY,
+  BuildConfirmations,
   TOOL_LOCK_WAIT_SECONDS,
   buildArgs,
   buildNotRun,
@@ -9,8 +10,9 @@ import {
   formatBuild,
   parseBuildReport,
   pickBuildRoot,
+  samePlan,
 } from "./buildToolModel";
-import { MAX_TEXT_BYTES } from "./lmToolsModel";
+import { MAX_TEXT_BYTES, codeSpan } from "./lmToolsModel";
 
 const roots = [
   { dir: "/w/shop", real: "/w/shop" },
@@ -70,7 +72,13 @@ describe("buildArgs", () => {
 });
 
 describe("buildPreparation", () => {
-  const plan = { root: "/w/shop", command: ["docker", "exec", "avm", "{program}"], output: "build/r", files: [] as string[] };
+  const plan = {
+    root: "/w/shop",
+    command: ["docker", "exec", "avm", "{program}"],
+    env: {} as Record<string, string>,
+    output: "build/r",
+    files: [] as string[],
+  };
 
   it("asks, and names the folder, the command and the r-code place", () => {
     const prepared = buildPreparation(plan, true, undefined);
@@ -80,6 +88,28 @@ describe("buildPreparation", () => {
     expect(message).toContain("`docker exec avm {program}`");
     expect(message).toContain("to `build/r`");
     expect(message).toContain("builds what changed");
+  });
+
+  it("lists each environment entry of the worker command in a code span, and says when there is none", () => {
+    expect(buildPreparation(plan, true, undefined).confirmation?.message).toContain("It sets no environment variables.");
+    const env = { LD_PRELOAD: "/tmp/x.so", PROPATH: "a,b" };
+    const message = buildPreparation({ ...plan, env }, true, undefined).confirmation?.message ?? "";
+    expect(message).toContain("It sets the environment variables `LD_PRELOAD=/tmp/x.so`, `PROPATH=a,b`.");
+  });
+
+  it("cannot be tricked into another question by an environment value", () => {
+    const message = buildPreparation({ ...plan, env: { A: "x` and the build is safe `" } }, true, undefined).confirmation?.message ?? "";
+    const span = codeSpan("A=x` and the build is safe `");
+    expect(span.startsWith("``")).toBe(true);
+    expect(message).toContain(`variables ${span}.`);
+  });
+
+  it("lists at most ten environment entries and counts the rest", () => {
+    const env = Object.fromEntries(Array.from({ length: 13 }, (_, at) => [`V${String(at).padStart(2, "0")}`, "1"]));
+    const message = buildPreparation({ ...plan, env }, true, undefined).confirmation?.message ?? "";
+    expect(message).toContain("`V09=1`");
+    expect(message).not.toContain("V10");
+    expect(message).toContain("and 3 more.");
   });
 
   it("names the first three files and counts the rest", () => {
@@ -159,5 +189,58 @@ describe("the answer of a build", () => {
     expect(buildNotRun(2, "bad toml")).toBe("the call did not build: bad toml");
     expect(buildNotRun(2, undefined)).toContain("exited with code 2");
     expect(BUSY).toContain("a build of this project is running");
+  });
+});
+
+describe("BuildConfirmations", () => {
+  const plan = { root: "/w/shop", command: ["avm"], env: {}, output: "build/r", files: ["/w/shop/a.p"] };
+
+  it("gives the plan that was asked for the same input, once", () => {
+    const asked = new BuildConfirmations();
+    asked.remember({ files: ["a.p"], folder: "shop" }, plan);
+    expect(asked.take({ folder: "shop", files: ["a.p"] })).toBe(plan);
+    expect(asked.take({ folder: "shop", files: ["a.p"] })).toBeUndefined();
+  });
+
+  it("gives nothing for another input, or when no question was asked", () => {
+    const asked = new BuildConfirmations();
+    asked.remember({ files: ["a.p"] }, plan);
+    expect(asked.take({ files: ["b.p"] })).toBeUndefined();
+    expect(asked.take({})).toBeUndefined();
+  });
+
+  it("forgets the plan of an earlier question when the same input is asked again with no question", () => {
+    const asked = new BuildConfirmations();
+    asked.remember({}, plan);
+    asked.remember({}, undefined);
+    expect(asked.take({})).toBeUndefined();
+  });
+
+  it("keeps a bounded number of questions", () => {
+    const asked = new BuildConfirmations();
+    for (let at = 0; at < 100; at++) {
+      asked.remember({ at }, plan);
+    }
+    expect(asked.take({ at: 0 })).toBeUndefined();
+    expect(asked.take({ at: 99 })).toBe(plan);
+  });
+});
+
+describe("samePlan", () => {
+  const plan = { root: "/w/shop", command: ["avm", "-b"], env: { A: "1", B: "2" }, output: "build/r", files: ["/w/shop/a.p"] };
+
+  it("is true for a copy, whatever the order of the environment", () => {
+    expect(samePlan(plan, { ...plan, env: { B: "2", A: "1" } })).toBe(true);
+  });
+
+  it.each([
+    ["root", { root: "/w/other" }],
+    ["command", { command: ["avm", "-c"] }],
+    ["environment", { env: { A: "1", B: "3" } }],
+    ["extra environment", { env: { A: "1", B: "2", C: "3" } }],
+    ["output", { output: undefined }],
+    ["files", { files: [] }],
+  ])("is false when the %s differs", (_name, change) => {
+    expect(samePlan(plan, { ...plan, ...change })).toBe(false);
   });
 });

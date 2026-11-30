@@ -77,3 +77,34 @@ fn a_named_file_outside_the_graph_changes_nothing_and_says_so() {
         run.stderr
     );
 }
+
+#[test]
+fn files_are_refused_where_they_would_be_ignored() {
+    let workspace = project();
+    let named = workspace.path("src/three.p").to_string_lossy().into_owned();
+
+    for args in [
+        vec!["--print-config", "--files", &named],
+        vec!["--view", "xref", "src/three.p", "--files", &named],
+        vec!["--check-syntax", "src/three.p", "--files", &named],
+        vec!["--probe", "--files", &named],
+    ] {
+        let run = workspace.build_with(&args);
+        assert_eq!(
+            run.code, 2,
+            "{args:?} must be a usage error: {}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains("cannot be used with '--files")
+                || run.stderr.contains("--files takes effect"),
+            "{args:?} names the option: {}",
+            run.stderr
+        );
+    }
+    assert!(
+        workspace.compiled().is_empty(),
+        "a refused call started a worker: {:?}",
+        workspace.compiled()
+    );
+}

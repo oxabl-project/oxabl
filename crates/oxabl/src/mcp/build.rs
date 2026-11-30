@@ -38,9 +38,18 @@ const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 /// The bytes of standard error that this server keeps, from its end.
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
-/// How long a stopped build gets to end before it is killed. A build lets its
-/// busy workers finish their unit first.
+/// How long a stopped build gets to end on its own. A build lets its busy workers
+/// finish their unit first, for the `cancel_grace` of the project (30 s by
+/// default). After this time the build gets a second `SIGINT`, which makes it
+/// stop its workers at once, so that they are not left behind.
 const STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// How long the build gets after the second `SIGINT` before it is killed. It is
+/// the last step: a killed `oxabl build` leaves its workers running.
+const KILL_AFTER: Duration = Duration::from_secs(5);
+
+// A call that ends the server waits for the build to stop (`super::EXIT_WAIT`).
+const _: () = assert!(super::EXIT_WAIT.as_secs() > STOP_GRACE.as_secs() + KILL_AFTER.as_secs());
 
 /// How often a running call looks at its cancellation and at its child.
 const POLL: Duration = Duration::from_millis(50);
@@ -60,6 +69,7 @@ pub(super) struct WorkerTools {
     root: PathBuf,
     program: PathBuf,
     lock_wait: Duration,
+    stop_grace: Duration,
 }
 
 /// The descriptors of the tools that start a worker, in the shape of `oxabl/tools`.
@@ -132,8 +142,12 @@ impl WorkerTools {
         let lock_wait =
             oxabl_common::injected_limit_at(oxabl_common::panic_sites::MCP_LOCK_WAIT, &marked)
                 .unwrap_or(LOCK_WAIT);
+        let stop_grace =
+            oxabl_common::injected_limit_at(oxabl_common::panic_sites::MCP_STOP_GRACE, &marked)
+                .unwrap_or(STOP_GRACE);
         Ok(WorkerTools {
             lock_wait,
+            stop_grace,
             root,
             program,
         })
@@ -240,25 +254,27 @@ impl WorkerTools {
     }
 
     /// Run `oxabl` with `args` in the root and wait for it. A cancellation sends
-    /// the child `SIGINT`, as the command line's own cancel does, and kills it when
-    /// it does not end within [`STOP_GRACE`].
+    /// the child `SIGINT`, as the command line's own cancel does, a second one
+    /// after [`STOP_GRACE`], and kills it only when it still runs [`KILL_AFTER`]
+    /// later.
     fn run(&self, args: &[OsString], control: &Control<'_>) -> Result<Finished, RpcError> {
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(args)
             .current_dir(&self.root)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
-                RpcError::new(
-                    INTERNAL_ERROR,
-                    format!("cannot start {}: {error}", self.program.display()),
-                )
-            })?;
+            .stderr(Stdio::piped());
+        stop_with_parent(&mut command);
+        let mut child = command.spawn().map_err(|error| {
+            RpcError::new(
+                INTERNAL_ERROR,
+                format!("cannot start {}: {error}", self.program.display()),
+            )
+        })?;
         let stdout = read_in_thread(child.stdout.take(), MAX_STDOUT_BYTES, Keep::Start);
         let stderr = read_in_thread(child.stderr.take(), MAX_STDERR_BYTES, Keep::End);
-        let status = wait(&mut child, control);
+        let status = wait(&mut child, control, self.stop_grace);
         let (stdout, overflow) = stdout.recv().unwrap_or_default();
         let (stderr, _) = stderr.recv().unwrap_or_default();
         match status {
@@ -380,11 +396,24 @@ fn read_in_thread(
     receiver
 }
 
+/// Ask the `oxabl build` child to stop with this server: it sets a parent death
+/// signal on itself at its start (`stop_with_parent_requested`), so a server that
+/// crashes or is killed leaves no build with no owner. The child checks that this
+/// process is still its parent, so a server that ended before the child started
+/// stops it too.
+fn stop_with_parent(command: &mut Command) {
+    command.env(
+        crate::build_cmd::STOP_WITH_PARENT,
+        std::process::id().to_string(),
+    );
+}
+
 /// Wait for `child`, looking at the cancellation of the call every [`POLL`].
-fn wait(child: &mut Child, control: &Control<'_>) -> Waited {
+fn wait(child: &mut Child, control: &Control<'_>, stop_grace: Duration) -> Waited {
     let started = Instant::now();
     let mut next_report = HEARTBEAT;
     let mut stopped_at: Option<Instant> = None;
+    let mut second_at: Option<Instant> = None;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -400,14 +429,35 @@ fn wait(child: &mut Child, control: &Control<'_>) -> Waited {
             stopped_at = Some(Instant::now());
             interrupt(child);
         }
-        if stopped_at.is_some_and(|at| at.elapsed() >= STOP_GRACE) {
-            child.kill().ok();
-        }
+        stop_further(child, stopped_at, stop_grace, &mut second_at);
         if started.elapsed() >= next_report {
             control.waiting(started.elapsed());
             next_report += HEARTBEAT;
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// The steps after the first `SIGINT`: a second one after [`STOP_GRACE`], and
+/// `SIGKILL` [`KILL_AFTER`] after that.
+fn stop_further(
+    child: &mut Child,
+    stopped_at: Option<Instant>,
+    stop_grace: Duration,
+    second_at: &mut Option<Instant>,
+) {
+    let Some(stopped_at) = stopped_at else {
+        return;
+    };
+    match *second_at {
+        None if stopped_at.elapsed() >= stop_grace => {
+            *second_at = Some(Instant::now());
+            interrupt(child);
+        }
+        Some(at) if at.elapsed() >= KILL_AFTER => {
+            child.kill().ok();
+        }
+        _ => {}
     }
 }
 

@@ -5,7 +5,7 @@
 
 import * as path from "node:path";
 
-import { bound, codeSpan, type Preparation } from "./lmToolsModel";
+import { bound, codeSpan, envText, type Preparation } from "./lmToolsModel";
 import { isInside } from "./roots";
 
 /** The most failed units, and the most messages of one unit, that an answer lists. */
@@ -63,12 +63,21 @@ function pickByFiles(roots: RootEntry[], files: string[]): { dir: string } | { e
   return { dir: [...owners][0] };
 }
 
+/** The build setup of a root, read when the question is asked and again when the call runs. */
+export interface ToolSetup {
+  command: string[];
+  env: Record<string, string>;
+  output: string | undefined;
+}
+
 /** What the extension knows about a build before it asks the person. */
 export interface BuildPlan {
   /** The project directory. */
   root: string;
   /** The worker command of the project, as `--print-config` reports it. */
   command: string[];
+  /** The extra environment of the worker command, as `--print-config` reports it. */
+  env: Record<string, string>;
   /** Where the r-code goes: a directory below the root, or `undefined` for beside the sources. */
   output: string | undefined;
   /** The files to treat as changed, real paths. */
@@ -104,9 +113,62 @@ export function buildPreparation(plan: BuildPlan | undefined, trusted: boolean, 
       title: "Build with OpenEdge?",
       message:
         `Build the project in ${codeSpan(plan.root, "end")} and write r-code ${where}? ` +
-        `This runs ${codeSpan(plan.command.join(" "))} (an OpenEdge AVM, which may take a license seat). ${files}`,
+        `This runs ${codeSpan(plan.command.join(" "))} (an OpenEdge AVM, which may take a license seat). ${envText(plan.env)} ${files}`,
     },
   };
+}
+
+/** Whether two plans build the same thing in the same way. */
+export function samePlan(a: BuildPlan, b: BuildPlan): boolean {
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((value, at) => value === y[at]);
+  const envOf = (env: Record<string, string>) => Object.entries(env).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).flat();
+  return a.root === b.root && a.output === b.output && same(a.command, b.command) && same(envOf(a.env), envOf(b.env)) && same(a.files, b.files);
+}
+
+/** The most questions that wait for their call. */
+const MAX_REMEMBERED = 64;
+
+/**
+ * What the person was asked before each `oxabl_build` call: the call builds that
+ * plan and no other. `prepareInvocation` remembers the plan of its question and
+ * `invoke` takes it once. A call with no plan (the setup could not be read, no
+ * question was asked) builds nothing, so a failure of the question never lets a
+ * build through without it. The key is the input of the call, as the model gave it.
+ */
+export class BuildConfirmations {
+  private readonly plans = new Map<string, BuildPlan>();
+
+  /** The question of `input` asked about `plan`; `undefined` when it asked nothing that a build may follow. */
+  remember(input: unknown, plan: BuildPlan | undefined): void {
+    const key = JSON.stringify(canonical(input));
+    this.plans.delete(key);
+    if (plan === undefined) {
+      return;
+    }
+    this.plans.set(key, plan);
+    if (this.plans.size > MAX_REMEMBERED) {
+      this.plans.delete(this.plans.keys().next().value as string);
+    }
+  }
+
+  /** The plan that was asked for `input`; a plan is taken once. */
+  take(input: unknown): BuildPlan | undefined {
+    const key = JSON.stringify(canonical(input));
+    const plan = this.plans.get(key);
+    this.plans.delete(key);
+    return plan;
+  }
+}
+
+/** `value` with the keys of each object in order, so that equal inputs have one text. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, item]) => [key, canonical(item)]));
+  }
+  return value;
 }
 
 /** The arguments of the `oxabl build` process of a tool call. The files go last: `--files` takes every argument up to the next option. */

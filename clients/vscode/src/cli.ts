@@ -89,6 +89,8 @@ export interface RootConfig {
   ignore: string[];
   /** The worker command of the root (`[build.workers].command`), with its placeholders. */
   command: string[];
+  /** The extra environment of the worker command (`[build.workers].env`). */
+  env: Record<string, string>;
   /** Where the r-code goes: a directory (as written, relative to the root), or `undefined` for beside the sources. */
   output: string | undefined;
 }
@@ -96,6 +98,19 @@ export interface RootConfig {
 function textValue(settings: Record<string, { value?: unknown } | undefined>, key: string): string | undefined {
   const value = settings[key]?.value;
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+const ENV_PREFIX = "build.workers.env.";
+
+/** The `[build.workers].env` entries of a `--print-config` document, which lists each one as `build.workers.env.<NAME>`. */
+function workerEnv(settings: Record<string, { value?: unknown } | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, setting] of Object.entries(settings)) {
+    if (key.startsWith(ENV_PREFIX) && typeof setting?.value === "string") {
+      env[key.slice(ENV_PREFIX.length)] = setting.value;
+    }
+  }
+  return env;
 }
 
 /**
@@ -130,6 +145,7 @@ export function parsePrintConfig(stdout: string, root: string): RootConfig | und
   return {
     ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])),
     command: command.filter((part): part is string => typeof part === "string"),
+    env: workerEnv(settings),
     output,
   };
 }

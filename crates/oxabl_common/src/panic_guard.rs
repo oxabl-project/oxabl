@@ -256,6 +256,11 @@ pub mod panic_sites {
     /// another build holds, for [`injected_limit_at`](super::injected_limit_at).
     /// The marker is in the workspace root path.
     pub const MCP_LOCK_WAIT: &str = "mcp.lock-wait";
+    /// How long a cancelled `build` call of `oxabl mcp` lets its build stop on its
+    /// own before the second `SIGINT`, for
+    /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
+    /// workspace root path.
+    pub const MCP_STOP_GRACE: &str = "mcp.stop-grace";
     /// The `--fix` engine while it applies the fixes of one file: a panic
     /// marker, and the fault marker `fix.conflict` and `fix.guard`.
     pub const FIX_APPLY: &str = "fix.apply";

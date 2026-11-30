@@ -418,6 +418,7 @@ describe("preparation", () => {
     file: "/work/shop/src/a.p",
     folder: "/work/shop",
     command: ["/opt/dlc/bin/_progres", "-b", "-p", "worker.p"],
+    env: {} as Record<string, string> | undefined,
     trusted: true,
   };
 
@@ -427,6 +428,14 @@ describe("preparation", () => {
     expect(ask?.message).toContain("`/work/shop/src/a.p`");
     expect(ask?.message).toContain("`/work/shop`");
     expect(ask?.message).toContain("`/opt/dlc/bin/_progres -b -p worker.p`");
+  });
+
+  it("lists the environment of the worker command, and says when the server did not tell it", () => {
+    const listed = preparation("oxabl_compile", { path: "src/a.p" }, { ...facts, env: { LD_PRELOAD: "/tmp/x.so" } }).confirmation;
+    expect(listed?.message).toContain("It sets the environment variables `LD_PRELOAD=/tmp/x.so`.");
+    expect(preparation("oxabl_compile", { path: "src/a.p" }, facts).confirmation?.message).toContain("It sets no environment variables.");
+    const unknown = preparation("oxabl_compile", { path: "src/a.p" }, { ...facts, env: undefined }).confirmation;
+    expect(unknown?.message).toContain("Its environment variables could not be read.");
   });
 
   it("says that no command is known when none is configured", () => {
@@ -486,14 +495,23 @@ describe("codeSpan", () => {
     const span = codeSpan(long, "end");
     expect(span.endsWith("target.p`")).toBe(true);
     expect(span.startsWith("`…")).toBe(true);
-    const ask = preparation("oxabl_compile", { path: long }, { given: long, file: long, folder: long, command: undefined, trusted: true }).confirmation;
+    const ask = preparation("oxabl_compile", { path: long }, { given: long, file: long, folder: long, command: undefined, env: undefined, trusted: true }).confirmation;
     expect(ask?.message).toContain("target.p`");
   });
 });
 
 describe("parseCompileCommand", () => {
   it("reads the command of the answer", () => {
-    expect(parseCompileCommand({ command: ["/opt/dlc/bin/_progres", "-b"] })).toEqual(["/opt/dlc/bin/_progres", "-b"]);
+    expect(parseCompileCommand({ command: ["/opt/dlc/bin/_progres", "-b"] })).toEqual({ command: ["/opt/dlc/bin/_progres", "-b"], env: undefined });
+  });
+
+  it("reads the environment of the answer, and does not know it when it is not a table of texts", () => {
+    const command = ["/opt/dlc/bin/_progres"];
+    expect(parseCompileCommand({ command, env: { A: "1" } })).toEqual({ command, env: { A: "1" } });
+    expect(parseCompileCommand({ command, env: {} })).toEqual({ command, env: {} });
+    for (const env of [["A"], { A: 1 }, "A=1", null]) {
+      expect(parseCompileCommand({ command, env })?.env).toBeUndefined();
+    }
   });
 
   it("gives nothing for no command, an empty one, other values, or no object", () => {

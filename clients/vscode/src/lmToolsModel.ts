@@ -514,10 +514,47 @@ export function codeSpan(value: string, keep: "start" | "end" = "start"): string
   return `${fence}${pad}${shown}${pad}${fence}`;
 }
 
-/** The `command` of an `oxabl/compileCommand` answer, or `undefined` when it is empty or not a list of texts. */
-export function parseCompileCommand(answer: unknown): string[] | undefined {
-  const command = (answer as { command?: unknown } | null)?.command;
-  return Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === "string") ? (command as string[]) : undefined;
+/** The worker command and its extra environment, as the server reports them. */
+export interface WorkerSetup {
+  command: string[];
+  /** `undefined` when the server does not say (a server older than the question about the environment). */
+  env: Record<string, string> | undefined;
+}
+
+/**
+ * The `command` of an `oxabl/compileCommand` answer, with its `env`, or `undefined`
+ * when the command is empty or not a list of texts. An `env` that is not a table
+ * of texts is not known.
+ */
+export function parseCompileCommand(answer: unknown): WorkerSetup | undefined {
+  const { command, env } = (answer as { command?: unknown; env?: unknown } | null) ?? {};
+  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string")) {
+    return undefined;
+  }
+  const known =
+    typeof env === "object" && env !== null && !Array.isArray(env) && Object.values(env).every((value) => typeof value === "string");
+  return { command: command as string[], env: known ? (env as Record<string, string>) : undefined };
+}
+
+/** The most environment entries a question lists. */
+const MAX_SHOWN_ENV = 10;
+
+/**
+ * The environment of the worker command in the words of a question: each entry
+ * (`NAME=value`) in a code span, since it is workspace content that changes what
+ * runs (`LD_PRELOAD`, the `PROPATH` and the startup parameters of the AVM).
+ */
+export function envText(env: Record<string, string> | undefined): string {
+  if (env === undefined) {
+    return "Its environment variables could not be read.";
+  }
+  const entries = Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (entries.length === 0) {
+    return "It sets no environment variables.";
+  }
+  const shown = entries.slice(0, MAX_SHOWN_ENV).map(([name, value]) => codeSpan(`${name}=${value}`));
+  const more = entries.length > MAX_SHOWN_ENV ? ` and ${entries.length - MAX_SHOWN_ENV} more` : "";
+  return `It sets the environment variables ${shown.join(", ")}${more}.`;
 }
 
 /** What the extension knows about a compile before it asks the person. */
@@ -530,6 +567,8 @@ export interface BuildFacts {
   folder: string | undefined;
   /** The worker command that the server of the folder reports for a compile; `undefined` when none is configured or it cannot say. */
   command: string[] | undefined;
+  /** The extra environment of that command; `undefined` when the server does not say. */
+  env: Record<string, string> | undefined;
   trusted: boolean;
 }
 
@@ -576,7 +615,7 @@ export function preparation(tool: ToolName, input: Input, facts: BuildFacts | un
       title: "Compile with OpenEdge?",
       message:
         `Compile ${codeSpan(facts.file, "end")} ${compiles.asks} in the folder ${codeSpan(facts.folder ?? "", "end")} with the OpenEdge compiler? ` +
-        `This runs ${command} (an OpenEdge AVM, which may take a license seat). It writes no r-code.`,
+        `This runs ${command} (an OpenEdge AVM, which may take a license seat). ${envText(facts.env)} It writes no r-code.`,
     },
   };
 }

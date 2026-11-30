@@ -14,6 +14,37 @@ use oxabl_build::verify::policy::Policy;
 
 use crate::{build_probe, build_run, build_view};
 
+/// The environment variable by which `oxabl mcp` asks its `oxabl build` child to
+/// stop with it. Its value is the pid of the server.
+pub(crate) const STOP_WITH_PARENT: &str = "OXABL_BUILD_STOP_WITH_PARENT";
+
+/// When the environment names a server to stop with, get a `SIGINT` when it ends,
+/// as a cancel does, and stop at once when it has ended already. A safe call of
+/// the kernel in this process, so the server needs no code between `fork` and
+/// `exec`. Linux only: elsewhere the server waits for its build instead.
+#[cfg(target_os = "linux")]
+fn stop_with_parent() -> Result<(), String> {
+    let Some(server) = std::env::var(STOP_WITH_PARENT)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok())
+    else {
+        return Ok(());
+    };
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::INT))
+        .map_err(|error| format!("cannot ask for a signal when the server ends: {error}"))?;
+    // The server may have ended before the signal was set; its pid is then no longer our parent.
+    let parent = rustix::process::getppid().map(rustix::process::Pid::as_raw_nonzero);
+    match parent {
+        Some(parent) if parent.get() == server => Ok(()),
+        _ => Err("the oxabl mcp server that asked for this build has ended".to_string()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stop_with_parent() -> Result<(), String> {
+    Ok(())
+}
+
 fn fail(error: &BuildError) -> ExitCode {
     if !matches!(error, BuildError::Cancelled) {
         eprintln!("error: {error}");
@@ -104,6 +135,15 @@ pub fn run(options: Options<'_>) -> ExitCode {
         stdin,
         file,
     } = options;
+    if probe && !plan_only && !files.is_empty() {
+        return fail(&BuildError::Usage(
+            "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
+        ));
+    }
+    if let Err(reason) = stop_with_parent() {
+        eprintln!("error: {reason}");
+        return ExitCode::from(130);
+    }
     let overlay = overlay_file(config_overlay);
     let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {
         Ok(workspace) => workspace,

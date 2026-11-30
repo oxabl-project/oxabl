@@ -43,6 +43,11 @@ const REQUEST_CANCELLED: i64 = -32800;
 const MAX_QUEUED_CALLS: usize = 256;
 const MAX_QUEUED_LINES: usize = 256;
 
+/// The longest the end of the input waits for the worker to stop its call. A
+/// build gets a `SIGINT`, a second one and then `SIGKILL` (`mcp/build.rs`), and
+/// the server ends only after the build, so that no build is left with no owner.
+const EXIT_WAIT: Duration = Duration::from_secs(40);
+
 /// What the agent is told about the tools, in the answer to `initialize`.
 const INSTRUCTIONS: &str = "Questions about Progress ABL (OpenEdge 4GL) code. Give a path \
     absolute or relative to the workspace root. A line and a column count from 1. An answer \
@@ -419,8 +424,9 @@ impl<W: Write> Protocol<W> {
 /// `tools/*` to the third, the worker, which asks the daemon, one call at a time.
 /// So a client that gave up on a call can cancel it, and a client that went away
 /// ends the server, while a call still waits. The end of the input cancels the
-/// calls and ends the server at once: no answer is sent to a request that was not
-/// answered by then.
+/// calls and ends the server when they have stopped (a call that runs a child
+/// process stops it first, for at most [`EXIT_WAIT`]): no answer is sent to a
+/// request that was not answered by then.
 fn serve<B, R, W>(backend: B, mut input: R, output: W) -> std::io::Result<()>
 where
     B: Backend + 'static,
@@ -432,9 +438,14 @@ where
     });
     let in_flight: InFlight = Arc::default();
     let (jobs, job_queue) = mpsc::sync_channel(MAX_QUEUED_CALLS);
+    // The worker sends once when it ends.
+    let (worker_ended, worker_end) = mpsc::sync_channel(1);
     {
         let (output, in_flight) = (Arc::clone(&output), Arc::clone(&in_flight));
-        std::thread::spawn(move || work(backend, &job_queue, &output, &in_flight));
+        std::thread::spawn(move || {
+            work(backend, &job_queue, &output, &in_flight);
+            worker_ended.send(()).ok();
+        });
     }
     let (found, incoming) = mpsc::sync_channel(MAX_QUEUED_LINES);
     std::thread::spawn(move || {
@@ -451,28 +462,37 @@ where
         jobs,
         in_flight,
     };
-    while let Ok(next) = incoming.recv() {
-        match next {
-            Incoming::Line(line) => {
-                let line = line.trim();
-                if !line.is_empty() {
-                    protocol.handle(line)?;
+    let served = protocol.serve(&incoming);
+    // The calls stop, and the worker ends when its queue is closed. Wait for it, so
+    // that a call that runs a child process stops the child before this one ends.
+    protocol.cancel_all();
+    drop(protocol);
+    worker_end.recv_timeout(EXIT_WAIT).ok();
+    served
+}
+
+impl<W: Write> Protocol<W> {
+    /// Handle the lines of `incoming` until the input ends or fails.
+    fn serve(&self, incoming: &mpsc::Receiver<Incoming>) -> std::io::Result<()> {
+        while let Ok(next) = incoming.recv() {
+            match next {
+                Incoming::Line(line) => {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        self.handle(line)?;
+                    }
                 }
-            }
-            Incoming::NotUtf8 => protocol.output.send(&failure(
-                &Value::Null,
-                PARSE_ERROR,
-                "the message is not valid UTF-8",
-            ))?,
-            Incoming::End => break,
-            Incoming::Failed(reason) => {
-                protocol.cancel_all();
-                return Err(std::io::Error::other(reason));
+                Incoming::NotUtf8 => self.output.send(&failure(
+                    &Value::Null,
+                    PARSE_ERROR,
+                    "the message is not valid UTF-8",
+                ))?,
+                Incoming::End => break,
+                Incoming::Failed(reason) => return Err(std::io::Error::other(reason)),
             }
         }
+        Ok(())
     }
-    protocol.cancel_all();
-    Ok(())
 }
 
 /// A backend that adds the tools that start a worker (`build`, `xref`, `listing`

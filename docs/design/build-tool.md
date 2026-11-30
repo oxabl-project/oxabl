@@ -240,6 +240,8 @@ the graph is reported as `unknown-file` and changes nothing. In a build, `--file
 does, so each unit that reaches a named file gets the reason `named` and rebuilds (a cache that
 holds its key can still give its outputs, which a build reports as fetched), and a named file
 that is no node of the graph is a note of the build. `--since` stays a `--plan` option.
+`--files` is refused (exit 2) with `--view`, `--check-syntax` and `--print-config`, and with
+`--probe` unless `--plan` is also given, because those paths would drop it with no message.
 
 ### Decision per unit
 

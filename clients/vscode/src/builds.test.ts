@@ -1,0 +1,234 @@
+// The build loop and the tool builds that join it (`BuildController`). `vscode`,
+// the CLI reader and the child processes are stand-ins; the code under test is
+// the real `builds.ts` and `scheduler.ts`. The cases are about a tool call that
+// still waits for the build of the loop: Cancel Build, stop, dispose, the
+// removal of its root and its own token must give it up, and no build may start
+// after them.
+
+import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  spawned: [] as { args: string[]; child: unknown }[],
+  /** The setup of every root that `readRootConfig` finds; none removes the root. */
+  config: undefined as unknown,
+  folder: "",
+}));
+
+vi.mock("node:child_process", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { PassThrough } = await import("node:stream");
+  class FakeChild extends EventEmitter {
+    stdout = new PassThrough();
+    stderr = new PassThrough();
+    exitCode: number | null = null;
+    signalCode: string | null = null;
+    signals: string[] = [];
+    kill(signal: string): boolean {
+      this.signals.push(signal);
+      return true;
+    }
+    /** The process ends, as `SIGINT` makes `oxabl build` end. */
+    end(code: number): void {
+      this.exitCode = code;
+      this.emit("close", code);
+    }
+  }
+  return {
+    spawn: (_binary: string, args: string[]) => {
+      const child = new FakeChild();
+      state.spawned.push({ args, child });
+      return child;
+    },
+  };
+});
+
+vi.mock("./cli", () => ({
+  readRootConfig: async () => (state.config ? { config: state.config } : {}),
+}));
+
+const { disposable, item } = vi.hoisted(() => ({
+  disposable: () => ({ dispose() {} }),
+  item: () => ({ show() {}, hide() {}, dispose() {}, name: "", text: "", tooltip: "", command: undefined as unknown }),
+}));
+
+vi.mock("vscode", () => ({
+  StatusBarAlignment: { Left: 1 },
+  DiagnosticSeverity: { Error: 0, Warning: 1 },
+  Diagnostic: class {},
+  Range: class {},
+  Uri: { file: (fsPath: string) => ({ fsPath, scheme: "file" }) },
+  window: {
+    createOutputChannel: () => ({ appendLine() {}, append() {}, show() {}, dispose() {} }),
+    createStatusBarItem: item,
+    showErrorMessage: () => Promise.resolve(undefined),
+    showInformationMessage: () => Promise.resolve(undefined),
+    showWarningMessage: () => Promise.resolve(undefined),
+  },
+  languages: { createDiagnosticCollection: () => ({ set() {}, dispose() {} }) },
+  commands: { executeCommand: () => Promise.resolve() },
+  workspace: {
+    getConfiguration: () => ({ get: (key: string, fallback: unknown) => (key === "debounce" ? 0 : fallback) }),
+    findFiles: async () => [{ fsPath: path.join(state.folder, "oxabl.toml") }],
+    createFileSystemWatcher: () => ({
+      dispose() {},
+      onDidCreate: disposable,
+      onDidChange: disposable,
+      onDidDelete: disposable,
+    }),
+    onDidSaveTextDocument: disposable,
+  },
+}));
+
+import { BuildController, type ToolBuild } from "./builds";
+
+interface Child extends EventEmitter {
+  signals: string[];
+  end(code: number): void;
+}
+
+const config = { ignore: [], command: ["/opt/dlc/bin/_progres", "-b"], env: {}, output: "build/r" };
+
+let storage: string;
+let controller: BuildController;
+
+const token = () => {
+  const handlers: (() => void)[] = [];
+  return {
+    isCancellationRequested: false,
+    onCancellationRequested: (handler: () => void) => {
+      handlers.push(handler);
+      return disposable();
+    },
+    cancel() {
+      this.isCancellationRequested = true;
+      handlers.forEach((handler) => handler());
+    },
+  };
+};
+
+/** The build of the loop: it yields to a newer build and names no files. */
+const loopBuild = () => state.spawned.find((run) => run.args.includes("--yield"))?.child as Child | undefined;
+/** The builds that tool calls started. */
+const toolBuilds = () => state.spawned.filter((run) => !run.args.includes("--yield"));
+
+/** A window whose loop has a build running, and a tool call that waits for it. */
+async function waitingCall(): Promise<{ call: Promise<ToolBuild>; loop: Child; cancel: () => void }> {
+  controller = new BuildController({
+    log: { info() {}, warn() {} } as never,
+    prepare: async () => "/bin/oxabl",
+    binary: () => "/bin/oxabl",
+    storageDir: storage,
+    memory: { get: () => undefined, update: async () => undefined },
+  });
+  await controller.start();
+  await vi.waitFor(() => expect(loopBuild()).toBeDefined());
+  const own = token();
+  const call = controller.runTool(state.folder, [], own as never);
+  return { call, loop: loopBuild()!, cancel: () => own.cancel() };
+}
+
+/** The loop's build ends after the signal that it was sent. */
+async function endLoop(loop: Child): Promise<void> {
+  await vi.waitFor(() => expect(loop.signals).toContain("SIGINT"));
+  loop.end(130);
+}
+
+/** Let what a granted claim starts run: the tool's build would be spawned by now. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+beforeEach(() => {
+  storage = fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-builds-"));
+  state.folder = path.join(storage, "project");
+  fs.mkdirSync(state.folder);
+  state.spawned = [];
+  state.config = config;
+});
+
+afterEach(async () => {
+  for (const run of state.spawned) {
+    (run.child as Child).end(130);
+  }
+  await controller?.dispose().catch(() => undefined);
+  fs.rmSync(storage, { recursive: true, force: true });
+});
+
+describe("a tool call that waits for the build of the loop", () => {
+  it("starts its build when the loop's build ends on its own", async () => {
+    const { call, loop } = await waitingCall();
+
+    loop.end(1);
+    await vi.waitFor(() => expect(toolBuilds()).toHaveLength(1));
+    (toolBuilds()[0].child as Child).end(0);
+
+    expect(await call).toMatchObject({ kind: "ran", exit: 0 });
+  });
+
+  it("is given up by Cancel Build and starts no build", async () => {
+    const { call, loop } = await waitingCall();
+
+    controller.cancelBuilds();
+    await endLoop(loop);
+    await settle();
+
+    expect(await call).toEqual({ kind: "cancelled" });
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("is given up when the controller stops and starts no build", async () => {
+    const { call, loop } = await waitingCall();
+
+    controller.stop();
+    await endLoop(loop);
+    await settle();
+
+    expect(await call).toEqual({ kind: "cancelled" });
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("is given up when the window is disposed and starts no build", async () => {
+    const { call, loop } = await waitingCall();
+
+    const disposed = controller.dispose();
+    loop.end(130);
+    await disposed;
+    await settle();
+
+    expect(await call).toEqual({ kind: "cancelled" });
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("is given up when its root goes away and starts no build", async () => {
+    const { call, loop } = await waitingCall();
+
+    state.config = undefined;
+    await controller.reconfigure();
+    await endLoop(loop);
+    await settle();
+
+    expect(await call).toEqual({ kind: "cancelled" });
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("is given up by the cancel of its own token and starts no build", async () => {
+    const { call, loop, cancel } = await waitingCall();
+
+    cancel();
+    loop.end(1);
+    await settle();
+
+    expect(await call).toEqual({ kind: "cancelled" });
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("is told that a build runs when another call of the tool holds the root", async () => {
+    const { loop } = await waitingCall();
+
+    expect(await controller.runTool(state.folder, [], token() as never)).toEqual({ kind: "busy" });
+
+    loop.end(1);
+  });
+});

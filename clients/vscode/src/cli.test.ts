@@ -32,6 +32,12 @@ describe("parsePrintConfig", () => {
     expect(parsePrintConfig(config(beside), "/w/p")?.output).toBeUndefined();
   });
 
+  it("reports the environment of the worker command, one setting for each variable", () => {
+    expect(parsePrintConfig(config(full), "/w/p")?.env).toEqual({});
+    const env = { ...full, "build.workers.env.LD_PRELOAD": "/tmp/x.so", "build.workers.env.PROPATH": "a,b", "build.workers.env.TERM": 1 };
+    expect(parsePrintConfig(config(env), "/w/p")?.env).toEqual({ LD_PRELOAD: "/tmp/x.so", PROPATH: "a,b" });
+  });
+
   it("is not a build root without an output or a worker command", () => {
     expect(parsePrintConfig(config({ ...full, "build.output": "" }), "/w/p")).toBeUndefined();
     expect(parsePrintConfig(config({ ...full, "build.workers.command": [] }), "/w/p")).toBeUndefined();
