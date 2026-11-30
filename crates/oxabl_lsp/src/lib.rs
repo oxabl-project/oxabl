@@ -37,6 +37,10 @@ mod call_fill;
 pub mod capabilities;
 mod code_action;
 mod code_lens;
+#[cfg(unix)]
+mod compile_view;
+#[cfg(not(unix))]
+#[path = "compile_view_stub.rs"]
 mod compile_view;
 mod completion;
 pub mod debounce;

@@ -19,6 +19,7 @@ mod build_cmd;
 mod build_probe;
 #[cfg(unix)]
 mod build_run;
+#[cfg(unix)]
 mod build_view;
 mod display_path;
 mod explain;
