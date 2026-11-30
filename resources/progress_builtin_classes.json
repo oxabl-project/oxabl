@@ -19348,20 +19348,20 @@
       ],
       "properties": [
         {
-          "name": "&ltFile> Files",
-          "return_type": "IList"
-        },
-        {
-          "name": "&ltFolder> Folders",
-          "return_type": "IList"
-        },
-        {
           "name": "CanCreate",
           "return_type": "LOGICAL"
         },
         {
           "name": "CanWrite",
           "return_type": "LOGICAL"
+        },
+        {
+          "name": "Files",
+          "return_type": "IList<File>"
+        },
+        {
+          "name": "Folders",
+          "return_type": "IList<Folder>"
         }
       ]
     },
@@ -95697,10 +95697,6 @@
       ],
       "properties": [
         {
-          "name": "&ltToken> Tokens",
-          "return_type": "ISet"
-        },
-        {
           "name": "BaseText",
           "return_type": "CHARACTER"
         },
@@ -95711,6 +95707,10 @@
         {
           "name": "Message",
           "return_type": "CHARACTER"
+        },
+        {
+          "name": "Tokens",
+          "return_type": "ISet<Token>"
         }
       ]
     },
@@ -97832,10 +97832,6 @@
       ],
       "methods": [
         {
-          "name": "&ltRecordHeader> GetIterator",
-          "return_type": "IIterator"
-        },
-        {
           "name": "Add",
           "return_type": "OpenEdge.Messaging.IHeaders",
           "params": [
@@ -97847,6 +97843,10 @@
         },
         {
           "name": "CheckReadOnly"
+        },
+        {
+          "name": "GetIterator",
+          "return_type": "IIterator<RecordHeader>"
         },
         {
           "name": "GetLastHeader",
@@ -98039,10 +98039,6 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
-          "name": "&ltRecordHeader> GetIterator",
-          "return_type": "IIterator"
-        },
-        {
           "name": "Add",
           "return_type": "OpenEdge.Messaging.IHeaders",
           "params": [
@@ -98051,6 +98047,10 @@
               "type_name": "OpenEdge.Messaging.RecordHeader"
             }
           ]
+        },
+        {
+          "name": "GetIterator",
+          "return_type": "IIterator<RecordHeader>"
         },
         {
           "name": "GetLastHeader",
@@ -113678,16 +113678,6 @@
       ],
       "methods": [
         {
-          "name": "&ltString> GetQueryValueList",
-          "return_type": "List",
-          "params": [
-            {
-              "name": "pcName",
-              "type_name": "CHARACTER"
-            }
-          ]
-        },
-        {
           "name": "AddPathSegment",
           "params": [
             {
@@ -114101,6 +114091,16 @@
         {
           "name": "GetQueryValueCount",
           "return_type": "INTEGER",
+          "params": [
+            {
+              "name": "pcName",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "GetQueryValueList",
+          "return_type": "List<String>",
           "params": [
             {
               "name": "pcName",
@@ -118148,8 +118148,8 @@
       ],
       "methods": [
         {
-          "name": "&ltOperationArgument> BuildArguments",
-          "return_type": "Progress.Collections.IList",
+          "name": "BuildArguments",
+          "return_type": "Progress.Collections.IList<OperationArgument>",
           "params": [
             {
               "name": "poRequest",
@@ -125944,24 +125944,6 @@
           "return_type": "LOGICAL"
         },
         {
-          "name": "BindingSource:SetFields",
-          "return_type": "VOID",
-          "params": [
-            {
-              "name": "include-fields",
-              "type_name": "CHARACTER"
-            },
-            {
-              "name": "except-fields",
-              "type_name": "CHARACTER"
-            },
-            {
-              "name": "{ \"\" | INPUT parent-buffer-hdl",
-              "type_name": "HANDLE | INPUT parent-buffer-name AS CHARACTER }"
-            }
-          ]
-        },
-        {
           "name": "Dispose",
           "return_type": "VOID"
         },
@@ -125981,6 +125963,24 @@
         {
           "name": "RefreshAll",
           "return_type": "VOID"
+        },
+        {
+          "name": "SetFields",
+          "return_type": "VOID",
+          "params": [
+            {
+              "name": "include-fields",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "except-fields",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "{ \"\" | INPUT parent-buffer-hdl",
+              "type_name": "HANDLE | INPUT parent-buffer-name AS CHARACTER }"
+            }
+          ]
         }
       ],
       "properties": [
@@ -126013,19 +126013,19 @@
           "return_type": "LOGICAL"
         },
         {
-          "name": "ChildAllowEdit [ buffer-handle | buffer-name ]",
+          "name": "ChildAllowEdit",
           "return_type": "LOGICAL"
         },
         {
-          "name": "ChildAllowNew[ buffer-handle | buffer-name ]",
+          "name": "ChildAllowNew",
           "return_type": "LOGICAL"
         },
         {
-          "name": "ChildAllowRemove [ buffer-handle | buffer-name ]",
+          "name": "ChildAllowRemove",
           "return_type": "LOGICAL"
         },
         {
-          "name": "ChildInputValue[ buffer-handle | buffer-name ]",
+          "name": "ChildInputValue",
           "return_type": "Progress.Data.InputValue"
         },
         {
@@ -126033,26 +126033,20 @@
           "return_type": "INTEGER"
         },
         {
-          "name": "DEFINE VARIABLE rBindS AS Progress.Data.BindingSource NO-UNDO. DEFINE VARIABLE hQuery AS HANDLE NO-UNDO. ASSIGN rBindS = NEW Progress.Data.BindingSource",
-          "return_type": "INTEGER",
-          "params": [
-            {
-              "name": ") rBindS:MaxDataGuess = 200000. CREATE QUERY hQuery. hQuery:SET-BUFFERS(BUFFER Customer:HANDLE). hQuery:QUERY-PREPARE(\"FOR EACH Customer NO-LOCK\").",
-              "type_name": "hQuery:QUERY-OPEN("
-            }
-          ]
-        },
-        {
           "name": "Handle",
           "return_type": "HANDLE"
         },
         {
-          "name": "InputValue[ field-index | field-name ]",
+          "name": "InputValue",
           "return_type": "The data type of the corresponding buffer field."
         },
         {
           "name": "MapNullToEmptyString",
           "return_type": "LOGICAL"
+        },
+        {
+          "name": "MaxDataGuess",
+          "return_type": "INTEGER"
         },
         {
           "name": "NewRow",
@@ -126079,88 +126073,31 @@
           "return_type": "System.Object"
         },
         {
-          "name": "buffer-name:field-name",
+          "name": "UseFullFieldNames",
           "return_type": "LOGICAL"
         }
       ],
       "events": [
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS System.EventArgs"
-            }
-          ]
+          "name": "AfterFetchNextBatch"
         },
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS Progress.Data.CreateRowEventArgs"
-            }
-          ]
+          "name": "BeforeFetchNextBatch"
         },
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS Progress.Data.CancelCreateRowEventArgs"
-            }
-          ]
+          "name": "CancelCreateRow"
         },
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS Progress.Data.OffEndEventArgs"
-            }
-          ]
+          "name": "CreateRow"
         },
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS System.EventArgs"
-            }
-          ]
+          "name": "OffEnd"
         },
         {
-          "name": "VOID EventHandlerName",
-          "params": [
-            {
-              "name": "sender",
-              "type_name": "CLASS System.Object"
-            },
-            {
-              "name": "args",
-              "type_name": "CLASS Progress.Data.SortRequestEventArgs"
-            }
-          ]
+          "name": "PositionChanged"
+        },
+        {
+          "name": "SortRequest"
         }
       ]
     },
@@ -126171,7 +126108,7 @@
       "inherits": "System.EventArgs",
       "properties": [
         {
-          "name": "Band 0 Band 1 Band 2 Band 2 Band 3 Band 3 Band 1 Band 0 Band 1 Band 1 Band 0 Band 1 Band 2 Band 3 Band 3 Band 1 Band 2 Band 2 Band 1 Band 1 Band 2 Band 2 Band 3 Band 3",
+          "name": "BandIndex",
           "return_type": "INTEGER"
         },
         {
@@ -126217,7 +126154,7 @@
       "inherits": "System.EventArgs",
       "properties": [
         {
-          "name": "Band 0 Band 1 Band 2 Band 2 Band 3 Band 3 Band 1 Band 0 Band 1 Band 1 Band 0 Band 1 Band 2 Band 3 Band 3 Band 1 Band 2 Band 2 Band 1 Band 1 Band 2 Band 2 Band 3 Band 3",
+          "name": "BandIndex",
           "return_type": "INTEGER"
         },
         {
@@ -126587,7 +126524,7 @@
       ],
       "properties": [
         {
-          "name": "FileName\nproperty",
+          "name": "FileName",
           "return_type": "CHARACTER"
         }
       ]
@@ -126613,7 +126550,7 @@
           "return_type": "LOGICAL"
         },
         {
-          "name": "FileName\nproperty",
+          "name": "FileName",
           "return_type": "CHARACTER"
         }
       ]
@@ -126625,7 +126562,11 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
-          "name": "ABSTRACT Read",
+          "name": "Close",
+          "return_type": "VOID"
+        },
+        {
+          "name": "Read",
           "return_type": "INT64",
           "params": [
             {
@@ -126640,11 +126581,8 @@
               "name": "length",
               "type_name": "INT64"
             }
-          ]
-        },
-        {
-          "name": "Close",
-          "return_type": "VOID"
+          ],
+          "is_abstract": true
         },
         {
           "name": "Read",
@@ -127067,7 +127005,15 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
-          "name": "ABSTRACT Write",
+          "name": "Close",
+          "return_type": "VOID"
+        },
+        {
+          "name": "Flush",
+          "return_type": "VOID"
+        },
+        {
+          "name": "Write",
           "return_type": "INT64",
           "params": [
             {
@@ -127082,15 +127028,8 @@
               "name": "length",
               "type_name": "INT64"
             }
-          ]
-        },
-        {
-          "name": "Close",
-          "return_type": "VOID"
-        },
-        {
-          "name": "Flush",
-          "return_type": "VOID"
+          ],
+          "is_abstract": true
         },
         {
           "name": "Write",
@@ -129287,14 +129226,8 @@
           "is_static": true
         },
         {
-          "name": "USING Progress.Json.ObjectModel.* FROM PROPATH. VAR JsonArray Ja. ja = NEW JsonArray",
-          "return_type": "INTEGER",
-          "params": [
-            {
-              "name": "). ja:Add(\"A\").",
-              "type_name": "ja:Add(\"B\""
-            }
-          ]
+          "name": "Length",
+          "return_type": "INTEGER"
         }
       ]
     },
@@ -130809,6 +130742,19 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
           "name": "GetClass",
           "return_type": "Progress.Lang.Class",
           "params": [
@@ -131012,6 +130958,10 @@
           ]
         },
         {
+          "name": "GetPropertyValue",
+          "return_type": "Any data type"
+        },
+        {
           "name": "GetTypeArguments",
           "return_type": "Progress.Lang.Class EXTENT"
         },
@@ -131048,12 +130998,25 @@
           "return_type": "Progress.Reflect.Variable class EXTENT"
         },
         {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
           "name": "HasStatics",
           "return_type": "LOGICAL"
         },
         {
           "name": "HasWidgetPool",
           "return_type": "LOGICAL"
+        },
+        {
+          "name": "Invoke",
+          "return_type": "Any data type"
         },
         {
           "name": "IsA",
@@ -131074,6 +131037,10 @@
         },
         {
           "name": "IsAbstract",
+          "return_type": "LOGICAL"
+        },
+        {
+          "name": "IsAnnotation",
           "return_type": "LOGICAL"
         },
         {
@@ -131113,35 +131080,7 @@
           "return_type": "Progress.Lang.Object"
         },
         {
-          "name": "[ return-value = ] class-object-reference:GetPropertyValue",
-          "return_type": "Any data type",
-          "params": [
-            {
-              "name": "object-reference",
-              "type_name": "Progress.Lang.Object"
-            },
-            {
-              "name": "property-name",
-              "type_name": "CHARACTER"
-            }
-          ]
-        },
-        {
-          "name": "[ return-value = ] class-reference:Invoke",
-          "return_type": "Any data type",
-          "params": [
-            {
-              "name": "object-reference",
-              "type_name": "Progress.Lang.Object"
-            },
-            {
-              "name": "method-name",
-              "type_name": "CHARACTER"
-            }
-          ]
-        },
-        {
-          "name": "class-object-reference:SetPropertyValue",
+          "name": "SetPropertyValue",
           "return_type": "VOID",
           "params": [
             {
@@ -131268,21 +131207,16 @@
       ],
       "properties": [
         {
+          "name": "CallStack",
+          "return_type": "CHARACTER"
+        },
+        {
           "name": "NumMessages",
           "return_type": "INTEGER"
         },
         {
           "name": "Severity",
           "return_type": "INTEGER"
-        },
-        {
-          "name": "file-name at line line-number",
-          "return_type": "CHARACTER",
-          "params": [
-            {
-              "type_name": "full-file-name"
-            }
-          ]
         }
       ]
     },
@@ -131383,20 +131317,8 @@
           "return_type": "INTEGER"
         },
         {
-          "name": "DEFINE VARIABLE ccid AS CHARACTER NO-UNDO. ccid= SUBSTRING",
-          "return_type": "CHARACTER",
-          "params": [
-            {
-              "name": "BASE64-ENCODE",
-              "type_name": "(GENERATE-UUID)"
-            },
-            {
-              "type_name": "1"
-            },
-            {
-              "type_name": "22"
-            }
-          ]
+          "name": "ClientContextId",
+          "return_type": "CHARACTER"
         },
         {
           "name": "ProcedureName",
@@ -131559,21 +131481,16 @@
       ],
       "properties": [
         {
+          "name": "CallStack",
+          "return_type": "CHARACTER"
+        },
+        {
           "name": "NumMessages",
           "return_type": "INTEGER"
         },
         {
           "name": "Severity",
           "return_type": "INTEGER"
-        },
-        {
-          "name": "file-name at line line-number",
-          "return_type": "CHARACTER",
-          "params": [
-            {
-              "type_name": "full-file-name"
-            }
-          ]
         }
       ]
     },
@@ -131596,13 +131513,8 @@
       "inherits": "Progress.Lang.Object",
       "properties": [
         {
-          "name": "file-name at line line-number",
-          "return_type": "CHARACTER",
-          "params": [
-            {
-              "type_name": "full-file-name"
-            }
-          ]
+          "name": "CallStack",
+          "return_type": "CHARACTER"
         }
       ]
     },
@@ -131709,8 +131621,30 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
           "name": "GetParameters",
           "return_type": "Progress.Reflect.Parameter class EXTENT"
+        },
+        {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
         },
         {
           "name": "Invoke",
@@ -131733,16 +131667,16 @@
           "return_type": "Progress.Reflect.AccessMode enumeration"
         },
         {
-          "name": "CLASS ClassA: METHOD PUBLIC VOID MethodA: MESSAGE \"A method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS. CLASS ClassB INHERITS ClassA: END CLASS. CLASS ClassC INHERITS ClassB: METHOD PUBLIC OVERRIDE VOID MethodA: MESSAGE \"An overriden method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS.",
-          "return_type": "Progress.Lang.Class"
-        },
-        {
-          "name": "Name\nproperty",
+          "name": "Name",
           "return_type": "CHARACTER"
         },
         {
           "name": "NumParameters",
           "return_type": "INTEGER"
+        },
+        {
+          "name": "OriginatingClass",
+          "return_type": "Progress.Lang.Class"
         }
       ]
     },
@@ -131794,8 +131728,30 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
           "name": "GetHandlerParameters",
           "return_type": "Progress.Reflect.Parameter EXTENT"
+        },
+        {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
         },
         {
           "name": "ToString",
@@ -131808,7 +131764,7 @@
           "return_type": "Progress.Reflect.AccessMode enumeration"
         },
         {
-          "name": "CLASS ClassA: METHOD PUBLIC VOID MethodA: MESSAGE \"A method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS. CLASS ClassB INHERITS ClassA: END CLASS. CLASS ClassC INHERITS ClassB: METHOD PUBLIC OVERRIDE VOID MethodA: MESSAGE \"An overriden method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS.",
+          "name": "DeclaringClass",
           "return_type": "Progress.Lang.Class"
         },
         {
@@ -131820,16 +131776,20 @@
           "return_type": "LOGICAL"
         },
         {
-          "name": "IsStatic\nproperty",
+          "name": "IsStatic",
           "return_type": "LOGICAL"
         },
         {
-          "name": "Name\nproperty",
+          "name": "Name",
           "return_type": "CHARACTER"
         },
         {
           "name": "NumHandlerParameters",
           "return_type": "INTEGER"
+        },
+        {
+          "name": "OriginatingClass",
+          "return_type": "Progress.Lang.Class"
         }
       ]
     },
@@ -131908,8 +131868,30 @@
       "inherits": "Progress.Lang.Object",
       "methods": [
         {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
           "name": "GetParameters",
           "return_type": "Progress.Reflect.Parameter class EXTENT"
+        },
+        {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
         },
         {
           "name": "Invoke",
@@ -131946,7 +131928,7 @@
           "return_type": "Progress.Reflect.AccessMode enumeration"
         },
         {
-          "name": "CLASS ClassA: METHOD PUBLIC VOID MethodA: MESSAGE \"A method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS. CLASS ClassB INHERITS ClassA: END CLASS. CLASS ClassC INHERITS ClassB: METHOD PUBLIC OVERRIDE VOID MethodA: MESSAGE \"An overriden method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS.",
+          "name": "DeclaringClass",
           "return_type": "Progress.Lang.Class"
         },
         {
@@ -131962,16 +131944,20 @@
           "return_type": "LOGICAL"
         },
         {
-          "name": "IsStatic\nproperty",
+          "name": "IsStatic",
           "return_type": "LOGICAL"
         },
         {
-          "name": "Name\nproperty",
+          "name": "Name",
           "return_type": "CHARACTER"
         },
         {
           "name": "NumParameters",
           "return_type": "INTEGER"
+        },
+        {
+          "name": "OriginatingClass",
+          "return_type": "Progress.Lang.Class"
         },
         {
           "name": "ReturnExtent",
@@ -132016,7 +132002,7 @@
           "return_type": "Progress.Reflect.ParameterMode enumeration"
         },
         {
-          "name": "Name\nproperty",
+          "name": "Name",
           "return_type": "CHARACTER"
         },
         {
@@ -132175,6 +132161,28 @@
           ]
         },
         {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
           "name": "Set",
           "return_type": "VOID",
           "params": [
@@ -132241,10 +132249,6 @@
           "return_type": "Progress.Reflect.AccessMode enumeration"
         },
         {
-          "name": "CLASS ClassA: METHOD PUBLIC VOID MethodA: MESSAGE \"A method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS. CLASS ClassB INHERITS ClassA: END CLASS. CLASS ClassC INHERITS ClassB: METHOD PUBLIC OVERRIDE VOID MethodA: MESSAGE \"An overriden method has been called.\" VIEW-AS ALERT-BOX. END METHOD. END CLASS.",
-          "return_type": "Progress.Lang.Class"
-        },
-        {
           "name": "DataType",
           "return_type": "Progress.Reflect.DataType enumeration"
         },
@@ -132253,16 +132257,24 @@
           "return_type": "CHARACTER"
         },
         {
+          "name": "DeclaringClass",
+          "return_type": "Progress.Lang.Class"
+        },
+        {
           "name": "Extent",
           "return_type": "INTEGER"
         },
         {
-          "name": "IsStatic\nproperty",
+          "name": "IsStatic",
           "return_type": "LOGICAL"
         },
         {
-          "name": "Name\nproperty",
+          "name": "Name",
           "return_type": "CHARACTER"
+        },
+        {
+          "name": "OriginatingClass",
+          "return_type": "Progress.Lang.Class"
         }
       ]
     },
@@ -132360,7 +132372,7 @@
       "page": "Progress.Util.DateTimeHelper-class.html",
       "methods": [
         {
-          "name": "DateTimeHelper:Create",
+          "name": "Create",
           "return_type": "DATETIME",
           "params": [
             {
@@ -132377,7 +132389,7 @@
       "page": "Progress.Util.DecimalHelper-class.html",
       "methods": [
         {
-          "name": "DecimalHelper:Create",
+          "name": "Create",
           "return_type": "DECIMAL",
           "params": [
             {
@@ -132394,7 +132406,7 @@
       "page": "Progress.Util.EnumHelper-class.html",
       "methods": [
         {
-          "name": "EnumHelper:Add",
+          "name": "Add",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132409,7 +132421,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:And",
+          "name": "And",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132424,7 +132436,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:AreEqual",
+          "name": "AreEqual",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132439,7 +132451,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:AreNotEqual",
+          "name": "AreNotEqual",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132454,7 +132466,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:Complement",
+          "name": "Complement",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132465,7 +132477,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:IsGreater",
+          "name": "IsGreater",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132480,7 +132492,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:IsGreaterOrEqual",
+          "name": "IsGreaterOrEqual",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132495,7 +132507,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:IsLess",
+          "name": "IsLess",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132510,7 +132522,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:IsLessOrEqual",
+          "name": "IsLessOrEqual",
           "return_type": "LOGICAL",
           "params": [
             {
@@ -132525,7 +132537,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:Or",
+          "name": "Or",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132540,7 +132552,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:Subtract",
+          "name": "Subtract",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132555,7 +132567,7 @@
           "is_static": true
         },
         {
-          "name": "EnumHelper:Xor",
+          "name": "Xor",
           "return_type": "System.Enum",
           "params": [
             {
@@ -132577,7 +132589,7 @@
       "page": "Progress.Util.ResourceHelper-class.html",
       "methods": [
         {
-          "name": "ResourceHelper:Load",
+          "name": "Load",
           "return_type": "System.Resources.ResXResourceSet",
           "params": [
             {
@@ -132599,7 +132611,7 @@
       "page": "Progress.Util.StringHelper-class.html",
       "methods": [
         {
-          "name": "StringHelper:Create",
+          "name": "Create",
           "return_type": "CHARACTER",
           "params": [
             {
@@ -132616,7 +132628,7 @@
       "page": "Progress.Util.TypeHelper-class.html",
       "methods": [
         {
-          "name": "TypeHelper:GetType",
+          "name": "GetType",
           "params": [
             {
               "name": "class-name",
@@ -132669,14 +132681,8 @@
           "return_type": "Progress.Windows.IForm"
         },
         {
-          "name": "USING System.Windows.Forms.* FROM ASSEMBLY. USING Progress.Windows.* FROM ASSEMBLY. DEFINE VARIABLE win1 AS HANDLE NO-UNDO. DEFINE VARIABLE form1 AS Progress.Windows.Form NO-UNDO. /* Create a form */ form1 = NEW Progress.Windows.Form",
-          "return_type": "HANDLE",
-          "params": [
-            {
-              "name": "). form1:TEXT = \"Form1\". form1:Show(). /* Create a window */ CREATE WINDOW win1 ASSIGN TITLE = \"Win1\" HEIGHT-CHARS = 5 WIDTH-CHARS = 35 VISIBLE = TRUE SENSITIVE = TRUE. /* Make the form the parent of the window */ win1:PARENT = form1:ProWinHandle. WAIT-FOR Application:RUN(",
-              "type_name": "form1"
-            }
-          ]
+          "name": "ProWinHandle",
+          "return_type": "HANDLE"
         }
       ]
     },
@@ -132698,14 +132704,8 @@
           "return_type": "Progress.Windows.IForm"
         },
         {
-          "name": "USING System.Windows.Forms.* FROM ASSEMBLY. USING Progress.Windows.* FROM ASSEMBLY. DEFINE VARIABLE win1 AS HANDLE NO-UNDO. DEFINE VARIABLE form1 AS Progress.Windows.Form NO-UNDO. /* Create a form */ form1 = NEW Progress.Windows.Form",
-          "return_type": "HANDLE",
-          "params": [
-            {
-              "name": "). form1:TEXT = \"Form1\". form1:Show(). /* Create a window */ CREATE WINDOW win1 ASSIGN TITLE = \"Win1\" HEIGHT-CHARS = 5 WIDTH-CHARS = 35 VISIBLE = TRUE SENSITIVE = TRUE. /* Make the form the parent of the window */ win1:PARENT = form1:ProWinHandle. WAIT-FOR Application:RUN(",
-              "type_name": "form1"
-            }
-          ]
+          "name": "ProWinHandle",
+          "return_type": "HANDLE"
         }
       ]
     },
@@ -132723,14 +132723,8 @@
           "return_type": "Progress.Windows.IForm"
         },
         {
-          "name": "USING System.Windows.Forms.* FROM ASSEMBLY. USING Progress.Windows.* FROM ASSEMBLY. DEFINE VARIABLE win1 AS HANDLE NO-UNDO. DEFINE VARIABLE form1 AS Progress.Windows.Form NO-UNDO. /* Create a form */ form1 = NEW Progress.Windows.Form",
-          "return_type": "HANDLE",
-          "params": [
-            {
-              "name": "). form1:TEXT = \"Form1\". form1:Show(). /* Create a window */ CREATE WINDOW win1 ASSIGN TITLE = \"Win1\" HEIGHT-CHARS = 5 WIDTH-CHARS = 35 VISIBLE = TRUE SENSITIVE = TRUE. /* Make the form the parent of the window */ win1:PARENT = form1:ProWinHandle. WAIT-FOR Application:RUN(",
-              "type_name": "form1"
-            }
-          ]
+          "name": "ProWinHandle",
+          "return_type": "HANDLE"
         }
       ]
     },

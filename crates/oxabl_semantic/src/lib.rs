@@ -20,6 +20,7 @@
 //! create no dependency edges. Member names, arity, and types are not checked.
 
 mod builtin_classes;
+mod builtin_members;
 mod builtins;
 mod check;
 mod coercion;
@@ -38,7 +39,10 @@ mod surface;
 mod symbol;
 mod types;
 
-pub use builtin_classes::{BuiltinClass, builtin_class};
+pub use builtin_classes::{BuiltinClass, all_builtin_classes, builtin_class};
+pub use builtin_members::{
+    BuiltinMember, BuiltinMemberKind, MAX_BUILTIN_SUPERTYPES, builtin_class_named, builtin_surface,
+};
 pub use builtins::SYSTEM_HANDLES;
 pub use check::check_pass;
 pub use coercion::{

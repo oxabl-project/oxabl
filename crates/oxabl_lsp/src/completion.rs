@@ -271,6 +271,9 @@ fn resolve_query(data: &Value) -> Option<ResolveQuery> {
     if let Some(doc) = data.get("doc").and_then(Value::as_u64) {
         return Some(ResolveQuery::Doc(u16::try_from(doc).ok()?));
     }
+    if let Some(key) = data.get("reference").and_then(Value::as_str) {
+        return Some(ResolveQuery::Reference(key.to_string()));
+    }
     if let Some(path) = data.get("path").and_then(Value::as_str) {
         let entry = data.get("entry").and_then(Value::as_str)?;
         return Some(ResolveQuery::Path {
@@ -343,6 +346,7 @@ fn render(
                 ItemData::Path(data) => {
                     Some(json!({ "path": data.path, "entry": data.entry.to_string_lossy() }))
                 }
+                ItemData::Reference(key) => Some(json!({ "reference": key })),
                 ItemData::Member(data) => Some(json!({
                     "base": base,
                     "class": data.class,

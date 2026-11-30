@@ -527,7 +527,8 @@ fn no_type_prefix_gives_null() {
         .list();
 }
 
-/// T21: with no include path, no class is listed and the list says so.
+/// T21: with no include path, no class of the workspace is listed and the
+/// list says so; the built-in classes still come.
 #[test]
 fn with_no_include_path_the_list_has_no_class_and_is_incomplete() {
     let mut ws = Files::config_n(Case::Upper)
@@ -535,7 +536,8 @@ fn with_no_include_path_the_list_has_no_class_and_is_incomplete() {
         .start();
     let answer = ws.complete("t.p", "DEFINE VARIABLE o AS Ut|");
     let list = answer.list();
-    assert!(list.items.is_empty(), "{}", list.summary());
+    list.lacks(&["Util"]);
+    list.contains(CLASS, &["UtilityContext"]);
     assert!(list.incomplete);
     let answer = ws.complete("u.p", "DEFINE VARIABLE o AS INT|");
     answer.list().contains(KEYWORD, &["INTEGER", "INT64"]);
@@ -804,4 +806,84 @@ fn a_deleted_folder_takes_its_classes_out_of_the_list() {
         assert!(Instant::now() < limit, "Gone is still listed");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The documented built-in classes are offered where the position takes them.
+/// `Progress.Lang` is imported by every file, so its classes keep their
+/// simple name; any other package adds its `USING`.
+#[test]
+fn the_built_in_classes_are_offered_in_the_type_slots() {
+    let mut ws = files(Case::Upper).start();
+    let answer = ws.complete("b1.p", "DEFINE VARIABLE o AS AppErr|");
+    let list = answer.list();
+    let app = item(list, "AppError");
+    assert_eq!(new_text(app), "AppError");
+    assert!(edits(app).is_empty(), "Progress.Lang needs no USING");
+    assert_eq!(app["detail"], "Progress.Lang.AppError");
+
+    // Two packages have a `HashMap`: one item for each.
+    let answer = ws.complete("b2.p", "DEFINE VARIABLE m AS HashM|");
+    let list = answer.list();
+    let map = list
+        .items
+        .iter()
+        .find(|i| i["detail"] == "Progress.Collections.HashMap")
+        .unwrap_or_else(|| panic!("{}", list.summary()));
+    assert_eq!(new_text(map), "HashMap");
+    let added = edits(map);
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert!(
+        added[0].2.contains("USING Progress.Collections.HashMap."),
+        "{added:?}"
+    );
+
+    // A qualified word lists the types of the package.
+    let answer = ws.complete_trigger("b3.p", "DEFINE VARIABLE m AS Progress.Collections.|", ".");
+    let list = answer.list();
+    for name in ["Progress.Collections.HashMap", "Progress.Collections.IMap"] {
+        assert!(has(list, name), "{name} in {}", list.summary());
+    }
+
+    // `USING` takes the packages and the types.
+    let answer = ws.complete_trigger("b4.p", "USING Progress.|", ".");
+    let list = answer.list();
+    assert!(has(list, "Progress.Lang"), "{}", list.summary());
+    assert!(has(list, "Progress.*"), "{}", list.summary());
+}
+
+/// The kinds that a position rejects are not offered among the built-in
+/// classes: an interface after `NEW`, a class after `IMPLEMENTS`, a final
+/// class or an enum after `INHERITS`, an enum after `CATCH ... AS`.
+#[test]
+fn the_built_in_classes_follow_the_rules_of_the_position() {
+    let mut ws = files(Case::Upper).start();
+    let (map, imap) = ("Progress.Collections.HashMap", "Progress.Collections.IMap");
+    let answer = ws.complete_trigger("k1.p", "x = NEW Progress.Collections.|", ".");
+    let list = answer.list();
+    assert!(has(list, map) && !has(list, imap), "{}", list.summary());
+
+    let answer = ws.complete_trigger("k2.cls", "CLASS Foo IMPLEMENTS Progress.Collections.|", ".");
+    let list = answer.list();
+    assert!(has(list, imap) && !has(list, map), "{}", list.summary());
+
+    // `OpenEdge.Logging.Logger` is documented final.
+    let answer = ws.complete_trigger("k3.cls", "CLASS Foo INHERITS OpenEdge.Logging.|", ".");
+    let list = answer.list();
+    assert!(!has(list, "OpenEdge.Logging.Logger"), "{}", list.summary());
+    assert!(
+        has(list, "OpenEdge.Logging.LogMessage"),
+        "{}",
+        list.summary()
+    );
+
+    let answer = ws.complete_trigger("k4.cls", "CLASS Foo INHERITS Progress.IO.|", ".");
+    let list = answer.list();
+    assert!(!has(list, "Progress.IO.ByteOrder"), "an enum is no parent");
+    assert!(has(list, "Progress.IO.InputStream"), "{}", list.summary());
+
+    let marked = "DO ON ERROR UNDO, LEAVE:\n    CATCH e AS Progress.IO.|";
+    let answer = ws.complete_trigger("k5.p", marked, ".");
+    let list = answer.list();
+    assert!(!has(list, "Progress.IO.ByteOrder"), "{}", list.summary());
+    assert!(has(list, "Progress.IO.InputStream"), "{}", list.summary());
 }

@@ -163,9 +163,17 @@ fn an_explicit_using_of_a_type_outside_the_listing_takes_its_simple_name() {
     let catalog = app();
     let marked = "USING Progress.Lang.Object.\nDEFINE VARIABLE o AS Obj|";
     let list = ask(&catalog, "t.p", marked, None).expect("a list");
-    let object = list.items.iter().find(|i| i.label == "Object").unwrap();
+    let named = |class: &str| {
+        list.items
+            .iter()
+            .find(|i| i.label == "Object" && i.detail.as_deref() == Some(class))
+            .unwrap_or_else(|| panic!("{class} in {:?}", labels(&list)))
+    };
+    let object = named("app.Object");
     assert_eq!(object.insert, "app.Object", "the simple name is taken");
     assert!(object.additional_edits.is_empty());
+    // The built-in class that the `USING` names is the one with the simple name.
+    assert_eq!(named("Progress.Lang.Object").insert, "Object");
 }
 
 #[test]

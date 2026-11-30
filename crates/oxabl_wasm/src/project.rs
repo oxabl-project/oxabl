@@ -168,6 +168,9 @@ enum WireResolveData {
     Doc {
         doc: u16,
     },
+    Reference {
+        key: String,
+    },
     Symbol {
         generation: u64,
         path: String,
@@ -601,6 +604,7 @@ impl ProjectState {
         };
         let documentation = match data {
             WireResolveData::Doc { doc } => completion::keyword_documentation(doc),
+            WireResolveData::Reference { key } => completion::reference_documentation(&key),
             WireResolveData::Path { path, entry } => {
                 Some(completion::path_documentation(&path, Path::new(&entry)))
             }
@@ -1090,6 +1094,7 @@ fn completion_item_data(
         // An edit of the answer, never data to resolve.
         completion::ItemData::None | completion::ItemData::Using(_) => None,
         completion::ItemData::Doc(doc) => Some(WireResolveData::Doc { doc }),
+        completion::ItemData::Reference(key) => Some(WireResolveData::Reference { key }),
         completion::ItemData::Symbol(symbol) => Some(WireResolveData::Symbol {
             generation,
             path: rel_path.to_string(),

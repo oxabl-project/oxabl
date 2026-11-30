@@ -266,11 +266,21 @@ fn an_enum_type_name_gives_its_members() {
 /// M10.
 #[test]
 fn a_receiver_that_is_not_a_class_gives_null() {
+    // A handle and a system handle list their attributes and methods
+    // (`completion_handles_lsp.rs`).
+    // A frame, a browse or a stream after `WITH` or `DOWN` ends a block header:
+    // the colon starts no member.
     let cases = [
-        "DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.\nhBuf:|",
-        "SESSION:|",
         "FOR EACH Customer:|",
         "oMissing:|",
+        "DEFINE FRAME f WITH SIDE-LABELS.\nDO WITH FRAME f:|",
+        "DEFINE FRAME f WITH SIDE-LABELS.\nREPEAT WITH FRAME f:|",
+        "DEFINE FRAME f WITH SIDE-LABELS.\nFOR EACH Customer NO-LOCK WITH FRAME f:|",
+        "FOR EACH Customer WITH 5 DOWN FRAME f:|",
+        "DO WITH FRAME fMain:|",
+        "IF TRUE THEN DO WITH FRAME f:|",
+        "DO FOR Customer WITH FRAME f:|",
+        "lbl: DO ON ERROR UNDO, LEAVE WITH FRAME f:|",
     ];
     for source in cases {
         for trigger in [Some(":"), None] {
