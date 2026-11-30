@@ -202,21 +202,18 @@ impl Visitor for SharedDefinitions<'_> {
                 *is_shared,
                 *is_new_global_shared,
             ),
-            StatementKind::DefineTempTable { name, .. } if self.is_workfile(stmt) => {
-                self.report_from_tokens(stmt, Some((self.ctx.pools.ident(*name), name.span)));
+            StatementKind::DefineTempTable(def) if self.is_workfile(stmt) => {
+                self.report_from_tokens(
+                    stmt,
+                    Some((self.ctx.pools.ident(def.name), def.name.span)),
+                );
             }
-            StatementKind::DefineTempTable {
-                name,
-                is_new_shared,
-                is_shared,
-                is_new_global_shared,
-                ..
-            } => self.report_flags(
-                name,
+            StatementKind::DefineTempTable(def) => self.report_flags(
+                &def.name,
                 "temp-table",
-                *is_new_shared,
-                *is_shared,
-                *is_new_global_shared,
+                def.is_new_shared,
+                def.is_shared,
+                def.is_new_global_shared,
             ),
             StatementKind::DefineBuffer {
                 name,
@@ -231,18 +228,12 @@ impl Visitor for SharedDefinitions<'_> {
                 *is_shared,
                 *is_new_global_shared,
             ),
-            StatementKind::DefineDataset {
-                name,
-                is_new_shared,
-                is_shared,
-                is_new_global_shared,
-                ..
-            } => self.report_flags(
-                name,
+            StatementKind::DefineDataset(def) => self.report_flags(
+                &def.name,
                 "dataset",
-                *is_new_shared,
-                *is_shared,
-                *is_new_global_shared,
+                def.is_new_shared,
+                def.is_shared,
+                def.is_new_global_shared,
             ),
             StatementKind::DefineStream { name }
             | StatementKind::DefineFrame { name, .. }

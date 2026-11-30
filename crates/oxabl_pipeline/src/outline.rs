@@ -11,9 +11,9 @@
 use std::collections::HashSet;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, HandleParamKind, Identifier,
-    OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement, StatementKind, StmtId,
-    StmtList, TempTableField, TypeSource, WidgetTrigger,
+    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DatasetDef, HandleParamKind,
+    Identifier, OnAction, OnKind, ParameterDirection, ParameterType, PropertyDef, Span, Statement,
+    StatementKind, StmtId, StmtList, TempTableDef, TempTableField, TypeSource, WidgetTrigger,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::{Kind, Token};
@@ -296,16 +296,17 @@ impl<'a> Walker<'a> {
                 let symbol = self.make(OutlineKind::Destructor, &name, detail, span, selection);
                 self.open_container(symbol, statement, stack);
             }
-            StatementKind::Property {
-                access,
-                is_static,
-                name,
-                data_type,
-                get_body,
-                set_body,
-                set_parameters,
-                ..
-            } => {
+            StatementKind::Property(def) => {
+                let PropertyDef {
+                    access,
+                    is_static,
+                    name,
+                    data_type,
+                    get_body,
+                    set_body,
+                    set_parameters,
+                    ..
+                } = &**def;
                 let mut detail = String::from(access_name(*access));
                 if *is_static {
                     detail.push_str(" STATIC");
@@ -373,12 +374,13 @@ impl<'a> Walker<'a> {
                 let symbol = self.named(OutlineKind::Parameter, name, Some(detail), span);
                 self.emit(symbol);
             }
-            StatementKind::DefineTempTable {
-                name,
-                like_table,
-                fields,
-                ..
-            } => {
+            StatementKind::DefineTempTable(def) => {
+                let TempTableDef {
+                    name,
+                    like_table,
+                    fields,
+                    ..
+                } = &**def;
                 let detail = like_table
                     .as_ref()
                     .map(|table| format!("LIKE {}", self.name(table)));
@@ -409,7 +411,8 @@ impl<'a> Walker<'a> {
                 let symbol = self.named(OutlineKind::Buffer, name, Some(detail), span);
                 self.emit(symbol);
             }
-            StatementKind::DefineDataset { name, buffers, .. } => {
+            StatementKind::DefineDataset(def) => {
+                let DatasetDef { name, buffers, .. } = &**def;
                 let detail = (!buffers.is_empty()).then(|| {
                     let names: Vec<&str> = buffers.iter().map(|b| self.name(b)).collect();
                     format!("FOR {}", names.join(", "))
@@ -467,12 +470,12 @@ impl<'a> Walker<'a> {
                 target: CreateTarget::Handle { triggers, .. },
                 ..
             } => stack.push(Frame::Triggers(triggers.iter())),
-            StatementKind::TriggerProcedure { target, .. } => {
-                let symbol = self.trigger_procedure(span, target);
+            StatementKind::TriggerProcedure(def) => {
+                let symbol = self.trigger_procedure(span, &def.target);
                 self.emit(symbol);
             }
             StatementKind::IncludeReference { path_and_args, .. } => {
-                let symbol = self.include(path_and_args, span);
+                let symbol = self.include(self.pools.name(*path_and_args), span);
                 self.emit(symbol);
             }
             StatementKind::PreprocDefine {
@@ -1009,16 +1012,11 @@ pub(crate) fn children<'a>(
             list(parameters);
         }
         StatementKind::DefineEvent { parameters, .. } => list(parameters),
-        StatementKind::Property {
-            get_body,
-            set_body,
-            set_parameters,
-            ..
-        } => {
+        StatementKind::Property(def) => {
             // The parser reads GET before SET, and the SET parameters precede its body.
-            list(&set_body.unwrap_or_default());
-            list(set_parameters);
-            list(&get_body.unwrap_or_default());
+            list(&def.set_body.unwrap_or_default());
+            list(&def.set_parameters);
+            list(&def.get_body.unwrap_or_default());
         }
         StatementKind::If {
             then_branch,

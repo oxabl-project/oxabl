@@ -69,7 +69,7 @@
 //! A finding in an include is reported in the include when the include alone
 //! shows it, else at the `{...}` site in the including file.
 
-use oxabl_ast::{AstPools, RunTarget, Span, Statement, StatementKind, StmtList};
+use oxabl_ast::{AstPools, NameId, RunTarget, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::FileScopes;
@@ -120,9 +120,9 @@ enum Callee {
     /// `RUN VALUE(...)`.
     Dynamic,
     /// `RUN p IN h`.
-    InHandle(String),
+    InHandle(NameId),
     /// A literal target the file does not define.
-    Outside(String),
+    Outside(NameId),
 }
 
 /// The findings over an analysed file.
@@ -135,7 +135,8 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
     for (span, callee) in opaque_runs(program, ctx.pools, ctx.source) {
         // In an include checked alone, a bare name may be an internal
         // procedure of the includer.
-        if fragment && matches!(&callee, Callee::Outside(name) if !name.contains(['.', '/', '\\']))
+        if fragment
+            && matches!(&callee, Callee::Outside(name) if !ctx.pools.name(*name).contains(['.', '/', '\\']))
         {
             continue;
         }
@@ -152,9 +153,12 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
         let what = match callee {
             Callee::Dynamic => "a procedure named at run time".to_string(),
             Callee::InHandle(name) => {
+                let name = ctx.pools.name(name);
                 format!("`{name}` in another running procedure, which this file does not show")
             }
-            Callee::Outside(name) => format!("`{name}`, which is not in this file"),
+            Callee::Outside(name) => {
+                format!("`{}`, which is not in this file", ctx.pools.name(name))
+            }
         };
         diags.push(warning(
             ctx,
@@ -206,9 +210,9 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
             let callee = match (target, in_handle) {
                 (RunTarget::Dynamic(_), _) => Callee::Dynamic,
                 (RunTarget::Literal { name, .. }, Some(_)) if !this_procedure => {
-                    Callee::InHandle(name.clone())
+                    Callee::InHandle(*name)
                 }
-                (RunTarget::Literal { name, .. }, _) => Callee::Outside(name.clone()),
+                (RunTarget::Literal { name, .. }, _) => Callee::Outside(*name),
             };
             self.runs.push((stmt.span, callee));
             true
@@ -225,7 +229,10 @@ fn opaque_runs(program: StmtList, pools: &AstPools, source: &str) -> Vec<(Span, 
         .runs
         .into_iter()
         .filter(|(_, c)| match c {
-            Callee::Outside(name) => !internal.iter().any(|p| p.eq_ignore_ascii_case(name)),
+            Callee::Outside(name) => {
+                let name = pools.name(*name);
+                !internal.iter().any(|p| p.eq_ignore_ascii_case(name))
+            }
             _ => true,
         })
         .collect();

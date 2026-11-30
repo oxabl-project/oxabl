@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use oxabl_ast::{ExpressionKind, FindType, LockType, Statement, StatementKind, StmtList};
+use oxabl_ast::{
+    ExpressionKind, FindType, LockType, Statement, StatementKind, StmtList, TempTableDef,
+};
 use oxabl_common::FileId;
 use oxabl_parser::{Program, try_parse};
 use oxabl_preprocessor::Preprocessor;
@@ -474,16 +476,16 @@ fn a_quoted_include_argument_substitutes_without_its_quotes() {
         let [stmt] = top.as_slice() else {
             panic!("{main}: expected one statement");
         };
-        let StatementKind::DefineTempTable {
+        let StatementKind::DefineTempTable(table) = &stmt.kind else {
+            panic!("{main}: expected DEFINE TEMP-TABLE, got {:?}", stmt.kind);
+        };
+        let TempTableDef {
             name,
             no_undo,
             like_table,
             fields,
             ..
-        } = &stmt.kind
-        else {
-            panic!("{main}: expected DEFINE TEMP-TABLE, got {:?}", stmt.kind);
-        };
+        } = &**table;
         assert_eq!(program.ident(*name), "ttOrders", "{main}");
         assert!(*no_undo);
         assert_eq!(like_table.map(|t| program.ident(t)), Some("customer"));

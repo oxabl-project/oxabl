@@ -90,8 +90,8 @@ impl<'a> CheckWalker<'a> {
                 }
             }
             StatementKind::DefineParameter { .. } => {}
-            StatementKind::DefineTempTable { fields, .. } => {
-                for f in fields {
+            StatementKind::DefineTempTable(def) => {
+                for f in &def.fields {
                     if let Some(init) = f.initial_value {
                         for &e in self.pools.exprs(init) {
                             self.check_expression(e, scope);
@@ -110,15 +110,13 @@ impl<'a> CheckWalker<'a> {
                     .unwrap_or(scope);
                 self.walk_block(*parameters, s);
             }
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                if let Some(body) = get_body
+            StatementKind::Property(def) => {
+                if let Some(body) = &def.get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt, ScopeKind::PropertyGet)
                 {
                     self.walk_block(*body, gs);
                 }
-                if let Some(body) = set_body
+                if let Some(body) = &def.set_body
                     && let Some(ss) = self.find_child_scope(scope, stmt, ScopeKind::PropertySet)
                 {
                     self.walk_block(*body, ss);
@@ -320,7 +318,7 @@ impl<'a> CheckWalker<'a> {
                 self.check_expression(*value, scope);
             }
             StatementKind::Assign { assignments } => {
-                for AssignPair { target, value } in assignments {
+                for AssignPair { target, value } in self.pools.assigns(*assignments) {
                     self.check_expression(*target, scope);
                     self.check_expression(*value, scope);
                 }
@@ -469,7 +467,7 @@ impl<'a> CheckWalker<'a> {
                 if let RunTarget::Dynamic(e) = target {
                     self.check_expression(*e, scope);
                 }
-                for arg in arguments {
+                for arg in self.pools.run_args(*arguments) {
                     self.check_expression(arg.expression, scope);
                 }
                 for e in [
@@ -510,7 +508,7 @@ impl<'a> CheckWalker<'a> {
             | StatementKind::Release { .. }
             | StatementKind::Validate { .. } => {}
             StatementKind::BufferCopy { assignments, .. } => {
-                for AssignPair { target, value } in assignments {
+                for AssignPair { target, value } in self.pools.assigns(*assignments) {
                     self.check_expression(*target, scope);
                     self.check_expression(*value, scope);
                 }
@@ -574,7 +572,7 @@ impl<'a> CheckWalker<'a> {
                 if let Some(fh) = *from_handle {
                     self.check_expression(fh, scope);
                 }
-                for arg in arguments {
+                for arg in self.pools.run_args(*arguments) {
                     self.check_expression(arg.expression, scope);
                 }
             }
@@ -1016,7 +1014,7 @@ mod tests {
         AstPools, BooleanLiteral, BufferTarget, DataType, DecimalLiteral, ExprId, ExprList,
         Expression, ExpressionKind, Identifier, IntegerLiteral, NameId, NodeId, ParameterDirection,
         ParameterType, Span, Statement, StatementKind, StmtList, StringLiteral, TypeSource,
-        UnknownLiteral, XmlSerializeOptions,
+        UnknownLiteral,
     };
     use oxabl_common::FileId;
     use oxabl_schema::Schema;
@@ -1426,7 +1424,7 @@ mod tests {
                 target: BufferTarget::Table(tname),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,

@@ -1,5 +1,7 @@
-use crate::{Annotation, ExprId, ExprList, Identifier, NodeId, Span, StmtId, StmtList};
-use smallvec::SmallVec;
+use crate::{
+    Annotation, AssignList, ExprId, ExprList, Identifier, NameId, NodeId, RunArgList, Span, StmtId,
+    StmtList,
+};
 
 /// Preprocessor conditional block, generic over the content type.
 ///
@@ -16,18 +18,21 @@ pub struct PreprocIf<T> {
 }
 
 // Guard against accidental growth of the AST's central enum. Expressions,
-// names and child statements live in `AstPools`, so `StatementKind` fits within
-// 168 bytes. `DefineTempTable` and `DefineDataset` set that size. Gated to
-// 64-bit; bump the bound deliberately if a variant legitimately grows.
+// names, child statements, `ASSIGN` pairs and `RUN` arguments live in
+// `AstPools`, and the rare wide definitions (`DefineTempTable`,
+// `DefineDataset`, `TriggerProcedure`, `Property`) are boxed, so `StatementKind`
+// fits within 88 bytes. `On` sets that size; `Create`, `Display` and `Method`
+// come next at 81, 80 and 76. Gated to 64-bit; bump the bound deliberately if a
+// variant legitimately grows.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<StatementKind>() <= 168);
+const _: () = assert!(std::mem::size_of::<StatementKind>() <= 88);
 
 // Lock the `Statement` wrapper size deliberately (KTD4). The wrapper adds a
 // `NodeId` (4 bytes), a `Span` (8 bytes) and the one-pointer `skipped_tail` on
 // top of `StatementKind`, padded to alignment. Bump the bound deliberately if
 // the wrapper legitimately grows.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Statement>() <= 192);
+const _: () = assert!(std::mem::size_of::<Statement>() <= 112);
 
 /// A statement in ABL — an executable unit that performs an action.
 /// All statements are terminated by a period.
@@ -157,7 +162,7 @@ pub enum StatementKind {
     /// and `NO-ERROR`.
     Run {
         target: RunTarget,
-        arguments: Vec<RunArgument>,
+        arguments: RunArgList,
         /// Handle for `RUN ... IN handle` (run on a persistent server).
         in_handle: Option<ExprId>,
         /// Whether `PERSISTENT` was specified.
@@ -176,8 +181,8 @@ pub enum StatementKind {
 
     /// Include file reference at statement level: {file.i}, {file.i args}
     IncludeReference {
-        /// Raw content between braces (trimmed), e.g. "file.i" or "file.i arg1 arg2"
-        path_and_args: String,
+        /// Raw content between braces (trimmed), e.g. "file.i" or "file.i arg1 arg2".
+        path_and_args: NameId,
         span: Span,
     },
 
@@ -505,34 +510,7 @@ pub enum StatementKind {
     ///     FIELD Name AS CHARACTER
     ///     INDEX idx1 IS PRIMARY UNIQUE CustNum.
     /// ```
-    DefineTempTable {
-        /// Table name.
-        name: Identifier,
-        /// Whether NO-UNDO was specified.
-        no_undo: bool,
-        /// Table to inherit structure from (`LIKE table-name`).
-        like_table: Option<Identifier>,
-        /// Whether VALIDATE was specified with LIKE.
-        validate: bool,
-        /// The access modifier a class member declares; `None` when unwritten.
-        access: Option<AccessModifier>,
-        /// `STATIC` was written.
-        is_static: bool,
-        /// USE-INDEX clauses for LIKE.
-        use_indexes: Vec<UseIndex>,
-        /// Field definitions.
-        fields: Vec<TempTableField>,
-        /// Index definitions.
-        indexes: Vec<TempTableIndex>,
-        /// XML and serialization options (NAMESPACE-URI, SERIALIZE-NAME, etc.).
-        xml_options: XmlSerializeOptions,
-        /// `DEFINE NEW SHARED …` — producer, visible to callees in this file.
-        is_new_shared: bool,
-        /// `DEFINE SHARED …` — consumer, binds an existing shared temp-table.
-        is_shared: bool,
-        /// `DEFINE NEW GLOBAL SHARED …` — producer, visible session-wide.
-        is_new_global_shared: bool,
-    },
+    DefineTempTable(Box<TempTableDef>),
 
     /// DEFINE BUFFER statement.
     ///
@@ -551,8 +529,9 @@ pub enum StatementKind {
         access: Option<AccessModifier>,
         /// `STATIC` was written.
         is_static: bool,
-        /// XML and serialization options (NAMESPACE-URI, SERIALIZE-NAME, etc.).
-        xml_options: XmlSerializeOptions,
+        /// XML and serialization options (NAMESPACE-URI, SERIALIZE-NAME, etc.);
+        /// `None` when none is written.
+        xml_options: Option<Box<XmlSerializeOptions>>,
         /// `DEFINE NEW SHARED …` — producer, visible to callees in this file.
         is_new_shared: bool,
         /// `DEFINE SHARED …` — consumer, binds an existing shared buffer.
@@ -598,9 +577,8 @@ pub enum StatementKind {
     ///
     /// `ASSIGN x = 1 y = 2 z = "hello".`
     Assign {
-        /// One or more target = value pairs. Stored inline for the common case
-        /// (≤4 pairs) to avoid a heap allocation per ASSIGN statement.
-        assignments: SmallVec<[AssignPair; 4]>,
+        /// One or more target = value pairs, stored in the [`StmtPool`](crate::StmtPool).
+        assignments: AssignList,
     },
 
     /// FUNCTION definition.
@@ -674,36 +652,7 @@ pub enum StatementKind {
     ///     GET.
     ///     SET.
     /// ```
-    Property {
-        /// Access modifier.
-        access: AccessModifier,
-        /// Whether STATIC was specified.
-        is_static: bool,
-        /// Property name.
-        name: Identifier,
-        /// Property data type.
-        data_type: DataType,
-        /// `EXTENT [n]` after the type; `None` for a scalar.
-        extent: Option<ParameterExtent>,
-        /// Whether NO-UNDO was specified.
-        no_undo: bool,
-        /// GET accessor: None = no getter, Some(empty list) = auto-getter (`GET.`),
-        /// Some(body) = computed getter (`GET: body END GET.`).
-        get_body: Option<StmtList>,
-        /// The text of the GET accessor, from `GET` to the period after its
-        /// `END` (or after `GET.`). `None` when there is no getter.
-        get_span: Option<Span>,
-        /// SET accessor: None = no setter, Some(empty list) = auto-setter (`SET.`),
-        /// Some(body) = computed setter (`SET: body END SET.`).
-        set_body: Option<StmtList>,
-        /// Parameters of a computed SET accessor (`SET (INPUT pv AS CHARACTER):`).
-        /// Empty when the setter has no parenthesized parameter list. Each
-        /// entry is a `DefineParameter` statement (same shape as METHOD params).
-        set_parameters: StmtList,
-        /// The text of the SET accessor, from `SET` to the period after its
-        /// `END` (or after `SET.`). `None` when there is no setter.
-        set_span: Option<Span>,
-    },
+    Property(Box<PropertyDef>),
 
     /// CONSTRUCTOR definition inside a CLASS.
     ///
@@ -817,7 +766,7 @@ pub enum StatementKind {
     BufferCopy {
         source: Identifier,
         target: Identifier,
-        assignments: SmallVec<[AssignPair; 4]>,
+        assignments: AssignList,
         no_error: bool,
     },
 
@@ -870,24 +819,7 @@ pub enum StatementKind {
     ///     DATA-RELATION drPersonAddr FOR ttPerson, ttAddress
     ///     RELATION-FIELDS (personId, personId).
     /// ```
-    DefineDataset {
-        name: Identifier,
-        access: Option<AccessModifier>,
-        is_static: bool,
-        /// `DEFINE NEW SHARED …` — producer, visible to callees in this file.
-        is_new_shared: bool,
-        /// `DEFINE SHARED …` — consumer, binds an existing shared dataset.
-        is_shared: bool,
-        /// `DEFINE NEW GLOBAL SHARED …` — producer, visible session-wide.
-        is_new_global_shared: bool,
-        serializable: bool,
-        non_serializable: bool,
-        xml_options: XmlSerializeOptions,
-        reference_only: bool,
-        buffers: Vec<Identifier>,
-        data_relations: Vec<DataRelation>,
-        parent_id_relations: Vec<ParentIdRelation>,
-    },
+    DefineDataset(Box<DatasetDef>),
 
     /// DEFINE DATA-SOURCE statement.
     ///
@@ -907,7 +839,7 @@ pub enum StatementKind {
         /// Optional FROM publisher-handle.
         from_handle: Option<ExprId>,
         /// Arguments passed to subscribers (reuses RunArgument).
-        arguments: Vec<RunArgument>,
+        arguments: RunArgList,
     },
 
     /// `SUBSCRIBE [PROCEDURE subscriber-handle] [TO] event-name {IN handle | ANYWHERE}`
@@ -973,18 +905,7 @@ pub enum StatementKind {
     /// TRIGGER PROCEDURE FOR WRITE OF Customer
     ///     NEW BUFFER bNew OLD BUFFER bOld.
     /// ```
-    TriggerProcedure {
-        /// The trigger event (CREATE, DELETE, FIND, WRITE, ASSIGN, or REPLICATION-*).
-        event: DbTriggerEvent,
-        /// The target table (or table.field for ASSIGN OF form).
-        target: Identifier,
-        /// NEW/OLD BUFFER referencing (WRITE triggers).
-        referencing: TriggerReferencing,
-        /// NEW VALUE variable definition (ASSIGN triggers, mutually exclusive with OF form).
-        new_value: Option<TriggerAssignParam>,
-        /// OLD VALUE variable definition (ASSIGN NEW VALUE form).
-        old_value_param: Option<TriggerAssignParam>,
-    },
+    TriggerProcedure(Box<TriggerProcedureDef>),
 
     /// Leave statement - exit innermost loop, optionally naming the target label
     Leave(Option<String>),
@@ -1300,7 +1221,7 @@ pub enum RunTarget {
         /// as a reference entry (`docs/design/ast-invariants.md` §2).
         id: NodeId,
         /// The target as written, with any surrounding quotes stripped.
-        name: String,
+        name: NameId,
         /// Byte extent of the target as written. For a quoted target the span
         /// **includes** the quotes even though `name` excludes them, so a
         /// diagnostic underlines the whole literal as it appears in source.
@@ -1318,19 +1239,20 @@ impl RunTarget {
     /// [`Statement::new`]; the parser always allocates a real id and records
     /// the name's own span.
     #[inline]
-    pub fn literal(name: impl Into<String>) -> Self {
+    pub fn literal(name: NameId) -> Self {
         RunTarget::Literal {
             id: NodeId::DUMMY,
-            name: name.into(),
+            name,
             name_span: Span::DUMMY,
         }
     }
 
-    /// The statically named target, or `None` for a `RUN VALUE(...)` target.
+    /// The interned name of the statically named target (read its text with
+    /// `AstPools::name`), or `None` for a `RUN VALUE(...)` target.
     #[inline]
-    pub fn literal_name(&self) -> Option<&str> {
+    pub fn literal_name(&self) -> Option<NameId> {
         match self {
-            RunTarget::Literal { name, .. } => Some(name),
+            RunTarget::Literal { name, .. } => Some(*name),
             RunTarget::Dynamic(_) => None,
         }
     }
@@ -1498,6 +1420,112 @@ pub struct AssignPair {
     pub target: ExprId,
     /// The value to assign.
     pub value: ExprId,
+}
+
+/// The payload of [`StatementKind::DefineTempTable`], boxed so that the rare
+/// definition does not set the size of every statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TempTableDef {
+    /// Table name.
+    pub name: Identifier,
+    /// Whether NO-UNDO was specified.
+    pub no_undo: bool,
+    /// Table to inherit structure from (`LIKE table-name`).
+    pub like_table: Option<Identifier>,
+    /// Whether VALIDATE was specified with LIKE.
+    pub validate: bool,
+    /// The access modifier a class member declares; `None` when unwritten.
+    pub access: Option<AccessModifier>,
+    /// `STATIC` was written.
+    pub is_static: bool,
+    /// USE-INDEX clauses for LIKE.
+    pub use_indexes: Vec<UseIndex>,
+    /// Field definitions.
+    pub fields: Vec<TempTableField>,
+    /// Index definitions.
+    pub indexes: Vec<TempTableIndex>,
+    /// XML and serialization options (NAMESPACE-URI, SERIALIZE-NAME, etc.);
+    /// `None` when none is written.
+    pub xml_options: Option<Box<XmlSerializeOptions>>,
+    /// `DEFINE NEW SHARED …` — producer, visible to callees in this file.
+    pub is_new_shared: bool,
+    /// `DEFINE SHARED …` — consumer, binds an existing shared temp-table.
+    pub is_shared: bool,
+    /// `DEFINE NEW GLOBAL SHARED …` — producer, visible session-wide.
+    pub is_new_global_shared: bool,
+}
+
+/// The payload of [`StatementKind::DefineDataset`], boxed so that the rare
+/// definition does not set the size of every statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatasetDef {
+    pub name: Identifier,
+    pub access: Option<AccessModifier>,
+    pub is_static: bool,
+    /// `DEFINE NEW SHARED …` — producer, visible to callees in this file.
+    pub is_new_shared: bool,
+    /// `DEFINE SHARED …` — consumer, binds an existing shared dataset.
+    pub is_shared: bool,
+    /// `DEFINE NEW GLOBAL SHARED …` — producer, visible session-wide.
+    pub is_new_global_shared: bool,
+    pub serializable: bool,
+    pub non_serializable: bool,
+    /// XML and serialization options; `None` when none is written.
+    pub xml_options: Option<Box<XmlSerializeOptions>>,
+    pub reference_only: bool,
+    pub buffers: Vec<Identifier>,
+    pub data_relations: Vec<DataRelation>,
+    pub parent_id_relations: Vec<ParentIdRelation>,
+}
+
+/// The payload of [`StatementKind::TriggerProcedure`], boxed so that the rare
+/// statement does not set the size of every statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerProcedureDef {
+    /// The trigger event (CREATE, DELETE, FIND, WRITE, ASSIGN, or REPLICATION-*).
+    pub event: DbTriggerEvent,
+    /// The target table (or table.field for ASSIGN OF form).
+    pub target: Identifier,
+    /// NEW/OLD BUFFER referencing (WRITE triggers).
+    pub referencing: TriggerReferencing,
+    /// NEW VALUE variable definition (ASSIGN triggers, mutually exclusive with OF form).
+    pub new_value: Option<TriggerAssignParam>,
+    /// OLD VALUE variable definition (ASSIGN NEW VALUE form).
+    pub old_value_param: Option<TriggerAssignParam>,
+}
+
+/// The payload of [`StatementKind::Property`], boxed so that a property does not
+/// set the size of every statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertyDef {
+    /// Access modifier.
+    pub access: AccessModifier,
+    /// Whether STATIC was specified.
+    pub is_static: bool,
+    /// Property name.
+    pub name: Identifier,
+    /// Property data type.
+    pub data_type: DataType,
+    /// `EXTENT [n]` after the type; `None` for a scalar.
+    pub extent: Option<ParameterExtent>,
+    /// Whether NO-UNDO was specified.
+    pub no_undo: bool,
+    /// GET accessor: None = no getter, Some(empty list) = auto-getter (`GET.`),
+    /// Some(body) = computed getter (`GET: body END GET.`).
+    pub get_body: Option<StmtList>,
+    /// The text of the GET accessor, from `GET` to the period after its
+    /// `END` (or after `GET.`). `None` when there is no getter.
+    pub get_span: Option<Span>,
+    /// SET accessor: None = no setter, Some(empty list) = auto-setter (`SET.`),
+    /// Some(body) = computed setter (`SET: body END SET.`).
+    pub set_body: Option<StmtList>,
+    /// Parameters of a computed SET accessor (`SET (INPUT pv AS CHARACTER):`).
+    /// Empty when the setter has no parenthesized parameter list. Each
+    /// entry is a `DefineParameter` statement (same shape as METHOD params).
+    pub set_parameters: StmtList,
+    /// The text of the SET accessor, from `SET` to the period after its
+    /// `END` (or after `SET.`). `None` when there is no setter.
+    pub set_span: Option<Span>,
 }
 
 // =============================================================================

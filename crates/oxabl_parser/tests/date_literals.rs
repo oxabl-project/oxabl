@@ -120,7 +120,11 @@ fn a_run_path_ending_in_a_date_constant_is_one_target() {
         let StatementKind::Run { target: run, .. } = &stmt.kind else {
             panic!("expected RUN, got {:?}", stmt.kind);
         };
-        assert_eq!(run.literal_name(), Some(target), "{source:?}");
+        assert_eq!(
+            run.literal_name().map(|name| program.name(name)),
+            Some(target),
+            "{source:?}"
+        );
     }
 }
 

@@ -1309,7 +1309,7 @@ mod tests {
     /// synthesized population is exactly what that version records.
     #[test]
     fn symbols_section_v2_includes_schema_derived_symbols() {
-        use oxabl_ast::{BufferTarget, ExpressionKind, XmlSerializeOptions};
+        use oxabl_ast::{BufferTarget, ExpressionKind};
 
         let schema = test_schema();
         // `Customer.Name` with no DEFINE BUFFER: the qualifier binds a
@@ -1338,7 +1338,7 @@ mod tests {
                     target: BufferTarget::Table(ident("Customer")),
                     preselect: false,
                     label: None,
-                    xml_options: XmlSerializeOptions::default(),
+                    xml_options: None,
                     is_new_shared: false,
                     is_shared: false,
                     is_new_global_shared: false,

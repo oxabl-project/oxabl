@@ -30,7 +30,6 @@ oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.11.0" }
 oxabl_workspace = { path = "../oxabl_workspace", version = "4.0.0" }
 rust_decimal = "1.40.0"
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
-smallvec = { version = "1", features = ["union"] }
 
 [[bench]]
 name = "lint_bench"

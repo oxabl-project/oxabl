@@ -89,7 +89,7 @@ impl<'a> Visitor<'a> {
                 self.check_assignment(*target, *value, stmt.span);
             }
             StatementKind::Assign { assignments } => {
-                for &AssignPair { target, value } in assignments {
+                for &AssignPair { target, value } in self.ctx.pools.assigns(*assignments) {
                     let pair = oxabl_ast::Span {
                         start: self.ctx.pools.expr(target).span.start,
                         end: self.ctx.pools.expr(value).span.end,
@@ -117,13 +117,11 @@ impl<'a> Visitor<'a> {
                 self.walk_block(*body);
             }
             StatementKind::Catch { body, .. } => self.walk_block(*body),
-            StatementKind::Property {
-                get_body, set_body, ..
-            } => {
-                if let Some(b) = get_body {
+            StatementKind::Property(def) => {
+                if let Some(b) = &def.get_body {
                     self.walk_block(*b);
                 }
-                if let Some(b) = set_body {
+                if let Some(b) = &def.set_body {
                     self.walk_block(*b);
                 }
             }
@@ -358,7 +356,6 @@ mod tests {
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
-    use smallvec::SmallVec;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn next_nid() -> NodeId {
@@ -553,15 +550,16 @@ mod tests {
 
     #[test]
     fn multi_assign_flags_each_bad_pair() {
-        let mut v: SmallVec<[oxabl_ast::AssignPair; 4]> = SmallVec::new();
-        v.push(oxabl_ast::AssignPair {
-            target: test_ast::expr(id_expr("b")),
-            value: test_ast::expr(int_lit(1)),
-        });
-        v.push(oxabl_ast::AssignPair {
-            target: test_ast::expr(id_expr("n")),
-            value: test_ast::expr(str_lit("hi")),
-        });
+        let v = test_ast::assigns(&[
+            oxabl_ast::AssignPair {
+                target: test_ast::expr(id_expr("b")),
+                value: test_ast::expr(int_lit(1)),
+            },
+            oxabl_ast::AssignPair {
+                target: test_ast::expr(id_expr("n")),
+                value: test_ast::expr(str_lit("hi")),
+            },
+        ]);
         let diags = analyze_and_lint(vec![
             var_decl("b", DataType::Logical),
             var_decl("n", DataType::Integer),
@@ -649,7 +647,7 @@ mod tests {
                 target: oxabl_ast::BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: oxabl_ast::XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -706,7 +704,7 @@ mod tests {
                 target: oxabl_ast::BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: oxabl_ast::XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,

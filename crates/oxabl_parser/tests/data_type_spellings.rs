@@ -1,7 +1,10 @@
 //! Every spelling the compiler accepts for a data type is that type in every
 //! position that takes one, and every spelling it rejects stays a class name.
 
-use oxabl_ast::{AstPools, DataType, ParameterType, StatementKind, StmtList, TypeSource};
+use oxabl_ast::{
+    AstPools, DataType, ParameterType, PropertyDef, StatementKind, StmtList, TempTableDef,
+    TriggerProcedureDef, TypeSource,
+};
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
 
@@ -115,7 +118,8 @@ fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
                 param_type: ParameterType::Variable { type_source, .. },
                 ..
             } => explicit(type_source, out),
-            StatementKind::DefineTempTable { fields, .. } => {
+            StatementKind::DefineTempTable(def) => {
+                let TempTableDef { fields, .. } = &**def;
                 for field in fields {
                     explicit(&field.type_source, out);
                 }
@@ -140,11 +144,12 @@ fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
                 data_types(pools, *parameters, out);
                 data_types(pools, *body, out);
             }
-            StatementKind::Property {
-                data_type,
-                set_parameters,
-                ..
-            } => {
+            StatementKind::Property(def) => {
+                let PropertyDef {
+                    data_type,
+                    set_parameters,
+                    ..
+                } = &**def;
                 out.push(data_type.clone());
                 data_types(pools, *set_parameters, out);
             }
@@ -154,11 +159,12 @@ fn data_types(pools: &AstPools, statements: StmtList, out: &mut Vec<DataType>) {
                 data_types(pools, *parameters, out);
                 data_types(pools, *body, out);
             }
-            StatementKind::TriggerProcedure {
-                new_value,
-                old_value_param,
-                ..
-            } => {
+            StatementKind::TriggerProcedure(def) => {
+                let TriggerProcedureDef {
+                    new_value,
+                    old_value_param,
+                    ..
+                } = &**def;
                 for param in new_value.iter().chain(old_value_param) {
                     out.push(param.data_type.clone());
                 }

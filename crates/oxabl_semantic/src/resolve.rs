@@ -577,19 +577,20 @@ impl<'a> Walker<'a> {
             }
 
             // ---- Property -------------------------------------------------
-            StatementKind::Property {
-                access,
-                is_static,
-                name,
-                data_type,
-                extent,
-                no_undo,
-                get_body,
-                set_body,
-                set_parameters,
-                get_span,
-                set_span,
-            } => {
+            StatementKind::Property(def) => {
+                let oxabl_ast::PropertyDef {
+                    access,
+                    is_static,
+                    name,
+                    data_type,
+                    extent,
+                    no_undo,
+                    get_body,
+                    set_body,
+                    set_parameters,
+                    get_span,
+                    set_span,
+                } = &**def;
                 let flags = access_flag(*access)
                     | flag_if(*is_static, SymbolFlags::STATIC)
                     | flag_if(*no_undo, SymbolFlags::NO_UNDO);
@@ -631,15 +632,16 @@ impl<'a> Walker<'a> {
             }
 
             // ---- Temp-table -----------------------------------------------
-            StatementKind::DefineTempTable {
-                name,
-                fields,
-                like_table,
-                is_new_shared,
-                is_shared,
-                is_new_global_shared,
-                ..
-            } => {
+            StatementKind::DefineTempTable(def) => {
+                let oxabl_ast::TempTableDef {
+                    name,
+                    fields,
+                    like_table,
+                    is_new_shared,
+                    is_shared,
+                    is_new_global_shared,
+                    ..
+                } = &**def;
                 let flags = shared_flags(*is_shared, *is_new_shared, *is_new_global_shared);
                 let like = like_table
                     .as_ref()
@@ -674,13 +676,14 @@ impl<'a> Walker<'a> {
             }
 
             // ---- Dataset / Data-source ------------------------------------
-            StatementKind::DefineDataset {
-                name,
-                is_shared,
-                is_new_shared,
-                is_new_global_shared,
-                ..
-            } => {
+            StatementKind::DefineDataset(def) => {
+                let oxabl_ast::DatasetDef {
+                    name,
+                    is_shared,
+                    is_new_shared,
+                    is_new_global_shared,
+                    ..
+                } = &**def;
                 let flags = shared_flags(*is_shared, *is_new_shared, *is_new_global_shared);
                 self.declare(
                     stmt,
@@ -1054,11 +1057,12 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            StatementKind::TriggerProcedure {
-                target,
-                referencing,
-                ..
-            } => {
+            StatementKind::TriggerProcedure(def) => {
+                let oxabl_ast::TriggerProcedureDef {
+                    target,
+                    referencing,
+                    ..
+                } = &**def;
                 // Opens an implicit trigger-procedure scope for the file
                 // body that follows. Currently just records the scope
                 // without lifting the subsequent statements into it —
@@ -3000,15 +3004,13 @@ impl<'a> ResolveWalker<'a> {
                             ..
                         },
                     ..
-                }
-                | StatementKind::Property {
-                    name,
-                    data_type,
-                    extent: None,
-                    ..
                 } => data_type
                     .class_name()
                     .and_then(|class_name| self.class_upgrade(class_name, scope, name)),
+                StatementKind::Property(def) if def.extent.is_none() => def
+                    .data_type
+                    .class_name()
+                    .and_then(|class_name| self.class_upgrade(class_name, scope, &def.name)),
                 StatementKind::Function {
                     name, return_type, ..
                 } => return_type.class_name().and_then(|class_name| {
@@ -3279,9 +3281,10 @@ impl<'a> ResolveWalker<'a> {
                     _ => {}
                 }
             }
-            StatementKind::DefineTempTable {
-                like_table, fields, ..
-            } => {
+            StatementKind::DefineTempTable(def) => {
+                let oxabl_ast::TempTableDef {
+                    like_table, fields, ..
+                } = &**def;
                 if let Some(table) = like_table {
                     self.note_like_source(table, scope, true);
                 }
@@ -3303,12 +3306,13 @@ impl<'a> ResolveWalker<'a> {
                 let (BufferTarget::Table(t) | BufferTarget::TempTable(t)) = target;
                 self.credit_buffer_target(name, t, scope);
             }
-            StatementKind::DefineDataset {
-                buffers,
-                data_relations,
-                parent_id_relations,
-                ..
-            } => {
+            StatementKind::DefineDataset(def) => {
+                let oxabl_ast::DatasetDef {
+                    buffers,
+                    data_relations,
+                    parent_id_relations,
+                    ..
+                } = &**def;
                 let relation_buffers = data_relations
                     .iter()
                     .flat_map(|r| [&r.parent_buffer, &r.child_buffer])
@@ -3345,15 +3349,16 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_block(*parameters, scope);
                 }
             }
-            StatementKind::Property {
-                name,
-                data_type,
-                get_body,
-                set_body,
-                set_parameters,
-                is_static,
-                ..
-            } => {
+            StatementKind::Property(def) => {
+                let oxabl_ast::PropertyDef {
+                    name,
+                    data_type,
+                    get_body,
+                    set_body,
+                    set_parameters,
+                    is_static,
+                    ..
+                } = &**def;
                 self.note_data_type(data_type, scope, identifier_span(name));
                 let outer = std::mem::replace(&mut self.in_static, *is_static);
                 if let Some(body) = get_body
@@ -3712,9 +3717,7 @@ impl<'a> ResolveWalker<'a> {
                     OnKind::KeyRemap { .. } => {}
                 }
             }
-            StatementKind::TriggerProcedure { target, .. } => {
-                self.note_trigger_table(target, scope)
-            }
+            StatementKind::TriggerProcedure(def) => self.note_trigger_table(&def.target, scope),
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
                 self.walk_block(pif.then_branch, scope);
@@ -3737,7 +3740,7 @@ impl<'a> ResolveWalker<'a> {
                 self.walk_expression(*value, scope, AccessMode::Read);
             }
             StatementKind::Assign { assignments } => {
-                for pair in assignments {
+                for pair in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(pair.target, scope, AccessMode::Write);
                     self.walk_expression(pair.value, scope, AccessMode::Read);
                 }
@@ -3961,7 +3964,13 @@ impl<'a> ResolveWalker<'a> {
                         id,
                         name,
                         name_span,
-                    } => self.resolve_run_target(*id, name, *name_span, scope, in_handle.is_some()),
+                    } => self.resolve_run_target(
+                        *id,
+                        self.ctx.pools.name(*name),
+                        *name_span,
+                        scope,
+                        in_handle.is_some(),
+                    ),
                     RunTarget::Dynamic(e) => {
                         // The expression is walked first and its resolution is
                         // left strictly alone: `RUN VALUE(c-name)` reads
@@ -3972,7 +3981,7 @@ impl<'a> ResolveWalker<'a> {
                         self.record_computed_run_target(stmt.id, stmt.span, in_handle.is_some());
                     }
                 }
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     let mode = match arg.direction {
                         ParameterDirection::Input => AccessMode::Read,
                         ParameterDirection::Output => AccessMode::Write,
@@ -4141,7 +4150,7 @@ impl<'a> ResolveWalker<'a> {
                     &[NamespaceId::Buffers],
                     AccessMode::Write,
                 );
-                for pair in assignments {
+                for pair in self.ctx.pools.assigns(*assignments) {
                     self.walk_expression(pair.target, scope, AccessMode::Write);
                     self.walk_expression(pair.value, scope, AccessMode::Read);
                 }
@@ -4246,7 +4255,7 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(fh) = *from_handle {
                     self.walk_expression(fh, scope, AccessMode::Read);
                 }
-                for arg in arguments {
+                for arg in self.ctx.pools.run_args(*arguments) {
                     self.walk_expression(arg.expression, scope, AccessMode::Read);
                 }
             }
@@ -8763,13 +8772,13 @@ mod tests {
     use super::*;
     use crate::{ClassDescriptor, IndexRevision, NamespaceId, SymbolKind, WorkspaceIndex};
     use oxabl_ast::{
-        AccessModifier, BooleanLiteral, BufferTarget, DataType, Expression, ExpressionKind,
-        Identifier, IntegerLiteral, Literal, LockType, ParameterDirection, ParameterType, Span,
-        Statement, StatementKind, TempTableField, TypeSource, XmlSerializeOptions,
+        AccessModifier, BooleanLiteral, BufferTarget, DataType, DatasetDef, Expression,
+        ExpressionKind, Identifier, IntegerLiteral, Literal, LockType, ParameterDirection,
+        ParameterType, PropertyDef, Span, Statement, StatementKind, TempTableDef, TempTableField,
+        TriggerProcedureDef, TypeSource,
     };
     use oxabl_common::FileId;
     use oxabl_schema::Schema;
-    use smallvec::SmallVec;
 
     // ---- Helpers ---------------------------------------------------------
 
@@ -8789,6 +8798,14 @@ mod tests {
 
     fn push_list(items: &[ExprId]) -> ExprList {
         TEST_POOLS.with(|p| p.borrow_mut().exprs.push_list(items))
+    }
+
+    fn push_assigns(pairs: &[AssignPair]) -> oxabl_ast::AssignList {
+        TEST_POOLS.with(|p| p.borrow_mut().stmts.push_assigns(pairs))
+    }
+
+    fn push_run_args(args: &[RunArgument]) -> oxabl_ast::RunArgList {
+        TEST_POOLS.with(|p| p.borrow_mut().stmts.push_run_args(args))
     }
 
     /// Store a hand-built statement list in the thread's pools.
@@ -9039,7 +9056,7 @@ mod tests {
             target: BufferTarget::Table(id("Customer")),
             preselect: false,
             label: None,
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
@@ -9050,38 +9067,40 @@ mod tests {
 
     #[test]
     fn define_temp_table_declares_table_and_fields() {
-        let (tree, symbols, _) = run(vec![stmt(StatementKind::DefineTempTable {
-            access: None,
-            is_static: false,
-            name: id("ttCust"),
-            no_undo: false,
-            like_table: None,
-            validate: false,
-            use_indexes: vec![],
-            fields: vec![
-                TempTableField {
-                    name: id("CustNum"),
-                    type_source: TypeSource::Explicit(DataType::Integer),
-                    validate: false,
-                    initial_value: None,
-                    extent: None,
-                    span: Span::DUMMY,
-                },
-                TempTableField {
-                    name: id("Name"),
-                    type_source: TypeSource::Explicit(DataType::Character),
-                    validate: false,
-                    initial_value: None,
-                    extent: None,
-                    span: Span::DUMMY,
-                },
-            ],
-            indexes: vec![],
-            xml_options: XmlSerializeOptions::default(),
-            is_new_shared: false,
-            is_shared: false,
-            is_new_global_shared: false,
-        })]);
+        let (tree, symbols, _) = run(vec![stmt(StatementKind::DefineTempTable(Box::new(
+            TempTableDef {
+                access: None,
+                is_static: false,
+                name: id("ttCust"),
+                no_undo: false,
+                like_table: None,
+                validate: false,
+                use_indexes: vec![],
+                fields: vec![
+                    TempTableField {
+                        name: id("CustNum"),
+                        type_source: TypeSource::Explicit(DataType::Integer),
+                        validate: false,
+                        initial_value: None,
+                        extent: None,
+                        span: Span::DUMMY,
+                    },
+                    TempTableField {
+                        name: id("Name"),
+                        type_source: TypeSource::Explicit(DataType::Character),
+                        validate: false,
+                        initial_value: None,
+                        extent: None,
+                        span: Span::DUMMY,
+                    },
+                ],
+                indexes: vec![],
+                xml_options: None,
+                is_new_shared: false,
+                is_shared: false,
+                is_new_global_shared: false,
+            },
+        )))]);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Buffers, "ttCust").is_some());
         // Fields live in the temp-table's own child scope, not program scope.
         let (_, cust_num) = symbols
@@ -9114,7 +9133,7 @@ mod tests {
             span: Span::DUMMY,
         };
         let tt = |name: &str, fname: &str| {
-            stmt(StatementKind::DefineTempTable {
+            stmt(StatementKind::DefineTempTable(Box::new(TempTableDef {
                 access: None,
                 is_static: false,
                 name: id(name),
@@ -9124,11 +9143,11 @@ mod tests {
                 use_indexes: vec![],
                 fields: vec![field(fname)],
                 indexes: vec![],
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
-            })
+            })))
         };
         let (tree, symbols, diags) = run(vec![
             tt("tt-order", "line-code"),
@@ -9166,21 +9185,23 @@ mod tests {
             extent: None,
             span: Span::DUMMY,
         };
-        let (_, _, diags) = run(vec![stmt(StatementKind::DefineTempTable {
-            access: None,
-            is_static: false,
-            name: id("tt-order"),
-            no_undo: true,
-            like_table: None,
-            validate: false,
-            use_indexes: vec![],
-            fields: vec![field("line-code"), field("line-code")],
-            indexes: vec![],
-            xml_options: XmlSerializeOptions::default(),
-            is_new_shared: false,
-            is_shared: false,
-            is_new_global_shared: false,
-        })]);
+        let (_, _, diags) = run(vec![stmt(StatementKind::DefineTempTable(Box::new(
+            TempTableDef {
+                access: None,
+                is_static: false,
+                name: id("tt-order"),
+                no_undo: true,
+                like_table: None,
+                validate: false,
+                use_indexes: vec![],
+                fields: vec![field("line-code"), field("line-code")],
+                indexes: vec![],
+                xml_options: None,
+                is_new_shared: false,
+                is_shared: false,
+                is_new_global_shared: false,
+            },
+        )))]);
         assert!(
             diags.iter().any(|d| d.code.0 == diagnostics::SEM0001),
             "duplicate field in one temp-table must SEM0001: {diags:?}"
@@ -9358,7 +9379,7 @@ mod tests {
 
     #[test]
     fn property_declares_symbol_and_accessor_scopes() {
-        let (tree, symbols, _) = run(vec![stmt(StatementKind::Property {
+        let (tree, symbols, _) = run(vec![stmt(StatementKind::Property(Box::new(PropertyDef {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
@@ -9370,7 +9391,7 @@ mod tests {
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
-        })]);
+        })))]);
         let p = find_symbol(&tree, &symbols, NamespaceId::Values, "Name").unwrap();
         assert_eq!(p.kind, SymbolKind::Property);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::PropertyGet));
@@ -9379,7 +9400,7 @@ mod tests {
 
     #[test]
     fn property_auto_getter_only_still_opens_get_scope() {
-        let (tree, _symbols, _) = run(vec![stmt(StatementKind::Property {
+        let (tree, _symbols, _) = run(vec![stmt(StatementKind::Property(Box::new(PropertyDef {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
@@ -9391,7 +9412,7 @@ mod tests {
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
-        })]);
+        })))]);
         assert!(tree.iter().any(|(_, s)| s.kind() == ScopeKind::PropertyGet));
         assert!(!tree.iter().any(|(_, s)| s.kind() == ScopeKind::PropertySet));
     }
@@ -10006,21 +10027,23 @@ mod tests {
 
     #[test]
     fn dataset_declared_with_shared_flag() {
-        let (_tree, symbols, _) = run(vec![stmt(StatementKind::DefineDataset {
-            name: id("dsFoo"),
-            access: None,
-            is_static: false,
-            is_new_shared: false,
-            is_shared: true,
-            serializable: false,
-            non_serializable: false,
-            xml_options: XmlSerializeOptions::default(),
-            reference_only: false,
-            buffers: vec![],
-            data_relations: vec![],
-            parent_id_relations: vec![],
-            is_new_global_shared: false,
-        })]);
+        let (_tree, symbols, _) = run(vec![stmt(StatementKind::DefineDataset(Box::new(
+            DatasetDef {
+                name: id("dsFoo"),
+                access: None,
+                is_static: false,
+                is_new_shared: false,
+                is_shared: true,
+                serializable: false,
+                non_serializable: false,
+                xml_options: None,
+                reference_only: false,
+                buffers: vec![],
+                data_relations: vec![],
+                parent_id_relations: vec![],
+                is_new_global_shared: false,
+            },
+        )))]);
         let (_, s) = symbols
             .iter()
             .find(|(_, s)| s.kind == SymbolKind::Dataset)
@@ -10088,21 +10111,23 @@ mod tests {
 
     #[test]
     fn shared_temp_table_has_shared_flag() {
-        let (tree, symbols, _) = run(vec![stmt(StatementKind::DefineTempTable {
-            access: None,
-            is_static: false,
-            name: id("tt"),
-            no_undo: false,
-            like_table: None,
-            validate: false,
-            use_indexes: vec![],
-            fields: vec![],
-            indexes: vec![],
-            xml_options: XmlSerializeOptions::default(),
-            is_new_shared: false,
-            is_shared: true,
-            is_new_global_shared: false,
-        })]);
+        let (tree, symbols, _) = run(vec![stmt(StatementKind::DefineTempTable(Box::new(
+            TempTableDef {
+                access: None,
+                is_static: false,
+                name: id("tt"),
+                no_undo: false,
+                like_table: None,
+                validate: false,
+                use_indexes: vec![],
+                fields: vec![],
+                indexes: vec![],
+                xml_options: None,
+                is_new_shared: false,
+                is_shared: true,
+                is_new_global_shared: false,
+            },
+        )))]);
         let s = find_symbol(&tree, &symbols, NamespaceId::Buffers, "tt").unwrap();
         assert!(s.flags.contains(SymbolFlags::SHARED));
     }
@@ -10116,7 +10141,7 @@ mod tests {
             target: BufferTarget::Table(id("customer")),
             preselect: false,
             label: None,
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             is_new_shared: true,
             is_shared: false,
             is_new_global_shared: false,
@@ -10130,21 +10155,23 @@ mod tests {
     fn new_global_shared_dataset_has_new_global_shared_flag() {
         // Regression guard for the DefineDataset lockstep retrofit: the GLOBAL
         // form must set NEW_GLOBAL_SHARED and NOT collapse into NEW_SHARED.
-        let (_tree, symbols, _) = run(vec![stmt(StatementKind::DefineDataset {
-            name: id("dsGlobal"),
-            access: None,
-            is_static: false,
-            is_new_shared: false,
-            is_shared: false,
-            is_new_global_shared: true,
-            serializable: false,
-            non_serializable: false,
-            xml_options: XmlSerializeOptions::default(),
-            reference_only: false,
-            buffers: vec![],
-            data_relations: vec![],
-            parent_id_relations: vec![],
-        })]);
+        let (_tree, symbols, _) = run(vec![stmt(StatementKind::DefineDataset(Box::new(
+            DatasetDef {
+                name: id("dsGlobal"),
+                access: None,
+                is_static: false,
+                is_new_shared: false,
+                is_shared: false,
+                is_new_global_shared: true,
+                serializable: false,
+                non_serializable: false,
+                xml_options: None,
+                reference_only: false,
+                buffers: vec![],
+                data_relations: vec![],
+                parent_id_relations: vec![],
+            },
+        )))]);
         let (_, s) = symbols
             .iter()
             .find(|(_, s)| s.kind == SymbolKind::Dataset)
@@ -10169,7 +10196,7 @@ mod tests {
     #[test]
     fn assign_statement_not_treated_as_declaration() {
         let (tree, symbols, _) = run(vec![stmt(StatementKind::Assign {
-            assignments: SmallVec::new(),
+            assignments: oxabl_ast::AssignList::EMPTY,
         })]);
         // Only builtins should be present in root; no symbols introduced.
         let user_count = symbols
@@ -10218,13 +10245,15 @@ mod tests {
     #[test]
     fn trigger_procedure_opens_implicit_scope() {
         use oxabl_ast::{DbTriggerEvent, TriggerReferencing};
-        let (tree, _s, _d) = run(vec![stmt(StatementKind::TriggerProcedure {
-            event: DbTriggerEvent::Write,
-            target: id("Customer"),
-            referencing: TriggerReferencing::default(),
-            new_value: None,
-            old_value_param: None,
-        })]);
+        let (tree, _s, _d) = run(vec![stmt(StatementKind::TriggerProcedure(Box::new(
+            TriggerProcedureDef {
+                event: DbTriggerEvent::Write,
+                target: id("Customer"),
+                referencing: TriggerReferencing::default(),
+                new_value: None,
+                old_value_param: None,
+            },
+        )))]);
         assert!(
             tree.iter()
                 .any(|(_, s)| s.kind() == ScopeKind::TriggerProcedure)
@@ -10434,7 +10463,7 @@ mod tests {
             is_abstract: false,
             is_final: false,
             use_widget_pool: false,
-            body: list(vec![stmt(StatementKind::Property {
+            body: list(vec![stmt(StatementKind::Property(Box::new(PropertyDef {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: true,
@@ -10446,7 +10475,7 @@ mod tests {
                 set_parameters: StmtList::EMPTY,
                 get_span: None,
                 set_span: None,
-            })]),
+            })))]),
         })]);
         let class_scope = tree
             .iter()
@@ -11037,7 +11066,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -11156,7 +11185,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -11201,7 +11230,7 @@ mod tests {
                     target: BufferTarget::Table(id("Customer")),
                     preselect: false,
                     label: None,
-                    xml_options: XmlSerializeOptions::default(),
+                    xml_options: None,
                     is_new_shared: false,
                     is_shared: false,
                     is_new_global_shared: false,
@@ -11238,7 +11267,7 @@ mod tests {
             target: BufferTarget::Table(id("Ghost")),
             preselect: false,
             label: None,
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
@@ -11261,7 +11290,7 @@ mod tests {
             target: BufferTarget::TempTable(id("tt")),
             preselect: false,
             label: None,
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
@@ -11417,20 +11446,16 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
             }),
             stmt_n(StatementKind::Assign {
-                assignments: {
-                    let mut v: SmallVec<[AssignPair; 4]> = SmallVec::new();
-                    v.push(AssignPair {
-                        target: write_target,
-                        value: int_lit(1),
-                    });
-                    v
-                },
+                assignments: push_assigns(&[AssignPair {
+                    target: write_target,
+                    value: int_lit(1),
+                }]),
             }),
             stmt_n(StatementKind::ExpressionStatement(read_use)),
         ];
@@ -11497,7 +11522,7 @@ mod tests {
                 target: BufferTarget::Table(id("Ghost")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -11535,7 +11560,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -11593,14 +11618,10 @@ mod tests {
         let one = int_lit(1);
         let sum = expr_n(ExpressionKind::Add(rhs_x, one));
         let assign = stmt_n(StatementKind::Assign {
-            assignments: {
-                let mut v: SmallVec<[AssignPair; 4]> = SmallVec::new();
-                v.push(AssignPair {
-                    target: lhs,
-                    value: sum,
-                });
-                v
-            },
+            assignments: push_assigns(&[AssignPair {
+                target: lhs,
+                value: sum,
+            }]),
         });
         let stmts = vec![var_stmt_n("x", DataType::Integer), assign];
         let (_t, symbols, _refs, _types) = run_full(&stmts);
@@ -11685,11 +11706,11 @@ mod tests {
         let stmts = vec![
             var_stmt_n("x", DataType::Integer),
             stmt_n(StatementKind::Run {
-                target: RunTarget::literal("proc"),
-                arguments: vec![RunArgument {
+                target: RunTarget::literal(push_name("proc")),
+                arguments: push_run_args(&[RunArgument {
                     direction: ParameterDirection::Output,
                     expression: arg_expr,
-                }],
+                }]),
                 in_handle: None,
                 persistent: false,
                 persistent_handle: None,
@@ -11715,11 +11736,11 @@ mod tests {
         let stmts = vec![
             var_stmt_n("x", DataType::Integer),
             stmt_n(StatementKind::Run {
-                target: RunTarget::literal("proc"),
-                arguments: vec![RunArgument {
+                target: RunTarget::literal(push_name("proc")),
+                arguments: push_run_args(&[RunArgument {
                     direction: ParameterDirection::InputOutput,
                     expression: arg_expr,
-                }],
+                }]),
                 in_handle: None,
                 persistent: false,
                 persistent_handle: None,
@@ -11746,11 +11767,11 @@ mod tests {
         vec![
             var_stmt_n("x", DataType::Integer),
             stmt_n(StatementKind::Run {
-                target: RunTarget::literal("proc"),
-                arguments: vec![RunArgument {
+                target: RunTarget::literal(push_name("proc")),
+                arguments: push_run_args(&[RunArgument {
                     direction,
                     expression: arg,
-                }],
+                }]),
                 in_handle: None,
                 persistent: false,
                 persistent_handle: None,
@@ -12024,7 +12045,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -12167,7 +12188,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -12200,7 +12221,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -12288,7 +12309,7 @@ mod tests {
 
     #[test]
     fn resolve_types_side_table_contains_property_type() {
-        let pdecl = stmt_n(StatementKind::Property {
+        let pdecl = stmt_n(StatementKind::Property(Box::new(PropertyDef {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
@@ -12300,7 +12321,7 @@ mod tests {
             set_parameters: list(vec![]),
             get_span: None,
             set_span: None,
-        });
+        })));
         let pid = pdecl.id;
         let stmts = vec![stmt_n(StatementKind::Class {
             name: id("Foo"),
@@ -12562,7 +12583,7 @@ mod tests {
                 target: BufferTarget::Table(id("Customer")),
                 preselect: false,
                 label: None,
-                xml_options: XmlSerializeOptions::default(),
+                xml_options: None,
                 is_new_shared: false,
                 is_shared: false,
                 is_new_global_shared: false,
@@ -12644,7 +12665,7 @@ mod tests {
     }
 
     fn tt_stmt_n(name: &str) -> Statement {
-        stmt_n(StatementKind::DefineTempTable {
+        stmt_n(StatementKind::DefineTempTable(Box::new(TempTableDef {
             access: None,
             is_static: false,
             name: id(name),
@@ -12653,12 +12674,12 @@ mod tests {
             validate: false,
             use_indexes: vec![],
             indexes: vec![],
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             fields: vec![],
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,
-        })
+        })))
     }
 
     fn buffer_stmt_n(name: &str, target: BufferTarget) -> Statement {
@@ -12669,7 +12690,7 @@ mod tests {
             target,
             preselect: false,
             label: None,
-            xml_options: XmlSerializeOptions::default(),
+            xml_options: None,
             is_new_shared: false,
             is_shared: false,
             is_new_global_shared: false,

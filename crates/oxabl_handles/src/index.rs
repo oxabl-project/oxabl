@@ -676,10 +676,10 @@ impl<'a> FileIndex<'a> {
                 self.define(unit, name_str, class, ty);
             }
             SK::DefineBuffer { name, .. }
-            | SK::DefineTempTable { name, .. }
-            | SK::DefineDataset { name, .. }
             | SK::DefineDataSource { name, .. }
             | SK::DefineFrame { name, .. } => self.define_static(unit, name),
+            SK::DefineTempTable(def) => self.define_static(unit, &def.name),
+            SK::DefineDataset(def) => self.define_static(unit, &def.name),
             SK::Procedure {
                 name,
                 body,
@@ -743,26 +743,19 @@ impl<'a> FileIndex<'a> {
                     ix.walk(*body, s.id, false, src);
                 });
             }
-            SK::Property {
-                name,
-                data_type,
-                get_body,
-                set_body,
-                set_parameters,
-                ..
-            } => {
+            SK::Property(def) => {
                 if member {
                     self.define(
                         unit,
-                        self.pools.ident(*name),
+                        self.pools.ident(def.name),
                         VarClass::Member,
-                        data_var_type(data_type),
+                        data_var_type(&def.data_type),
                     );
                 }
                 self.unit(s.id, unit, |ix| {
-                    ix.walk(*set_parameters, s.id, false, src);
-                    for body in [get_body, set_body].into_iter().flatten() {
-                        ix.walk(*body, s.id, false, src);
+                    ix.walk(def.set_parameters, s.id, false, src);
+                    for body in [def.get_body, def.set_body].into_iter().flatten() {
+                        ix.walk(body, s.id, false, src);
                     }
                 });
             }

@@ -5,7 +5,7 @@
 //! clause, so the hover and the diagnostics read the same table. A source that
 //! the analysis cannot reach is a gap, never an empty table.
 
-use oxabl_ast::{AstPools, Statement, StatementKind};
+use oxabl_ast::{AstPools, Statement, StatementKind, TempTableDef};
 use oxabl_schema::{EffectiveIndex, EffectiveTable};
 use oxabl_semantic::{RecordSource, SymbolId};
 
@@ -33,15 +33,15 @@ impl Navigation<'_, '_> {
         pools: &AstPools,
         symbol: Option<SymbolId>,
     ) -> Option<String> {
-        let StatementKind::DefineTempTable {
+        let StatementKind::DefineTempTable(def) = &statement.kind else {
+            return None;
+        };
+        let TempTableDef {
             like_table,
             fields,
             indexes,
             ..
-        } = &statement.kind
-        else {
-            return None;
-        };
+        } = &**def;
         let gap = match self.shape(statement, pools, symbol, 0) {
             Ok(shape) => {
                 let mut out = format!(
@@ -90,19 +90,19 @@ impl Navigation<'_, '_> {
         symbol: Option<SymbolId>,
         depth: usize,
     ) -> Result<EffectiveTable, Gap> {
-        let StatementKind::DefineTempTable {
-            like_table,
-            use_indexes,
-            fields,
-            indexes,
-            ..
-        } = &statement.kind
-        else {
+        let StatementKind::DefineTempTable(def) = &statement.kind else {
             return Err(Gap {
                 name: String::new(),
                 reason: "its declaration is not found",
             });
         };
+        let TempTableDef {
+            like_table,
+            use_indexes,
+            fields,
+            indexes,
+            ..
+        } = &**def;
         let fields = fields.iter().map(|field| pools.ident(field.name));
         let Some(like) = like_table else {
             return Ok(EffectiveTable::declare(

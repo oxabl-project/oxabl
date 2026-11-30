@@ -265,15 +265,11 @@ fn collect_units<'a>(
                 let id = push_unit(out, s, parent, UnitKind::Destructor, None, body);
                 collect_units(body, pools, id, src, out);
             }
-            SK::Property {
-                name,
-                get_body,
-                set_body,
-                ..
-            } => {
+            SK::Property(def) => {
+                let name = &def.name;
                 for (kind, body) in [
-                    (UnitKind::PropertyGet, *get_body),
-                    (UnitKind::PropertySet, *set_body),
+                    (UnitKind::PropertyGet, def.get_body),
+                    (UnitKind::PropertySet, def.set_body),
                 ] {
                     if let Some(body) = body.filter(|b| !b.is_empty()) {
                         let body = pools.stmts(body);

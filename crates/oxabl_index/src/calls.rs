@@ -328,7 +328,7 @@ impl Decls {
                 ..
             } => {
                 if let Some(hn) = handle_name(*h, pools) {
-                    self.persistent.push((hn, name.clone()));
+                    self.persistent.push((hn, pools.name(*name).to_owned()));
                 }
             }
             StatementKind::Run {
@@ -360,16 +360,17 @@ impl Decls {
                 param_type: ParameterType::Handle { name, .. },
                 ..
             } => self.handles.push(pools.ident(*name).to_ascii_lowercase()),
-            StatementKind::DefineTempTable { fields, .. } => {
-                for f in fields.iter().filter(|f| is_handle(&f.type_source)) {
+            StatementKind::DefineTempTable(def) => {
+                for f in def.fields.iter().filter(|f| is_handle(&f.type_source)) {
                     self.handles.push(pools.ident(f.name).to_ascii_lowercase());
                 }
             }
-            StatementKind::Property {
-                name,
-                data_type: DataType::Handle | DataType::Com,
-                ..
-            } => self.handles.push(pools.ident(*name).to_ascii_lowercase()),
+            StatementKind::Property(def)
+                if matches!(def.data_type, DataType::Handle | DataType::Com) =>
+            {
+                self.handles
+                    .push(pools.ident(def.name).to_ascii_lowercase())
+            }
             _ => {}
         }
         // Any other write to a name: an assignment, an OUTPUT argument, a
@@ -377,12 +378,12 @@ impl Decls {
         match &s.kind {
             StatementKind::Assignment { target, .. } => self.write(*target, pools),
             StatementKind::Assign { assignments } => {
-                for p in assignments {
+                for p in pools.assigns(*assignments) {
                     self.write(p.target, pools);
                 }
             }
             StatementKind::Run { arguments, .. } => {
-                for a in arguments {
+                for a in pools.run_args(*arguments) {
                     if matches!(
                         a.direction,
                         ParameterDirection::Output | ParameterDirection::InputOutput
@@ -519,31 +520,36 @@ fn run_site(s: &Statement, pools: &AstPools, tokens: &[Token], decls: &Decls) ->
                 name: None,
                 reason: UnknownCall::Dynamic,
             },
-            (RunTarget::Literal { name, .. }, _) if name.contains('{') => CallTarget::Unknown {
-                name: Some(name.clone()),
-                reason: UnknownCall::Unexpanded,
-            },
+            (RunTarget::Literal { name, .. }, _) if pools.name(*name).contains('{') => {
+                CallTarget::Unknown {
+                    name: Some(pools.name(*name).to_owned()),
+                    reason: UnknownCall::Unexpanded,
+                }
+            }
             (RunTarget::Literal { name, .. }, Some(h)) => {
+                let name = pools.name(*name);
                 if is_this_procedure(tokens, pools.expr(*h)) {
                     internal(name, decls)
                 } else {
                     match handle_name(*h, pools).and_then(|hn| decls.handle_program(&hn)) {
                         Some(program) => CallTarget::InProgram {
                             program: program.to_string(),
-                            procedure: name.clone(),
+                            procedure: name.to_owned(),
                         },
                         None => CallTarget::Unknown {
-                            name: Some(name.clone()),
+                            name: Some(name.to_owned()),
                             reason: UnknownCall::Handle,
                         },
                     }
                 }
             }
-            (RunTarget::Literal { name, .. }, None) if same(name, "super") => CallTarget::Unknown {
-                name: None,
-                reason: UnknownCall::Super,
-            },
-            (RunTarget::Literal { name, .. }, None) => internal(name, decls),
+            (RunTarget::Literal { name, .. }, None) if same(pools.name(*name), "super") => {
+                CallTarget::Unknown {
+                    name: None,
+                    reason: UnknownCall::Super,
+                }
+            }
+            (RunTarget::Literal { name, .. }, None) => internal(pools.name(*name), decls),
         };
         return Some(CallSite {
             at: s.span,
@@ -937,10 +943,8 @@ fn walk_one(s: &Statement, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
         | StatementKind::Do { body, .. }
         | StatementKind::Repeat { body, .. }
         | StatementKind::ForEach { body, .. } => walk(*body, pools, f),
-        StatementKind::Property {
-            get_body, set_body, ..
-        } => {
-            for body in [get_body, set_body].into_iter().flatten() {
+        StatementKind::Property(def) => {
+            for body in [&def.get_body, &def.set_body].into_iter().flatten() {
                 walk(*body, pools, f);
             }
         }

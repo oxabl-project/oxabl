@@ -152,6 +152,7 @@ pub fn check(
             else {
                 return;
             };
+            let arguments = ctx.pools.run_args(*arguments);
             let Some(signature) = signature_of(&site.target, program, ctx, &mut local) else {
                 return;
             };

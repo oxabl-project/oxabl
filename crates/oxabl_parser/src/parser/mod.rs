@@ -13,11 +13,11 @@ pub(crate) mod statements;
 mod tests;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, Comment, CommentKind, DataType, ExprId, ExprList, ExprPool,
-    Expression, ExpressionKind, GenericClass, HandleParamKind, HandlePassingOptions, Identifier,
-    NameId, NameInterner, NodeId, NodeIdAllocator, ParameterDirection, ParameterExtent,
-    ParameterType, SkippedTail, Span, Statement, StatementKind, StmtId, StmtList, StmtPool,
-    TypeArgument, TypeArguments, TypeSource,
+    AccessModifier, AssignList, AssignPair, AstPools, Comment, CommentKind, DataType, ExprId,
+    ExprList, ExprPool, Expression, ExpressionKind, GenericClass, HandleParamKind,
+    HandlePassingOptions, Identifier, NameId, NameInterner, NodeId, NodeIdAllocator,
+    ParameterDirection, ParameterExtent, ParameterType, RunArgList, RunArgument, SkippedTail, Span,
+    Statement, StatementKind, StmtId, StmtList, StmtPool, TypeArgument, TypeArguments, TypeSource,
 };
 use oxabl_lexer::{Kind, Token, is_callable_kind};
 use smallvec::SmallVec;
@@ -183,6 +183,18 @@ impl Program {
     #[inline]
     pub fn stmt_iter(&self, list: StmtList) -> impl ExactSizeIterator<Item = &Statement> + '_ {
         self.pools.stmt_iter(list)
+    }
+
+    /// Resolve an [`AssignList`] to its slice of [`AssignPair`]s.
+    #[inline]
+    pub fn assigns(&self, list: AssignList) -> &[AssignPair] {
+        self.pools.assigns(list)
+    }
+
+    /// Resolve a [`RunArgList`] to its slice of [`RunArgument`]s.
+    #[inline]
+    pub fn run_args(&self, list: RunArgList) -> &[RunArgument] {
+        self.pools.run_args(list)
     }
 
     /// The top-level statements, in source order.
@@ -366,9 +378,16 @@ impl<'a> Parser<'a> {
         let expr_cap = if tok_count >= 64 { tok_count / 2 } else { 0 };
         let list_cap = if tok_count >= 64 { tok_count / 8 } else { 0 };
         let name_cap = if tok_count >= 64 { tok_count / 12 } else { 0 };
-        // A statement node is 192 bytes, so the guess errs low: one node for
-        // every 10 tokens covers real code without a large unused tail. Each
-        // statement sits in one list, so the list buffer takes the same count.
+        // A statement node is 112 bytes. One node for every 10 tokens fits a
+        // file of 11.5 tokens for each statement (`resources/lsp_bench.p`)
+        // with 13% unused. A file of denser code grows the vector once or twice
+        // (7 to 8 tokens for each statement in the small fixtures; 2 to 4 in
+        // synthetic lines of one short statement). Smaller divisors were
+        // measured: they cut the growth of the dense files but add 7% (8) to
+        // 12% (7) to the bytes of `lsp_bench.p`. A larger divisor (14) is worse:
+        // that file then needs one growth and takes 34% more bytes. Each
+        // statement sits in one list, so the list buffer takes the same
+        // count.
         let stmt_cap = if tok_count >= 64 { tok_count / 10 } else { 0 };
         let stmt_list_cap = stmt_cap;
         // The name text is sized from the text the tokens cover, not from the
@@ -560,6 +579,18 @@ impl<'a> Parser<'a> {
     #[inline]
     pub fn stmt_list(&self, list: StmtList) -> &[StmtId] {
         self.stmts.list(list)
+    }
+
+    /// Resolve an [`AssignList`] to its slice of [`AssignPair`]s.
+    #[inline]
+    pub fn assign_list(&self, list: AssignList) -> &[AssignPair] {
+        self.stmts.assigns(list)
+    }
+
+    /// Resolve a [`RunArgList`] to its slice of [`RunArgument`]s.
+    #[inline]
+    pub fn run_arg_list(&self, list: RunArgList) -> &[RunArgument] {
+        self.stmts.run_args(list)
     }
 
     /// Record the tokens from `lo` to the cursor as read and dropped.
@@ -960,18 +991,11 @@ impl<'a> Parser<'a> {
         };
         match parsed {
             Ok(stmt) => {
+                // The R1.3 sibling-order check runs in `finish_stmts` over the
+                // ids above the base of this block. A check here would compare
+                // the first statement of an inner block with a statement of the
+                // outer block, which shares the scratch stack.
                 self.scratch.push(stmt);
-                // Incremental R1.3 check: the just-pushed statement must not
-                // start before the previous sibling ends. O(1) per push covers
-                // every block body assembled through this funnel.
-                #[cfg(debug_assertions)]
-                if let [.., prev, last] = self.scratch.as_slice() {
-                    let (prev, last) = (self.stmts.get(*prev).span, self.stmts.get(*last).span);
-                    debug_assert!(
-                        prev.end <= last.start,
-                        "sibling statement spans out of source order: {prev:?} then {last:?}",
-                    );
-                }
                 true
             }
             Err(err) => {

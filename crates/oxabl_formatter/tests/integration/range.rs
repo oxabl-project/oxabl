@@ -303,12 +303,10 @@ fn children<'a>(pools: &'a AstPools, kind: &'a StatementKind) -> Vec<&'a Stateme
                 .stmt_iter(*body)
                 .skip_while(|s| matches!(s.kind, StatementKind::DefineParameter { .. })),
         ),
-        StatementKind::Property {
-            get_body, set_body, ..
-        } => out.extend(
-            get_body
+        StatementKind::Property(def) => out.extend(
+            def.get_body
                 .iter()
-                .chain(set_body.iter())
+                .chain(def.set_body.iter())
                 .flat_map(|b| pools.stmt_iter(*b)),
         ),
         StatementKind::If {

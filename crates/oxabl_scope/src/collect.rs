@@ -377,24 +377,18 @@ impl<'a> Collector<'a> {
                 self.unit_body(s, *body);
             }
             SK::Destructor { body } => self.unit_body(s, *body),
-            SK::Property {
-                name,
-                get_body,
-                set_body,
-                set_parameters,
-                ..
-            } => {
+            SK::Property(def) => {
                 self.out
                     .variables
-                    .push((unit, fold(self.pools.ident(*name))));
+                    .push((unit, fold(self.pools.ident(def.name))));
                 let units: SmallVec<[UnitId; 2]> =
                     self.units_of.get(&s.id).cloned().unwrap_or_default();
                 for u in units {
                     let body = match self.cfg(u).unit().kind {
-                        UnitKind::PropertyGet => *get_body,
+                        UnitKind::PropertyGet => def.get_body,
                         _ => {
-                            self.declare_list(*set_parameters, u);
-                            *set_body
+                            self.declare_list(def.set_parameters, u);
+                            def.set_body
                         }
                     };
                     if let Some(body) = body {
@@ -405,14 +399,10 @@ impl<'a> Collector<'a> {
             SK::Class { body, .. } => self.list(*body, unit, block, enclosing),
             SK::Interface { .. } => {}
             SK::On { kind } => self.on(s, kind, unit),
-            SK::TriggerProcedure {
-                target,
-                referencing,
-                ..
-            } => {
-                let target_name = self.pools.ident(*target);
+            SK::TriggerProcedure(def) => {
+                let target_name = self.pools.ident(def.target);
                 let table = target_name.split('.').next().unwrap_or(target_name);
-                self.trigger_buffers(unit, table, referencing, target.span);
+                self.trigger_buffers(unit, table, &def.referencing, def.target.span);
             }
             SK::Do { body, .. } | SK::Repeat { body, .. } | SK::ForEach { body, .. } => {
                 self.block_stmt(s, *body, unit, block, enclosing)
@@ -688,6 +678,7 @@ impl<'a> Collector<'a> {
             }
             SK::Assign { assignments } => {
                 let context = self.context(enclosing);
+                let assignments = self.pools.assigns(*assignments);
                 let mut writes: SmallVec<[(Span, UpdateKind); 4]> = assignments
                     .iter()
                     .filter_map(|p| write_span(self.pools, p.target))
@@ -1007,18 +998,17 @@ impl<'a> Collector<'a> {
                     at: name.span,
                 });
             }
-            SK::DefineTempTable {
-                name,
-                no_undo,
-                like_table,
-                fields,
-                ..
-            } => self.out.temp_tables.push(DefTempTable {
-                name: pools.ident(*name).to_string(),
+            SK::DefineTempTable(def) => self.out.temp_tables.push(DefTempTable {
+                name: pools.ident(def.name).to_string(),
                 unit,
-                no_undo: *no_undo,
-                fields: fields.iter().map(|f| fold(pools.ident(f.name))).collect(),
-                like: like_table
+                no_undo: def.no_undo,
+                fields: def
+                    .fields
+                    .iter()
+                    .map(|f| fold(pools.ident(f.name)))
+                    .collect(),
+                like: def
+                    .like_table
                     .as_ref()
                     .map(|l| fold(last_segment(pools.ident(*l)))),
             }),
