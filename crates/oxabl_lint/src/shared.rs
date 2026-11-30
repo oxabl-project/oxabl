@@ -172,7 +172,7 @@ impl<'a> RunShared<'a> {
             .get_or_init(|| oxabl_lexer::tokenize(ctx.source))
     }
 
-    fn flow(&self, program: StmtList, ctx: &AnalysisContext) -> &FileFlow {
+    pub(crate) fn flow(&self, program: StmtList, ctx: &AnalysisContext) -> &FileFlow {
         self.flow.get_or_init(|| {
             oxabl_flow::build_file_tokens(
                 program,

@@ -16,6 +16,7 @@ pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
 pub mod memptr_not_freed;
 pub mod missing_no_undo;
+pub mod missing_return;
 pub mod missing_widget_pool;
 pub mod nullable_db_field;
 pub mod persistent_procedure_leak;
@@ -116,3 +117,6 @@ pub const NL001: &str = "NL001";
 
 /// Diagnostic code for `unknown-propagation` (NL002).
 pub const NL002: &str = "NL002";
+
+/// Diagnostic code for `missing-return` (NL005).
+pub const NL005: &str = "NL005";
