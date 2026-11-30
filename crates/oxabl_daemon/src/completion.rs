@@ -23,7 +23,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use oxabl_pipeline::completion::{
     CachedListing, CallArguments, ClassCatalog, ClassMemo, CompletionBase, CompletionList,
     CompletionRequest, DeclaredCallees, DirListing, ListingCache, Prior, Token, complete,
-    keyword_documentation, lex, member_documentation, path_documentation, symbol_documentation,
+    keyword_documentation, lex, member_documentation, path_documentation, reference_documentation,
+    symbol_documentation,
     table_documentation, wants_base,
 };
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
@@ -637,6 +638,9 @@ fn with_base<T>(base: &Base, answer: impl FnOnce(&Navigation<'_, '_>) -> T) -> O
 pub enum ResolveQuery {
     /// An entry of the keyword documentation index.
     Doc(u16),
+    /// An attribute or a method of a handle type, or a member of a built-in
+    /// class (`ItemData::Reference`).
+    Reference(String),
     /// A symbol of base `base`.
     Symbol { base: u64, symbol: u32 },
     /// A table of the schema of base `base`, by its raw id.
@@ -662,6 +666,7 @@ pub enum ResolveQuery {
 pub fn compute_resolve(bases: &Bases, query: ResolveQuery) -> Option<String> {
     match query {
         ResolveQuery::Doc(doc) => keyword_documentation(doc),
+        ResolveQuery::Reference(key) => reference_documentation(&key),
         ResolveQuery::Symbol { base, symbol } => {
             let base = bases.by_id(base)?;
             with_base(&base, |navigation| symbol_documentation(navigation, symbol)).flatten()

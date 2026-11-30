@@ -95,6 +95,7 @@ pub mod completion;
 mod config;
 mod format;
 mod format_range;
+mod handle_table;
 mod hierarchy;
 mod hints;
 mod includers;

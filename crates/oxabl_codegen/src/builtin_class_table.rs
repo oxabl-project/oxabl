@@ -3,12 +3,12 @@
 //!
 //! The JSON stays the checked-in source of truth; the table is a sorted
 //! `&'static` slice, so a lookup costs no startup parse and pulls no JSON
-//! parser into the WASM payload. Members are not compiled yet: only the names,
-//! kinds and supertypes are.
+//! parser into the WASM payload. Each member is one line of ABL-like text in a
+//! flat table, which `builtin_members.rs` reads on a completion request only.
 
 use std::fmt::Write as _;
 
-use crate::progress_docs::{BuiltinIndex, TypeKind};
+use crate::progress_docs::{BuiltinIndex, Member, TypeEntry, TypeKind};
 
 /// The JSON the table is compiled from, relative to the workspace root.
 pub const JSON_PATH: &str = "resources/progress_builtin_classes.json";
@@ -23,6 +23,8 @@ struct Row<'a> {
     type_params: Vec<&'a str>,
     inherits: Option<&'a str>,
     implements: &'a [String],
+    url: String,
+    members: Vec<String>,
 }
 
 /// Read the JSON index at `path`.
@@ -50,7 +52,7 @@ fn split_generic(name: &str) -> (&str, Vec<&str>) {
 /// A string slice literal, laid out the way rustfmt lays out a struct field
 /// holding one at `indent`: on one line while the array fits rustfmt's
 /// 60-column `array_width` (the items, without the brackets), otherwise one item per line.
-fn str_slice(field: &str, items: &[&str], indent: usize) -> String {
+pub(crate) fn str_slice(field: &str, items: &[&str], indent: usize) -> String {
     let pad = " ".repeat(indent);
     let inner = items
         .iter()
@@ -69,6 +71,93 @@ fn str_slice(field: &str, items: &[&str], indent: usize) -> String {
     out
 }
 
+/// Parents that the crawled class pages leave out. The reference page of
+/// `Progress.Lang.AppError` says that it inherits `Progress.Lang.ProError`,
+/// but in a form the crawl does not read.
+const SUPERTYPE_FIXES: &[(&str, &str)] = &[("Progress.Lang.AppError", "Progress.Lang.ProError")];
+
+fn supertype_fix(name: &str) -> Option<&'static str> {
+    SUPERTYPE_FIXES
+        .iter()
+        .find(|(class, _)| *class == name)
+        .map(|(_, parent)| *parent)
+}
+
+/// The URL of a type page. The `Progress.*` pages of the ABL Reference end
+/// in the kind of the type; the other pages are in the API reference.
+fn page_url(page: &str) -> String {
+    let stem = page.trim_end_matches(".html");
+    let stem = stem.rsplit_once('_').map_or(stem, |(head, tail)| {
+        if tail.bytes().all(|b| b.is_ascii_digit()) {
+            head
+        } else {
+            stem
+        }
+    });
+    let bundle = if ["-class", "-interface", "-enumeration"]
+        .iter()
+        .any(|kind| stem.ends_with(kind))
+    {
+        crate::progress_docs::ABL_REFERENCE_BUNDLE_ID
+    } else {
+        crate::progress_docs::DEFAULT_BUNDLE_ID
+    };
+    format!("https://docs-be.progress.com/bundle/{bundle}/page/{page}")
+}
+
+/// The members of `entry` as lines of `BUILTIN_MEMBERS`: methods, then
+/// properties, then events, then enum members, each sorted by name. An enum
+/// member is a static property of the enum `class`.
+fn member_lines(class: &str, entry: &TypeEntry) -> Vec<String> {
+    let mut lines = Vec::new();
+    for method in &entry.methods {
+        let returns = method.return_type.as_deref().unwrap_or("VOID");
+        lines.push(format!(
+            "METHOD {}{}({}) AS {returns}",
+            statik(method),
+            method.name,
+            params(method)
+        ));
+    }
+    for property in &entry.properties {
+        let ty = property.return_type.as_deref().unwrap_or("?");
+        lines.push(format!(
+            "PROPERTY {}{} AS {ty}",
+            statik(property),
+            property.name
+        ));
+    }
+    for event in &entry.events {
+        lines.push(format!(
+            "EVENT {}{}({})",
+            statik(event),
+            event.name,
+            params(event)
+        ));
+    }
+    for name in &entry.enum_members {
+        lines.push(format!("PROPERTY STATIC {name} AS {class}"));
+    }
+    lines
+}
+
+fn statik(member: &Member) -> &'static str {
+    if member.is_static { "STATIC " } else { "" }
+}
+
+/// `name AS type, ...`, or the type alone where the page names no parameter.
+fn params(member: &Member) -> String {
+    member
+        .params
+        .iter()
+        .map(|p| match &p.name {
+            Some(name) => format!("{name} AS {}", p.type_name),
+            None => p.type_name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Generate `builtin_classes.rs` from `index`.
 pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
     let mut rows: Vec<Row> = index
@@ -85,8 +174,10 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
                     TypeKind::Enum => "Enum",
                 },
                 type_params,
-                inherits: entry.inherits.as_deref(),
+                inherits: entry.inherits.as_deref().or_else(|| supertype_fix(base)),
                 implements: &entry.implements,
+                url: page_url(&entry.page),
+                members: member_lines(base, entry),
             }
         })
         .collect();
@@ -111,6 +202,7 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
 //! `cargo run -p oxabl_codegen -- builtin-class-table`. A name is looked up
 //! case-insensitively and without its generic parameters, the way ABL source
 //! names a type: `progress.collections.hashmap` finds `HashMap<K,V>`.
+//! The members are lines of ABL-like text, read on a completion request only.
 
 use std::cmp::Ordering;
 
@@ -132,6 +224,19 @@ pub struct BuiltinClass {
     pub inherits: Option<&'static str>,
     /// The implemented interfaces, as documented.
     pub implements: &'static [&'static str],
+    /// The reference page of the type.
+    pub url: &'static str,
+    /// The range of its own members in `BUILTIN_MEMBERS`.
+    members: (u32, u32),
+}
+
+impl BuiltinClass {
+    /// The members the type documents itself, not the inherited ones, as
+    /// lines that [`BuiltinMember::parse`](crate::BuiltinMember::parse) reads.
+    pub fn member_lines(&self) -> &'static [&'static str] {
+        let (start, end) = self.members;
+        &BUILTIN_MEMBERS[start as usize..end as usize]
+    }
 }
 
 /// The documented built-in type named `name`, which may be written in any case
@@ -165,6 +270,7 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
         "/// Sorted by `key` ({} entries).\nstatic BUILTIN_CLASSES: &[BuiltinClass] = &[",
         rows.len()
     );
+    let mut start = 0usize;
     for row in &rows {
         out.push_str("    BuiltinClass {\n");
         let _ = writeln!(out, "        key: {:?},", row.key);
@@ -179,7 +285,20 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
         }
         let implements: Vec<&str> = row.implements.iter().map(String::as_str).collect();
         out.push_str(&str_slice("implements", &implements, 8));
+        out.push_str(&format!("        url: {:?},\n", row.url));
+        let end = start + row.members.len();
+        out.push_str(&format!("        members: ({start}, {end}),\n"));
+        start = end;
         out.push_str("    },\n");
+    }
+    out.push_str("];\n\n");
+    out.push_str(&format!(
+        "/// The members of each type, in the order of `BUILTIN_CLASSES` ({start} lines).\npub(crate) static BUILTIN_MEMBERS: &[&str] = &[\n"
+    ));
+    for row in &rows {
+        for line in &row.members {
+            out.push_str(&format!("    {line:?},\n"));
+        }
     }
     out.push_str("];\n");
     Ok(out)

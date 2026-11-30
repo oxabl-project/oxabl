@@ -468,7 +468,7 @@ pub fn run_builtin_classes(args: &[String]) -> Result<(), String> {
 // Fetching and caching
 // =============================================================================
 
-fn fetch_or_cache(
+pub(crate) fn fetch_or_cache(
     bundle_id: &str,
     section: &str,
     page: &str,
@@ -508,7 +508,7 @@ fn http_get(url: &str) -> Result<String, String> {
         .map_err(|e| format!("{url}: {e}"))
 }
 
-fn cache_dir(bundle_id: &str) -> PathBuf {
+pub(crate) fn cache_dir(bundle_id: &str) -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
@@ -516,7 +516,7 @@ fn cache_dir(bundle_id: &str) -> PathBuf {
     base.join("oxabl").join("progress-docs").join(bundle_id)
 }
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
         .parent()
@@ -923,7 +923,7 @@ fn version_from_bundle(bundle_id: &str) -> String {
 
 /// Current time as an RFC 3339 UTC timestamp, computed without a date
 /// dependency (civil-from-days conversion).
-fn now_rfc3339() -> String {
+pub(crate) fn now_rfc3339() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -2965,11 +2965,13 @@ impl<'a> ResolveWalker<'a> {
                         TypeLookup::Indexed(class) => {
                             self.symbols.get_mut(sid).data_type = Some(ResolvedType::Class(class));
                         }
+                        // The declaration keeps `Unknown`; completion reads
+                        // the members of the built-in class from the table.
+                        TypeLookup::Builtin(class) => self.symbols.record_builtin_type(sid, class),
                         // Nothing to link. The declaration keeps `Unknown`,
                         // which is what it has today, and a member access
                         // through it stays unresolved.
                         TypeLookup::Local(_)
-                        | TypeLookup::Builtin(_)
                         | TypeLookup::External
                         | TypeLookup::NotFound
                         | TypeLookup::Unusable

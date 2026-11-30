@@ -73,12 +73,15 @@ cargo run -p oxabl_codegen -- builtins # Writes builtins.rs (built-in function r
 cargo run -p oxabl_codegen -- grammar  # Writes the VS Code extension's TextMate grammar
 cargo run -p oxabl_codegen -- keyword-docs # Writes keyword_docs.rs (hover's statement and function docs)
 cargo run -p oxabl_codegen -- snippets # Writes completion/snippets.rs (the server's snippets, from clients/vscode/snippets/abl.json)
+cargo run -p oxabl_codegen -- builtin-class-table # Writes oxabl_semantic's builtin_classes.rs (built-in classes and their members, from resources/progress_builtin_classes.json)
+cargo run -p oxabl_codegen -- handle-table # Writes oxabl_pipeline's handle_table.rs (handle types, attributes and methods, from resources/progress_handles.json)
+cargo run -p oxabl_codegen -- handles # Crawls the handle pages of the ABL Reference into resources/progress_handles.json (network; see docs/design/handle-completion.md)
 
 # Show statistics without writing files
 cargo run -p oxabl_codegen -- summary
 ```
 
-Generated files are written directly to their target locations and include a "DO NOT EDIT" header. The CI job `Grammar drift` also regenerates `crates/oxabl_pipeline/src/keyword_docs.rs` and `crates/oxabl_pipeline/src/completion/snippets.rs` and fails when a committed file is not the generated one. A change of `clients/vscode/snippets/abl.json` therefore needs `cargo run -p oxabl_codegen -- snippets` in the same change.
+Generated files are written directly to their target locations and include a "DO NOT EDIT" header. The CI job `Grammar drift` also regenerates `crates/oxabl_pipeline/src/keyword_docs.rs`, `crates/oxabl_pipeline/src/completion/snippets.rs`, `crates/oxabl_pipeline/src/handle_table.rs` and `crates/oxabl_semantic/src/builtin_classes.rs` and fails when a committed file is not the generated one. A change of `clients/vscode/snippets/abl.json` therefore needs `cargo run -p oxabl_codegen -- snippets` in the same change.
 
 ### The VS Code grammar
 

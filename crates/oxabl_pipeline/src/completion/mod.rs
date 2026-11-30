@@ -14,6 +14,7 @@ mod base;
 mod call_fill;
 mod case;
 mod context;
+mod handles;
 mod header;
 mod keywords;
 mod listing_cache;
@@ -37,6 +38,7 @@ use oxabl_workspace::{DirEntry, FileSystem};
 pub use call_fill::{
     CallArguments, CallFillRequest, DeclaredCallees, ItemAction, OpenedCall, fill_call, open_call,
 };
+pub use handles::reference_documentation;
 pub use header::{ClassHeader, class_header};
 pub use listing_cache::{CachedListing, LISTING_TTL, ListingCache, MAX_LISTINGS};
 pub use members::{ClassMemo, MemoView, member_documentation};
@@ -259,6 +261,10 @@ pub enum ItemData {
     /// insertion to [`CompletionItem::additional_edits`]; resolve reads no
     /// data of it.
     Using(Box<Insertion>),
+    /// An attribute or a method of a handle type, or a member of a built-in
+    /// class, by a key that [`reference_documentation`] reads. It needs no
+    /// base: the tables are static.
+    Reference(String),
 }
 
 /// A member of a class file of the workspace, by the class that declares it.

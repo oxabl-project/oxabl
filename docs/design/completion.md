@@ -491,8 +491,9 @@ types these forms and no others:
 | `CAST(expr, Cls)` | `Cls`, role `Instance` |
 | `link:Name` or `link:Name(...)` after one of the above | The type of the member, when it is a class. A method name whose candidates do not all return the same class gives no type. |
 
-Any other receiver gives `null`: a `HANDLE`, a widget, a buffer (`b:BUFFER-FIELD`
-is a handle attribute), a system handle (`SESSION:`), an event
+A system handle (`SESSION:`), a `HANDLE`, a static object (`BUFFER b:`) and a
+value or type name of a documented built-in class get the attributes and
+methods of `handle-completion.md`. Any other receiver gives `null`: an event
 (`obj:Done:`), a parenthesized expression, an array element, a name that does
 not resolve, and a name declared in the changed region of a stale base. A
 name whose type is a buffer or table (`FOR EACH Customer:`) is a block colon,
@@ -1061,7 +1062,8 @@ set, `detail`. It never changes the label, the inserted text or the edits.
 | A symbol of the unit | The hover of its declaration: `Navigation::hover` at its name in the base the item came from |
 | A schema table or field | `schema_hover::table_markdown` and `field_markdown` |
 | A workspace class member | Each overload's declaration, with its parameter names, and the class that declares it, as the hover of an inherited member. The file is found again by the name of the class |
-| A built-in class member (#154) | The `MemberDoc` title, summary and link |
+| A built-in class member | Each overload of its name in the class and the link to the class page (`handle-completion.md`) |
+| A handle attribute or method | The summary, data type or return type, access, syntax, the handle types that have it, and the link (`handle-completion.md`) |
 | A keyword or built-in function | The title and the link of `keyword_docs.rs`, as hover |
 | A program or include file | Its path relative to its include path entry |
 
@@ -1186,11 +1188,12 @@ The first request after a document opens makes its base and can take longer.
 
 ## Out of scope, and the seams left
 
-- **Built-in classes (#154).** Members of `Progress.Lang.*` and the other
-  built-in types, and built-in types in type completion. They plug into
-  `ClassSource` (see "The class source") for members and into `ClassCatalog`
-  for the types of a package. Until then, member and type lists have
-  `isIncomplete: true`.
+- **Built-in classes (#154).** A value or a type name of a built-in class
+  lists its members (`handle-completion.md`). The built-in types in type
+  completion plug into `ClassCatalog` for the types of a package, and the
+  members a user class inherits from a built-in class plug into
+  `ClassSource` (see "The class source"). Until then, those member and type
+  lists have `isIncomplete: true`.
 - **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
   types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
   .NET type gives `null`.
@@ -1202,8 +1205,9 @@ The first request after a document opens makes its base and can take longer.
 - **One-line descriptions (#473)** fill `MemberDoc::summary` and the keyword
   documentation of resolve.
 - **Doc comments (#450)** can add the comment of a declaration to resolve.
-- Attributes and methods of handles, widgets, buffers and system handles
-  (`hBuffer:`, `SESSION:`), and the methods of events (`Subscribe`): `null`.
+- The methods of events (`Subscribe`): `null`. The attributes and methods
+  of handles, widgets, buffers and system handles are in
+  `handle-completion.md`.
 - Keyword options in the middle of a statement (`NO-LOCK`, `NO-ERROR` after
   `FIND FIRST Customer`): `null`.
 - `WHEN` and `OTHERWISE` in a `CASE` block.

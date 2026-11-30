@@ -881,7 +881,7 @@ impl Navigation<'_, '_> {
     }
 
     /// The tokens and the tree of the expanded text.
-    fn parsed(&self) -> ParsedView<'_> {
+    pub(crate) fn parsed(&self) -> ParsedView<'_> {
         match &self.parse {
             NavigationParse::Unit(unit) => ParsedView {
                 tokens: unit.tokens(),

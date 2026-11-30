@@ -266,12 +266,9 @@ fn an_enum_type_name_gives_its_members() {
 /// M10.
 #[test]
 fn a_receiver_that_is_not_a_class_gives_null() {
-    let cases = [
-        "DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.\nhBuf:|",
-        "SESSION:|",
-        "FOR EACH Customer:|",
-        "oMissing:|",
-    ];
+    // A handle and a system handle list their attributes and methods
+    // (`completion_handles_lsp.rs`).
+    let cases = ["FOR EACH Customer:|", "oMissing:|"];
     for source in cases {
         for trigger in [Some(":"), None] {
             let mut ws = files(Case::Upper).start();

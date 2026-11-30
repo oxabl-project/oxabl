@@ -536,6 +536,8 @@ fn grammar_drift() -> Job {
     let grammar = "clients/vscode/syntaxes/";
     let docs = "crates/oxabl_pipeline/src/keyword_docs.rs";
     let snippets = "crates/oxabl_pipeline/src/completion/snippets.rs";
+    let handles = "crates/oxabl_pipeline/src/handle_table.rs";
+    let classes = "crates/oxabl_semantic/src/builtin_classes.rs";
     let generate = |what: &str| Command::cargo(&["run", "-p", "oxabl_codegen", "--", what]);
     job(
         "grammar-drift",
@@ -546,9 +548,16 @@ fn grammar_drift() -> Job {
             diff("assert no keyword docs drift", docs),
             step("regenerate the completion snippets", generate("snippets")),
             diff("assert no completion snippets drift", snippets),
+            step("regenerate the handle tables", generate("handle-table")),
+            diff("assert no handle table drift", handles),
+            step(
+                "regenerate the built-in class table",
+                generate("builtin-class-table"),
+            ),
+            diff("assert no built-in class table drift", classes),
         ],
     )
-    .restoring(&[grammar, docs, snippets])
+    .restoring(&[grammar, docs, snippets, handles, classes])
 }
 
 fn pnpm(name: &'static str, args: &[&str]) -> Step {

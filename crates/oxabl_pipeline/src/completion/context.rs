@@ -226,7 +226,8 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
                         if matches!(
                             t.kind,
                             Kind::Identifier | Kind::RightParen | Kind::ThisObject
-                        ) || ends_a_path(bytes, t, before_it) =>
+                        ) || ends_a_path(bytes, t, before_it)
+                            || super::handles::system_handle(t.slice(text), t.kind).is_some() =>
                     {
                         Some(found(Context::Members, start as u32, false))
                     }

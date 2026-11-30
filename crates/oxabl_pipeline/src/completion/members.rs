@@ -166,7 +166,7 @@ impl Engine<'_, '_, '_, '_> {
         let place = *mapped.places.first()?;
         let scope = base::scope_at(base, place);
         let semantic = &base.navigation.model.semantic;
-        base.navigation.run.with_run_index(|index| {
+        let class_members = base.navigation.run.with_run_index(|index| {
             let source = MemoSource {
                 index: &WorkspaceClasses(index),
                 memo: base.classes,
@@ -188,7 +188,8 @@ impl Engine<'_, '_, '_, '_> {
                 .filter_map(|member| self.member_item(base, member, nearness::SCOPE))
                 .collect();
             Some((items, !surface.complete || self.base_incomplete()))
-        })
+        });
+        class_members.or_else(|| self.special_members(base, receiver, scope, place))
     }
 
     /// The inherited members of the class whose body is scope `class`, for
