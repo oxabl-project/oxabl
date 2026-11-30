@@ -1170,6 +1170,9 @@ struct Negotiated {
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
     related_information: bool,
+    /// Whether the client takes a `CodeAction` literal (`codeActionLiteralSupport`)
+    /// and not only a `Command`.
+    code_action_literals: bool,
     /// The most folding ranges the client takes (`rangeLimit`), if it says.
     folding_range_limit: Option<usize>,
     /// Whether the client takes `window/workDoneProgress/create`.
@@ -1256,6 +1259,12 @@ fn finish_handshake(
         .and_then(|c| c.publish_diagnostics.as_ref())
         .and_then(|c| c.related_information)
         .unwrap_or(false);
+    let code_action_literals = init
+        .capabilities
+        .text_document
+        .as_ref()
+        .and_then(|c| c.code_action.as_ref())
+        .is_some_and(|c| c.code_action_literal_support.is_some());
     let folding_range_limit = init
         .capabilities
         .text_document
@@ -1329,6 +1338,7 @@ fn finish_handshake(
             hierarchical_symbols,
             inactive_regions,
             related_information,
+            code_action_literals,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1446,6 +1456,8 @@ struct Server<'c> {
     inactive_regions: bool,
     /// Whether the client takes `relatedInformation` on a diagnostic.
     related_information: bool,
+    /// Whether the client takes a `CodeAction` literal, as at `initialize`.
+    code_action_literals: bool,
     /// The most folding ranges the client takes, if it says.
     folding_range_limit: Option<usize>,
     /// Open buffers, keyed by URI (R4).
@@ -1581,6 +1593,7 @@ impl<'c> Server<'c> {
             hierarchical_symbols,
             inactive_regions,
             related_information,
+            code_action_literals,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1593,6 +1606,7 @@ impl<'c> Server<'c> {
             hierarchical_symbols,
             inactive_regions,
             related_information,
+            code_action_literals,
             folding_range_limit,
             documents: DocumentStore::new(),
             host,
@@ -2999,6 +3013,7 @@ mod tests {
                 hierarchical_symbols: false,
                 inactive_regions: false,
                 related_information: false,
+                code_action_literals: false,
                 folding_range_limit: None,
                 work_done_progress: false,
                 watches_files: false,

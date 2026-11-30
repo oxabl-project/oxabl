@@ -73,9 +73,16 @@ fn project(style: &str) -> tempfile::TempDir {
 
 const UPPER: &str = "[workspace.style]\nkeyword_case = \"Uppercase\"\n";
 
+/// The client capabilities of an editor that takes `CodeAction` literals.
+fn literal_support() -> Value {
+    json!({"textDocument": {"codeAction": {"codeActionLiteralSupport": {
+        "codeActionKind": {"valueSet": ["source"]}
+    }}}})
+}
+
 fn open(style: &str, text: &str) -> (tempfile::TempDir, Session, std::path::PathBuf) {
     let dir = project(style);
-    let mut session = Session::start(dir.path());
+    let mut session = Session::start_with(dir.path(), literal_support());
     let path = dir.path().join("main.p");
     session.open(&path, text);
     (dir, session, path)
@@ -515,5 +522,128 @@ fn the_action_reads_the_edited_buffer() {
             &the_action(&offered, CASE_KIND)
         ),
         "DEF VAR b AS CHAR.\n"
+    );
+}
+
+/// A client with no `codeActionLiteralSupport` cannot take a `CodeAction`; the
+/// protocol asks for a `Command`, and the server has none.
+#[test]
+fn a_client_without_literal_support_gets_no_action() {
+    let dir = project(UPPER);
+    let mut session = Session::start(dir.path());
+    let path = dir.path().join("main.p");
+    session.open(&path, SOURCE);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only("source"),
+        None,
+    );
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+/// A tripped guard or a panic is a defect of oxabl: the person sees a warning,
+/// and the buffer gets no action.
+#[test]
+fn a_defect_is_shown_to_the_person_and_gives_no_action() {
+    let text = "/* OXABL-TEST-PANIC:format */\ndef var a as int.\n";
+    let (_dir, mut session, path) = open(UPPER, text);
+    let answer = ask(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(CASE_KIND),
+        None,
+    );
+    assert!(answer.actions.is_empty(), "{:?}", answer.actions);
+    let shown: Vec<&Value> = answer
+        .notes
+        .iter()
+        .filter(|m| m["method"] == json!("window/showMessage"))
+        .collect();
+    assert_eq!(shown.len(), 1, "{:?}", answer.notes);
+    let message = shown[0]["params"]["message"].as_str().unwrap();
+    assert!(message.contains("was not offered"), "{message}");
+}
+
+/// Edits of a CRLF buffer keep its line ends, and the positions after the first
+/// line count from the right byte.
+#[test]
+fn a_buffer_with_crlf_line_ends_is_edited_in_place() {
+    let text = "def var a as int.\r\n/* c */\r\ndef var b as int.\r\n";
+    let (_dir, mut session, path) = open(UPPER, text);
+    let offered = actions(
+        &mut session,
+        &path,
+        range(WHOLE.0, WHOLE.1),
+        only(EXPAND_KIND),
+        None,
+    );
+    assert_eq!(
+        apply(text, &path, &the_action(&offered, EXPAND_KIND)),
+        "DEFINE VARIABLE a as INTEGER.\r\n/* c */\r\nDEFINE VARIABLE b as INTEGER.\r\n"
+    );
+    // A selection on the last line only.
+    let offered = actions(
+        &mut session,
+        &path,
+        range((2, 0), (2, 17)),
+        only(CASE_KIND),
+        None,
+    );
+    assert_eq!(
+        apply(text, &path, &the_action(&offered, CASE_KIND)),
+        "def var a as int.\r\n/* c */\r\nDEF VAR b AS INT.\r\n"
+    );
+}
+
+/// The actions never respell a file name or a class: `run src/init.p` stays, and
+/// so does `new Log()`.
+#[test]
+fn file_names_and_classes_keep_their_spelling() {
+    let text = "\
+using acme.* from propath.
+run src/init.p.
+input from data/input.txt.
+o = new Log().
+o = cast(p, Variable).
+def var a as Int no-undo.
+def var b as int no-undo.
+";
+    let (_dir, mut session, path) = open(UPPER, text);
+    let mut fixed = |kind: &'static str| {
+        let offered = actions(
+            &mut session,
+            &path,
+            range(WHOLE.0, WHOLE.1),
+            only(kind),
+            None,
+        );
+        apply(text, &path, &the_action(&offered, kind))
+    };
+    assert_eq!(
+        fixed(CASE_KIND),
+        "\
+USING acme.* FROM PROPATH.
+RUN src/init.p.
+INPUT FROM data/input.txt.
+o = NEW Log().
+o = CAST(p, Variable).
+DEF VAR a AS Int NO-UNDO.
+DEF VAR b AS INT NO-UNDO.
+"
+    );
+    assert_eq!(
+        fixed(EXPAND_KIND),
+        "\
+using acme.* from propath.
+run src/init.p.
+input from data/input.txt.
+o = new Log().
+o = cast(p, Variable).
+DEFINE VARIABLE a as Int no-undo.
+DEFINE VARIABLE b as INTEGER no-undo.
+"
     );
 }

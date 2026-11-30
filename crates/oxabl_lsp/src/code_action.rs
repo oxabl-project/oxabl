@@ -180,7 +180,9 @@ fn worth_computing(context: &CodeActionContext) -> bool {
 
 impl Server<'_> {
     /// `textDocument/codeAction`. With `format` off in `[workspace.features]`, or
-    /// for a buffer that is not open, the answer is `[]`, as for formatting.
+    /// for a buffer that is not open, the answer is `[]`, as for formatting. It is
+    /// also `[]` for a client with no `codeActionLiteralSupport`: the protocol
+    /// asks for a `Command` then, and the server has none to give.
     pub(crate) fn handle_code_action(&self, req: Request) -> anyhow::Result<()> {
         let params = match serde_json::from_value::<CodeActionParams>(req.params) {
             Ok(params) => params,
@@ -209,11 +211,9 @@ impl Server<'_> {
 
     fn code_actions(&self, params: &CodeActionParams) -> Offered {
         let uri = &params.text_document.uri;
-        let Some(doc) = self
-            .documents
-            .get(uri)
-            .filter(|_| self.features.format && worth_computing(&params.context))
-        else {
+        let Some(doc) = self.documents.get(uri).filter(|_| {
+            self.features.format && self.code_action_literals && worth_computing(&params.context)
+        }) else {
             return Offered::default();
         };
         let text = doc.rope.to_string();
