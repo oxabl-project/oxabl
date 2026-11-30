@@ -1257,8 +1257,9 @@ fn files_that_many_roots_reach_answer_the_same_at_any_job_count() {
         );
         if flags.is_empty() {
             for k in (0..40).step_by(5) {
+                let sep = std::path::MAIN_SEPARATOR;
                 let line = format!(
-                    "src/r{k:02}.p:4:5: warning[CL003]: `RUN takes.p` passes 1 argument, but the procedure takes 2\n"
+                    "src{sep}r{k:02}.p:4:5: warning[CL003]: `RUN takes.p` passes 1 argument, but the procedure takes 2\n"
                 );
                 assert!(serial.stdout.contains(&line), "{line}{}", serial.stdout);
             }

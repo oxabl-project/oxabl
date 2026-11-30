@@ -512,9 +512,13 @@ fn windows_binary(context: &Context) -> Job {
                 ),
             )
             .needing(PWSH),
+            // One run for every test, so that one failure does not hide the others: the job
+            // costs a quarter of an hour. The `install_ps1` tests are ignored in a plain run
+            // and run here in `powershell` (5.1) and in `pwsh`.
             step(
-                "test the Windows paths, the self-update and the units",
+                "test the Windows paths, the self-update, the installer and the units",
                 test(&[
+                    "--no-fail-fast",
                     "--bin",
                     "oxabl",
                     "--test",
@@ -523,11 +527,11 @@ fn windows_binary(context: &Context) -> Job {
                     "self_update_windows",
                     "--test",
                     "check_cli",
+                    "--test",
+                    "install_ps1",
+                    "--",
+                    "--include-ignored",
                 ]),
-            ),
-            step(
-                "run install.ps1 in every PowerShell",
-                test(&["--test", "install_ps1", "--", "--ignored"]),
             )
             .needing(PWSH),
         ],
