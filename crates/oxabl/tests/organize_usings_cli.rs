@@ -71,10 +71,26 @@ impl Project {
     /// Organize `main.p` with `text` and give the file after it.
     #[track_caller]
     fn organize(&self, text: &str) -> (String, Out) {
-        self.write("main.p", text);
-        let out = self.fix(&["--organize-usings", "main.p"]);
+        self.organize_at("main.p", text)
+    }
+
+    #[track_caller]
+    fn organize_at(&self, rel: &str, text: &str) -> (String, Out) {
+        self.write(rel, text);
+        let out = self.fix(&["--organize-usings", rel]);
         assert_eq!(out.exit, Some(0), "{}", out.stderr);
-        (self.read("main.p"), out)
+        (self.read(rel), out)
+    }
+
+    /// A project where `lib.util` lists one class, so that `Third` of that
+    /// package, `Root` and `Error` exist only as classes the listing lacks.
+    fn with_unlisted_classes() -> Self {
+        let project = Project::new();
+        project.write(
+            "src/lib/util/Other.cls",
+            "CLASS lib.util.Other:\nEND CLASS.\n",
+        );
+        project
     }
 }
 
@@ -491,12 +507,10 @@ fn no_import_crosses_a_wildcard_and_the_runs_between_are_sorted() {
 #[test]
 fn a_wildcard_stays_while_a_type_name_may_come_from_an_unlisted_class() {
     // `lib.util` lists one class; `Third` exists only as r-code.
-    let project = Project::new();
-    project.write(
-        "src/lib/util/Other.cls",
-        "CLASS lib.util.Other:\nEND CLASS.\n",
-    );
+    let project = Project::with_unlisted_classes();
     for body in [
+        "DEFINE VARIABLE c AS Progress.Lang.Class NO-UNDO.\nc = GET-CLASS(Third).\n",
+        "DEFINE VARIABLE c AS Progress.Lang.Class NO-UNDO.\nc = get-class (Third).\n",
         "DEFINE VARIABLE t AS Third NO-UNDO.\n",
         "x = Third:Run().\n",
         "o = NEW Third().\n",
@@ -523,9 +537,9 @@ fn a_wildcard_of_the_built_in_classes_stays_for_an_undocumented_class() {
 
 #[test]
 fn a_wildcard_goes_when_every_type_name_resolves_without_it() {
-    // An explicit import, `Progress.Lang`, a fully qualified listed name, a
-    // variable before `:` and a data type.
-    let text = "USING app.model.Order.\nUSING app.util.*.\nUSING lib.none.*.\n\nDEFINE VARIABLE o AS Order NO-UNDO.\nDEFINE VARIABLE e AS Progress.Lang.Error NO-UNDO.\nDEFINE VARIABLE p AS app.model.Part NO-UNDO.\nDEFINE VARIABLE q AS HANDLE NO-UNDO.\nDEFINE VARIABLE r AS Object NO-UNDO.\nq:NAME = \"x\".\nDISPLAY CAST(q, Object):ToString().\n";
+    // An explicit import, a fully qualified `Progress.Lang` class, a fully
+    // qualified listed name, a variable before `:` and a data type.
+    let text = "USING app.model.Order.\nUSING app.util.*.\nUSING lib.none.*.\n\nDEFINE VARIABLE o AS Order NO-UNDO.\nDEFINE VARIABLE e AS Progress.Lang.Error NO-UNDO.\nDEFINE VARIABLE p AS app.model.Part NO-UNDO.\nDEFINE VARIABLE q AS HANDLE NO-UNDO.\nDEFINE VARIABLE r AS Progress.Lang.Object NO-UNDO.\nq:NAME = \"x\".\nDISPLAY CAST(q, Progress.Lang.Object):ToString().\n";
     let (after, _) = organized(text);
     assert_eq!(
         after,
@@ -574,4 +588,126 @@ fn a_refused_organize_step_leaves_the_result_of_the_other_steps_unwritten() {
     let out = project.fix(&["--strip-appbuilder", "--organize-usings", "part.i"]);
     assert_eq!(project.read("part.i"), text);
     assert!(out.stderr.contains("include file"), "{}", out.stderr);
+}
+
+#[test]
+fn a_class_of_the_package_of_the_file_does_not_free_the_wildcard() {
+    // The compiler does not look in the package of the file: `Third` is
+    // `lib.util.Third` here, and the file must not turn it into `app.x.Third`.
+    let project = Project::with_unlisted_classes();
+    project.write("src/app/x/Third.cls", "CLASS app.x.Third:\nEND CLASS.\n");
+    let text = "USING lib.util.*.\n\nCLASS app.x.Foo:\n  DEFINE PRIVATE VARIABLE t AS Third NO-UNDO.\nEND CLASS.\n";
+    let (after, out) = project.organize_at("src/app/x/Foo.cls", text);
+    assert_eq!(after, text);
+    assert!(out.stderr.contains("`third`"), "{}", out.stderr);
+}
+
+#[test]
+fn a_class_that_only_the_unnamed_package_or_progress_lang_lists_does_not_free_the_wildcard() {
+    // A wildcard comes before both, so r-code `lib.util.Root` or
+    // `lib.util.Error` would win over `Root.cls` and `Progress.Lang.Error`.
+    let project = Project::with_unlisted_classes();
+    project.write("src/Root.cls", "CLASS Root:\nEND CLASS.\n");
+    for body in [
+        "DEFINE VARIABLE r AS Root NO-UNDO.\n",
+        "DEFINE VARIABLE e AS Error NO-UNDO.\n",
+        "DEFINE VARIABLE o AS Object NO-UNDO.\n",
+    ] {
+        let text = format!("USING lib.util.*.\n\n{body}");
+        let (after, out) = project.organize(&text);
+        assert_eq!(after, text, "{body}");
+        assert!(
+            out.stderr.contains("kept `USING lib.util.*`"),
+            "{body}: {}",
+            out.stderr
+        );
+    }
+}
+
+#[test]
+fn an_explicit_import_frees_a_wildcard_before_it_and_after_it() {
+    // The compiler gives an explicit import the name whatever the order.
+    let project = Project::with_unlisted_classes();
+    let body = "DEFINE VARIABLE h AS Helper NO-UNDO.\n";
+    for text in [
+        format!("USING lib.util.*.\nUSING app.util.Helper.\n\n{body}"),
+        format!("USING app.util.Helper.\nUSING lib.util.*.\n\n{body}"),
+    ] {
+        let (after, _) = project.organize(&text);
+        assert_eq!(after, format!("USING app.util.Helper.\n\n{body}"), "{text}");
+    }
+}
+
+#[test]
+fn no_using_is_added_for_a_name_that_a_kept_wildcard_may_supply() {
+    // `Third` may be r-code in `lib.util`, and an explicit import of
+    // `other.Third` would take the name from it.
+    let project = Project::with_unlisted_classes();
+    project.write("src/other/Third.cls", "CLASS other.Third:\nEND CLASS.\n");
+    let text = "USING lib.util.*.\n\nDEFINE VARIABLE t AS Progress.Lang.Object NO-UNDO.\nt = NEW Third().\n";
+    let (after, out) = project.organize(text);
+    assert_eq!(after, text);
+    assert!(
+        out.stderr
+            .contains("no USING added for `Third`: the wildcard `lib.util.*` may supply it"),
+        "{}",
+        out.stderr
+    );
+    // With no wildcard the same file gets the import.
+    let (after, _) = project.organize("t = NEW Third().\n");
+    assert!(after.starts_with("USING other.Third.\n"), "{after}");
+}
+
+#[test]
+fn a_macro_defined_in_a_branch_that_is_not_taken_keeps_a_wildcard() {
+    // With another `OPSYS`, `{&CLS}` is `Third`, a class only the wildcard has.
+    let project = Project::with_unlisted_classes();
+    let file = |define: &str| {
+        format!(
+            "USING lib.util.*.\n&IF \"{{&OPSYS}}\" = \"NOPE\" &THEN\n{define}\n&ELSE\n&GLOBAL-DEFINE CLS Progress.Lang.Object\n&ENDIF\nMESSAGE {{&CLS}}:GetClass().\n"
+        )
+    };
+    for define in ["&GLOBAL-DEFINE CLS Third", "&SCOPED-DEFINE CLS Third"] {
+        let text = file(define);
+        let (after, out) = project.organize(&text);
+        assert_eq!(after, text, "{define}");
+        assert!(
+            out.stderr
+                .contains("a branch that is not taken defines a macro"),
+            "{define}: {}",
+            out.stderr
+        );
+    }
+    // A branch that defines nothing leaves the wildcard unneeded.
+    let (after, _) = project.organize(&file("MESSAGE \"x\"."));
+    assert!(!after.contains("lib.util"), "{after}");
+}
+
+#[test]
+fn a_declared_name_hides_a_class_only_where_it_is_visible() {
+    let project = Project::with_unlisted_classes();
+    let routine = "PROCEDURE p:\n  DEFINE INPUT PARAMETER Logger AS CHARACTER NO-UNDO.\n";
+    for text in [
+        // The parameter belongs to `p`; the main block means the class.
+        format!("USING lib.util.*.\n\n{routine}END.\n\nLogger:Info(\"x\").\n"),
+        format!("USING lib.util.*.\n\n{routine}END PROCEDURE.\n\nLogger:Info(\"x\").\n"),
+        // Another routine.
+        format!("USING lib.util.*.\n\n{routine}END.\nPROCEDURE q:\n  Logger:Info(\"x\").\nEND.\n"),
+        // A `CATCH` name and a temp-table field.
+        "USING lib.util.*.\n\nCATCH Logger AS Progress.Lang.Error:\nEND CATCH.\nLogger:Info(\"x\").\n".to_string(),
+        "USING lib.util.*.\n\nDEFINE TEMP-TABLE tt FIELD Logger AS CHARACTER.\nLogger:Info(\"x\").\n".to_string(),
+    ] {
+        let (after, out) = project.organize(&text);
+        assert_eq!(after, text, "{text}");
+        assert!(out.stderr.contains("`logger`"), "{text}: {}", out.stderr);
+    }
+    // In its own routine, and at the top of the file, the variable hides it.
+    for text in [
+        format!("USING lib.util.*.\n\n{routine}  Logger:Info(\"x\").\nEND.\n"),
+        "USING lib.util.*.\n\nDEFINE VARIABLE Logger AS HANDLE NO-UNDO.\nLogger:Info(\"x\").\n"
+            .to_string(),
+    ] {
+        let (after, _) = project.organize(&text);
+        assert!(!after.contains("lib.util"), "{after}");
+    }
 }

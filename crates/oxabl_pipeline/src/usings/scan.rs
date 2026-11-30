@@ -11,6 +11,7 @@ use std::ops::Range;
 
 use oxabl_lexer::{Kind, Token};
 
+use super::scopes::Scopes;
 use super::types::{self, Types};
 
 /// How often a word is written.
@@ -66,15 +67,16 @@ impl Filter<'_> {
 }
 
 /// Scan the `tokens` of `text` that `filter` reads. The words of `wants` (lower
-/// case) are counted.
+/// case) are counted, and `scopes` are the routines of `text`.
 pub(super) fn scan(
     text: &str,
     tokens: &[Token],
     filter: Filter<'_>,
+    scopes: &Scopes,
     wants: &HashSet<String>,
 ) -> Scan {
     let mut out = Scan {
-        types: types::collect(text, tokens, |at| filter.reads(at)),
+        types: types::collect(text, tokens, scopes, |at| filter.reads(at)),
         ..Scan::default()
     };
     for (i, token) in tokens.iter().enumerate() {
@@ -137,11 +139,15 @@ fn on_class(text: &str, tokens: &[Token], i: usize) -> bool {
     let Some(colon) = colon else {
         return false;
     };
-    let before = text[..colon.start as usize].to_ascii_lowercase();
+    let before = &text[..colon.start as usize];
+    let Some(word) = before.len().checked_sub("class".len()) else {
+        return false;
+    };
     called
         && before
-            .strip_suffix("class")
-            .is_some_and(|rest| !rest.ends_with(is_word_char))
+            .get(word..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case("class"))
+        && !before[..word].ends_with(is_word_char)
 }
 
 /// The tokens of the second argument of the call that starts at `i` (the
@@ -248,7 +254,7 @@ mod tests {
     fn run(text: &str, wants: &[&str]) -> Scan {
         let tokens = oxabl_lexer::tokenize(text);
         let wants = wants.iter().map(|w| w.to_string()).collect();
-        scan(text, &tokens, Filter::All, &wants)
+        scan(text, &tokens, Filter::All, &Scopes::default(), &wants)
     }
 
     #[test]
@@ -270,6 +276,9 @@ mod tests {
         assert!(reason("o = DYNAMIC-CAST(x, \"Foo\").").is_none());
         assert!(reason("c = Class:GetClass(n).").is_some());
         assert!(reason("c = x:GetClass():TypeName.").is_none());
+        assert!(reason("c = Xclass:GetClass(n).").is_none());
+        assert!(reason("c = \u{c9}class:GetClass(n).").is_none());
+        assert!(reason("class:GetClass(n).").is_some());
     }
 
     #[test]

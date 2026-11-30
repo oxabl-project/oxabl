@@ -7,10 +7,12 @@
 //! whether every one resolves without the wildcard. Each rule reads more than
 //! it must: a word that is no type only keeps a wildcard.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use oxabl_common::SYSTEM_HANDLES;
 use oxabl_lexer::{Kind, Token, tokenize};
+
+use super::scopes::{Scope, Scopes};
 
 /// What a text writes.
 #[derive(Debug, Default)]
@@ -19,10 +21,12 @@ pub(super) struct Types {
     /// `INHERITS`, `IMPLEMENTS`, in `CAST` and `TYPE-OF`, a method's return
     /// type, a `VAR` type, and generic arguments.
     pub written: HashSet<String>,
-    /// The names before `:` or `::` that are not a member, in lower case.
-    pub receivers: HashSet<String>,
-    /// The names that a declaration gives, in lower case.
-    pub declared: HashSet<String>,
+    /// The names before `:` or `::` that are not a member, in lower case, each
+    /// with the scope of its use.
+    pub receivers: HashSet<(String, Scope)>,
+    /// The names that a declaration gives, in lower case, each with the scope
+    /// where the declaration is visible.
+    pub declared: HashMap<String, Vec<Scope>>,
     /// The class, interface or enum that the text declares, as written.
     pub own: Option<String>,
 }
@@ -135,11 +139,17 @@ struct Reader<'a> {
     tokens: &'a [Token],
     /// The indexes of the tokens that are not comments.
     sig: Vec<usize>,
+    scopes: &'a Scopes,
     out: Types,
 }
 
 /// The type names of the `tokens` of `text` that start where `reads` says.
-pub(super) fn collect(text: &str, tokens: &[Token], reads: impl Fn(usize) -> bool) -> Types {
+pub(super) fn collect(
+    text: &str,
+    tokens: &[Token],
+    scopes: &Scopes,
+    reads: impl Fn(usize) -> bool,
+) -> Types {
     let sig = (0..tokens.len())
         .filter(|&i| !matches!(tokens[i].kind, Kind::Comment | Kind::Eof))
         .collect();
@@ -147,6 +157,7 @@ pub(super) fn collect(text: &str, tokens: &[Token], reads: impl Fn(usize) -> boo
         text,
         tokens,
         sig,
+        scopes,
         out: Types::default(),
     };
     for p in 0..reader.sig.len() {
@@ -178,13 +189,32 @@ impl Reader<'_> {
             Kind::Variable => self.variable(p),
             Kind::Class | Kind::Interface | Kind::KwEnum => self.own_type(p),
             Kind::Colon | Kind::DoubleColon => self.receiver(p),
+            _ if self.is_get_class(p) => {
+                self.type_after(p + 2, false);
+            }
             _ => {}
         }
     }
 
-    fn declare(&mut self, word: &str) {
-        if word.chars().next().is_some_and(starts_name) {
-            self.out.declared.insert(word.to_lowercase());
+    /// `GET-CLASS(Name)`: the argument is a type name.
+    fn is_get_class(&self, p: usize) -> bool {
+        self.token(p)
+            .slice(self.text)
+            .eq_ignore_ascii_case("get-class")
+            && self.kind(p + 1) == Some(Kind::LeftParen)
+    }
+
+    /// Note that the word at the token `p` is a declared name, visible in the
+    /// routine that holds it. A text with no usable tree notes nothing.
+    fn declare(&mut self, word: &str, p: usize) {
+        if !word.chars().next().is_some_and(starts_name) {
+            return;
+        }
+        if let Some(scope) = self.scopes.declared_at(self.token(p).start as usize) {
+            let scopes = self.out.declared.entry(word.to_lowercase()).or_default();
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
         }
     }
 
@@ -192,13 +222,16 @@ impl Reader<'_> {
     /// `LIKE`, and the word after a keyword that introduces an object.
     fn declaration(&mut self, p: usize) {
         let kind = self.token(p).kind;
-        if matches!(self.kind(p + 1), Some(Kind::KwAs | Kind::Like)) {
+        // A temp-table field is no variable: a record may be out of scope where
+        // the class is meant.
+        let field = p > 0 && self.kind(p - 1) == Some(Kind::Field);
+        if matches!(self.kind(p + 1), Some(Kind::KwAs | Kind::Like)) && !field {
             let word = self.token(p).slice(self.text);
-            self.declare(word);
+            self.declare(word, p);
         }
         if declares_next(kind) && p + 1 < self.sig.len() {
             let word = self.token(p + 1).slice(self.text);
-            self.declare(word);
+            self.declare(word, p + 1);
         }
     }
 
@@ -367,7 +400,7 @@ impl Reader<'_> {
         if let Some(next) = self.type_after(at, false)
             && let Some((name, _)) = self.name_at(next)
         {
-            self.declare(&name);
+            self.declare(&name, next);
         }
     }
 
@@ -402,7 +435,8 @@ impl Reader<'_> {
             return;
         }
         if name.contains('.') || self.receiver_is_class_like(name) {
-            self.out.receivers.insert(name.to_lowercase());
+            let scope = self.scopes.used_at(at);
+            self.out.receivers.insert((name.to_lowercase(), scope));
         }
     }
 
@@ -426,13 +460,19 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Types {
-        collect(text, &tokenize(text), |_| true)
+        let tokens = tokenize(text);
+        let program = oxabl_parser::Parser::new(&tokens, text).parse_program();
+        collect(text, &tokens, &Scopes::of_program(&program), |_| true)
     }
 
     fn sorted(set: HashSet<String>) -> Vec<String> {
         let mut names: Vec<String> = set.into_iter().collect();
         names.sort();
         names
+    }
+
+    fn names(set: HashSet<(String, Scope)>) -> Vec<String> {
+        sorted(set.into_iter().map(|(name, _)| name).collect())
     }
 
     #[test]
@@ -467,12 +507,58 @@ mod tests {
     #[test]
     fn receivers_skip_members_labels_and_calls() {
         let text = "x = Foo:Bar(). y = p.Cls:Baz. z = a:b:c. lbl: DO: END. w = f():g. s = SESSION:Instance.\n";
-        assert_eq!(sorted(read(text).receivers), ["a", "foo", "p.cls"]);
+        assert_eq!(names(read(text).receivers), ["a", "foo", "p.cls"]);
+    }
+
+    #[test]
+    fn the_argument_of_get_class_is_a_type_name() {
+        assert_eq!(sorted(read("c = GET-CLASS(Third).\n").written), ["third"]);
+        assert_eq!(
+            sorted(read("c = get-class (a.Third).\n").written),
+            ["a.third"]
+        );
+    }
+
+    #[test]
+    fn a_declaration_is_visible_in_its_routine_only() {
+        let text = "DEFINE VARIABLE g AS HANDLE.\nPROCEDURE p:\n  DEFINE VARIABLE l AS HANDLE.\n  l:X = 1. g:X = 1.\nEND.\ng:X = 2. l:X = 2.\n";
+        let types = read(text);
+        let scope_of = |name: &str| {
+            let found = &types.declared[name];
+            assert_eq!(found.len(), 1, "{name}");
+            found[0]
+        };
+        let routine = (
+            text.find("PROCEDURE").unwrap(),
+            text.find("END.").unwrap() + 4,
+        );
+        assert_eq!(scope_of("l"), routine);
+        assert_eq!(scope_of("g"), (0, usize::MAX));
+        let uses = |name: &str| {
+            let mut found: Vec<Scope> = types
+                .receivers
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|&(_, s)| s)
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(uses("l"), [(0, usize::MAX), routine]);
+    }
+
+    #[test]
+    fn a_temp_table_field_is_no_declared_name() {
+        let text = "DEFINE TEMP-TABLE tt FIELD Logger AS CHARACTER.\n";
+        assert_eq!(sorted(read(text).declared.into_keys().collect()), ["tt"]);
     }
 
     #[test]
     fn declared_names_are_noted() {
         let text = "DEFINE VARIABLE h AS HANDLE.\nDEFINE BUFFER b FOR t.\nDEFINE INPUT PARAMETER p AS INT.\nVAR Foo v.\n";
-        assert_eq!(sorted(read(text).declared), ["b", "h", "p", "v"]);
+        assert_eq!(
+            sorted(read(text).declared.into_keys().collect()),
+            ["b", "h", "p", "v"]
+        );
     }
 }

@@ -13,6 +13,7 @@
 
 mod block;
 mod scan;
+mod scopes;
 mod types;
 
 use std::cell::OnceCell;
@@ -23,10 +24,12 @@ use std::path::Path;
 use oxabl_analyze::ExpandedFile;
 use oxabl_common::{Deferred, catch_panic};
 use oxabl_lexer::{Kind, tokenize};
+use oxabl_parser::Parser;
 use oxabl_workspace::FileSystem;
 
 use self::block::{Block, Chunk};
 use self::scan::{Filter, Hits, Scan, scan};
+use self::scopes::{Scopes, hides};
 use crate::completion::case::Case;
 use crate::completion::tokens::TokenStream;
 use crate::completion::types::{UsingFrom, builtin_listing};
@@ -105,6 +108,9 @@ struct Analysis {
     expanded: Scan,
     /// Why the includes and macros may hide a use.
     uncertain: Option<&'static str>,
+    /// A branch that is not taken defines a macro: another set of definitions
+    /// can take it and make the macro a class name.
+    untaken_define: bool,
 }
 
 /// Whether a branch that the preprocessor did not take holds a `{&name}` or
@@ -121,6 +127,36 @@ fn untaken_reference(expanded: &ExpandedFile) -> bool {
             })
         })
     })
+}
+
+/// Whether a branch that the preprocessor did not take holds a `&GLOBAL-DEFINE`
+/// or a `&SCOPED-DEFINE` (the abbreviations too).
+fn untaken_define(expanded: &ExpandedFile) -> bool {
+    expanded.skipped_text().iter().any(|skipped| {
+        expanded.skipped_text_of(skipped).is_some_and(|text| {
+            text.match_indices('&').any(|(at, _)| {
+                let word = text[at + 1..].as_bytes();
+                ["glob", "scop"].iter().any(|prefix| {
+                    word.len() >= 4 && word[..4].eq_ignore_ascii_case(prefix.as_bytes())
+                })
+            })
+        })
+    })
+}
+
+/// The routines of the expansion: those of the unit when it is the same text.
+fn expansion_scopes(
+    request: &OrganizeRequest<'_>,
+    expanded: &ExpandedFile,
+    tokens: &[oxabl_lexer::Token],
+) -> Scopes {
+    if request.unit.serves(expanded) {
+        return Scopes::of_program(request.unit.program());
+    }
+    let program = Parser::new(tokens, &expanded.text)
+        .without_comments()
+        .parse_program();
+    Scopes::of_program(&program)
 }
 
 /// Why the expansion may not show all the text that the compiler reads.
@@ -175,13 +211,15 @@ fn analyse(request: &OrganizeRequest<'_>, wants: &HashSet<String>) -> Result<Ana
             return Err(Refused::state("the preprocessor failed on the file"));
         }
         let tokens = tokenize(&expanded.text);
-        let seen = scan(&expanded.text, &tokens, Filter::All, wants);
+        let scopes = expansion_scopes(request, expanded, &tokens);
+        let seen = scan(&expanded.text, &tokens, Filter::All, &scopes, wants);
         // With no expansion an include is a name only.
         let unexpanded = (expanded.is_identity() && seen.includes)
             .then_some("includes were not expanded, so oxabl cannot read them");
         Ok(Analysis {
             missing: missing_names(&result),
             uncertain: uncertainty(expanded).or(unexpanded),
+            untaken_define: untaken_define(expanded),
             expanded: seen,
         })
     });
@@ -223,6 +261,7 @@ struct Judge<'a> {
     expanded: &'a Scan,
     own: &'a Scan,
     uncertain: Option<&'static str>,
+    untaken_define: bool,
     listed: &'a ListedClasses,
     block: &'a Block,
     resolver: OnceCell<Resolver>,
@@ -266,24 +305,22 @@ impl Resolver {
     }
 
     /// Whether `name` (lower case) is a class that the file reaches with no
-    /// help of the wildcard whose statement is at `at`. A class that another
-    /// wildcard lists counts only when that wildcard comes first: the compiler
-    /// takes the first match.
+    /// help of the wildcard whose statement is at `at`. The compiler gives an
+    /// explicit import the name whatever the order, and a wildcard the name
+    /// before the unnamed package and `Progress.Lang`; it never looks in the
+    /// package of the file. So an undotted name resolves through an explicit
+    /// import, the class the file declares, or an earlier wildcard that lists
+    /// it (the first match wins).
     fn resolves(&self, name: &str, at: usize) -> bool {
         if name.contains('.') {
             return self.listed.contains(name)
                 || name.starts_with("progress.lang.")
                 || self.own.as_deref() == Some(name);
         }
-        let package = self.own.as_deref().and_then(|own| own.rsplit_once('.'));
         self.explicit.contains(name)
-            || self.listed.contains(name)
-            || self.listed.contains(&format!("progress.lang.{name}"))
             || self.own.as_deref().is_some_and(|own| {
                 own == name || own.rsplit_once('.').is_some_and(|(_, last)| last == name)
             })
-            || package
-                .is_some_and(|(package, _)| self.listed.contains(&format!("{package}.{name}")))
             || self
                 .wildcards
                 .iter()
@@ -329,16 +366,23 @@ impl Judge<'_> {
         let resolver = self
             .resolver
             .get_or_init(|| Resolver::new(self.block, self.listed, own));
-        let scans = [self.raw, self.expanded];
-        let declared = |name: &str| scans.iter().any(|s| s.types.declared.contains(name));
-        scans.iter().find_map(|scan| {
-            let written = scan.types.written.iter();
-            let receivers = scan
-                .types
+        [self.raw, self.expanded].iter().find_map(|scan| {
+            let types = &scan.types;
+            // A declared name hides a class only where its declaration is visible.
+            let hidden = |name: &str, used| {
+                types
+                    .declared
+                    .get(name)
+                    .is_some_and(|scopes| scopes.iter().any(|&scope| hides(scope, used)))
+            };
+            let receivers = types
                 .receivers
                 .iter()
-                .filter(|name| name.contains('.') || !declared(name));
-            written
+                .filter(|(name, scope)| name.contains('.') || !hidden(name, *scope))
+                .map(|(name, _)| name);
+            types
+                .written
+                .iter()
                 .chain(receivers)
                 .find(|name| !resolver.resolves(name, at))
                 .cloned()
@@ -369,8 +413,13 @@ impl Judge<'_> {
         }
         if wildcard && let Some(name) = self.unresolved(chunk.stmt.0) {
             return Verdict::Keep(format!(
-                "`{name}` is written and no listed class or other import gives it"
+                "`{name}` is written and no explicit import, earlier wildcard or class of the file gives it"
             ));
+        }
+        if wildcard && self.untaken_define {
+            return Verdict::Keep(
+                "a branch that is not taken defines a macro that can name a class".into(),
+            );
         }
         if let Some(word) = string {
             return Verdict::Keep(format!("`{word}` is written in a string"));
@@ -451,7 +500,7 @@ fn judged_lines(
 fn additions(
     request: &OrganizeRequest<'_>,
     analysis: &Analysis,
-    existing: &HashSet<(String, u8)>,
+    kept: &[Vec<Line>],
     block: &Block,
     result: &mut Organized,
 ) -> Adds {
@@ -479,7 +528,18 @@ fn additions(
         entries: &entries,
     };
     let case = keyword_case(request, block);
+    // A wildcard that stays may hold the class as r-code that the listing lacks,
+    // and an explicit import would win over it.
+    let wildcard = kept.iter().flatten().find(|line| line.wildcard);
+    let existing: HashSet<&(String, u8)> = kept.iter().flatten().map(|l| &l.key).collect();
     for name in &analysis.missing {
+        if let Some(wildcard) = wildcard {
+            result.notes.push(format!(
+                "no USING added for `{name}`: the wildcard `{}` may supply it",
+                wildcard.key.0
+            ));
+            continue;
+        }
         let Some(edit) = using_for(text, name, lookup) else {
             let why = if catalog.classes(&entries).complete {
                 "no single class has that name"
@@ -651,7 +711,7 @@ fn verify(
     text: &str,
     edits: &[RangeEdit],
     block: &Block,
-    mut expected: Vec<(String, u8)>,
+    planned: Vec<(String, u8)>,
 ) -> Result<(), Refused> {
     if edits.is_empty() {
         return Ok(());
@@ -679,14 +739,85 @@ fn verify(
         .map(Chunk::key)
         .collect();
     got.sort();
+    let mut expected = planned.clone();
     expected.sort();
-    if reread.is_some() && got == expected {
+    let ordered = reread
+        .as_ref()
+        .is_some_and(|reread| keeps_order(block, reread, &planned));
+    if reread.is_some() && got == expected && ordered {
         Ok(())
     } else {
         Err(Refused::defect(
             "the USING block could not be rewritten without changing the code",
         ))
     }
+}
+
+type Key = (String, u8);
+
+/// An import of a block with the number of wildcards before it.
+#[derive(Debug, PartialEq, Eq)]
+struct Placed {
+    key: Key,
+    wildcard: bool,
+    /// The simple name in lower case.
+    simple: String,
+    wildcards_before: usize,
+}
+
+/// The imports of `block` that `keeps` says to count, each key once at its
+/// first place, with the wildcards before each.
+fn placed(block: &Block, keeps: impl Fn(&Key) -> bool) -> Vec<Placed> {
+    let mut seen: HashSet<Key> = HashSet::new();
+    let mut wildcards = 0;
+    let mut out = Vec::new();
+    for chunk in block.groups.iter().flatten() {
+        let key = chunk.key();
+        if !keeps(&key) || !seen.insert(key.clone()) {
+            continue;
+        }
+        out.push(Placed {
+            key,
+            wildcard: chunk.wildcard(),
+            simple: chunk.simple().to_lowercase(),
+            wildcards_before: wildcards,
+        });
+        wildcards += usize::from(chunk.wildcard());
+    }
+    out
+}
+
+/// Whether the new block keeps what the compiler's first-match rule reads
+/// (`docs/design/code-actions.md`, "The order"): the wildcards in their order,
+/// the imports of one simple name in their order, and each import between the
+/// same two wildcards. The original block is the reference, never the plan: a
+/// plan that crosses a wildcard must fail here.
+fn keeps_order(original: &Block, reread: &Block, planned: &[Key]) -> bool {
+    let planned: HashSet<&Key> = planned.iter().collect();
+    let before = placed(original, |key| planned.contains(key));
+    let known: HashSet<Key> = original.groups.iter().flatten().map(Chunk::key).collect();
+    // An import that the action adds is no part of the comparison.
+    let after = placed(reread, |key| known.contains(key));
+    let names = |list: &[Placed], wildcard: bool| -> Vec<(String, Key)> {
+        list.iter()
+            .filter(|p| p.wildcard == wildcard)
+            .map(|p| (p.simple.clone(), p.key.clone()))
+            .collect()
+    };
+    let by_name = |list: &[Placed], simple: &str| -> Vec<Key> {
+        list.iter()
+            .filter(|p| !p.wildcard && p.simple == simple)
+            .map(|p| p.key.clone())
+            .collect()
+    };
+    names(&before, true) == names(&after, true)
+        && before.len() == after.len()
+        && before.iter().filter(|p| !p.wildcard).all(|p| {
+            by_name(&before, &p.simple) == by_name(&after, &p.simple)
+                && after
+                    .iter()
+                    .any(|q| q.key == p.key && q.wildcards_before == p.wildcards_before)
+        })
 }
 
 /// Organize the `USING` statements of the file in `request`.
@@ -719,13 +850,15 @@ pub fn organize_usings(request: &OrganizeRequest<'_>) -> Result<Organized, Refus
     let wants = wanted_words(&block, &listed);
     let analysis = analyse(request, &wants)?;
     let tokens = request.unit.tokens();
-    let raw = scan(text, tokens, Filter::Skip(&own), &wants);
-    let own_scan = scan(text, tokens, Filter::Only(&own), &wants);
+    let scopes = Scopes::of_program(request.unit.program());
+    let raw = scan(text, tokens, Filter::Skip(&own), &scopes, &wants);
+    let own_scan = scan(text, tokens, Filter::Only(&own), &scopes, &wants);
     let judge = Judge {
         raw: &raw,
         expanded: &analysis.expanded,
         own: &own_scan,
         uncertain: analysis.uncertain,
+        untaken_define: analysis.untaken_define,
         listed: &listed,
         block: &block,
         resolver: OnceCell::new(),
@@ -737,8 +870,7 @@ pub fn organize_usings(request: &OrganizeRequest<'_>) -> Result<Organized, Refus
         ));
     }
     let kept = judged_lines(text, &block, &judge, &mut result);
-    let existing: HashSet<(String, u8)> = kept.iter().flatten().map(|l| l.key.clone()).collect();
-    let adds = additions(request, &analysis, &existing, &block, &mut result);
+    let adds = additions(request, &analysis, &kept, &block, &mut result);
     let planned = block_edits(text, &block, kept, adds);
     result.edits = planned.edits;
     verify(text, &result.edits, &block, planned.keys)?;
@@ -827,5 +959,61 @@ mod tests {
         };
         let block = read(text);
         assert!(verify(text, &[edit], &block, vec![key("a.B")]).is_err());
+    }
+
+    /// The edit that replaces the whole block of `text` (all `USING` lines).
+    fn rewrite(text: &str, new: &str) -> RangeEdit {
+        let end = text.rfind("USING").unwrap();
+        let end = end + text[end..].find('\n').unwrap() + 1;
+        RangeEdit {
+            start: 0,
+            end,
+            new_text: new.to_string(),
+        }
+    }
+
+    fn planned(text: &str) -> Vec<(String, u8)> {
+        read(text).groups.iter().flatten().map(Chunk::key).collect()
+    }
+
+    #[test]
+    fn a_plan_that_moves_a_wildcard_is_refused() {
+        let text = "USING x.*.\nUSING y.*.\nDISPLAY 1.\n";
+        let new = "USING y.*.\nUSING x.*.\n";
+        let swapped = planned(new);
+        let refused = verify(text, &[rewrite(text, new)], &read(text), swapped).unwrap_err();
+        assert!(refused.defect, "{refused}");
+    }
+
+    #[test]
+    fn a_plan_that_crosses_a_wildcard_is_refused() {
+        let text = "USING b.B.\nUSING w.*.\nUSING a.A.\nDISPLAY 1.\n";
+        let new = "USING a.A.\nUSING b.B.\nUSING w.*.\n";
+        let all = planned(new);
+        assert!(verify(text, &[rewrite(text, new)], &read(text), all).is_err());
+    }
+
+    #[test]
+    fn a_plan_that_swaps_imports_of_one_simple_name_is_refused() {
+        let text = "USING p.List.\nUSING q.List.\nDISPLAY 1.\n";
+        let new = "USING q.List.\nUSING p.List.\n";
+        let all = planned(new);
+        assert!(verify(text, &[rewrite(text, new)], &read(text), all).is_err());
+    }
+
+    #[test]
+    fn a_plan_that_sorts_a_run_between_wildcards_and_adds_an_import_passes() {
+        let text = "USING b.B.\nUSING a.A.\nUSING w.*.\nUSING d.D.\nDISPLAY 1.\n";
+        let new = "USING a.A.\nUSING b.B.\nUSING w.*.\nUSING c.C.\nUSING d.D.\n";
+        let all = planned(new);
+        assert!(verify(text, &[rewrite(text, new)], &read(text), all).is_ok());
+    }
+
+    #[test]
+    fn a_wildcard_that_goes_may_let_the_runs_around_it_sort() {
+        let text = "USING b.B.\nUSING w.*.\nUSING a.A.\nDISPLAY 1.\n";
+        let new = "USING a.A.\nUSING b.B.\n";
+        let all = planned(new);
+        assert!(verify(text, &[rewrite(text, new)], &read(text), all).is_ok());
     }
 }
