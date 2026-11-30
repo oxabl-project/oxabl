@@ -291,6 +291,44 @@ fn dynamic_forms_keep_every_unused_using() {
 }
 
 #[test]
+fn dynamic_cast_with_a_computed_type_keeps_every_unused_using() {
+    for form in [
+        "o = DYNAMIC-CAST(x, cn).",
+        "o = DYNAMIC-CAST(x, \"a\" + cn).",
+    ] {
+        let text = format!("USING app.util.Helper.\n\n{form}\n");
+        let (after, out) = organized(&text);
+        assert_eq!(after, text, "{form}");
+        assert!(
+            out.stderr.contains("DYNAMIC-CAST has a type name"),
+            "{form}: {}",
+            out.stderr
+        );
+    }
+    // A literal name is a string: the string rule keeps the word it holds.
+    let text = "USING app.util.Helper.\n\no = DYNAMIC-CAST(x, \"Helper\").\n";
+    let (after, out) = organized(text);
+    assert_eq!(after, text);
+    assert!(out.stderr.contains("written in a string"), "{}", out.stderr);
+}
+
+#[test]
+fn get_class_on_an_object_keeps_nothing_and_on_the_class_keeps_every_using() {
+    let (after, _) = organized("USING app.util.Helper.\n\nDISPLAY x:GetClass():TypeName.\n");
+    assert_eq!(after, "DISPLAY x:GetClass():TypeName.\n");
+    for call in [
+        "Progress.Lang.Class:GetClass(cn)",
+        "CLASS:GetClass(cn)",
+        "Class:GetClass(cn)",
+    ] {
+        let text = format!("USING app.util.Helper.\n\nc = {call}.\n");
+        let (after, out) = organized(&text);
+        assert_eq!(after, text, "{call}");
+        assert!(out.stderr.contains("GetClass"), "{call}: {}", out.stderr);
+    }
+}
+
+#[test]
 fn a_cast_to_a_plain_name_does_not_keep_anything() {
     let text = "USING app.util.Helper.\n\no = CAST(x, Order).\n";
     let (after, _) = organized(text);
@@ -410,4 +448,130 @@ fn only_the_using_block_changes() {
     let text = format!("USING app.util.Logger.\nUSING app.util.Helper.\n{tail}");
     let (after, _) = organized(&text);
     assert!(after.ends_with(tail), "{after}");
+}
+
+const BOTH_LISTS: &str = "DEFINE VARIABLE l AS List NO-UNDO.\n";
+
+#[test]
+fn wildcards_keep_their_order_because_the_first_match_wins() {
+    // The compiler gives `List` to the first wildcard that has it: a different
+    // class for each order (the other one is generic).
+    for order in [
+        "USING Progress.Collections.*.\nUSING OpenEdge.Core.Collections.*.\n",
+        "USING OpenEdge.Core.Collections.*.\nUSING Progress.Collections.*.\n",
+    ] {
+        let text = format!("{order}\n{BOTH_LISTS}");
+        let (after, _) = organized(&text);
+        assert_eq!(after, text, "{order}");
+    }
+}
+
+#[test]
+fn explicit_imports_of_one_simple_name_keep_their_order() {
+    for order in [
+        "USING Progress.Collections.List.\nUSING OpenEdge.Core.Collections.List.\n",
+        "USING OpenEdge.Core.Collections.List.\nUSING Progress.Collections.List.\n",
+    ] {
+        let text = format!("{order}\nl = NEW List().\n");
+        let (after, _) = organized(&text);
+        assert_eq!(after, text, "{order}");
+    }
+}
+
+#[test]
+fn no_import_crosses_a_wildcard_and_the_runs_between_are_sorted() {
+    let text = "USING app.util.Logger.\nUSING app.model.Part.\nUSING app.model.*.\nUSING app.util.Helper.\nUSING app.util.Logger2.\nUSING app.util.Atlas.\n\no = NEW Order(). p = NEW Part(). l = NEW Logger(). h = NEW Helper(). a = NEW Atlas(). m = NEW Logger2().\n";
+    let (after, _) = organized(text);
+    assert_eq!(
+        after,
+        "USING app.model.Part.\nUSING app.util.Logger.\nUSING app.model.*.\nUSING app.util.Atlas.\nUSING app.util.Helper.\nUSING app.util.Logger2.\n\no = NEW Order(). p = NEW Part(). l = NEW Logger(). h = NEW Helper(). a = NEW Atlas(). m = NEW Logger2().\n"
+    );
+}
+
+#[test]
+fn a_wildcard_stays_while_a_type_name_may_come_from_an_unlisted_class() {
+    // `lib.util` lists one class; `Third` exists only as r-code.
+    let project = Project::new();
+    project.write(
+        "src/lib/util/Other.cls",
+        "CLASS lib.util.Other:\nEND CLASS.\n",
+    );
+    for body in [
+        "DEFINE VARIABLE t AS Third NO-UNDO.\n",
+        "x = Third:Run().\n",
+        "o = NEW Third().\n",
+        "METHOD PUBLIC Third Make(): END.\n",
+    ] {
+        let text = format!("USING lib.util.*.\n\n{body}");
+        let (after, out) = project.organize(&text);
+        assert_eq!(after, text, "{body}");
+        assert!(out.stderr.contains("`third`"), "{body}: {}", out.stderr);
+    }
+}
+
+#[test]
+fn a_wildcard_of_the_built_in_classes_stays_for_an_undocumented_class() {
+    let text = "USING OpenEdge.Core.*.\n\nDEFINE VARIABLE x AS NotDocumentedThing NO-UNDO.\n";
+    let (after, out) = organized(text);
+    assert_eq!(after, text);
+    assert!(
+        out.stderr.contains("`notdocumentedthing`"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_wildcard_goes_when_every_type_name_resolves_without_it() {
+    // An explicit import, `Progress.Lang`, a fully qualified listed name, a
+    // variable before `:` and a data type.
+    let text = "USING app.model.Order.\nUSING app.util.*.\nUSING lib.none.*.\n\nDEFINE VARIABLE o AS Order NO-UNDO.\nDEFINE VARIABLE e AS Progress.Lang.Error NO-UNDO.\nDEFINE VARIABLE p AS app.model.Part NO-UNDO.\nDEFINE VARIABLE q AS HANDLE NO-UNDO.\nDEFINE VARIABLE r AS Object NO-UNDO.\nq:NAME = \"x\".\nDISPLAY CAST(q, Object):ToString().\n";
+    let (after, _) = organized(text);
+    assert_eq!(
+        after,
+        text.replacen("USING app.util.*.\n", "", 1),
+        "only the wildcard that nothing needs goes"
+    );
+}
+
+#[test]
+fn a_class_that_a_later_wildcard_lists_does_not_free_the_wildcard_before_it() {
+    // `app.util.*` comes first, so it could hold an r-code `Order` that wins.
+    let text = "USING app.util.*.\nUSING app.model.*.\n\no = NEW Order().\n";
+    let (after, out) = organized(text);
+    assert_eq!(after, text);
+    assert!(out.stderr.contains("`order`"), "{}", out.stderr);
+}
+
+#[test]
+fn a_preprocessor_reference_in_a_branch_that_is_not_taken_keeps_the_using() {
+    let project = Project::new();
+    project.write("src/x/defs.i", "&GLOBAL-DEFINE CLS Helper\n");
+    let branch = |inside: &str| {
+        format!(
+            "USING app.util.Helper.\n{{x/defs.i}}\n&IF \"{{&OPSYS}}\" = \"NOPE\" &THEN\n{inside}\n&ENDIF\n"
+        )
+    };
+    let text = branch("MESSAGE {&CLS}:ToString().");
+    let (after, out) = project.organize(&text);
+    assert_eq!(after, text);
+    assert!(
+        out.stderr
+            .contains("a branch that is not taken uses a preprocessor reference"),
+        "{}",
+        out.stderr
+    );
+    // The same file with no reference in the branch loses the `USING`.
+    let (after, _) = project.organize(&branch("MESSAGE \"x\"."));
+    assert!(after.starts_with("{x/defs.i}"), "{after}");
+}
+
+#[test]
+fn a_refused_organize_step_leaves_the_result_of_the_other_steps_unwritten() {
+    let project = Project::new();
+    let text = "&ANALYZE-SUSPEND _UIB-CODE-BLOCK _CUSTOM _DEFINITIONS\nUSING app.util.Logger.\nUSING app.model.Order.\n&ANALYZE-RESUME\n";
+    project.write("part.i", text);
+    let out = project.fix(&["--strip-appbuilder", "--organize-usings", "part.i"]);
+    assert_eq!(project.read("part.i"), text);
+    assert!(out.stderr.contains("include file"), "{}", out.stderr);
 }

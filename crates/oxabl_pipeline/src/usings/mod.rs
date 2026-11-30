@@ -13,7 +13,9 @@
 
 mod block;
 mod scan;
+mod types;
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
@@ -105,12 +107,30 @@ struct Analysis {
     uncertain: Option<&'static str>,
 }
 
+/// Whether a branch that the preprocessor did not take holds a `{&name}` or
+/// `{1}`: another set of definitions can take the branch and fill the reference
+/// with a class name.
+fn untaken_reference(expanded: &ExpandedFile) -> bool {
+    expanded.skipped_text().iter().any(|skipped| {
+        expanded.skipped_text_of(skipped).is_some_and(|text| {
+            text.match_indices('{').any(|(at, _)| {
+                text[at + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '&' || c.is_ascii_digit())
+            })
+        })
+    })
+}
+
 /// Why the expansion may not show all the text that the compiler reads.
 fn uncertainty(expanded: &ExpandedFile) -> Option<&'static str> {
     if expanded.lost_include_text() {
         Some("an include did not resolve or could not be read")
     } else if !expanded.skipped_includes().is_empty() {
         Some("an include in a branch that is not taken may use it")
+    } else if untaken_reference(expanded) {
+        Some("a branch that is not taken uses a preprocessor reference")
     } else if !expanded.preprocessor_diagnostics().is_empty()
         || !expanded.nested_preprocessor_diagnostics().is_empty()
     {
@@ -204,6 +224,71 @@ struct Judge<'a> {
     own: &'a Scan,
     uncertain: Option<&'static str>,
     listed: &'a ListedClasses,
+    block: &'a Block,
+    resolver: OnceCell<Resolver>,
+}
+
+/// What resolves a type name with no help of the wildcard `USING` that is
+/// judged.
+struct Resolver {
+    /// The simple names of the explicit imports.
+    explicit: HashSet<String>,
+    /// The qualified names of every listed class.
+    listed: HashSet<String>,
+    /// Each wildcard with the place of its statement and the classes that the
+    /// listing finds directly in its package.
+    wildcards: Vec<(usize, HashSet<String>)>,
+    /// The class that the file declares, in lower case.
+    own: Option<String>,
+}
+
+impl Resolver {
+    fn new(block: &Block, listed: &ListedClasses, own: Option<&str>) -> Self {
+        let chunks = block.groups.iter().flatten();
+        Resolver {
+            explicit: chunks
+                .clone()
+                .filter(|c| !c.wildcard())
+                .map(|c| c.simple().to_lowercase())
+                .collect(),
+            listed: listed
+                .lists
+                .iter()
+                .flat_map(|list| list.iter())
+                .map(|class| class.name.to_lowercase())
+                .collect(),
+            wildcards: chunks
+                .filter(|c| c.wildcard())
+                .map(|c| (c.stmt.0, package_names(listed, c.simple())))
+                .collect(),
+            own: own.map(str::to_lowercase),
+        }
+    }
+
+    /// Whether `name` (lower case) is a class that the file reaches with no
+    /// help of the wildcard whose statement is at `at`. A class that another
+    /// wildcard lists counts only when that wildcard comes first: the compiler
+    /// takes the first match.
+    fn resolves(&self, name: &str, at: usize) -> bool {
+        if name.contains('.') {
+            return self.listed.contains(name)
+                || name.starts_with("progress.lang.")
+                || self.own.as_deref() == Some(name);
+        }
+        let package = self.own.as_deref().and_then(|own| own.rsplit_once('.'));
+        self.explicit.contains(name)
+            || self.listed.contains(name)
+            || self.listed.contains(&format!("progress.lang.{name}"))
+            || self.own.as_deref().is_some_and(|own| {
+                own == name || own.rsplit_once('.').is_some_and(|(_, last)| last == name)
+            })
+            || package
+                .is_some_and(|(package, _)| self.listed.contains(&format!("{package}.{name}")))
+            || self
+                .wildcards
+                .iter()
+                .any(|(pos, names)| *pos < at && names.contains(name))
+    }
 }
 
 impl Judge<'_> {
@@ -232,6 +317,34 @@ impl Judge<'_> {
             .map(str::to_string)
     }
 
+    /// A type name that the file writes and that only a wildcard can resolve, for
+    /// all the listing knows: the wildcard at `at` may supply it.
+    fn unresolved(&self, at: usize) -> Option<String> {
+        let own = self
+            .raw
+            .types
+            .own
+            .as_deref()
+            .or(self.expanded.types.own.as_deref());
+        let resolver = self
+            .resolver
+            .get_or_init(|| Resolver::new(self.block, self.listed, own));
+        let scans = [self.raw, self.expanded];
+        let declared = |name: &str| scans.iter().any(|s| s.types.declared.contains(name));
+        scans.iter().find_map(|scan| {
+            let written = scan.types.written.iter();
+            let receivers = scan
+                .types
+                .receivers
+                .iter()
+                .filter(|name| name.contains('.') || !declared(name));
+            written
+                .chain(receivers)
+                .find(|name| !resolver.resolves(name, at))
+                .cloned()
+        })
+    }
+
     fn judge(&self, chunk: &Chunk) -> Verdict {
         let wildcard = chunk.wildcard();
         if wildcard && chunk.from == UsingFrom::Assembly {
@@ -254,6 +367,11 @@ impl Judge<'_> {
             };
             return Verdict::Keep(why.into());
         }
+        if wildcard && let Some(name) = self.unresolved(chunk.stmt.0) {
+            return Verdict::Keep(format!(
+                "`{name}` is written and no listed class or other import gives it"
+            ));
+        }
         if let Some(word) = string {
             return Verdict::Keep(format!("`{word}` is written in a string"));
         }
@@ -265,6 +383,9 @@ impl Judge<'_> {
 struct Line {
     key: (String, u8),
     text: String,
+    wildcard: bool,
+    /// The simple name of the class, in lower case.
+    simple: String,
 }
 
 /// The `USING`s to add, as lines, and where the block starts when the file has
@@ -286,6 +407,8 @@ fn line_of(text: &str, chunk: &Chunk) -> Line {
     Line {
         key: chunk.key(),
         text: text[chunk.start..chunk.end].to_string(),
+        wildcard: chunk.wildcard(),
+        simple: chunk.simple().to_lowercase(),
     }
 }
 
@@ -384,6 +507,8 @@ fn additions(
         adds.lines.push(Line {
             key,
             text: format!("{} {}.", case.apply("USING"), edit.qualified),
+            wildcard: false,
+            simple: name.to_lowercase(),
         });
         result.added.push(edit.qualified);
     }
@@ -420,6 +545,32 @@ fn keyword_case(request: &OrganizeRequest<'_>, block: &Block) -> Case {
     )
 }
 
+/// Sort the runs of explicit imports that lie between wildcards. The compiler
+/// takes the first import that gives a name: two wildcards, a wildcard and an
+/// explicit import, and two explicit imports of one simple name can each give
+/// the same class a different meaning in another order. So no wildcard moves,
+/// no import crosses one, and a run in which two imports share a simple name
+/// stays as written.
+fn arrange(lines: &mut [Line]) {
+    let mut start = 0;
+    while start < lines.len() {
+        if lines[start].wildcard {
+            start += 1;
+            continue;
+        }
+        let end = lines[start..]
+            .iter()
+            .position(|line| line.wildcard)
+            .map_or(lines.len(), |n| start + n);
+        let run = &mut lines[start..end];
+        let names: HashSet<&str> = run.iter().map(|line| line.simple.as_str()).collect();
+        if names.len() == run.len() {
+            run.sort_by(|a, b| a.key.cmp(&b.key));
+        }
+        start = end;
+    }
+}
+
 /// The edits that make each group the sorted lines that stay, and the new
 /// block when the file has none. A group with no line is deleted with the blank
 /// lines after it.
@@ -434,7 +585,7 @@ fn block_edits(text: &str, block: &Block, kept: Vec<Vec<Line>>, mut adds: Adds) 
         if Some(index) == last {
             lines.append(&mut adds.lines);
         }
-        lines.sort_by(|a, b| a.key.cmp(&b.key));
+        arrange(&mut lines);
         planned.keys.extend(lines.iter().map(|l| l.key.clone()));
         let (from, to, broken) = match (group.first(), group.last()) {
             (Some(first), Some(last)) => (first.start, last.next, last.next > last.end),
@@ -462,7 +613,7 @@ fn block_edits(text: &str, block: &Block, kept: Vec<Vec<Line>>, mut adds: Adds) 
     if block.groups.is_empty()
         && let Some(at) = adds.at
     {
-        adds.lines.sort_by(|a, b| a.key.cmp(&b.key));
+        arrange(&mut adds.lines);
         planned
             .keys
             .extend(adds.lines.iter().map(|l| l.key.clone()));
@@ -576,6 +727,8 @@ pub fn organize_usings(request: &OrganizeRequest<'_>) -> Result<Organized, Refus
         own: &own_scan,
         uncertain: analysis.uncertain,
         listed: &listed,
+        block: &block,
+        resolver: OnceCell::new(),
     };
     let mut result = Organized::default();
     if let Some(why) = block.stopped {

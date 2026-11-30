@@ -303,8 +303,10 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   **Organize USINGs** (`source.organizeImports`, also the editor's
   "Organize Imports" command) sorts the `USING` statements, removes those that
   nothing uses and adds those that a `NEW` needs and one class resolves. It
-  keeps a `USING` that a string, `DYNAMIC-NEW`, `GetClass`, an include that did
-  not resolve or a macro may need, and the action title says why.
+  keeps a `USING` that a string, `DYNAMIC-NEW`, `DYNAMIC-CAST`, `Class:GetClass`,
+  an include that did not resolve or a macro may need, and the action title
+  says why. It never changes the order of wildcards, because the compiler takes
+  the first import that gives a name.
   **Strip AppBuilder markup** (`source.stripAppBuilder.oxabl`) removes the
   `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME` lines and the other AppBuilder
   markers of a file that has them, and keeps all code. The file no longer opens

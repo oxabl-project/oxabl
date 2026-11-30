@@ -11,6 +11,8 @@ use std::ops::Range;
 
 use oxabl_lexer::{Kind, Token};
 
+use super::types::{self, Types};
+
 /// How often a word is written.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Hits {
@@ -28,6 +30,8 @@ pub(super) struct Scan {
     pub glued: bool,
     /// An include reference, written by name.
     pub includes: bool,
+    /// The type names that the text writes.
+    pub types: Types,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -69,7 +73,10 @@ pub(super) fn scan(
     filter: Filter<'_>,
     wants: &HashSet<String>,
 ) -> Scan {
-    let mut out = Scan::default();
+    let mut out = Scan {
+        types: types::collect(text, tokens, |at| filter.reads(at)),
+        ..Scan::default()
+    };
     for (i, token) in tokens.iter().enumerate() {
         let at = token.start as usize;
         if matches!(token.kind, Kind::Comment | Kind::Eof) || !filter.reads(at) {
@@ -102,12 +109,16 @@ fn count_words(slice: &str, string: bool, wants: &HashSet<String>, out: &mut Sca
 /// Note a form that names a class at run time.
 fn dynamic_form(text: &str, tokens: &[Token], i: usize, out: &mut Scan) {
     let token = tokens[i];
+    let word = token.slice(text);
     let reason = match token.kind {
         Kind::DynamicNew => "DYNAMIC-NEW can create any class by its name",
         Kind::DynamicInvoke => "DYNAMIC-INVOKE can call a class by its name",
         Kind::DynamicEnum => "DYNAMIC-ENUM can read an enum by its name",
         Kind::Cast if computed_cast(text, tokens, i) => "CAST has a type that is not a plain name",
-        _ if token.slice(text).eq_ignore_ascii_case("GetClass") => {
+        _ if word.eq_ignore_ascii_case("DYNAMIC-CAST") && computed_dynamic_cast(tokens, i) => {
+            "DYNAMIC-CAST has a type name that is known at run time"
+        }
+        _ if word.eq_ignore_ascii_case("GetClass") && on_class(text, tokens, i) => {
             "Progress.Lang.Class:GetClass finds a class by its name"
         }
         _ => return,
@@ -115,43 +126,81 @@ fn dynamic_form(text: &str, tokens: &[Token], i: usize, out: &mut Scan) {
     out.dynamic.get_or_insert(reason);
 }
 
-/// Whether the `CAST` at `i` has a second argument that is not a (dotted) name.
-fn computed_cast(text: &str, tokens: &[Token], i: usize) -> bool {
+/// Whether the word at `i` is called on the class `Class`: `Class:GetClass(`.
+/// An instance call (`x:GetClass()`) finds no class by name.
+fn on_class(text: &str, tokens: &[Token], i: usize) -> bool {
+    let called = tokens.get(i + 1).is_some_and(|t| t.kind == Kind::LeftParen);
+    let colon = i
+        .checked_sub(1)
+        .and_then(|p| tokens.get(p))
+        .filter(|t| matches!(t.kind, Kind::Colon | Kind::DoubleColon) && t.end == tokens[i].start);
+    let Some(colon) = colon else {
+        return false;
+    };
+    let before = text[..colon.start as usize].to_ascii_lowercase();
+    called
+        && before
+            .strip_suffix("class")
+            .is_some_and(|rest| !rest.ends_with(is_word_char))
+}
+
+/// The tokens of the second argument of the call that starts at `i` (the
+/// function word, then `(`): from after the first comma to the comma or
+/// parenthesis that ends it. `None` when the call has no second argument or does
+/// not end.
+fn second_argument(tokens: &[Token], i: usize) -> Option<&[Token]> {
     let mut depth = 0u32;
-    let mut after_comma = false;
-    let mut previous_end = None;
-    for token in &tokens[i + 1..] {
+    let mut from = None;
+    for (at, token) in tokens.iter().enumerate().skip(i + 1) {
         match token.kind {
-            Kind::Comment => continue,
-            Kind::Eof => return true,
+            Kind::Comment => {}
+            Kind::Eof => return None,
             Kind::LeftParen => depth += 1,
             Kind::RightParen => {
-                depth = depth.saturating_sub(1);
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    return false;
+                    return from.map(|from| &tokens[from..at]);
                 }
             }
-            Kind::Comma if depth == 1 && !after_comma => {
-                after_comma = true;
-                previous_end = None;
-                continue;
-            }
+            Kind::Comma if depth == 1 => match from {
+                None => from = Some(at + 1),
+                Some(from) => return Some(&tokens[from..at]),
+            },
             _ => {}
         }
-        if after_comma && depth == 1 {
-            // A type is words joined by periods that touch them.
-            let slice = token.slice(text);
-            let part = is_word(slice) || token.kind == Kind::Period;
-            let joined = previous_end.is_none_or(|end| end == token.start);
-            if !part || !joined {
-                return true;
-            }
-            previous_end = Some(token.end);
-        } else if after_comma {
+    }
+    None
+}
+
+/// Whether the `CAST` at `i` has a second argument that is not a (dotted) name.
+fn computed_cast(text: &str, tokens: &[Token], i: usize) -> bool {
+    let Some(argument) = second_argument(tokens, i) else {
+        return true;
+    };
+    let mut previous_end = None;
+    for token in argument.iter().filter(|t| t.kind != Kind::Comment) {
+        // A type is words joined by periods that touch them.
+        let part = is_word(token.slice(text)) || token.kind == Kind::Period;
+        let joined = previous_end.is_none_or(|end| end == token.start);
+        if !part || !joined {
             return true;
         }
+        previous_end = Some(token.end);
     }
-    true
+    previous_end.is_none()
+}
+
+/// Whether the `DYNAMIC-CAST` at `i` has a second argument that is not one
+/// string literal. A literal is a string, so the string rule reads its words.
+fn computed_dynamic_cast(tokens: &[Token], i: usize) -> bool {
+    let Some(argument) = second_argument(tokens, i) else {
+        return true;
+    };
+    let mut parts = argument.iter().filter(|t| t.kind != Kind::Comment);
+    !matches!(
+        (parts.next(), parts.next()),
+        (Some(t), None) if t.kind == Kind::StringLiteral
+    )
 }
 
 /// Note a `{&name}` or `{1}` that is part of a word, or stands where a type name
@@ -217,6 +266,10 @@ mod tests {
         assert!(reason("o = CAST(x, VALUE(n)).").is_some());
         assert!(reason("o = CAST(x, a.b.Foo).").is_none());
         assert!(reason("o = CAST(x, Foo).").is_none());
+        assert!(reason("o = DYNAMIC-CAST(x, n).").is_some());
+        assert!(reason("o = DYNAMIC-CAST(x, \"Foo\").").is_none());
+        assert!(reason("c = Class:GetClass(n).").is_some());
+        assert!(reason("c = x:GetClass():TypeName.").is_none());
     }
 
     #[test]

@@ -415,10 +415,15 @@ enum Cli {
     /// PROPATH` or `FROM ASSEMBLY` clause and the comments of each statement,
     /// removes a `USING` that nothing uses and adds the `USING` of a class that a
     /// `NEW` writes by its simple name when exactly one class of the include paths
-    /// has it. It keeps a `USING`, and says why on stderr, when a name in a
-    /// string, DYNAMIC-NEW, GetClass, a CAST with a computed type, an include that
-    /// did not resolve or a preprocessor reference may need it. The classes come
-    /// from the include paths of `oxabl.toml`, which `--style` skips.
+    /// has it. The compiler takes the first import that gives a name, so a
+    /// wildcard never moves, no `USING` crosses one, and imports of one simple name
+    /// keep their order. It keeps a `USING`, and says why on stderr, when a name in
+    /// a string, DYNAMIC-NEW, DYNAMIC-CAST, `Class:GetClass`, a CAST with a
+    /// computed type, an include that did not resolve or a preprocessor reference
+    /// may need it. It keeps a wildcard while the file writes a type name that no
+    /// listed class, import or `Progress.Lang` gives, because the listing cannot
+    /// show r-code. The classes come from the include paths of `oxabl.toml`, which
+    /// `--style` skips.
     ///
     /// `--strip-appbuilder` removes the `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME`
     /// lines and the one-line `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and

@@ -234,3 +234,18 @@ fn it_combines_with_the_keyword_fixes() {
         "DEF VAR x AS INT NO-UNDO.\n"
     );
 }
+
+#[test]
+fn a_marker_that_the_line_above_continues_is_left_and_is_no_defect() {
+    // The `~` joins the marker line to the `&SCOPED-DEFINE` value.
+    let text = "&SCOPED-DEFINE X a ~\n&ANALYZE-RESUME\nDISPLAY 1.\n&ANALYZE-RESUME\n";
+    let dir = project("joined.p", text);
+    let out = fix(&dir, &["--strip-appbuilder", "joined.p"]);
+    assert_eq!(out.exit, Some(0), "{}", out.stderr);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("joined.p")).unwrap(),
+        "&SCOPED-DEFINE X a ~\n&ANALYZE-RESUME\nDISPLAY 1.\n"
+    );
+    let out = fix(&dir, &["--strip-appbuilder", "--check", "joined.p"]);
+    assert_eq!(out.exit, Some(0), "{}", out.stderr);
+}

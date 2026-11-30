@@ -78,29 +78,56 @@ The action reads the `USING` statements at the top of the file, from the tokens 
 
 ### The order
 
-Inside a group, the chunks are sorted by the name of the import, compared byte by byte in lower case, and then by the `FROM` clause (none, `PROPATH`, `ASSEMBLY`). `app.model.Order` comes before `app.util.Logger`, and `app.util.*` before `app.util.Helper`. A chunk is moved as text: the statement, the `FROM PROPATH` or `FROM ASSEMBLY` clause, the letter case and the comments keep their spelling. A second `USING` of the same name and clause is a duplicate and is removed, also from another group.
+The compiler resolves a simple name through the imports in the order the file writes them (OpenEdge 12.8, measured):
 
-A new `USING` is written as `USING <qualified name>.` in the keyword case of the style. With `Preserve` it takes the case of the first `USING` of the file. The line break is the one that the file uses. It joins the last group. A file that has no `USING` gets a new block before its first statement, as the completion of a type does (`Preamble::insertion`), and never where oxabl cannot tell that a `USING` is valid (an include or a directive comes before the first statement).
+- With `USING OpenEdge.Core.Collections.*.` and then `USING Progress.Collections.*.`, `DEFINE VARIABLE l AS List` is the non-generic `OpenEdge.Core.Collections.List`. In the other order the compile fails with error 20519 (`Progress.Collections.List` is a generic type). **The first matching wildcard wins.**
+- Two explicit imports with the same simple name (`USING OpenEdge.Core.Collections.List.` and `USING Progress.Collections.List.`, then `NEW List()`) compile in the first order and fail with error 20519 in the other. **The first explicit import wins, with no ambiguity error.**
+
+A sort must never change which class a name resolves to, and the class listing cannot show every class of a package, so oxabl cannot prove that two imports never give the same name. The rule is therefore:
+
+- A wildcard never moves, and no `USING` moves across a wildcard. A wildcard is a fence.
+- Between two fences (or the ends of the group), the explicit imports are sorted by the name of the import, compared byte by byte in lower case, and then by the `FROM` clause (none, `PROPATH`, `ASSEMBLY`). `app.model.Order` comes before `app.util.Logger`.
+- A run of explicit imports in which two share a simple name (ignoring the letter case) is not sorted at all.
+
+The order of an explicit import and a wildcard is not measured, so none crosses the other. A new `USING` joins the end of its group, and is sorted into the last run of explicit imports when the group ends in one. A chunk is moved as text: the statement, the `FROM PROPATH` or `FROM ASSEMBLY` clause, the letter case and the comments keep their spelling. A second `USING` of the same name and clause is a duplicate and is removed, also from another group.
+
+A new `USING` is written as `USING <qualified name>.` in the keyword case of the style. With `Preserve` it takes the case of the first `USING` of the file. The line break is the one that the file uses. It joins the end of the last group. A file that has no `USING` gets a new block before its first statement, as the completion of a type does (`Preamble::insertion`), and never where oxabl cannot tell that a `USING` is valid (an include or a directive comes before the first statement).
 
 ### Which `USING` is unused
 
 The scan counts the words that the file writes. It reads tokens, never comments. A word is a run of letters, digits and `_ - $ # %`, so `a.b.Foo` holds the words `a`, `b` and `Foo`. It reads three texts: the file as written, including the branches of `&IF` that are not taken; the expansion of the file (the include files and the macros); and the strings. The text of the `USING` statements themselves does not count.
 
 - `USING a.b.Foo.` is used when the word `Foo` is written in code. `USING a.b.*.` is used when a word is the simple name of a class that the class listing finds directly in `a.b` (the include paths and the documented built-in classes).
+- The listing does not hold the r-code classes of a package, the classes of a procedure library, the PROPATH entries outside `include_paths`, or the classes that the documentation of the built-in classes lacks. A wildcard can therefore supply a class that no word of the listing shows. `USING a.b.*.` is removed only when every type name that the file writes resolves without it (see the table).
 - A `USING` that nothing uses is removed only when no rule below keeps it. Each kept `USING` gets a reason. The code action title names it (`Organize USINGs (keeps 1 that may be needed: ...)`), the log of the server lists each one, and `oxabl fix` prints one line for each on stderr.
 
 | The doubt | The reason | What stays |
 |---|---|---|
 | A word of the `USING` is written in a string (`"Helper"`, `"app.util.Helper"`) | `` `helper` is written in a string `` | That `USING` |
-| `DYNAMIC-NEW`, `DYNAMIC-INVOKE`, `DYNAMIC-ENUM`, or the word `GetClass` (`Progress.Lang.Class:GetClass`) | The form can create or find a class by a name that is known at run time | Every `USING` that nothing else uses |
+| `DYNAMIC-NEW`, `DYNAMIC-INVOKE`, `DYNAMIC-ENUM`, `Class:GetClass(` or `Progress.Lang.Class:GetClass(` (the static method; `x:GetClass()` on an object is not one) | The form can create or find a class by a name that is known at run time | Every `USING` that nothing else uses |
+| `DYNAMIC-CAST` with a second argument that is not one string literal (a literal is a string, and the string rule reads it). The compiler's way to read the `USING`s for a run-time type name is not settled, so it is a doubt, as `DYNAMIC-NEW` is | `DYNAMIC-CAST has a type name that is known at run time` | Every `USING` that nothing else uses |
 | `CAST` with a second argument that is not a plain (dotted) name | `CAST has a type that is not a plain name` | Every `USING` that nothing else uses |
 | An include that does not resolve, cannot be read, or is in a branch that is not taken, and a preprocessor problem | `an include did not resolve or could not be read`, `an include in a branch that is not taken may use it`, `the preprocessor reported a problem` | Every `USING` that nothing else uses |
 | Includes that were not expanded (`preprocess` is off) | `includes were not expanded, so oxabl cannot read them` | Every `USING` that nothing else uses |
 | A `{&name}` or `{1}` that touches a word, or stands after `AS`, `NEW`, `INHERITS`, `IMPLEMENTS`, `TYPE-OF` | `a name is made by a preprocessor reference` | Every `USING` that nothing else uses |
+| A `{&name}` or `{1}` anywhere in an `&IF` branch that the preprocessor did not take, in the file or in an include (another `OPSYS`, `PROVERSION` or `DEFINED()` can take the branch, and an include can define the name as a class) | `a branch that is not taken uses a preprocessor reference` | Every `USING` that nothing else uses |
+| A wildcard `USING pkg.*` that nothing listed uses, and a type name that the file writes and that no explicit import, no listed class, no `Progress.Lang` class, no class of the file's own package and no listed class of an earlier wildcard gives (see "Type names") | `` `name` is written and no listed class or other import gives it `` | Every wildcard that nothing listed uses |
 | `USING ... .* FROM ASSEMBLY` | `oxabl cannot list the types of a .NET assembly` | That `USING` |
 | `USING pkg.*` and the class listing is not whole, or lists no class of `pkg` | `the class listing is not complete`, `no class of the package is listed` | That `USING` |
 
 A text that does not parse as written (a `{&name}` in a type position often does not) gets no action: `the file does not parse`. An include file gets none: `an include file has no USING of its own to organize`.
+
+### Type names
+
+The scan reads the places where a class name goes, in the raw text and in the expansion: after `AS`, `RETURNS` and `NEW` (also after `AS CLASS`), after `INHERITS` and `IMPLEMENTS` (a comma list), the second argument of `CAST` and `TYPE-OF`, the return type of a `METHOD`, the type of a `VAR` statement, the names inside `<...>`, and the word before `:` or `::` that is not itself a member (`Name:Member`). It skips the data types and the words of a definition (`INTEGER`, `HANDLE`, `TEMP-TABLE`, `EXTENT`). A word before `:` is skipped when the file declares it (before `AS` or `LIKE`, after `DEFINE VARIABLE`, `BUFFER`, `PARAMETER`, `STREAM`, `QUERY`, `TEMP-TABLE`, `DATASET`, a widget or `PROPERTY`, or as the name of a `VAR`) and when it is a system handle. A dotted name before `:` is always read.
+
+A name resolves without the wildcard when:
+
+- it has no period and an explicit `USING` has it as its simple name, it is the simple name of a class listed in the unnamed package, it is a class in `Progress.Lang`, or it is the class the file declares or a listed class of that class's package;
+- it has a period and it is a listed class, a `Progress.Lang` class or the class the file declares;
+- or it is listed directly in the package of another wildcard of the file that comes **before** the wildcard that is judged. A later wildcard does not count, because the first match wins and the judged wildcard could hold a class of that name that the listing lacks.
+
+A name that does not resolve keeps every wildcard that nothing listed uses. The rule reads too much: a word that is not a class (a database buffer before `:`, a property that a base class gives, a widget of a `.w` file) also keeps the wildcard. The residual risk is a class with the same simple name in two packages of which the listing knows one: the rule trusts the listing for explicit imports, for a name that an earlier wildcard lists, and for a fully qualified name.
 
 ### Which `USING` is added
 
@@ -141,11 +168,11 @@ The AppBuilder wraps each section of a `.w` or `.p` file in an `&ANALYZE-SUSPEND
 | `&ANALYZE-SUSPEND _XFTR "name" ...` and `/* _XFTR "name" ... */` | A wizard section: comment lines, and for a section that holds code, that code | The directive line, and a one-line `/* _XFTR ... */` comment, go. The rest stays. |
 | `/* _UIB-CODE-BLOCK */` | A comment that names a block | The line goes. |
 
-A marker line is a comment token that is alone on its line. The marker is `&ANALYZE-SUSPEND` or `&ANALYZE-RESUME` (any letter case), or a one-line block comment that holds only `_UIB-CODE-BLOCK`, `_UIB-CODE-BLOCK-END`, `_UIB-PREPROCESSOR-BLOCK`, `_UIB-PREPROCESSOR-BLOCK-END`, `_XFTR` or `_XFTR` and a word. The action does not touch:
+A marker line is a comment token that is alone on its line, and that the line above does not continue. The marker is `&ANALYZE-SUSPEND` or `&ANALYZE-RESUME` (any letter case), or a one-line block comment that holds only `_UIB-CODE-BLOCK`, `_UIB-CODE-BLOCK-END`, `_UIB-PREPROCESSOR-BLOCK`, `_UIB-PREPROCESSOR-BLOCK-END`, `_XFTR` or `_XFTR` and a word. The action does not touch:
 
 - a marker in a string or in a longer comment (`/* _UIB-CODE-BLOCK-END and more */`);
 - a marker that shares its line with code (`DISPLAY s. &ANALYZE-RESUME`) or with another comment;
-- a marker line that a `~` continues.
+- a marker line that a `~` continues, or that follows a line that ends in `~` (the marker is then part of that line's text, and the file is in a good state, not a defect).
 
 ### The guard and its limits
 

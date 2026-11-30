@@ -63,7 +63,7 @@ fn is_marker(comment: &str) -> bool {
 
 /// The line of `token` when nothing else is on it: from the start of the line
 /// to the byte after its line break. `None` when code or a comment shares the
-/// line, or a `~` continues it.
+/// line, or a `~` continues it or the line before continues into it.
 fn alone_on_line(text: &str, token: &Token) -> Option<Range<usize>> {
     let (start, end) = (token.start as usize, token.end as usize);
     let from = text[..start].rfind('\n').map_or(0, |at| at + 1);
@@ -73,7 +73,12 @@ fn alone_on_line(text: &str, token: &Token) -> Option<Range<usize>> {
             .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
     };
     let continued = text[..end].ends_with('~');
-    (blank(&text[from..start]) && blank(&text[end..to]) && !continued).then_some(from..to)
+    // A `~` at the end of the line above joins this line to it, so the marker
+    // is the end of another statement's text. Blanks after the `~` are read as
+    // a continuation too, which keeps more.
+    let joined = text[..from].trim_end().ends_with('~');
+    (blank(&text[from..start]) && blank(&text[end..to]) && !continued && !joined)
+        .then_some(from..to)
 }
 
 /// The lines to remove from `unit`'s text, limited to the lines that overlap
