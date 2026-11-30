@@ -1,10 +1,11 @@
-import * as path from "node:path";
+import * as fs from "node:fs";
 
 import * as vscode from "vscode";
 import { type LanguageClient, ResponseError, State } from "vscode-languageclient/node";
 
 import { type CompileAnswer, isCompileAnswer } from "./compileViewModel";
 import {
+  type BuildFacts,
   FOLDER,
   type Place,
   type Request,
@@ -13,15 +14,16 @@ import {
   type ToolName,
   bound,
   buildFailure,
-  confirmation,
   findName,
   formatCompile,
   isToolAnswer,
   parseSymbols,
   pickDeclaration,
   plan,
+  preparation,
   validate,
 } from "./lmToolsModel";
+import { resolveInside } from "./toolPath";
 
 /** The longest wait for a language server that is still starting. The server gives up on its daemon after 60 s. */
 const START_WAIT_MS = 15_000;
@@ -41,6 +43,14 @@ interface Target {
 /** The part of the clients that the tools use. */
 export interface ToolClients {
   forTool(folder: string | undefined, file: string | undefined): Promise<Target | { error: string }>;
+  /** The root of the workspace that a tool asks, with no client started. */
+  toolRoot(folder: string | undefined, file: string | undefined): string | undefined | { error: string };
+}
+
+/** What the extension reads from the configuration of a folder. */
+export interface ToolConfig {
+  /** The worker command of the folder's `oxabl.toml`, or `undefined` when none is configured or it cannot be read. */
+  workerCommand(root: string): Promise<string[] | undefined>;
 }
 
 /**
@@ -51,15 +61,16 @@ export interface ToolClients {
  * sends `oxabl/checkSyntax`. The input schemas are the ones of `package.json`,
  * the answers are bounded text, and a failure is an error of the tool.
  */
-export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>): vscode.Disposable[] {
-  // An editor without the language model API (an older fork) has nothing to register with.
+export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>, config: ToolConfig): vscode.Disposable[] {
+  // `engines.vscode` asks for 1.95, which has the API, so this cannot fail in VS Code itself. A fork that
+  // installs the extension without the API has nothing to register with, and the extension still works.
   if (typeof vscode.lm?.registerTool !== "function") {
     return [];
   }
   return TOOLS.map((name) =>
     vscode.lm.registerTool<Record<string, unknown>>(name, {
       invoke: (options, token) => invoke(clients, schemas[name], name, options.input, token),
-      prepareInvocation: (options) => prepare(name, options.input),
+      prepareInvocation: (options) => prepare(clients, config, name, options.input),
     }),
   );
 }
@@ -80,16 +91,40 @@ export function schemasOf(manifest: unknown): Record<ToolName, Schema> {
   return schemas;
 }
 
-function prepare(name: ToolName, input: Record<string, unknown>): vscode.PreparedToolInvocation {
-  const subject = typeof input.path === "string" ? input.path : typeof input.table === "string" ? input.table : "the workspace";
-  const ask = confirmation(name, subject);
-  if (ask) {
-    return {
-      invocationMessage: `Compiling ${subject} with the OpenEdge compiler`,
-      confirmationMessages: { title: ask.title, message: new vscode.MarkdownString(ask.message) },
+/**
+ * The message and the question before a tool runs. The input is the model's and
+ * has not been checked yet, so nothing of it is trusted: a compile asks about the
+ * file after its links are followed, in the folder and with the command that it
+ * will really use.
+ */
+async function prepare(
+  clients: ToolClients,
+  config: ToolConfig,
+  name: ToolName,
+  input: Record<string, unknown>,
+): Promise<vscode.PreparedToolInvocation> {
+  let facts: BuildFacts | undefined;
+  if (name === "oxabl_build") {
+    const given = typeof input.path === "string" ? input.path : "";
+    const folderName = typeof input[FOLDER] === "string" ? (input[FOLDER] as string) : undefined;
+    const root = clients.toolRoot(folderName, given);
+    const folder = typeof root === "string" ? root : undefined;
+    const inside = given ? await resolveInside(folder, given) : { error: "no path" };
+    facts = {
+      given,
+      file: "path" in inside ? inside.path : undefined,
+      folder,
+      command: folder && "path" in inside ? await config.workerCommand(folder) : undefined,
+      trusted: vscode.workspace.isTrusted,
     };
   }
-  return { invocationMessage: `Asking oxabl about ${subject}` };
+  const prepared = preparation(name, input, facts);
+  return {
+    invocationMessage: prepared.invocationMessage,
+    ...(prepared.confirmation
+      ? { confirmationMessages: { title: prepared.confirmation.title, message: new vscode.MarkdownString(prepared.confirmation.message) } }
+      : {}),
+  };
 }
 
 async function invoke(
@@ -181,33 +216,48 @@ async function placeOf(
   token: vscode.CancellationToken,
 ): Promise<{ place: Place; note?: string }> {
   if (request.path !== undefined) {
-    const file = absolute(target.root, request.path);
-    let source: string;
-    try {
-      source = (await vscode.workspace.openTextDocument(vscode.Uri.file(file))).getText();
-    } catch {
-      throw new Error(`cannot read ${request.path}`);
-    }
+    const source = await readInside(target.root, request.path);
     const at = findName(source, request.name);
     if (!at) {
-      throw new Error(`\`${request.name}\` does not appear in ${request.path}`);
+      throw new Error(`\`${request.name}\` does not appear as code in ${request.path}`);
     }
     return { place: { path: request.path, ...at } };
   }
-  const symbols = await target.client.sendRequest("oxabl/tool", { tool: "workspace_symbols", query: request.name, limit: 200 }, token);
+  const symbols = await target.client.sendRequest(
+    "oxabl/tool",
+    { tool: "workspace_symbols", query: request.name, limit: 200, exact: true },
+    token,
+  );
   if (!isToolAnswer(symbols) || symbols.is_error) {
     throw new Error(isToolAnswer(symbols) ? symbols.text.trim() : TOO_OLD);
   }
-  const picked = pickDeclaration(parseSymbols(symbols.text), request.name);
+  const picked = pickDeclaration(parseSymbols(symbols.text), request.name, symbols.truncated);
   if ("error" in picked) {
     throw new Error(picked.error);
   }
   return picked;
 }
 
-/** `file` as an absolute path: a relative one is relative to the root of the workspace. */
-function absolute(root: string | undefined, file: string): string {
-  return path.isAbsolute(file) || root === undefined ? file : path.join(root, file);
+/**
+ * The text of `file`, which must be below the folder `root` once its links are
+ * followed: the unsaved text when the editor has it open, else the disk's. The
+ * check comes before any read, so the answer never tells whether a file outside
+ * the folder exists, and no document outside it is opened.
+ */
+async function readInside(root: string | undefined, file: string): Promise<string> {
+  const inside = await resolveInside(root, file);
+  if ("error" in inside) {
+    throw new Error(inside.error);
+  }
+  const open = vscode.workspace.textDocuments.find((document) => document.uri.scheme === "file" && document.uri.fsPath === inside.path);
+  if (open) {
+    return open.getText();
+  }
+  try {
+    return await fs.promises.readFile(inside.path, "utf8");
+  } catch {
+    throw new Error(`cannot read ${file}`);
+  }
 }
 
 /** Compile one file for its messages. The compiler needs a trusted workspace: it runs the worker command of `oxabl.toml`. */
@@ -215,7 +265,11 @@ async function build(target: Target, file: string, token: vscode.CancellationTok
   if (!vscode.workspace.isTrusted) {
     return "oxabl_build did not compile: compiling runs the worker command of oxabl.toml, so it needs a trusted workspace. Use oxabl_check instead.";
   }
-  const uri = vscode.Uri.file(absolute(target.root, file));
+  const inside = await resolveInside(target.root, file);
+  if ("error" in inside) {
+    throw new Error(inside.error);
+  }
+  const uri = vscode.Uri.file(inside.path);
   let answer: unknown;
   try {
     answer = await target.client.sendRequest("oxabl/checkSyntax", { textDocument: { uri: uri.toString() } }, token);

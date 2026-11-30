@@ -162,6 +162,19 @@ export class Clients implements vscode.Disposable {
   }
 
   /**
+   * The root of the workspace that a language model tool asks, or why there is
+   * none: the folder of a window with one, else the one the tool names or the one
+   * that holds its absolute `file`. It starts no client.
+   */
+  toolRoot(folderName: string | undefined, file: string | undefined): string | undefined | { error: string } {
+    if (this.currentMode === "single") {
+      return this.folders()[0]?.fsPath;
+    }
+    const chosen = toolFolder(this.owning(), folderName, file);
+    return "error" in chosen ? chosen : chosen.folder.fsPath;
+  }
+
+  /**
    * The client that a language model tool asks, and the root of its workspace
    * (the folder, in a window with several), or why there is none. A window with
    * one folder has one client. With several, the tool names the folder or gives

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { CliManager, resolveBinary } from "./binary";
 import { BuildController } from "./builds";
 import { FILL_CALL, fillCall } from "./callFill";
-import { binaryVersion, supportsYield } from "./cli";
+import { binaryVersion, readWorkerCommand, supportsYield } from "./cli";
 import {
   Clients,
   DEACTIVATE_WAIT_MS,
@@ -89,7 +89,14 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     inactiveRegions,
     schema,
     includerContexts,
-    ...registerLmTools(clients, schemasOf(context.extension.packageJSON)),
+    ...registerLmTools(clients, schemasOf(context.extension.packageJSON), {
+      workerCommand: async (root) => {
+        const found = resolveBinary();
+        return found.kind === "found"
+          ? readWorkerCommand(found.command, root, vscode.workspace.getConfiguration("oxabl.build").get<string[]>("args", []))
+          : undefined;
+      },
+    }),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     ...(Object.keys(VIEWS) as ViewName[]).map((view) =>
       vscode.commands.registerCommand(VIEWS[view].command, () => compileViews.show(view)),

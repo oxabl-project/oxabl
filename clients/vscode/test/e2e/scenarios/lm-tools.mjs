@@ -13,7 +13,7 @@ import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 // extension host) against the real language server. The tools give the answers of the daemon's tools
 // (`oxabl mcp` gives the same ones), bounded; a bad input is an error that names the input; `oxabl_build`
 // compiles with the fake AVM, says so when no worker command is configured, and does not compile in an
-// untrusted workspace. OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
+// untrusted workspace. A file outside the folder, or a link to one, is refused before it is read or compiled. OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
 
 const MAIN = [
   "{defs.i}",
@@ -117,6 +117,8 @@ async function session(ctx, name, { config, settings = {}, launchOptions = {} },
     fs.mkdirSync(path.dirname(path.join(profile.workspace, file)), { recursive: true });
     fs.writeFileSync(path.join(profile.workspace, file), text);
   }
+  // A link in the folder to a file outside it: a tool must follow the link before it decides.
+  fs.symlinkSync("/etc/passwd", path.join(profile.workspace, "link.p"));
   installVsix(ctx.exe, profile, ctx.vsix);
   const requests = path.join(profile.root, "lm-requests");
   fs.mkdirSync(requests, { recursive: true });
@@ -193,7 +195,11 @@ export async function lmTools(ctx) {
     await bad("an input the tool does not take is refused", "oxabl_check", { path: "lint.p", line: 3 }, "`line` is not an input of this tool");
     await bad("a question with no position and no name is refused", "oxabl_references", {}, "give a position");
     await bad("a file outside the workspace is the error of the server", "oxabl_expand", { path: "/etc/passwd" }, "is outside the workspace");
-    await bad("a name that is not in the file is an error", "oxabl_definition", { name: "nosuchname", path: "main.p" }, "does not appear in main.p");
+    await bad("a name with a file outside the folder is refused, and says nothing of the file", "oxabl_definition", { name: "root", path: "/etc/passwd" }, "is outside the workspace folder");
+    await bad("a name with a link to a file outside the folder is refused", "oxabl_references", { name: "root", path: "link.p" }, "is outside the workspace folder");
+    await bad("a file outside the folder is not compiled", "oxabl_build", { path: "/etc/passwd" }, "is outside the workspace folder");
+    await bad("a link to a file outside the folder is not compiled", "oxabl_build", { path: "link.p" }, "is outside the workspace folder");
+    await bad("a name that is not in the file is an error", "oxabl_definition", { name: "nosuchname", path: "main.p" }, "does not appear as code in main.p");
     await bad("a name that the workspace does not declare is an error", "oxabl_definition", { name: "nosuchname" }, "no declaration named `nosuchname`");
   });
 

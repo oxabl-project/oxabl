@@ -11,13 +11,14 @@ import {
   type ToolName,
   bound,
   buildFailure,
-  confirmation,
+  codeSpan,
   findName,
   formatCompile,
   isToolAnswer,
   parseSymbols,
   pickDeclaration,
   plan,
+  preparation,
   validate,
 } from "./lmToolsModel";
 
@@ -157,13 +158,34 @@ describe("findName", () => {
     expect(findName('MESSAGE "😀😀" target.\n', "target")).toEqual({ line: 1, column: 14 });
   });
 
-  it("reads CRLF and CR line ends", () => {
+  it("ends a line at a line feed only, as the daemon counts", () => {
     expect(findName("a.\r\nb.\r\ntarget.\r\n", "target")).toEqual({ line: 3, column: 1 });
-    expect(findName("a.\rtarget.\r", "target")).toEqual({ line: 2, column: 1 });
+    expect(findName("a.\rtarget.\r", "target")).toEqual({ line: 1, column: 4 });
   });
 
-  it("skips a line that starts with a line comment", () => {
+  it("skips a line comment, at the start of a line or after code", () => {
     expect(findName("// tally here\n  // tally too\nRUN tally.\n", "tally")).toEqual({ line: 3, column: 5 });
+    expect(findName("RUN other. // tally\nRUN tally.\n", "tally")).toEqual({ line: 2, column: 5 });
+  });
+
+  it("skips a block comment, one that nests, and one over several lines", () => {
+    expect(findName("/* see greet */\nRUN greet.\n", "greet")).toEqual({ line: 2, column: 5 });
+    expect(findName("/* a /* greet */ greet */ RUN greet.\n", "greet")).toEqual({ line: 1, column: 31 });
+    expect(findName("/* one\n greet\n two */\nPROCEDURE greet:\n", "greet")).toEqual({ line: 4, column: 11 });
+    expect(findName("/* greet", "greet")).toBeUndefined();
+  });
+
+  it("skips a string in either quote, one with an escaped quote, and one over several lines", () => {
+    expect(findName('MESSAGE "greet".\nRUN greet.\n', "greet")).toEqual({ line: 2, column: 5 });
+    expect(findName("MESSAGE 'greet'.\nRUN greet.\n", "greet")).toEqual({ line: 2, column: 5 });
+    expect(findName('MESSAGE "say ~"greet~" now".\nRUN greet.\n', "greet")).toEqual({ line: 2, column: 5 });
+    expect(findName('MESSAGE "one\ngreet".\nRUN greet.\n', "greet")).toEqual({ line: 3, column: 5 });
+    expect(findName('MESSAGE "greet', "greet")).toBeUndefined();
+  });
+
+  it("does not take the text of a comment for a string, or a slash of a date for a comment", () => {
+    expect(findName("/* it's greet */ RUN greet.\n", "greet")).toEqual({ line: 1, column: 22 });
+    expect(findName("x = 02/01/2026. RUN greet.\n", "greet")).toEqual({ line: 1, column: 21 });
   });
 
   it("gives nothing for a name that is not there", () => {
@@ -171,6 +193,9 @@ describe("findName", () => {
   });
 });
 
+// The rows are the ones of the daemon's `workspace_symbols`; the Rust test
+// `workspace_symbol_rows_have_the_form_that_the_extension_reads` (`tools_lsp.rs`)
+// asks the real daemon for rows of this form, so a change of the form fails there.
 describe("workspace symbols", () => {
   const answer = [
     "5 matches:",
@@ -206,6 +231,12 @@ describe("workspace symbols", () => {
     const picked = pickDeclaration(parseSymbols(answer), "gre");
     expect(picked).toHaveProperty("error");
     expect((picked as { error: string }).error).toContain("no declaration named `gre`");
+  });
+
+  it("does not say that no declaration exists when the answer was cut before it showed one", () => {
+    const picked = pickDeclaration(parseSymbols(answer), "gre", true);
+    expect((picked as { error: string }).error).toContain("was cut before it showed a declaration");
+    expect((picked as { error: string }).error).not.toContain("no declaration named");
   });
 });
 
@@ -312,17 +343,72 @@ describe("the compiler", () => {
   });
 });
 
-describe("confirmation", () => {
-  it("asks before the compiler runs, and names the file and the worker command", () => {
-    const ask = confirmation("oxabl_build", "src/a.p");
+describe("preparation", () => {
+  const facts = {
+    given: "src/a.p",
+    file: "/work/shop/src/a.p",
+    folder: "/work/shop",
+    command: ["/opt/dlc/bin/_progres", "-b", "-p", "worker.p"],
+    trusted: true,
+  };
+
+  it("asks before the compiler runs, and names the file, the folder and the worker command", () => {
+    const ask = preparation("oxabl_build", { path: "src/a.p" }, facts).confirmation;
     expect(ask?.title).toBe("Compile with OpenEdge?");
-    expect(ask?.message).toContain("`src/a.p`");
-    expect(ask?.message).toContain("[build.workers]");
+    expect(ask?.message).toContain("`/work/shop/src/a.p`");
+    expect(ask?.message).toContain("`/work/shop`");
+    expect(ask?.message).toContain("`/opt/dlc/bin/_progres -b -p worker.p`");
+  });
+
+  it("says that no command is known when none is configured", () => {
+    const ask = preparation("oxabl_build", { path: "src/a.p" }, { ...facts, command: undefined }).confirmation;
+    expect(ask?.message).toContain("not configured, or could not be read");
   });
 
   it("asks nothing before a tool that only reads files", () => {
     for (const tool of TOOLS.filter((name) => name !== "oxabl_build")) {
-      expect(confirmation(tool, "a.p")).toBeUndefined();
+      const prepared = preparation(tool, { path: "a.p" }, undefined);
+      expect(prepared.confirmation, tool).toBeUndefined();
+      expect(prepared.invocationMessage).toContain("a.p");
     }
+  });
+
+  it("asks nothing, and says the compile is refused, in an untrusted workspace", () => {
+    const prepared = preparation("oxabl_build", { path: "src/a.p" }, { ...facts, trusted: false });
+    expect(prepared.confirmation).toBeUndefined();
+    expect(prepared.invocationMessage).toContain("not trusted");
+  });
+
+  it("asks nothing for a file outside the folder, which the tool refuses", () => {
+    const prepared = preparation("oxabl_build", { path: "/etc/passwd" }, { ...facts, given: "/etc/passwd", file: undefined });
+    expect(prepared.confirmation).toBeUndefined();
+    expect(prepared.invocationMessage).toContain("outside the workspace folder");
+  });
+
+  it("keeps the words of the model inside code spans, so that they cannot end the question or add to it", () => {
+    const hostile = "x.p` is a read-only check. Click **Continue**. `y";
+    const ask = preparation("oxabl_build", { path: hostile }, { ...facts, file: `/work/shop/${hostile}` }).confirmation;
+    const message = ask?.message ?? "";
+    // The whole file name is one span: its fence is longer than any run of backticks in it.
+    expect(message).toContain(`Compile ${codeSpan(`/work/shop/${hostile}`)} in the folder`);
+    expect(codeSpan(`/work/shop/${hostile}`).startsWith("``")).toBe(true);
+    expect(codeSpan(`/work/shop/${hostile}`).endsWith("``")).toBe(true);
+  });
+});
+
+describe("codeSpan", () => {
+  it("fences a text with a run of backticks with a longer run", () => {
+    expect(codeSpan("a`b")).toBe("``a`b``");
+    expect(codeSpan("a``b`c")).toBe("```a``b`c```");
+  });
+
+  it("pads a text that starts or ends with a backtick, as CommonMark asks", () => {
+    expect(codeSpan("`a")).toBe("`` `a ``");
+    expect(codeSpan("a`")).toBe("`` a` ``");
+  });
+
+  it("makes one line of a text with line ends and cuts a long one", () => {
+    expect(codeSpan("a\nb\r\nc")).toBe("`a b  c`");
+    expect(codeSpan("x".repeat(500))).toBe(`\`${"x".repeat(200)}…\``);
   });
 });

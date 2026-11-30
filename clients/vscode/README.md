@@ -513,9 +513,9 @@ The extension gives agents in the editor (Copilot agent mode and others) seven t
 | `oxabl_definition` | `#oxablDefinition` | Where a name is declared. Same inputs as `oxabl_references`. |
 | `oxabl_build` | `#oxablBuild` | The messages of the OpenEdge compiler for one file. It writes no r-code. |
 
-`oxabl_build` runs the worker command of `[build.workers]` in `oxabl.toml`, so it asks you to confirm each call, and it does not run in an untrusted workspace. When no worker command is configured, its answer says so and points to `oxabl_check`, which needs no OpenEdge. The other tools work in an untrusted workspace and in a folder with no `oxabl.toml` (they use the defaults).
+`oxabl_build` runs the worker command of `[build.workers]` in `oxabl.toml`, so it asks you to confirm each call. The question names the file, the folder and the command. It does not run in an untrusted workspace, and it does not compile a file outside the workspace folder (a link to one counts as outside). When no worker command is configured, its answer says so and points to `oxabl_check`, which needs no OpenEdge. The other tools work in an untrusted workspace and in a folder with no `oxabl.toml` (they use the defaults).
 
-A `path` is absolute or relative to the workspace folder. A window with several folders needs an absolute `path`, or the `folder` input with the name of the folder. An answer holds at most 32 KiB, with at most 300 characters in a line, and says when it is cut. An input that does not fit the tool (a missing `path`, a `line` below 1) gives an error that names the input.
+A `path` is absolute or relative to the workspace folder. When a tool reads the file itself (a `name` with a `path`), the file must be below the folder. A window with several folders needs an absolute `path`, or the `folder` input with the name of the folder. An answer holds at most 32 KiB, with at most 300 characters in a line, and says when it is cut. An input that does not fit the tool (a missing `path`, a `line` below 1) gives an error that names the input.
 
 ## Windows and WSL
 

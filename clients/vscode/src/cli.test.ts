@@ -1,13 +1,26 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { parsePrintConfig, parseUpdateCheck, parseVersionOutput } from "./cli";
+import { parsePrintConfig, parseUpdateCheck, parseVersionOutput, parseWorkerCommand } from "./cli";
 import { isBuildInput, isIgnored, ownerRoot } from "./roots";
 
 const config = (settings: Record<string, unknown>) =>
   JSON.stringify({
     settings: Object.fromEntries(Object.entries(settings).map(([k, value]) => [k, { value, source: "default" }])),
   });
+
+describe("parseWorkerCommand", () => {
+  it("reads the worker command that the configuration reports", () => {
+    expect(parseWorkerCommand(config({ "build.workers.command": ["/opt/dlc/bin/_progres", "-b"] }))).toEqual(["/opt/dlc/bin/_progres", "-b"]);
+  });
+
+  it("gives nothing for no command, an empty one, a command of other values, or text that is no JSON", () => {
+    expect(parseWorkerCommand(config({}))).toBeUndefined();
+    expect(parseWorkerCommand(config({ "build.workers.command": [] }))).toBeUndefined();
+    expect(parseWorkerCommand(config({ "build.workers.command": ["a", 1] }))).toBeUndefined();
+    expect(parseWorkerCommand("not json")).toBeUndefined();
+  });
+});
 
 describe("parsePrintConfig", () => {
   const full = {

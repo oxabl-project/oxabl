@@ -192,26 +192,93 @@ const isNameChar = (ch: string | undefined): boolean => ch !== undefined && /[\p
 
 /**
  * Where `name` first stands as a whole word in `source` (case is ignored, as in
- * ABL), as a 1-based line and a 1-based column in characters. A line that
- * starts with `//` is skipped. `undefined` when the name is not there.
+ * ABL), as a 1-based line and a 1-based column in characters. Text in a comment
+ * (`//` to the end of the line, or a block comment, which can nest) or in a string (`"` or `'`, `~`
+ * escapes the next character) is skipped, so the place is code. Lines end at
+ * `\n`, as the daemon counts them. `undefined` when the name is not there.
  */
 export function findName(source: string, name: string): { line: number; column: number } | undefined {
-  const wanted = Array.from(name.toLowerCase());
-  const lines = source.split(/\r\n|\r|\n/);
-  for (let index = 0; index < lines.length; index++) {
-    if (lines[index].trimStart().startsWith("//")) {
-      continue;
-    }
-    const chars = Array.from(lines[index]);
-    const lower = chars.map((ch) => ch.toLowerCase());
-    for (let at = 0; at + wanted.length <= lower.length; at++) {
-      const same = wanted.every((ch, offset) => lower[at + offset] === ch);
-      if (same && !isNameChar(chars[at - 1]) && !isNameChar(chars[at + wanted.length])) {
-        return { line: index + 1, column: at + 1 };
+  const wanted = Array.from(name).map((ch) => ch.toLowerCase());
+  const scan = new Scan(Array.from(source));
+  while (!scan.done) {
+    const [ch, next] = [scan.peek(), scan.peek(1)];
+    if (ch === "/" && next === "*") {
+      skipBlockComment(scan);
+    } else if (ch === "/" && next === "/") {
+      while (!scan.done && scan.peek() !== "\n") {
+        scan.step();
       }
+    } else if (ch === '"' || ch === "'") {
+      skipString(scan);
+    } else if (scan.wordAt(wanted)) {
+      return { line: scan.line, column: scan.column };
+    } else {
+      scan.step();
     }
   }
   return undefined;
+}
+
+/** A position in the characters of a source, with its line and column (both from 1). */
+class Scan {
+  at = 0;
+  line = 1;
+  column = 1;
+
+  constructor(private readonly chars: string[]) {}
+
+  get done(): boolean {
+    return this.at >= this.chars.length;
+  }
+
+  peek(offset = 0): string | undefined {
+    return this.chars[this.at + offset];
+  }
+
+  step(): void {
+    if (this.chars[this.at] === "\n") {
+      this.line++;
+      this.column = 1;
+    } else {
+      this.column++;
+    }
+    this.at++;
+  }
+
+  /** Whether the lower-case characters `wanted` stand here as a whole word. */
+  wordAt(wanted: string[]): boolean {
+    return (
+      wanted.every((ch, offset) => this.peek(offset)?.toLowerCase() === ch) &&
+      !isNameChar(this.chars[this.at - 1]) &&
+      !isNameChar(this.peek(wanted.length))
+    );
+  }
+}
+
+/** Step over the block comment that starts here, and the comments inside it. */
+function skipBlockComment(scan: Scan): void {
+  let depth = 0;
+  do {
+    const pair = `${scan.peek()}${scan.peek(1) ?? ""}`;
+    if (pair === "/*" || pair === "*/") {
+      depth += pair === "/*" ? 1 : -1;
+      scan.step();
+    }
+    scan.step();
+  } while (depth > 0 && !scan.done);
+}
+
+/** Step over the string that starts here: it ends at its quote, and `~` escapes the next character. */
+function skipString(scan: Scan): void {
+  const quote = scan.peek();
+  scan.step();
+  while (!scan.done && scan.peek() !== quote) {
+    if (scan.peek() === "~") {
+      scan.step();
+    }
+    scan.step();
+  }
+  scan.step();
 }
 
 /** One row of the `workspace_symbols` answer. */
@@ -238,13 +305,19 @@ export function parseSymbols(answer: string): SymbolRow[] {
   return rows;
 }
 
-/** The place of the declaration named `name` among `rows`, with a note when the name is not unique. */
-export function pickDeclaration(rows: SymbolRow[], name: string): { place: Place; note?: string } | { error: string } {
+/**
+ * The place of the declaration named `name` among `rows`, with a note when the name is not unique.
+ * `cut` says that the answer that gave `rows` left matches out: no row is then not "no declaration".
+ */
+export function pickDeclaration(rows: SymbolRow[], name: string, cut = false): { place: Place; note?: string } | { error: string } {
   const exact = rows.filter((row) => row.name.toLowerCase() === name.toLowerCase());
   const [first] = exact;
   if (!first) {
+    const gave = "give `path` with `line` and `column`, or `path` with the `name`";
     return {
-      error: `no declaration named \`${name}\` was found in the workspace; give \`path\` with \`line\` and \`column\`, or \`path\` with the \`name\``,
+      error: cut
+        ? `the search for \`${name}\` was cut before it showed a declaration of that name, so one may exist; ${gave}`
+        : `no declaration named \`${name}\` was found in the workspace; ${gave}`,
     };
   }
   const place = { path: first.path, line: first.line, column: first.column };
@@ -357,19 +430,63 @@ export function formatCompile(answer: CompileAnswer): { text: string; truncated:
   return bound(lines.join("\n"), "Fix the first messages and compile again.");
 }
 
+/** What the model-given `value` is in a Markdown line: one code span that no text of `value` can end. */
+export function codeSpan(value: string): string {
+  const flat = Array.from(value.replace(/[\p{Cc}\u2028\u2029]/gu, " "));
+  const shown = (flat.length > 200 ? `${flat.slice(0, 200).join("")}…` : flat.join("")).trim();
+  const longest = Math.max(0, ...(shown.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = shown.startsWith("`") || shown.endsWith("`") ? " " : "";
+  return `${fence}${pad}${shown}${pad}${fence}`;
+}
+
+/** What the extension knows about a compile before it asks the person. */
+export interface BuildFacts {
+  /** The file as the model gave it. */
+  given: string;
+  /** The file below the folder, links followed; `undefined` when it is not below it. */
+  file: string | undefined;
+  /** The workspace folder that the compile runs in. */
+  folder: string | undefined;
+  /** The worker command of the folder's configuration; `undefined` when none is configured or it cannot be read. */
+  command: string[] | undefined;
+  trusted: boolean;
+}
+
+/** What to show before a tool runs, and the question to put to the person, when there is one. */
+export interface Preparation {
+  invocationMessage: string;
+  /** Markdown. Every piece of it that the model can choose is in a code span. */
+  confirmation?: { title: string; message: string };
+}
+
 /**
- * The question to put to the person before a tool runs, or `undefined` for a
- * tool that reads files only. Compiling starts an OpenEdge AVM, which can take
- * a license seat and database connections, so `oxabl_build` asks first.
+ * What the extension shows before a tool runs. Compiling starts the worker
+ * command of `oxabl.toml` (an OpenEdge AVM, which can take a license seat and
+ * database connections), so `oxabl_build` asks the person first, and says which
+ * file, which folder and which command. The tools that only read files ask
+ * nothing. A compile that the tool will refuse (an untrusted workspace, a file
+ * outside the folder) asks nothing either.
  */
-export function confirmation(tool: ToolName, subject: string): { title: string; message: string } | undefined {
-  if (tool !== "oxabl_build") {
-    return undefined;
+export function preparation(tool: ToolName, input: Input, facts: BuildFacts | undefined): Preparation {
+  if (tool !== "oxabl_build" || facts === undefined) {
+    const subject = text(input, "path") ?? text(input, "table") ?? text(input, "name") ?? "the workspace";
+    return { invocationMessage: `Asking oxabl about ${subject}` };
   }
+  if (!facts.trusted) {
+    return { invocationMessage: "oxabl_build will not compile: the workspace is not trusted" };
+  }
+  if (facts.file === undefined) {
+    return { invocationMessage: `oxabl_build will not compile ${facts.given}: it is outside the workspace folder` };
+  }
+  const command = facts.command ? codeSpan(facts.command.join(" ")) : "the worker command of `oxabl.toml` (it is not configured, or could not be read)";
   return {
-    title: "Compile with OpenEdge?",
-    message:
-      `Compile \`${subject}\` with the OpenEdge compiler? This runs the worker command of \`[build.workers]\` in \`oxabl.toml\` ` +
-      "(an OpenEdge AVM, which may take a license seat). It writes no r-code.",
+    invocationMessage: `Compiling ${facts.file} with the OpenEdge compiler`,
+    confirmation: {
+      title: "Compile with OpenEdge?",
+      message:
+        `Compile ${codeSpan(facts.file)} in the folder ${codeSpan(facts.folder ?? "")} with the OpenEdge compiler? ` +
+        `This runs ${command} (an OpenEdge AVM, which may take a license seat). It writes no r-code.`,
+    },
   };
 }
