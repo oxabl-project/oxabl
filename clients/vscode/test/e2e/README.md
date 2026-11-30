@@ -12,7 +12,7 @@ OXABL_E2E_OXABL=$PWD/../../target/debug/oxabl OXABL_E2E_RUNTIME=<short dir> xvfb
 
 Run the second line from `clients/vscode`. The scenarios that use a real `oxabl` need both variables. The build has the test hooks (`OXABL-TEST-HOLD` and `OXABL-TEST-PANIC` in a path), which `multi-root` uses; a plain `cargo build -p oxabl` has none.
 
-`update-skip` edits VS Code's state database with `node:sqlite` (Node 22.13 or newer, no flag) while VS Code is closed.
+`update-skip` edits VS Code's state database with `node:sqlite` (Node 22.13 or newer, no flag) while VS Code is closed. While VS Code runs, it only reads the database, to wait until the stored skip is there before the scenario closes VS Code.
 
 The run needs a display and fails with a message when it has none. The first
 run downloads VS Code (the version is `VSCODE_VERSION` in `lib/vscode.mjs`)
