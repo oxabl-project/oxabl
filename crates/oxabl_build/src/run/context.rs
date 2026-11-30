@@ -15,6 +15,7 @@ use super::upload::Upload;
 use crate::cache::{ArtifactCache, CompileKey, FetchRequest, Origin};
 use crate::events::{Event, Sink};
 use crate::graph::Scratch;
+use crate::key::tree::ReadSet;
 use crate::observe::Observer;
 use crate::observe::xref::Format;
 use crate::refresh::Outcome;
@@ -28,6 +29,8 @@ use crate::worker::compile::{CompilerMessage, Limits};
 pub struct Verify<'a> {
     pub rehasher: Rehasher<'a>,
     pub reads: Reads<'a>,
+    /// The files that the keys of the units that reach encrypted source hold.
+    pub sets: &'a [ReadSet],
 }
 
 /// The databases a schema check images, and the time one share may take.

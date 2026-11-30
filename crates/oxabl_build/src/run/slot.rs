@@ -382,7 +382,10 @@ fn rehash(
     let Some(verify) = shared.verify else { return };
     for (unit, done_at) in units {
         let closure = super::closure_of(shared.outcome, &shared.infos[unit], *unit, scratch);
-        let result = verify.rehasher.check(*unit, &closure, *done_at, worker);
+        let mut result = verify.rehasher.check(*unit, &closure, *done_at, worker);
+        if let (Ok(()), Some(index)) = (&result, shared.infos[unit].read_set) {
+            result = verify.rehasher.check_set(index, *done_at);
+        }
         let _ = tx.send(Msg::Rehashed {
             unit: *unit,
             result,

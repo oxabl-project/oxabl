@@ -189,7 +189,9 @@ fn canonical_parameters(
         }
         match session.hash(&parameter.value, deadline)? {
             FileDigest::File { sha256, .. } => parameter.value = format!("sha256:{sha256}"),
-            FileDigest::Dir => unknown.push(format!("unhashable-parameter: {}", parameter.name)),
+            FileDigest::Dir | FileDigest::Unreadable => {
+                unknown.push(format!("unhashable-parameter: {}", parameter.name));
+            }
             FileDigest::Absent => {}
         }
     }
