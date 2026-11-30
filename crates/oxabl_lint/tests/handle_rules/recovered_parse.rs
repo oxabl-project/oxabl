@@ -8,8 +8,9 @@ use oxabl_lint::{
 
 use super::{RuleFn, check_recovered};
 
-// The parser does not read `PRESELECT` on a `DO`, and recovery closes the
-// procedure at the `END.` of the `DO`, so the `DELETE OBJECT` lands outside it.
+// A `DO` header with a second lock is a parse error, as in the compiler, and
+// recovery closes the procedure at the `END.` of the `DO`, so the
+// `DELETE OBJECT` lands outside it.
 const MOVED_FREE: &str = "\
 DEFINE VARIABLE lx AS LOGICAL NO-UNDO.
 PROCEDURE b:
@@ -18,7 +19,7 @@ PROCEDURE b:
   main:
   DO ON ERROR UNDO main, LEAVE main
      ON STOP UNDO main, LEAVE main
-     PRESELECT EACH ttx
+     PRESELECT EACH ttx NO-LOCK NO-LOCK
   :
     lx = TRUE.
   END.
@@ -29,7 +30,7 @@ END PROCEDURE.
 const BROKEN_DO: &str = "\
   main:
   DO ON ERROR UNDO main, LEAVE main
-     PRESELECT EACH ttx
+     PRESELECT EACH ttx NO-LOCK NO-LOCK
   :
     lx = TRUE.
   END.

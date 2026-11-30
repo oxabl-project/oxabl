@@ -805,8 +805,9 @@ impl Parser<'_> {
     /// `OPEN QUERY q ...` (marked as a table candidate) or bare `OPEN ...`.
     fn parse_open_statement(&mut self) -> ParseResult<StmtId> {
         let is_query = self.peek_nth_non_comment(2).kind == Kind::Query;
-        let (_, hi) = self.skip_to_statement_end();
+        let (lo, hi) = self.skip_to_statement_end();
         if is_query {
+            self.check_open_query_locks((lo, hi))?;
             Ok(self.skipped_table_stmt(hi))
         } else {
             Ok(self.skipped_stmt(hi))
@@ -2644,6 +2645,10 @@ impl Parser<'_> {
             }
         }
 
+        while self.check(Kind::Preselect) {
+            self.skip_preselect_clause()?;
+        }
+
         self.skip_with_clause_until_block_open();
 
         // Accept either ':' or '.' to open the DO body (legacy ABL uses '.')
@@ -2982,7 +2987,7 @@ impl Parser<'_> {
         // Optional PRESELECT EACH/FIRST/LAST table [lock] [WHERE cond] [lock]
         // Multiple tables may be comma-joined: PRESELECT EACH t1 NO-LOCK, EACH t2 NO-LOCK
         while self.check(Kind::Preselect) {
-            self.skip_repeat_preselect_clause();
+            self.skip_preselect_clause()?;
         }
 
         // Expect colon (or period for legacy code)
@@ -3002,8 +3007,8 @@ impl Parser<'_> {
         }))
     }
 
-    /// Skip one `PRESELECT EACH/FIRST/LAST ... [BREAK BY ...]` clause on a `REPEAT` header.
-    fn skip_repeat_preselect_clause(&mut self) {
+    /// Skip one `PRESELECT EACH/FIRST/LAST ... [BREAK BY ...]` clause on a `DO` or `REPEAT` header.
+    fn skip_preselect_clause(&mut self) -> ParseResult<()> {
         let preselect_start = self.current;
         self.advance(); // consume PRESELECT
         // Inner loop: handle comma-joined table entries
@@ -3023,22 +3028,14 @@ impl Parser<'_> {
                     self.advance();
                 }
             }
-            // lock type may appear before WHERE
-            self.parse_lock_type();
-            // optional WHERE clause
+            // the record phrase options may come before and after WHERE
+            let mut lock = None;
+            self.parse_record_options(&mut lock)?;
             if self.check(Kind::KwWhere) {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            // lock type may also appear after WHERE
-            self.parse_lock_type();
-            // optional USE-INDEX clause
-            while self.check(Kind::UseIndex) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
-            }
+            self.parse_record_options(&mut lock)?;
             // Comma-joined next table entry (EACH/FIRST/LAST follows the comma)?
             if self.check(Kind::Comma)
                 && matches!(self.peek_at(1).kind, Kind::Each | Kind::First | Kind::Last)
@@ -3059,6 +3056,7 @@ impl Parser<'_> {
             }
         }
         self.note_dropped(preselect_start);
+        Ok(())
     }
 
     /// Consume the `ERROR` modifier of `RETURN ERROR`; it lexes as an identifier.
@@ -3222,31 +3220,14 @@ impl Parser<'_> {
         };
         self.skip_fields_phrase();
 
-        // Lock type may appear before or after WHERE (ABL is flexible)
-        let lock_type_pre = self.parse_lock_type();
-        // USE-INDEX may also come before WHERE
-        let used_index_early = self.check(Kind::UseIndex);
-        self.skip_use_index_clauses();
-        let lock_type_pre = if lock_type_pre != LockType::ShareLock {
-            self.parse_lock_type();
-            lock_type_pre
-        } else {
-            self.parse_lock_type()
-        };
+        // The lock, USE-INDEX and NO-PREFETCH may come before or after WHERE, in any order.
+        let mut lock = None;
+        let used_index_early = self.parse_record_options(&mut lock)?;
 
         let where_clause = self.parse_for_each_where(used_index_early)?;
 
-        // Trailing lock type (canonical position); prefer the explicit one
-        let lock_type_post = self.parse_lock_type();
-        let lock_type = if lock_type_pre != LockType::ShareLock {
-            lock_type_pre
-        } else {
-            lock_type_post
-        };
-        // Optional USE-INDEX clause on first table
-        self.skip_use_index_clauses();
-        // Re-check lock type after USE-INDEX (ABL allows lock after use-index)
-        self.parse_lock_type();
+        self.parse_record_options(&mut lock)?;
+        let lock_type = lock.unwrap_or(LockType::ShareLock);
         // Optional NO-WAIT on first table
         if self.check(Kind::NoWait) {
             self.advance();
@@ -3255,7 +3236,7 @@ impl Parser<'_> {
         // Everything from here to the block opener is skipped or parsed and
         // dropped: the joined tables and the BY, WHILE and WITH clauses.
         let header_tail_start = self.current;
-        self.skip_for_each_joins();
+        self.skip_for_each_joins()?;
         let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
         self.parse_for_each_trailing_clauses(&mut on_actions);
         self.consume_for_each_opener()?;
@@ -3286,15 +3267,81 @@ impl Parser<'_> {
         }
     }
 
-    /// `USE-INDEX <name>` and `NO-PREFETCH` of `FIND`, in any order.
-    fn skip_find_index_options(&mut self) {
-        while matches!(self.peek().kind, Kind::UseIndex | Kind::NoPrefetch) {
-            if self.check(Kind::NoPrefetch) {
-                self.advance();
-            } else {
-                self.skip_use_index_clauses();
+    /// The record phrase options that stand in any order: the lock, `USE-INDEX <name>` and
+    /// `NO-PREFETCH`. A second lock is an error. Returns whether it read a `USE-INDEX`.
+    fn parse_record_options(&mut self, lock: &mut Option<LockType>) -> ParseResult<bool> {
+        let mut use_index = false;
+        loop {
+            if self.parse_record_lock(lock)? {
+                continue;
+            }
+            match self.peek().kind {
+                Kind::NoPrefetch => {
+                    self.advance();
+                }
+                Kind::UseIndex => {
+                    use_index = true;
+                    self.skip_use_index_clauses();
+                }
+                _ => return Ok(use_index),
             }
         }
+    }
+
+    /// Read one lock phrase of a record phrase into `lock`. A phrase takes one lock, so a
+    /// second one, the same or another, is an error. A preprocessor reference stands for text
+    /// the parser cannot see: it is read and does not count. Returns whether it read a token.
+    pub(crate) fn parse_record_lock(&mut self, lock: &mut Option<LockType>) -> ParseResult<bool> {
+        let read = match self.peek().kind {
+            Kind::NoLock => LockType::NoLock,
+            Kind::ShareLock => LockType::ShareLock,
+            Kind::ExclusiveLock => LockType::ExclusiveLock,
+            Kind::Preprop => {
+                self.advance();
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        if lock.is_some() {
+            return Err(self.second_lock_error());
+        }
+        self.advance();
+        *lock = Some(read);
+        Ok(true)
+    }
+
+    pub(crate) fn second_lock_error(&self) -> ParseError {
+        ParseError {
+            message: "A record phrase takes one lock: this lock conflicts with a previous one"
+                .to_string(),
+            span: self.current_span(),
+        }
+    }
+
+    /// `OPEN QUERY` stays a skipped statement, so its table phrases are not parsed: read the
+    /// tokens of one and refuse a second lock in a phrase. A phrase ends at a comma outside
+    /// parentheses; the phrases of a `CAN-FIND` in a `WHERE` sit inside them.
+    fn check_open_query_locks(&self, (lo, hi): (usize, usize)) -> ParseResult<()> {
+        let mut depth = 0u32;
+        let mut locked = false;
+        for (at, token) in self.tokens[lo..hi].iter().enumerate() {
+            match token.kind {
+                Kind::LeftParen => depth += 1,
+                Kind::RightParen => depth = depth.saturating_sub(1),
+                Kind::Comma if depth == 0 => locked = false,
+                Kind::NoLock | Kind::ShareLock | Kind::ExclusiveLock if depth == 0 => {
+                    if locked {
+                        return Err(ParseError {
+                            message: self.second_lock_error().message,
+                            span: tok_span(&self.tokens[lo + at]),
+                        });
+                    }
+                    locked = true;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Optional explicit or implicit `WHERE` clause on `FOR EACH`.
@@ -3337,7 +3384,7 @@ impl Parser<'_> {
     }
 
     /// Skip comma-joined table phrases of `FOR EACH t1 ..., EACH t2 ...`.
-    fn skip_for_each_joins(&mut self) {
+    fn skip_for_each_joins(&mut self) -> ParseResult<()> {
         // ABL JOIN: FOR EACH t1 ..., FIRST/EACH/LAST t2 WHERE ... [, ...]
         // Consume additional joined table phrases separated by commas.
         while self.check(Kind::Comma) {
@@ -3361,8 +3408,9 @@ impl Parser<'_> {
                     self.advance();
                 }
             }
-            // optional lock before WHERE
-            self.parse_lock_type();
+            // each joined table has a record phrase of its own, with one lock
+            let mut lock = None;
+            self.parse_record_options(&mut lock)?;
             // optional OF clause after lock type (ABL allows: table NO-LOCK OF related)
             if self.check(Kind::Of) {
                 self.advance();
@@ -3375,18 +3423,12 @@ impl Parser<'_> {
                 self.advance();
                 self.parse_expression_dropped();
             }
-            // trailing lock, USE-INDEX, NO-WAIT
-            self.parse_lock_type();
-            while self.check(Kind::UseIndex) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
-            }
+            self.parse_record_options(&mut lock)?;
             if self.check(Kind::NoWait) {
                 self.advance();
             }
         }
+        Ok(())
     }
 
     /// Consume `BREAK`/`GROUP`, `BY`, `WHILE`, `TRANSACTION`, `ON`, and `WITH` on `FOR EACH`.
@@ -3484,15 +3526,8 @@ impl Parser<'_> {
 
         // In ABL, lock type may appear before or after the WHERE clause.
         // Parse an optional leading lock type, then WHERE, then trailing lock type.
-        let lock_type_before = self.parse_lock_type();
-        // USE-INDEX may also come before WHERE
-        self.skip_find_index_options();
-        let lock_type_before = if lock_type_before != LockType::ShareLock {
-            self.parse_lock_type();
-            lock_type_before
-        } else {
-            self.parse_lock_type()
-        };
+        let mut lock = None;
+        self.parse_record_options(&mut lock)?;
 
         // parse optional where clause
         let where_clause = if self.check(Kind::KwWhere) {
@@ -3502,23 +3537,9 @@ impl Parser<'_> {
             None
         };
 
-        // parse trailing lock type (the canonical position); use the first one found
-        let lock_type_after = self.parse_lock_type();
-        let lock_type = if lock_type_before != LockType::ShareLock {
-            lock_type_before
-        } else {
-            lock_type_after
-        };
-
-        // parse optional USE-INDEX and NO-PREFETCH
-        self.skip_find_index_options();
-        // lock type may also appear after USE-INDEX
-        let lock_type_post = self.parse_lock_type();
-        let lock_type = if lock_type != LockType::ShareLock {
-            lock_type
-        } else {
-            lock_type_post
-        };
+        // the lock, USE-INDEX and NO-PREFETCH may also follow WHERE
+        self.parse_record_options(&mut lock)?;
+        let lock_type = lock.unwrap_or(LockType::ShareLock);
 
         // parse optional NO-WAIT (can appear before or after NO-ERROR)
         if self.check(Kind::NoWait) {
@@ -4922,8 +4943,8 @@ impl Parser<'_> {
         Ok(self.skipped_stmt(hi))
     }
 
-    /// `GET {FIRST | NEXT | PREV | LAST | CURRENT} query [lock] [NO-WAIT]`. A query
-    /// that is not an expression leaves the statement skipped.
+    /// `GET {FIRST | NEXT | PREV | LAST | CURRENT} query [lock] [NO-WAIT]`, and nothing
+    /// else. A query that is not an expression leaves the statement skipped.
     fn parse_get_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume GET
         let get_type = match self.advance().kind {
@@ -4946,25 +4967,28 @@ impl Parser<'_> {
         let mut lock = None;
         let mut no_wait = false;
         loop {
-            match self.peek().kind {
-                Kind::NoLock => lock = Some(LockType::NoLock),
-                Kind::ShareLock => lock = Some(LockType::ShareLock),
-                Kind::ExclusiveLock => lock = Some(LockType::ExclusiveLock),
-                Kind::NoWait => no_wait = true,
-                _ => break,
+            if self.parse_record_lock(&mut lock)? {
+                continue;
             }
+            if !self.check(Kind::NoWait) {
+                break;
+            }
+            if no_wait {
+                return Err(ParseError {
+                    message: "NO-WAIT conflicts with a previous NO-WAIT".to_string(),
+                    span: self.current_span(),
+                });
+            }
+            no_wait = true;
             self.advance();
         }
-        let tail = self.skip_tail_to_statement_end();
-        Ok(self.stmt_with_tail(
-            StatementKind::Get {
-                get_type,
-                query,
-                lock,
-                no_wait,
-            },
-            tail,
-        ))
+        self.expect_period("Unable to understand after the options of GET")?;
+        Ok(self.stmt(StatementKind::Get {
+            get_type,
+            query,
+            lock,
+            no_wait,
+        }))
     }
 
     /// `PROMPT-FOR [STREAM s] [UNLESS-HIDDEN] {field [format-phrase] | name AS type |
@@ -6245,32 +6269,6 @@ impl Parser<'_> {
             }
         }
         self.note_dropped(lo);
-    }
-
-    /// Parses an optional lock type (NO-LOCK, SHARE-LOCK, EXCLUSIVE-LOCK)
-    /// Returns ShareLock if no lock type is specified (ABL default)
-    pub(crate) fn parse_lock_type(&mut self) -> LockType {
-        match self.peek().kind {
-            Kind::NoLock => {
-                self.advance();
-                LockType::NoLock
-            }
-            Kind::ShareLock => {
-                self.advance();
-                LockType::ShareLock
-            }
-            Kind::ExclusiveLock => {
-                self.advance();
-                LockType::ExclusiveLock
-            }
-            // Preprocessor variable used as lock type placeholder: {&lock-type}
-            // Consume it and return the default; actual lock type is resolved at preproc time.
-            Kind::Preprop => {
-                self.advance();
-                LockType::ShareLock
-            }
-            _ => LockType::ShareLock, // Default in ABL
-        }
     }
 
     /// Parse a RUN target name, returning it alongside its own byte extent.
