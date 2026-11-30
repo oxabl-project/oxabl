@@ -310,6 +310,10 @@ impl Session {
                 }
                 "VIEW" if handshook => {
                     let dlc = self.dlc();
+                    self.compiler.latin1 = self
+                        .model
+                        .field("cpstream")
+                        .eq_ignore_ascii_case("ISO8859-1");
                     self.compiler.view(out, &line, &self.faults, &dlc)?
                 }
                 "PING" if handshook => {

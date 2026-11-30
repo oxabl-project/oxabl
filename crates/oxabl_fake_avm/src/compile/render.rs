@@ -41,6 +41,8 @@ pub struct Walk {
     pub references: Vec<Reference>,
     /// The files of the includes, by number minus one.
     includes: Vec<String>,
+    /// An include is read byte by byte (`Context::latin1`).
+    latin1: bool,
 }
 
 /// The name of the variable that `DEFINE VARIABLE <name> ...` declares.
@@ -59,8 +61,12 @@ fn include_of(line: &str) -> Option<&str> {
 
 impl Walk {
     /// Walks `source`, which `shown` names, through the includes on `propath`.
-    pub fn of(shown: &str, source: &str, propath: &[String], dlc: &Path) -> Walk {
-        let mut walk = Walk::default();
+    pub fn of(shown: &str, source: &str, found: (&[String], &Path), latin1: bool) -> Walk {
+        let (propath, dlc) = found;
+        let mut walk = Walk {
+            latin1,
+            ..Walk::default()
+        };
         walk.add(shown, source, 0, (propath, dlc));
         walk
     }
@@ -103,8 +109,12 @@ impl Walk {
                 });
             }
             let Some(target) = target else { continue };
-            let Ok(body) = std::fs::read_to_string(&target.real) else {
+            let Ok(bytes) = std::fs::read(&target.real) else {
                 continue;
+            };
+            let body = match self.latin1 {
+                true => bytes.iter().map(|byte| char::from(*byte)).collect(),
+                false => String::from_utf8_lossy(&bytes).into_owned(),
             };
             let known = self.includes.iter().position(|file| *file == target.shown);
             let index = known.unwrap_or_else(|| {
@@ -327,6 +337,7 @@ mod tests {
                 reference("src/view_inc.i", 1, "STRING", "y"),
             ],
             includes: vec!["src/view_inc.i".to_string()],
+            latin1: false,
         }
     }
 

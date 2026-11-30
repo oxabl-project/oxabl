@@ -399,7 +399,7 @@ impl Pool {
             .map_err(|error| {
                 PoolError::Infra(format!("cannot write the worker program: {error}"))
             })?;
-        let logs = Logs::create(&spec.state_dir, &spec.build_id)
+        let logs = Logs::create_view(&spec.state_dir, &spec.build_id)
             .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
         match start_slot(spec, &program, &logs, cancel, 1) {
             Ok((session, profile, warnings)) => {
@@ -586,6 +586,17 @@ impl Pool {
     }
 
     /// Sends `QUIT` to every worker and stops what does not quit.
+    /// Stops every worker at once, with no `QUIT` to wait for: a view that
+    /// nobody waits for any more must not leave its AVM running.
+    pub fn kill(self) {
+        let Pool { mut workers, .. } = self;
+        thread::scope(|scope| {
+            for worker in &mut workers {
+                scope.spawn(move || worker.session.kill());
+            }
+        });
+    }
+
     pub fn shutdown(self) {
         let Pool { mut workers, .. } = self;
         thread::scope(|scope| {

@@ -26,6 +26,11 @@ fn json(run: &Run) -> Value {
 
 /// Runs the command with `text` on standard input.
 fn with_stdin(workspace: &Built, args: &[&str], text: &str) -> Run {
+    with_stdin_bytes(workspace, args, text.as_bytes())
+}
+
+/// Runs the command with `bytes` on standard input.
+fn with_stdin_bytes(workspace: &Built, args: &[&str], bytes: &[u8]) -> Run {
     let mut child = workspace
         .command(args)
         .stdin(Stdio::piped())
@@ -33,12 +38,7 @@ fn with_stdin(workspace: &Built, args: &[&str], text: &str) -> Run {
         .stderr(Stdio::piped())
         .spawn()
         .expect("oxabl starts");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(text.as_bytes())
-        .unwrap();
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
     let output = child.wait_with_output().unwrap();
     Run {
         code: output.status.code().unwrap_or(-1),
@@ -414,4 +414,52 @@ fn only_the_header_of_a_listing_pads_the_name() {
         width, 38,
         "the date stays in its column when the name is shorter than the copy: {header:?}"
     );
+}
+
+#[test]
+fn the_bytes_of_standard_input_reach_the_compiler_unchanged() {
+    let workspace = workspace();
+    workspace.set_environment(&serde_json::json!({"env": {"cpstream": "ISO8859-1"}}));
+
+    let run = with_stdin_bytes(
+        &workspace,
+        &["--view", "preprocess", "--stdin", "src/a.p"],
+        b"MESSAGE \"caf\xe9\".\n",
+    );
+
+    run.succeeded();
+    assert_eq!(run.stdout, "MESSAGE \"caf\u{e9}\".\n", "{}", run.stderr);
+}
+
+/// Each view is a build of its own for a wrapper: `{build}` differs between
+/// two views, and each one has its own log directory.
+#[test]
+fn each_view_has_its_own_build_id_and_log_directory() {
+    let workspace = workspace();
+    let config = workspace.read("oxabl.toml");
+    let command = config
+        .lines()
+        .find(|line| line.starts_with("command = ["))
+        .unwrap();
+    let fake = common::fake_avm().to_string_lossy().into_owned();
+    let wrapper = format!(
+        "command = [\"/bin/sh\", \"-c\", \"echo \\\"$0\\\" >> \\\"$1/builds.txt\\\"; exec \\\"$2\\\" \\\"$3\\\" --env \\\"$4\\\"\", \"{{build}}\", \"{{root}}\", {fake:?}, \"{{program}}\", \"{{root}}/env.json\"]"
+    );
+    workspace.write("oxabl.toml", &config.replace(command, &wrapper));
+
+    for _ in 0..2 {
+        workspace
+            .build_with(&["--view", "listing", "src/a.p"])
+            .succeeded();
+    }
+
+    let builds = workspace.read("builds.txt");
+    let ids: Vec<&str> = builds.lines().collect();
+    assert_eq!(ids.len(), 2, "{builds}");
+    assert_ne!(ids[0], ids[1], "two views, one id: {builds}");
+    for id in &ids {
+        assert_ne!(*id, "view");
+        let log = workspace.path(&format!(".oxabl/build/logs/view/{id}/worker-1.log"));
+        assert!(log.is_file(), "{} is the log of {id}", log.display());
+    }
 }

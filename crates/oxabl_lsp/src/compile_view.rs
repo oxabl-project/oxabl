@@ -9,13 +9,16 @@
 //! straight to the client. A failure is an error response and never an empty
 //! answer that reads as a clean compile.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anyhow::Result;
 use lsp_server::{ErrorCode, Message, Request, RequestId, Response};
 use lsp_types::{Position, Range, Uri};
 use oxabl_build::config::{BuildWorkspace, Overlay, OverlayOrigin};
-use oxabl_build::view::{self, ViewKind};
+use oxabl_build::error::BuildError;
+use oxabl_build::view::{self, Text, ViewKind};
 use oxabl_build::worker::Cancel;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +26,96 @@ use crate::{Server, path_to_uri, uri_to_path};
 
 pub(crate) const VIEW_METHOD: &str = "oxabl/compileView";
 pub(crate) const SYNTAX_METHOD: &str = "oxabl/checkSyntax";
+
+/// How many compiles of one workspace run at the same time. Each one starts
+/// an AVM, which may take a license seat and database connections.
+const MAX_RUNNING: usize = 2;
+
+/// The compiles that run for each workspace root, in this process: the clients
+/// of one daemon share them.
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The compiles of one client that have not answered yet, by request id, so a
+/// cancel or the end of the client can stop them.
+#[derive(Clone, Default)]
+pub(crate) struct Views(Arc<Mutex<HashMap<RequestId, Cancel>>>);
+
+impl Views {
+    /// Stops the compile of request `id`, if it runs.
+    pub(crate) fn cancel(&self, id: &RequestId) {
+        let found = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        if let Some(cancel) = found {
+            cancel.cancel();
+        }
+    }
+
+    /// Stops every compile of the client.
+    pub(crate) fn cancel_all(&self) {
+        let all: Vec<Cancel> = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for cancel in all {
+            cancel.cancel();
+        }
+    }
+}
+
+/// One running compile: a place of its workspace and an entry of its client.
+/// It frees both when it is dropped, also when the compile thread panics.
+struct Running {
+    root: PathBuf,
+    id: RequestId,
+    views: Views,
+}
+
+impl Running {
+    /// Takes a place, or `None` when the workspace runs `MAX_RUNNING` compiles.
+    fn start(root: &Path, id: &RequestId, views: &Views, cancel: &Cancel) -> Option<Running> {
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = running.entry(root.to_path_buf()).or_insert(0);
+        if *count >= MAX_RUNNING {
+            return None;
+        }
+        *count += 1;
+        views
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), cancel.clone());
+        Some(Running {
+            root: root.to_path_buf(),
+            id: id.clone(),
+            views: views.clone(),
+        })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.views
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = running.get_mut(&self.root) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                running.remove(&self.root);
+            }
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,19 +219,34 @@ fn overlay() -> Option<Overlay> {
         })
 }
 
+/// Why a compile gave no answer.
+enum Failure {
+    /// The client cancelled the request or left.
+    Cancelled,
+    Failed(String),
+}
+
 /// One compile, run on the thread that calls it.
-fn compile(root: &Path, file: &Path, text: Option<&str>, kind: ViewKind) -> Result<Answer, String> {
+fn compile(
+    root: &Path,
+    file: &Path,
+    text: Option<&str>,
+    (kind, cancel): (ViewKind, Cancel),
+) -> Result<Answer, Failure> {
     let workspace = BuildWorkspace::open_with(Some(root), overlay().as_ref())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Failure::Failed(error.to_string()))?;
     let request = view::Request {
         file,
-        text,
+        text: text.map(Text::Editor),
         kind,
-        cancel: Cancel::new(),
+        cancel,
     };
     let done = oxabl_common::catch_panic(|| view::compile_view(&workspace, &request))
-        .map_err(|panic| format!("the compile failed: {panic}"))?
-        .map_err(|error| error.to_string())?;
+        .map_err(|panic| Failure::Failed(format!("the compile failed: {panic}")))?
+        .map_err(|error| match error {
+            BuildError::Cancelled => Failure::Cancelled,
+            other => Failure::Failed(other.to_string()),
+        })?;
     Ok(answer(root, done))
 }
 
@@ -181,7 +289,10 @@ fn asked(req: &Request) -> Result<Asked, Response> {
 }
 
 impl Server<'_> {
-    /// Answers `oxabl/compileView` and `oxabl/checkSyntax` on a thread.
+    /// Answers `oxabl/compileView` and `oxabl/checkSyntax` on a thread. At most
+    /// `MAX_RUNNING` compiles of a workspace run at the same time; another
+    /// request is refused. `$/cancelRequest` and the end of the client stop a
+    /// compile and its AVM.
     pub(crate) fn handle_compile_view(&mut self, req: Request) -> Result<()> {
         let sender = self.connection.sender.clone();
         let asked = match asked(&req) {
@@ -194,14 +305,34 @@ impl Server<'_> {
             .map(|document| document.text());
         let root = self.session_root.clone();
         let id = req.id.clone();
+        let cancel = Cancel::new();
+        let Some(running) = Running::start(&root, &id, &self.compile_views, &cancel) else {
+            return self.respond(failed(
+                id,
+                ErrorCode::RequestFailed,
+                format!(
+                    "{MAX_RUNNING} compiles of this workspace are running already; wait for one to end"
+                ),
+            ));
+        };
         let spawned = oxabl_common::stack::builder()
             .name("oxabl-compile-view".to_string())
             .spawn({
                 let (sender, id) = (sender.clone(), id.clone());
                 move || {
-                    let response = match compile(&root, &asked.file, text.as_deref(), asked.kind) {
+                    let _running = running;
+                    let outcome =
+                        compile(&root, &asked.file, text.as_deref(), (asked.kind, cancel));
+                    let response = match outcome {
                         Ok(answer) => Response::new_ok(id, answer),
-                        Err(message) => failed(id, ErrorCode::RequestFailed, message),
+                        Err(Failure::Cancelled) => failed(
+                            id,
+                            ErrorCode::RequestCanceled,
+                            "the compile was cancelled".to_string(),
+                        ),
+                        Err(Failure::Failed(message)) => {
+                            failed(id, ErrorCode::RequestFailed, message)
+                        }
                     };
                     if sender.send(Message::Response(response)).is_err() {
                         eprintln!("oxabl-lsp: the client left before the compile ended");

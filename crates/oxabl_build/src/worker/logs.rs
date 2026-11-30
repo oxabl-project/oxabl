@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 /// Builds whose logs stay on disk.
 const KEPT_BUILDS: usize = 5;
 
-/// The build id of the workers that make views: one log directory for all of
-/// them, which the removal of old logs never counts.
-pub const VIEW_BUILD: &str = "view";
+/// The directory of the logs of views, `<state>/logs/view/<id>`. A build's
+/// removal of old logs never counts it.
+const VIEW_LOGS: &str = "view";
+
+/// Views whose logs stay on disk.
+const KEPT_VIEWS: usize = 10;
 
 /// The log directory of one build.
 #[derive(Clone, Debug)]
@@ -28,12 +31,36 @@ impl Logs {
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.path().is_dir())
             .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| name != VIEW_BUILD)
+            .filter(|name| name != VIEW_LOGS)
             .collect();
         builds.sort();
         let excess = builds.len().saturating_sub(KEPT_BUILDS);
         for old in builds.iter().take(excess).filter(|name| *name != build_id) {
             let _ = fs::remove_dir_all(parent.join(old));
+        }
+        Ok(Logs { directory })
+    }
+
+    /// Creates `<state>/logs/view/<id>` and removes the logs of all but the
+    /// newest views. View ids sort by time.
+    pub fn create_view(state_dir: &Path, id: &str) -> io::Result<Logs> {
+        let parent = state_dir.join("logs").join(VIEW_LOGS);
+        let directory = parent.join(id);
+        fs::create_dir_all(&directory)?;
+        let mut views: Vec<String> = fs::read_dir(&parent)?
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        views.sort();
+        let excess = views.len().saturating_sub(KEPT_VIEWS);
+        for old in views.iter().take(excess).filter(|name| *name != id) {
+            match fs::remove_dir_all(parent.join(old)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("warning: cannot remove the logs of view {old}: {error}");
+                }
+                _ => {}
+            }
         }
         Ok(Logs { directory })
     }
@@ -58,4 +85,39 @@ pub fn tail(path: &Path, lines: usize) -> String {
         .unwrap_or_default();
     let all: Vec<&str> = text.lines().collect();
     all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two views at the same time write two logs, and a build's removal of old
+    /// logs never counts or removes them.
+    #[test]
+    fn each_view_has_its_own_log_directory_and_a_build_never_removes_it() {
+        let state = tempfile::tempdir().unwrap();
+        let first = Logs::create_view(state.path(), "01A").unwrap();
+        let second = Logs::create_view(state.path(), "01B").unwrap();
+        assert_ne!(first.path(1), second.path(1));
+        for build in ["b1", "b2", "b3", "b4", "b5", "b6", "b7"] {
+            Logs::create(state.path(), build).unwrap();
+        }
+        assert!(state.path().join("logs/view/01A").is_dir());
+        assert!(state.path().join("logs/view/01B").is_dir());
+        assert!(!state.path().join("logs/b1").exists(), "builds still prune");
+    }
+
+    #[test]
+    fn the_logs_of_old_views_are_removed_and_the_new_one_stays() {
+        let state = tempfile::tempdir().unwrap();
+        for at in 0..KEPT_VIEWS + 4 {
+            Logs::create_view(state.path(), &format!("01{at:02}")).unwrap();
+        }
+        let kept = fs::read_dir(state.path().join("logs/view"))
+            .unwrap()
+            .count();
+        assert_eq!(kept, KEPT_VIEWS);
+        assert!(state.path().join("logs/view/0113").is_dir());
+        assert!(!state.path().join("logs/view/0100").exists());
+    }
 }

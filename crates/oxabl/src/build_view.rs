@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use oxabl_build::config::BuildWorkspace;
 use oxabl_build::error::BuildError;
-use oxabl_build::view::{Message, Request, Severity, View, ViewKind, compile_view};
+use oxabl_build::view::{Message, Request, Severity, Text, View, ViewKind, compile_view};
 use oxabl_build::worker::Cancel;
 
 use crate::build_probe;
@@ -44,12 +44,14 @@ fn render(message: &Message) -> String {
     )
 }
 
-fn read_stdin() -> Result<String, BuildError> {
+/// The bytes of standard input, unchanged: the compiler reads them in its
+/// stream code page, as it reads a file.
+fn read_stdin() -> Result<Vec<u8>, BuildError> {
     let mut bytes = Vec::new();
     std::io::stdin()
         .read_to_end(&mut bytes)
         .map_err(|error| BuildError::Usage(format!("cannot read standard input: {error}")))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(bytes)
 }
 
 /// Prints the answer of `view`: the JSON document, or the view on standard
@@ -98,7 +100,7 @@ pub fn run(workspace: &BuildWorkspace, options: Options<'_>) -> ExitCode {
     };
     let request = Request {
         file: options.file,
-        text: text.as_deref(),
+        text: text.as_deref().map(Text::Bytes),
         kind: options.kind,
         cancel,
     };

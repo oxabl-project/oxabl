@@ -19,11 +19,12 @@ use session::{Session, file_uri};
 const MAIN: &str = "DEFINE VARIABLE x AS INTEGER NO-UNDO.\n{inc.i}\nx = 1.\n";
 const INCLUDE: &str = "DEFINE VARIABLE y AS INTEGER NO-UNDO.\n";
 
-fn config(command: bool) -> String {
+fn config(command: bool, log: &Path) -> String {
     let fake = common::fake_avm().to_string_lossy().into_owned();
     let workers = match command {
         true => format!(
-            "[build.workers]\ncommand = [{fake:?}, \"{{program}}\", \"--env\", \"{{root}}/env.json\"]\ncount = 1\n"
+            "[build.workers]\ncommand = [{fake:?}, \"{{program}}\", \"--env\", \"{{root}}/env.json\"]\ncount = 1\nenv = {{ FAKE_AVM_XREF_LOG = {:?} }}\n",
+            log.to_string_lossy()
         ),
         false => String::new(),
     };
@@ -35,7 +36,7 @@ fn config(command: bool) -> String {
 fn tree(command: bool) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let files = [
-        ("oxabl.toml", config(command)),
+        ("oxabl.toml", config(command, &dir.path().join("views.log"))),
         ("env.json", "{}".to_string()),
         ("src/a.p", MAIN.to_string()),
         ("src/inc.i", INCLUDE.to_string()),
@@ -267,4 +268,151 @@ fn a_workspace_reached_through_a_symlink_answers_for_its_files() {
         listing["text"].as_str().unwrap().contains("/* unsaved */"),
         "{listing}"
     );
+}
+
+/// The first PROPATH entry of each view the fake worker made.
+fn first_entries(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("views.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(4).map(str::to_string))
+        .collect()
+}
+
+fn stream(dir: &Path, name: &str) {
+    std::fs::write(
+        dir.join("env.json"),
+        json!({"env": {"cpstream": name}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_text_of_a_buffer_goes_to_the_compiler_in_the_stream_code_page() {
+    let dir = tree(true);
+    stream(dir.path(), "ISO8859-1");
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "MESSAGE \"caf\u{e9}\".\n");
+
+    let answer = view(&mut session, &a, "preprocess");
+
+    assert_eq!(answer["text"], "MESSAGE \"caf\u{e9}\".\n", "{answer}");
+    assert_eq!(answer["notes"], json!([]), "{answer}");
+}
+
+#[test]
+fn a_character_that_the_stream_code_page_cannot_hold_is_a_note_and_a_question_mark() {
+    let dir = tree(true);
+    stream(dir.path(), "ISO8859-1");
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "MESSAGE \"a\u{263a}\".\n");
+
+    let answer = view(&mut session, &a, "preprocess");
+
+    assert_eq!(answer["text"], "MESSAGE \"a?\".\n", "{answer}");
+    let note = answer["notes"][0].as_str().unwrap();
+    assert!(note.contains("ISO8859-1"), "{note}");
+}
+
+#[test]
+fn a_buffer_that_equals_the_file_is_compiled_from_the_file() {
+    let dir = tree(true);
+    std::fs::write(dir.path().join("src/a.p"), "MESSAGE \"caf\u{e9}\".\n").unwrap();
+    stream(dir.path(), "NOPE-9");
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "MESSAGE \"caf\u{e9}\".\n");
+
+    let same = view(&mut session, &a, "preprocess");
+    session.open(&a, "MESSAGE \"cafe\u{e9}\".\n");
+    let other = view(&mut session, &a, "preprocess");
+
+    let entries = first_entries(dir.path());
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(
+        !entries[0].contains("shadow"),
+        "the file is compiled: {entries:?}"
+    );
+    assert_eq!(same["notes"], json!([]), "{same}");
+    assert!(entries[1].contains("shadow"), "{entries:?}");
+    assert!(
+        other["notes"][0].as_str().unwrap().contains("NOPE-9"),
+        "a code page that oxabl does not know is said: {other}"
+    );
+}
+
+/// The pids of the workers that began a view, from the log of the fake.
+fn worker_pids(dir: &Path) -> Vec<u32> {
+    std::fs::read_to_string(dir.join("views.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "no {what} in 20 s");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn send_view(session: &mut Session, path: &Path) -> u64 {
+    let id = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": id, "method": "oxabl/compileView",
+        "params": {"textDocument": {"uri": file_uri(path)}, "view": "listing"}
+    }));
+    id
+}
+
+#[test]
+fn a_third_compile_of_a_workspace_is_refused_and_a_cancel_stops_the_others() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "/* FAKE-HANG */\n");
+
+    let first = send_view(&mut session, &a);
+    let second = send_view(&mut session, &a);
+    wait_until("two workers at work", || worker_pids(dir.path()).len() == 2);
+    let third = send_view(&mut session, &a);
+
+    let refused = session.wait_for(|m| m["id"] == json!(third));
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("running already"), "{refused}");
+    for id in [first, second] {
+        session.send(json!({
+            "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}
+        }));
+        let cancelled = session.wait_for(|m| m["id"] == json!(id));
+        assert_eq!(cancelled["error"]["code"], -32800, "{cancelled}");
+    }
+    for pid in worker_pids(dir.path()) {
+        wait_until("a stopped worker", || !session::is_running(pid));
+    }
+
+    session.open(&a, "MESSAGE \"again\".\n");
+    let again = view(&mut session, &a, "listing");
+    assert_eq!(again["ok"], true, "the places are free again: {again}");
+}
+
+#[test]
+fn a_client_that_leaves_stops_its_compile_and_the_worker() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "/* FAKE-HANG */\n");
+    let daemon = session.daemon_pid();
+    send_view(&mut session, &a);
+    wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
+
+    session.end_client();
+
+    let pid = worker_pids(dir.path())[0];
+    wait_until("a stopped worker", || !session::is_running(pid));
+    session::stop_processes(&daemon.into_iter().collect::<Vec<_>>());
 }

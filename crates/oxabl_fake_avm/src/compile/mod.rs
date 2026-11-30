@@ -31,6 +31,8 @@ pub struct Compiler {
     current: Option<Vec<String>>,
     /// The units this worker has compiled.
     pub compiled: usize,
+    /// Whether `-cpstream` is ISO8859-1 (`env.json`): see `Context::latin1`.
+    pub latin1: bool,
 }
 
 fn text(line: &frame::Line, index: usize) -> String {
@@ -97,6 +99,7 @@ impl Compiler {
             faults,
             save_strays: true,
             request: &units,
+            latin1: false,
         };
         for name in units.clone() {
             let started = Instant::now();

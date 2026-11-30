@@ -7,10 +7,11 @@ mod links;
 mod messages;
 mod place;
 mod run;
+mod stream;
 
 pub use links::Link;
 pub use messages::{Message, Severity};
-pub use run::{Request, View, compile_view};
+pub use run::{Request, Text, View, compile_view};
 
 /// What a view shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

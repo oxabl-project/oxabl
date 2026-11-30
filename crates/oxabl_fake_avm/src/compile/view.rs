@@ -17,7 +17,7 @@ use crate::log;
 /// The text of the view `kind`, or `None` for check syntax.
 fn render(kind: &str, name: &str, out: &Outcome, ctx: &Context<'_>) -> Option<Vec<u8>> {
     let shown = out.reads.first().map_or(name, |read| read.shown.as_str());
-    let walk = Walk::of(shown, &out.source, ctx.propath, ctx.dlc);
+    let walk = Walk::of(shown, &out.source, (ctx.propath, ctx.dlc), ctx.latin1);
     let text = match kind {
         "listing" => render::listing(shown, &walk),
         "debug-list" => render::debug_list(&walk),
@@ -26,7 +26,13 @@ fn render(kind: &str, name: &str, out: &Outcome, ctx: &Context<'_>) -> Option<Ve
         "xref-xml" => render::xref_xml(name, shown, &walk),
         _ => return None,
     };
-    Some(text.into_bytes())
+    Some(match ctx.latin1 {
+        true => text
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+            .collect(),
+        false => text.into_bytes(),
+    })
 }
 
 impl Compiler {
@@ -54,6 +60,13 @@ impl Compiler {
         }
         let started = Instant::now();
         log::append(faults.log.as_deref(), &format!("view {kind} {name}"));
+        log::append(
+            faults.xref_log.as_deref(),
+            &format!(
+                "view {name} {kind} {}",
+                propath.first().map_or("", String::as_str)
+            ),
+        );
         let context = Context {
             propath: &propath,
             stage: &stage,
@@ -64,6 +77,7 @@ impl Compiler {
             faults,
             save_strays: false,
             request: std::slice::from_ref(&name),
+            latin1: self.latin1,
         };
         let result = match resolve::find(&propath, &name, dlc) {
             Some(found) => self.compile_found(&context, &name, &found),

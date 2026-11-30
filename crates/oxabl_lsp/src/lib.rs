@@ -1510,6 +1510,8 @@ struct Server<'c> {
     outline_settings: outline_includes::Settings,
     /// The last outline of each open buffer, for its version.
     outlines: document_symbol::OutlineCache,
+    /// The compile views that run for this client.
+    compile_views: compile_view::Views,
     /// The folding and selection facts of each open buffer, for its version.
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
@@ -1628,6 +1630,7 @@ impl<'c> Server<'c> {
             semantic,
             outline_settings: outline,
             outlines: document_symbol::OutlineCache::default(),
+            compile_views: compile_view::Views::default(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
             contexts: includer_context::Contexts::default(),
@@ -1979,6 +1982,7 @@ impl<'c> Server<'c> {
                     self.references.cancel(&id);
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
+                    self.compile_views.cancel(&id);
                 }
             }
             DidOpenTextDocument::METHOD => {
@@ -2674,6 +2678,7 @@ impl<'c> Server<'c> {
         if std::mem::replace(&mut self.detached, true) {
             return;
         }
+        self.compile_views.cancel_all();
         let keys: Vec<String> = self
             .documents
             .uris()

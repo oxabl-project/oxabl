@@ -66,7 +66,8 @@
 //! `FAKE_AVM_SCHEMA_DELAY_MS` delays each schema answer;
 //! `FAKE_AVM_SCHEMA_ERROR_AFTER=<n>` gives a wrong count after `n` compiles;
 //! `FAKE_AVM_NO_PRIVATE_XREF=1` writes no private XREF;
-//! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request;
+//! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request,
+//! and `view <unit> <kind> <first PROPATH entry>` for each view;
 //! `FAKE_AVM_COMPILE_MS=<n>` makes each compile take `n` milliseconds;
 //! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts.
 //!
