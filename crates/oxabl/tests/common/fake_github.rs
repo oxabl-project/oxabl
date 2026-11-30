@@ -22,6 +22,8 @@ pub enum Reply {
     Linked(Vec<u8>, String),
     /// Waits, then answers 500.
     Stall(Duration),
+    /// Answers 302 with this `Location`.
+    Redirect(String),
 }
 
 pub type Routes = Arc<Mutex<HashMap<String, Reply>>>;
@@ -150,10 +152,12 @@ fn answer(mut stream: std::net::TcpStream, routes: &Routes, log: &Arc<Mutex<Vec<
         Some(Reply::Ok(body) | Reply::Linked(body, _)) => (200, body.clone()),
         Some(Reply::Status(code)) => (*code, Vec::new()),
         Some(Reply::Stall(_)) => (500, Vec::new()),
+        Some(Reply::Redirect(_)) => (302, Vec::new()),
         None => (404, Vec::new()),
     };
     let link = match routes.lock().unwrap().get(&path) {
         Some(Reply::Linked(_, link)) => format!("Link: {link}\r\n"),
+        Some(Reply::Redirect(to)) => format!("Location: {to}\r\n"),
         _ => String::new(),
     };
     let head = format!(

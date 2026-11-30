@@ -21,10 +21,12 @@ function Invoke-Oxabl([string[]]$Arguments) {
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.RedirectStandardInput = $true
     $info.CreateNoWindow = $true
     # No update check, and no network, in a check of the package.
     $info.EnvironmentVariables['OXABL_NO_SELF_UPDATE'] = '1'
     $process = [System.Diagnostics.Process]::Start($info)
+    $process.StandardInput.Close()
     $out = $process.StandardOutput.ReadToEndAsync()
     $err = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit(120000)) { $process.Kill(); Fail "oxabl $Arguments did not end in 120 s" }
@@ -73,7 +75,13 @@ try {
     Expect 'format --check of a formatted file' (Invoke-Oxabl @('format', '--check', $clean)) 0
     Expect 'format --check of a mis-indented file' (Invoke-Oxabl @('format', '--check', $messy)) 1
 
-    foreach ($arguments in @(@('build'), @('daemon', $project), @('mcp', '--root', $project))) {
+    $effects = Join-Path $project 'find.p'
+    [System.IO.File]::WriteAllText($effects, "FIND FIRST customer NO-LOCK NO-ERROR.`n")
+    $explained = Invoke-Oxabl @('explain', $effects)
+    Expect 'explain of a file with a database read' $explained 0
+    if ($explained.Out -notmatch 'read \?:customer no-lock') { Fail "explain did not report the read:`n$($explained.Out)" }
+
+    foreach ($arguments in @(@('build'), @('daemon', $project), @('mcp', '--root', $project), @('lsp'))) {
         $refused = Invoke-Oxabl $arguments
         if ($refused.Code -eq 0 -or $refused.Err -notmatch 'WSL') {
             Fail "oxabl $arguments did not say that it needs WSL:`n$($refused.Out)`n$($refused.Err)"

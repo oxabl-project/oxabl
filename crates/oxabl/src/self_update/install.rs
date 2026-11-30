@@ -13,7 +13,7 @@ use super::github::{Api, Packaging, Release};
 const ZIP_ENTRY: &str = "oxabl.exe";
 /// The prefix of a file that waits to be deleted: a running executable on
 /// Windows can be renamed, not deleted.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 const ASIDE_PREFIX: &str = ".oxabl-old-";
 
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
@@ -118,6 +118,12 @@ fn replace(staged: &Path, target: &Path) -> Result<(), String> {
 /// rename puts the old file back.
 #[cfg(not(unix))]
 fn replace(staged: &Path, target: &Path) -> Result<(), String> {
+    replace_through_aside(staged, target)
+}
+
+/// Its own function so that a test on any system runs it.
+#[cfg(any(not(unix), test))]
+fn replace_through_aside(staged: &Path, target: &Path) -> Result<(), String> {
     let directory = target.parent().ok_or("the binary has no directory")?;
     remove_asides(directory);
     let aside = directory.join(format!("{ASIDE_PREFIX}{}.exe", random()));
@@ -137,7 +143,7 @@ fn replace(staged: &Path, target: &Path) -> Result<(), String> {
 }
 
 /// Deletes what earlier updates moved aside, when no process runs it any more.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 fn remove_asides(directory: &Path) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -380,6 +386,44 @@ mod zip_tests {
         assert!(error.contains("not \"oxabl 99.1.0\""), "{error}");
         assert_eq!(std::fs::read(setup.target()).unwrap(), b"old");
         assert_eq!(setup.files(), ["oxabl.exe"]);
+    }
+
+    fn aside_dir() -> tempfile::TempDir {
+        tempfile::TempDir::new().unwrap()
+    }
+
+    #[test]
+    fn a_replace_through_an_aside_deletes_the_leftovers_of_earlier_updates() {
+        let dir = aside_dir();
+        let target = dir.path().join("oxabl.exe");
+        let staged = dir.path().join(".oxabl-install-1");
+        let stale = dir.path().join(format!("{ASIDE_PREFIX}stale.exe"));
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::write(&staged, b"new").unwrap();
+        std::fs::write(&stale, b"older").unwrap();
+
+        replace_through_aside(&staged, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!stale.exists(), "the leftover of an earlier update stays");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn a_replace_that_fails_after_the_move_puts_the_old_file_back() {
+        let dir = aside_dir();
+        let target = dir.path().join("oxabl.exe");
+        std::fs::write(&target, b"old").unwrap();
+
+        let error = replace_through_aside(&dir.path().join("missing"), &target).unwrap_err();
+
+        assert!(error.contains("cannot replace"), "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["oxabl.exe"]);
     }
 
     #[test]

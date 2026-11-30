@@ -36,7 +36,7 @@ const NODE_JOBS: [(&str, &str); 3] = [
 
 /// Crates with code that differs by platform, or that the Windows binary needs a `cfg` for:
 /// a change builds the Windows binary. The umbrella crate selects it through the release area.
-const WINDOWS_CRATES: [&str; 8] = [
+const WINDOWS_CRATES: [&str; 9] = [
     "oxabl_common",
     "oxabl_build",
     "oxabl_build_remote",
@@ -44,8 +44,13 @@ const WINDOWS_CRATES: [&str; 8] = [
     "oxabl_daemon_protocol",
     "oxabl_lsp",
     "oxabl_pipeline",
+    "oxabl_preprocessor",
     "oxabl_workspace",
 ];
+
+/// Tests of other areas that the Windows job also runs: a file has one area, so
+/// the selection names them here.
+const WINDOWS_TESTS: [&str; 1] = ["check_cli"];
 
 /// Crates that derive the schema of `oxabl.toml`, and the crates that feed its rule list.
 const SCHEMA_CRATES: [&str; 5] = [
@@ -635,6 +640,9 @@ impl Accumulator {
     /// A test of the umbrella crate, or a file it reads, changed.
     fn umbrella_test(&mut self, tests: &UmbrellaTests, entry: &str) {
         self.rust = true;
+        if WINDOWS_TESTS.contains(&entry) {
+            self.job("windows-binary");
+        }
         let homes = homes_of(entry);
         if homes.is_empty() {
             self.every_job = true;
@@ -1127,6 +1135,8 @@ mod tests {
             "crates/oxabl_daemon/src/registry.rs",
             "crates/oxabl_common/src/lock.rs",
             "crates/oxabl_build/src/lib.rs",
+            "crates/oxabl/tests/check_cli.rs",
+            "crates/oxabl_preprocessor/src/lib.rs",
         ] {
             assert!(
                 select_paths(&[path]).jobs.contains("windows-binary"),

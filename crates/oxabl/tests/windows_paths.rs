@@ -155,16 +155,33 @@ fn format_check_reads_a_windows_path_and_reports_drift_by_exit_code() {
 }
 
 #[test]
+fn explain_reads_a_windows_path() {
+    let dir = project(&[("find.p", "FIND FIRST customer NO-LOCK NO-ERROR.\n")]);
+    let file = dir.path().join("a project").join("find.p");
+
+    let result = run("explain", &[&file]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.contains("read ?:customer no-lock"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
 fn the_commands_that_need_a_unix_system_say_so() {
     let dir = project(&[]);
     let root = dir.path().join("a project");
     let root = root.to_str().unwrap();
 
-    // `build` and `daemon` exit with 2, and `mcp` with 1, the code of its start errors.
+    // `build` and `daemon` exit with 2, and `mcp` and `lsp` with 1, the code of their
+    // start errors. `lsp` reads no input: the test gives it none.
     let cases = [
         (vec!["build"], 2),
         (vec!["daemon", root], 2),
         (vec!["mcp", "--root", root], 1),
+        (vec!["lsp"], 1),
     ];
     for (args, code) in cases {
         let args: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_ref()).collect();

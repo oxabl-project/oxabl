@@ -442,3 +442,57 @@ fn the_newest_plain_version_is_found_across_pages_and_pre_release_tags() {
         assert_eq!(fixture.version_of_installed(), "oxabl 99.10.0", "{shell}");
     });
 }
+
+#[test]
+#[ignore = "needs PowerShell; the install-script and windows-binary jobs run it with --ignored"]
+fn an_api_url_with_userinfo_is_not_loopback() {
+    each_shell(|shell| {
+        let fixture = Fixture::new(shell);
+        fixture.release("99.1.0");
+        // The host of this URL is the fake server, but the text before the `@`
+        // reads like a loopback host. The invalid version ends a run that
+        // fell back to the real API, before any request.
+        let url = format!("http://localhost:1@127.0.0.1:{}", fixture.server.port);
+
+        let output = fixture.install(&[("OXABL_UPDATE_API_URL", &url), ("OXABL_VERSION", "x")]);
+
+        assert!(!output.status.success(), "{shell}");
+        assert!(
+            text(&output.stderr).contains("not a loopback URL; ignored"),
+            "{shell}: {}",
+            text(&output.stderr)
+        );
+        assert!(fixture.server.requests().is_empty(), "{shell}");
+    });
+}
+
+#[test]
+#[ignore = "needs PowerShell; the install-script and windows-binary jobs run it with --ignored"]
+fn a_redirect_to_http_installs_nothing() {
+    each_shell(|shell| {
+        let fixture = Fixture::new(shell);
+        fixture.release("99.1.0");
+        let elsewhere = format!("http://127.0.0.1:{}/elsewhere", fixture.server.port);
+        fixture.server.route(
+            "/repos/oxabl-project/oxabl/releases/tags/oxabl-v99.1.0",
+            Reply::Redirect(elsewhere),
+        );
+        fixture
+            .server
+            .route("/elsewhere", Reply::Ok(b"[]".to_vec()));
+
+        let output = fixture.install(&[("OXABL_VERSION", "99.1.0")]);
+
+        assert!(!output.status.success(), "{shell}");
+        assert!(
+            text(&output.stderr).contains("not https"),
+            "{shell}: {}",
+            text(&output.stderr)
+        );
+        assert!(
+            !fixture.server.requests().iter().any(|p| p == "/elsewhere"),
+            "{shell}"
+        );
+        assert!(!fixture.target().exists(), "{shell}");
+    });
+}

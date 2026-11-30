@@ -24,20 +24,36 @@ $Asset = 'oxabl-x86_64-pc-windows-msvc.zip'
 $Entry = 'oxabl.exe'
 $TagPrefix = 'oxabl-v'
 
-function Test-Loopback([string]$Url) {
-    return $Url -match '^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)'
+# The parsed host decides, never the text: `http://localhost@evil.example/` has
+# the host evil.example.
+function Get-UriParts([string]$Url) {
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Url, [System.UriKind]::Absolute, [ref]$uri)) { return $null }
+    return $uri
 }
 
-# https, or http to a loopback host.
-function Test-Allowed([string]$Url) {
-    return ($Url -match '^https://') -or (Test-Loopback $Url)
+function Test-Loopback([string]$Url) {
+    $uri = Get-UriParts $Url
+    if (-not $uri) { return $false }
+    if ($uri.Scheme -ne 'http' -and $uri.Scheme -ne 'https') { return $false }
+    if ($uri.UserInfo) { return $false }
+    return @('127.0.0.1', 'localhost', '[::1]', '::1') -contains $uri.Host
+}
+
+# https only, as install.sh. A loopback API URL may use http, but only the
+# first request: a redirect never leaves https.
+function Test-Allowed([string]$Url, [bool]$First) {
+    $uri = Get-UriParts $Url
+    if (-not $uri) { return $false }
+    if ($uri.Scheme -eq 'https') { return $true }
+    return $First -and (Test-Loopback $Url)
 }
 
 # Downloads $Url to $OutFile and returns the response headers. Each redirect is
 # checked, so a link to a URL that is not https stops the install.
 function Get-Url([string]$Url, [string]$OutFile) {
     for ($hops = 0; $hops -le 5; $hops++) {
-        if (-not (Test-Allowed $Url)) { throw "refusing ${Url}: not https" }
+        if (-not (Test-Allowed $Url ($hops -eq 0))) { throw "refusing ${Url}: not https" }
         $request = [System.Net.HttpWebRequest]::Create($Url)
         $request.UserAgent = 'oxabl-install-ps1'
         $request.AllowAutoRedirect = $false
