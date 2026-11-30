@@ -549,8 +549,6 @@ Not modelled, known gaps:
 - Which method body runs is read from this file only (H14). A method a subclass could override is
   unknown even when no subclass does, so a leak through it is missed. A `STATIC` method called
   through its class name (`Svc:Work(h)`) is not matched.
-- A `VAR` with an access modifier in a class body (`VAR PRIVATE HANDLE h.`) does not parse as a
-  declaration, so that member is not resolved.
 
 **Corpus check (verified, proportions only).** Over two large real corpora, of 20 sampled objects
 that leak on a normal path, 18 looked real on reading the code (never deleted, or skipped by an
