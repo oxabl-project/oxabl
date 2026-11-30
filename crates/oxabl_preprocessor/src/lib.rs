@@ -5,6 +5,7 @@ mod span_tree;
 mod var_table;
 
 pub use preprocessor::{MAX_INCLUDE_DEPTH, Preprocessor};
+pub use scan::string_references;
 pub use span_tree::{
     BranchDirective, BranchState, DefineDirective, DefineSite, ElidedKind, ElidedReference,
     IfBranch, IncludeArguments, PreprocessedFile, ResolvedInclude, SkippedBranch, SkippedInclude,

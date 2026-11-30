@@ -800,10 +800,10 @@ fn members_readable(
             .any(|at| !values.is_some_and(|values| values.harmless(at)))
 }
 
-/// The offsets of the `{...}` references in the text of `stmt`, also those in
-/// a quoted string: the preprocessor expands them there, and a value can end
-/// the string. A `~{` counts too: a miss here is a false answer, a count only
-/// costs an expansion.
+/// The offsets of the references in the text of `stmt` that the preprocessor
+/// expands: a token that starts with `{`, and in a quoted string the `{&name}`
+/// and `{N}` that no `~` escapes ([`oxabl_preprocessor::string_references`]).
+/// A `~{` is text, so a class that writes one stays whole.
 fn references<'t>(
     stmt: &Statement,
     tokens: &'t [Token],
@@ -816,11 +816,15 @@ fn references<'t>(
         .take_while(move |t| t.start < end)
         .flat_map(move |t| {
             let text = t.slice(source);
-            let in_string = t.kind == Kind::StringLiteral;
-            text.bytes()
-                .enumerate()
-                .filter(move |&(at, b)| b == b'{' && (in_string || at == 0))
-                .map(move |(at, _)| t.start as usize + at)
+            let at_start = text.starts_with('{').then_some(0);
+            let in_string = (t.kind == Kind::StringLiteral)
+                .then(|| oxabl_preprocessor::string_references(text))
+                .into_iter()
+                .flatten();
+            at_start
+                .into_iter()
+                .chain(in_string)
+                .map(move |at| t.start as usize + at)
         })
 }
 
@@ -1481,6 +1485,39 @@ END CLASS.
 ",
         );
         assert!(members_complete(&facts, "orders.built"));
+    }
+
+    #[test]
+    fn an_escaped_brace_in_a_string_keeps_the_list_whole() {
+        let facts = index_file(
+            FILE,
+            "CLASS orders.built:
+    METHOD PRIVATE CHARACTER y():
+        DEFINE VARIABLE s AS CHARACTER NO-UNDO.
+        s = s + \"<script>~{~{~{TEMPLATE_gridsetup~}~}~}</script>\".
+        s = s + \"<style> #x ~{ max-width:980px; ~} </style>\".
+        s = s + '~{~{REPEAT_periods~}~}'.
+        s = s + \"{file.i} { {\".
+        RETURN s.
+    END METHOD.
+END CLASS.
+",
+        );
+        assert_eq!(member_names(&facts, "orders.built"), ["y"]);
+        assert!(members_complete(&facts, "orders.built"));
+    }
+
+    #[test]
+    fn a_real_brace_after_an_escaped_tilde_is_a_reference() {
+        let source = "&SCOPED-DEFINE X a\". END METHOD. METHOD PRIVATE VOID z(): MESSAGE \"b\n\
+CLASS orders.built:
+    METHOD PRIVATE VOID y():
+        MESSAGE \"~~{&X}\".
+    END METHOD.
+END CLASS.
+";
+        let facts = index_file(FILE, source);
+        assert_eq!(member_names(&facts, "orders.built"), ["y", "z"]);
     }
 
     #[test]

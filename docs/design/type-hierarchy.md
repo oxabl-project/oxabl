@@ -272,7 +272,7 @@ resolves and the preprocessor gives no warning. A reference that expands to
 nothing, such as a Prolint suppression `{&_proparse_ ...}`, then changes no
 fact. When the expansion settles and its text does not parse, the facts are
 read as written, and the member list is whole only when the value of each
-reference in the class is empty or one token that is not a period or a colon. A reference also counts inside a quoted string, because the preprocessor expands it there and its value can end the string. Then a list that an include writes, with the
+reference in the class is empty or one token that is not a period or a colon. A reference also counts inside a quoted string, because the preprocessor expands it there and its value can end the string. Only the forms that the preprocessor expands in a string count: `{&name}` and `{N}`. A `~{` is text, so `"~{~{NAME~}~}"` adds nothing, and `~~{&name}` is an escaped tilde and a real reference. A `{file.i}` in a string stays text. The count reads the rule through `oxabl_preprocessor::string_references`, which the body scan of the preprocessor tests against. A brace that stays in the text of an expansion, as `~{` does, would otherwise keep a class that settled from ever being whole. Then a list that an include writes, with the
 `{&NAME}` values of the file that includes it, is compared as written there.
 One include read with two values of a name gives two lists: an overload, or
 `Unknown`, and never `Yes`. When the expansion does not settle (an include
