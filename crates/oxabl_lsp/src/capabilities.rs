@@ -66,6 +66,8 @@ pub fn server_capabilities(encoding: PositionEncodingKind) -> ServerCapabilities
         // Advertise "Format Document" (R1) and "Format Selection".
         document_formatting_provider: Some(OneOf::Left(true)),
         document_range_formatting_provider: Some(OneOf::Left(true)),
+        // The source actions that rewrite a file to the project's style.
+        code_action_provider: Some(crate::code_action::capability()),
         document_symbol_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
         selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
@@ -174,6 +176,17 @@ mod tests {
         assert_eq!(caps.workspace_symbol_provider, Some(OneOf::Left(true)));
         // No other feature is advertised.
         assert!(caps.code_lens_provider.is_none());
+        // The code action kinds are those of the providers, and no other.
+        match caps.code_action_provider {
+            Some(lsp_types::CodeActionProviderCapability::Options(options)) => assert_eq!(
+                options.code_action_kinds,
+                Some(vec![
+                    lsp_types::CodeActionKind::new("source.fixKeywordCase.oxabl"),
+                    lsp_types::CodeActionKind::new("source.expandAbbreviations.oxabl"),
+                ])
+            ),
+            other => panic!("expected code action options, got {other:?}"),
+        }
         assert_eq!(
             caps.hover_provider,
             Some(HoverProviderCapability::Simple(true))

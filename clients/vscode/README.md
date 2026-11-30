@@ -271,6 +271,25 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   that follows code on a line keep their indentation, unless the selection
   includes the block around it. Format on type is not
   offered.
+- **Source actions.** Run **Source Action...** in the editor menu, with the
+  whole file or a selection: **Fix keyword case** writes the keywords in the
+  `keyword_case` of `[workspace.style]` (nothing to do under `Preserve`, the
+  default), and **Expand keyword abbreviations** writes `DEF VAR` as
+  `DEFINE VARIABLE`, `INT` as `INTEGER` and so on, in the same case. Only
+  keywords change: never an identifier, a string, a comment, the text of a
+  preprocessor line or an include, and not an abbreviation that the file also
+  uses as a name (a variable `term`, a call `LOG(x)`). A file that does not
+  parse has no source action. To apply them on save, add their kinds:
+
+  ```json
+  "editor.codeActionsOnSave": {
+    "source.fixKeywordCase.oxabl": "explicit",
+    "source.expandAbbreviations.oxabl": "explicit"
+  }
+  ```
+
+  The extension needs no other setting. `oxabl fix --keyword-case` and
+  `oxabl fix --expand-abbreviations` make the same edits in CI.
 - **Live diagnostics.** Lint and semantic diagnostics show in the Problems
   panel. The rule severities come from `oxabl.toml`. An edit to `oxabl.toml`
   applies at once, with no reload. A finding of the `strict.handles` and
@@ -419,7 +438,7 @@ the daemon that did not start. That daemon stays; stop it with the `kill`
 command in the message if it is stuck.
 
 In a project, these features follow `[workspace.features]` in `oxabl.toml`:
-`diagnostics = false` stops the diagnostics, the dimming of inactive branches, the database effect lenses and every inlay hint (the parameter names too). Completion, hover, navigation, signature help, the outline and the reference-count lenses do not need diagnostics. `format = false` stops formatting, so format on save and Format Selection do
+`diagnostics = false` stops the diagnostics, the dimming of inactive branches, the database effect lenses and every inlay hint (the parameter names too). Completion, hover, navigation, signature help, the outline and the reference-count lenses do not need diagnostics. `format = false` stops formatting, so format on save, Format Selection and the source actions do
 nothing. An `oxabl.toml` that oxabl cannot read turns both off until you fix
 it.
 

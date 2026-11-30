@@ -110,6 +110,7 @@ mod references;
 mod reverse;
 pub mod schema_hover;
 mod schema_view;
+mod source_actions;
 mod syntax;
 mod unit;
 
@@ -149,6 +150,9 @@ pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
     SchemaTable, SchemaView, TextPosition, TextRange, schema_database, schema_table, schema_view,
     schema_view_table, schema_view_until,
+};
+pub use source_actions::{
+    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, SourceAction,
 };
 // Re-exported so a consumer of `LintResult::include_origin` can name its rows.
 pub use oxabl_analyze::{IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep};

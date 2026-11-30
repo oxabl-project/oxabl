@@ -47,6 +47,7 @@ mod attach;
 mod blanks;
 mod guard;
 mod ir;
+mod keyword_fix;
 mod keyword_spelling;
 mod keywords;
 mod printer;
@@ -54,6 +55,10 @@ mod range;
 mod tree;
 
 pub use attach::{CommentMap, NodeComments, attach};
+pub use keyword_fix::{
+    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, apply_edits,
+    keyword_fix_edits, try_keyword_fix,
+};
 pub use range::{RangeBail, RangeEdit, RangeFailure, format_ranges, try_format_ranges};
 
 use oxabl_common::{InternalPanic, SourceMap, catch_panic, panic_if_injected, panic_sites};

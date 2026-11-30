@@ -1,0 +1,89 @@
+# Code actions
+
+The language server answers `textDocument/codeAction`. It sets `codeActionProvider` to the kinds that its providers own. The VS Code extension needs no provider code: `vscode-languageclient` registers the provider from the server capability.
+
+The first actions are two source actions. Each one rewrites the whole file, or a selection of it, to the style of the project:
+
+| Kind | Title | What it does |
+|---|---|---|
+| `source.fixKeywordCase.oxabl` | Fix keyword case | Writes every keyword in the letter case of `keyword_case` in `[workspace.style]`. |
+| `source.expandAbbreviations.oxabl` | Expand keyword abbreviations | Writes each abbreviated keyword in full (`DEF VAR` to `DEFINE VARIABLE`, `INT` to `INTEGER`), in the letter case of `keyword_case`, or of the word it replaces under `Preserve`. |
+
+`oxabl fix --keyword-case` and `oxabl fix --expand-abbreviations` apply the same edits to files, so CI can use them.
+
+## Layers
+
+```
+oxabl_formatter::keyword_fix   the edits, and the guard that checks them
+oxabl_pipeline::SourceAction   the kinds and titles; FormatPipeline::source_action_edits
+oxabl_lsp::code_action         one handler, a list of providers
+oxabl (fix_cmd.rs)             oxabl fix
+```
+
+The edits are computed below the language server, from the raw text of one file and the resolved style, so the CLI and the browser client can call the same code. The server only turns byte edits into `TextEdit`s in the negotiated position encoding. The analysis is the raw unit of the buffer that the daemon keeps for each revision (`docs/design/shared-unit.md`), so a request does not lex or parse the buffer again. The formatter's raw-text rule holds: the edits are byte ranges of the file on disk or in the buffer, never of an expansion.
+
+The analysis needs no daemon method of its own. The server runs in the daemon, as for format and format selection (`docs/design/range-formatting.md`).
+
+## One handler and a list of providers
+
+`oxabl_lsp::code_action` has one handler for `textDocument/codeAction`. It reads the request once into an `ActionContext` (the buffer, its raw unit, the range as bytes, the kinds the client wants) and asks each provider in `PROVIDERS` whose kinds the client wants. A provider implements `ActionProvider`:
+
+- `kinds()` gives the kinds it can return. The server lists the kinds of all providers in `codeActionKinds`, and skips a provider when the client wants none of them.
+- `provide(ctx, out)` adds `CodeAction`s, and the refusals that the log shows, to `out`.
+
+A requested kind matches itself and its children: `source` matches `source.fixKeywordCase.oxabl`, `source.fix` matches nothing. A client that sends no `only` wants every kind.
+
+A refusal is the reason that an action is not offered, for example a file that does not parse. It goes to `window/logMessage`. A refusal that points to a defect in oxabl (a tripped guard, a panic) also gets a `window/showMessage` warning. A parse error is the state of the buffer, so it never gets one.
+
+The handler returns `[]` when the buffer is not open, and when `format = false` in `[workspace.features]`. The source actions rewrite the file to the style, as the formatter does, so they follow the same switch.
+
+## When the server computes
+
+A client asks for code actions at each cursor move, to show a light bulb. A source action costs one parse of the whole file, so the server computes it only when the client names its kind (`context.only`: the source action menu and `editor.codeActionsOnSave` of VS Code set it), or when `triggerKind` is `Invoked` or absent. An automatic request with no `only` gets none.
+
+## Selection
+
+A range is a selection when it is not empty and does not cover the whole file. The action then holds only the edits of the keywords that overlap the range, and its title ends in "in selection". An empty range (a cursor) and a range over the whole file give the whole-file action. A keyword that the range touches only in part is touched.
+
+## What a keyword fix touches
+
+The rules are in `oxabl_formatter/src/keyword_fix.rs`. In short:
+
+- A token the lexer classed as a keyword, that the formatter's own name rules (`keywords::name_uses`) do not take for a name.
+- Never an identifier, literal or comment, an include or macro reference, or a token of a preprocessor directive line (`&SCOPED-DEFINE`, `&GLOBAL-DEFINE`, `&UNDEFINE`, `&MESSAGE`, the condition of `&IF` and `&ELSEIF`). The text of an `&IF` branch is raw text of the file, so a keyword in a branch that is not compiled is fixed too.
+- A word that touches a macro reference (`DEF{&x}`) is part of a longer word after expansion, so it is left alone.
+- A word that is only an abbreviation of a keyword (spelled differently from the full keyword) may be a name instead (`term`, `init`), or a function with another meaning (`LOG(x)` is not `LOGICAL(x)`). It is respelled only when the file parses without error, the parser did not take the same word for a name anywhere in the file, it does not touch a `.`, `:` or `::` before it, and it is not in a statement or statement tail that the parser skipped without modelling. The data type after `AS` or `RETURNS` is the exception to the name rule: `AS INT` is a keyword, whatever `int(x)` is elsewhere. A letter case treats a word before `(` as a function and recases it.
+- The set of expandable keywords is the generated `canonical_keyword` (`oxabl_formatter/src/keyword_spelling.rs`), which the formatter's `keyword_abbreviation = "AbbreviateNothing"` also uses. It holds the single-word keywords with a documented minimum abbreviation.
+
+## The guard
+
+The candidate text is lexed again. Each token must have the kind of the token it replaces, a token that no edit touched must keep its text, and an edit must give the word it replaces in another letter case or in full. When any check fails, no action is offered and the log says so. This is stricter than the formatter's guard, which is made for layout changes: it also allows `END` to gain a type keyword.
+
+## Adding a provider
+
+A provider of quick fixes (`quickfix`, one for each diagnostic that carries a fix) and the other source actions (organize `USING`s, strip AppBuilder markup) follow the same steps:
+
+1. Compute the edits in `oxabl_pipeline`, with a guard of their own, so that a client other than the language server can use them. Do not compute them in `oxabl_lsp`.
+2. Add a provider to `PROVIDERS` in `oxabl_lsp/src/code_action.rs`. Its `kinds()` join `codeActionKinds` and the test of the capability.
+3. A quick fix answers diagnostics: add the `diagnostics` of the request to `ActionContext`, and match each to the finding with its fix. A quick fix is wanted at a cursor, so it must not wait for a whole-file analysis; read the diagnostics the daemon already published for the revision.
+4. Decide the `only` gate. A cheap action can answer an automatic request. A whole-file action keeps the gate above.
+5. An edit must never touch an include file that other units include, or text that the preprocessor made. The edits of the actions above are in the raw text of the buffer, so they meet this rule by construction.
+6. Add a black-box test in `crates/oxabl/tests/code_actions_lsp.rs` and a CLI form, and break the code once to show that the test goes red.
+
+## VS Code
+
+Run an action from **Source Action...** in the editor context menu. To apply one on save, name its kind in `editor.codeActionsOnSave`:
+
+```json
+"editor.codeActionsOnSave": {
+  "source.fixKeywordCase.oxabl": "explicit",
+  "source.expandAbbreviations.oxabl": "explicit"
+}
+```
+
+The extension needs no contribution for this: the kinds come from the server capability.
+
+## Known limits
+
+- A file that does not parse (also one that only parses after expansion) has no source action, as it has no formatting.
+- A word that is only an abbreviation and that the parser interns as a name gets no fix. The parser interns some keywords as names (`avail` in `IF AVAIL x`, `desc` in `BY x DESC`), so these stay as written, in the case written. A reserved keyword and its abbreviations cannot be names in a program that compiles. A later change can use that fact once the compiler's rule is confirmed.

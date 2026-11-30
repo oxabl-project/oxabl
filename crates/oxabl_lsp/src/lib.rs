@@ -3,7 +3,7 @@
 //!
 //! v1 is a diagnostics, formatting and outline server: it completes the LSP handshake,
 //! syncs open buffers incrementally, pushes `publishDiagnostics`, and answers
-//! `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/documentSymbol` (with the declarations of include files;
+//! `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/codeAction` (the source actions that fix keyword case and expand abbreviations; see `docs/design/code-actions.md`), `textDocument/documentSymbol` (with the declarations of include files;
 //! see `docs/design/document-outline.md`), `textDocument/foldingRange`,
 //! `textDocument/selectionRange`, `workspace/symbol`,
 //! `textDocument/definition`, `textDocument/hover`, `textDocument/documentHighlight` and
@@ -35,6 +35,7 @@
 
 mod call_fill;
 pub mod capabilities;
+mod code_action;
 mod code_lens;
 mod completion;
 pub mod debounce;
@@ -75,13 +76,13 @@ use lsp_types::notification::{
     DidSaveTextDocument, Notification as _, PublishDiagnostics,
 };
 use lsp_types::request::{
-    CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare, Completion,
-    DocumentHighlightRequest, DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest,
-    Formatting, GotoDefinition, GotoImplementation, HoverRequest, InlayHintRequest,
-    RangeFormatting, References, Request as _, ResolveCompletionItem, SelectionRangeRequest,
-    SemanticTokensFullDeltaRequest, SemanticTokensFullRequest, SemanticTokensRangeRequest,
-    SignatureHelpRequest, TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes,
-    WorkspaceSymbolRequest,
+    CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
+    CodeActionRequest, Completion, DocumentHighlightRequest, DocumentLinkRequest,
+    DocumentSymbolRequest, FoldingRangeRequest, Formatting, GotoDefinition, GotoImplementation,
+    HoverRequest, InlayHintRequest, RangeFormatting, References, Request as _,
+    ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullDeltaRequest,
+    SemanticTokensFullRequest, SemanticTokensRangeRequest, SignatureHelpRequest,
+    TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes, WorkspaceSymbolRequest,
 };
 use lsp_types::{
     DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
@@ -1683,6 +1684,8 @@ impl<'c> Server<'c> {
                                 self.handle_semantic_tokens_delta(req)?;
                             } else if req.method == SemanticTokensRangeRequest::METHOD {
                                 self.handle_semantic_tokens_range(req)?;
+                            } else if req.method == CodeActionRequest::METHOD {
+                                self.handle_code_action(req)?;
                             } else if req.method == Formatting::METHOD {
                                 self.handle_formatting(req)?;
                             } else if req.method == RangeFormatting::METHOD {

@@ -143,6 +143,8 @@ oxabl's initial formatter is safe by design and doesn't re-write code. It only c
 
 The formatter is non-destructive, never rewrites or changes code, and will refuse to change the file if the formatted code differs from the original in anything other than layout and keyword spelling.
 
+`oxabl fix` applies only the keyword part, with stricter proof that a word is a keyword: `oxabl fix --keyword-case` writes keywords in the `keyword_case` of the style, and `oxabl fix --expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. The language server offers the same two edits as source actions, for the file or for a selection.
+
 Future versions will support line wrapping, sorting USINGs, and rewriting comment text.
 
 ### Flexible Clients
@@ -157,6 +159,7 @@ LSP features:
 
 - Diagnostics while you type
 - Format document
+- Source actions: fix keyword case, expand keyword abbreviations
 - Document symbols (outline and breadcrumbs)
 - Workspace symbols
 - Go to definition
