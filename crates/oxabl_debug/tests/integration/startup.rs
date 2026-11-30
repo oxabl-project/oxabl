@@ -191,3 +191,16 @@ fn a_program_that_ends_before_its_first_stop_is_exited_and_not_an_unexpected_fra
     assert_eq!(rig.client.state(), State::Exited);
     assert_eq!(rig.finish(), Ok(()));
 }
+
+#[test]
+fn the_default_config_has_bounds_that_a_session_can_use() {
+    let config = oxabl_debug::Config::new(oxabl_debug::Encoding::Utf8);
+    assert_eq!(config.frame_bytes_max, oxabl_debug::FRAME_BYTES_MAX);
+    assert_eq!(config.reply_timeout, oxabl_debug::REPLY_TIMEOUT_DEFAULT);
+    assert_eq!(config.start_timeout, oxabl_debug::START_TIMEOUT_DEFAULT);
+    assert!(config.reply_timeout > std::time::Duration::ZERO);
+    assert!(config.start_timeout > config.reply_timeout);
+    let (rig, _) = Rig::started_config(vec![], config);
+    assert_eq!(rig.client.state(), oxabl_debug::State::Stopped);
+    assert_eq!(rig.finish(), Ok(()));
+}

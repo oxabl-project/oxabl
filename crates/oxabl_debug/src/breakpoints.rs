@@ -53,14 +53,15 @@ pub fn table_of(requests: &[BreakpointRequest]) -> Vec<Breakpoint> {
 
 /// Sets the status of each pending breakpoint of the listing's file.
 ///
-/// A breakpoint on a line the AVM lists is `Verified`. The others are paired with the other
-/// entries in the order of the AVM ids: the AVM numbers the breakpoints of one `break` in the
-/// order of the request, and it does not move lines in order (D0: requests 1, 33 and 65 came
-/// back as 23, 32 and 28). A pair is `Moved`, or `Refused` when the entry is `REFUSED_LINE`. This
-/// pairing is observed and not established: no document says that the ids follow the request.
-/// A pending breakpoint that has no entry is `Refused` when the listing is the reply to
-/// `break`, and stays `Pending` for the listing of a stop: a stop in r-code lists no breakpoint
-/// at all.
+/// A breakpoint on a line the AVM lists is `Verified`. When several entries have that line (two
+/// requests can end on one line), the breakpoint takes the one that the order of the ids
+/// expects: the AVM numbers the breakpoints of one `break` in the order of the request, so the
+/// n-th request has the n-th id. The others are paired with the other entries in the order of the
+/// AVM ids, because the AVM does not move lines in order (D0: requests 1, 33 and 65 came back as
+/// 23, 32 and 28). A pair is `Moved`, or `Refused` when the entry is `REFUSED_LINE`. This pairing
+/// is observed and not established: no document says that the ids follow the request. A pending
+/// breakpoint that has no entry is `Refused` when the listing is the reply to `break`, and stays
+/// `Pending` for the listing of a stop: a stop in r-code lists no breakpoint at all.
 pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Authority) {
     // In request order.
     let mut candidates: Vec<usize> = table
@@ -73,23 +74,10 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
         .map(|(index, _)| index)
         .collect();
     let mut entries: Vec<ListedBreakpoint> = listing.breakpoints.clone();
-
-    // A breakpoint on a line the AVM lists.
-    candidates.retain(|&index| {
-        let line = i64::from(table[index].requested_line);
-        let Some(at) = entries
-            .iter()
-            .position(|entry| i64::from(entry.line) == line)
-        else {
-            return true;
-        };
-        let entry = entries.remove(at);
-        table[index].status = BreakpointStatus::Verified { id: entry.id };
-        false
-    });
-
-    // The rest, the entries in the order of their ids.
     entries.sort_by_key(|entry| entry.id);
+
+    pair_exact(table, &mut candidates, &mut entries);
+
     for (&index, entry) in candidates.iter().zip(&entries) {
         table[index].status = match u32::try_from(entry.line) {
             Ok(line) => BreakpointStatus::Moved { id: entry.id, line },
@@ -101,6 +89,37 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
             table[index].status = BreakpointStatus::Refused;
         }
     }
+}
+
+// Pairs the breakpoints that the AVM kept on their line, and takes them and their entries out of
+// `candidates` and `entries` (sorted by id).
+fn pair_exact(
+    table: &mut [Breakpoint],
+    candidates: &mut Vec<usize>,
+    entries: &mut Vec<ListedBreakpoint>,
+) {
+    // The id that the n-th request expects.
+    let expected: Vec<u32> = entries.iter().map(|entry| entry.id).collect();
+    let mut left = Vec::with_capacity(candidates.len());
+    for (rank, &index) in candidates.iter().enumerate() {
+        let line = i64::from(table[index].requested_line);
+        let on_line: Vec<usize> = (0..entries.len())
+            .filter(|&at| i64::from(entries[at].line) == line)
+            .collect();
+        let expected_id = expected.get(rank).copied();
+        let chosen = on_line
+            .iter()
+            .copied()
+            .find(|&at| Some(entries[at].id) == expected_id)
+            .or_else(|| on_line.first().copied());
+        let Some(at) = chosen else {
+            left.push(index);
+            continue;
+        };
+        let entry = entries.remove(at);
+        table[index].status = BreakpointStatus::Verified { id: entry.id };
+    }
+    *candidates = left;
 }
 
 /// The same file, as the editor and the AVM name it: equal, or one is the other made relative to

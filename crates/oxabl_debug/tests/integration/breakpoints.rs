@@ -244,3 +244,25 @@ fn a_failed_request_leaves_every_breakpoint_pending_and_not_the_old_table() {
     assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 2 }]);
     assert_eq!(rig.finish(), Ok(()));
 }
+
+#[test]
+fn two_requests_that_end_on_one_line_take_the_ids_in_the_order_of_the_request() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;1; ;B;2;E;/work/dbg1.p;23; ;"),
+        // Both ended on line 23. The AVM numbers in the order of the request, but lists the later
+        // entry first.
+        send(&[&listing("dbg1.p", 44151, 0, &[(23, 8), (23, 7)])]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("dbg1.p", 1), request("dbg1.p", 23)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Moved { id: 7, line: 23 },
+            BreakpointStatus::Verified { id: 8 },
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}

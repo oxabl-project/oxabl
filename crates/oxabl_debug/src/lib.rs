@@ -24,5 +24,8 @@ pub use reply::{
     REFUSED_LINE, Reply, StackFrame, Status, StatusKind, Variable, Visibility, Watchpoint,
     parse_frame, parse_reply,
 };
-pub use session::{Client, Config, Event, Resume, SessionError, State, Stop};
+pub use session::{
+    Client, Config, Event, REPLY_TIMEOUT_DEFAULT, Resume, START_TIMEOUT_DEFAULT, SessionError,
+    State, Stop,
+};
 pub use value::Value;
