@@ -58,7 +58,11 @@
     "onLanguageModelTool:oxabl_expand",
     "onLanguageModelTool:oxabl_references",
     "onLanguageModelTool:oxabl_definition",
-    "onLanguageModelTool:oxabl_build"
+    "onLanguageModelTool:oxabl_build",
+    "onLanguageModelTool:oxabl_compile",
+    "onLanguageModelTool:oxabl_xref",
+    "onLanguageModelTool:oxabl_listing",
+    "onLanguageModelTool:oxabl_debug_listing"
   ],
   "contributes": {
     "commands": [
@@ -689,11 +693,145 @@
         }
       },
       {
-        "name": "oxabl_build",
-        "toolReferenceName": "oxablBuild",
+        "name": "oxabl_compile",
+        "toolReferenceName": "oxablCompile",
         "displayName": "Compile ABL File",
         "userDescription": "Compile one ABL file with OpenEdge and return the compiler messages.",
-        "modelDescription": "Compile one ABL file with the OpenEdge compiler and return its messages, for the code that oxabl cannot judge by itself. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, and writes no r-code. When no worker command is configured the answer says so: use oxabl_check then.",
+        "modelDescription": "Compile one ABL file with the OpenEdge compiler and return its messages, for the code that oxabl cannot judge by itself. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, and writes no r-code (use oxabl_build to build). When no worker command is configured the answer says so: use oxabl_check then.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_build",
+        "toolReferenceName": "oxablBuild",
+        "displayName": "Build ABL Project",
+        "userDescription": "Build the ABL project with OpenEdge and write r-code, as the oxabl build does.",
+        "modelDescription": "Build the ABL project with `oxabl build`, the build of the editor: compile the units that changed and the units that depend on them, and write r-code to the project's output (`[build]` in oxabl.toml). It runs the worker command of `[build.workers]` (an OpenEdge AVM, which can take a license seat), can take minutes, and asks the person first. `files` names files to treat as changed; the units that reach them compile too. The answer counts the units compiled, fetched from a cache, up to date and failed, and lists the compiler messages of each failed unit. A second call with nothing changed compiles nothing. Only one build of a project runs at a time: a call waits for the build of the editor. When no worker command is configured the answer says so: use oxabl_check then.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 200,
+              "description": "Files to treat as changed, absolute or relative to the workspace folder. Default: only what changed on disk."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_xref",
+        "toolReferenceName": "oxablXref",
+        "displayName": "Show ABL XREF",
+        "userDescription": "The XREF of one ABL file from the OpenEdge compiler.",
+        "modelDescription": "The cross-reference (XREF, text) of one ABL file from the OpenEdge compiler: each name the program uses, with its line and what it is. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_listing",
+        "toolReferenceName": "oxablListing",
+        "displayName": "Show ABL Listing",
+        "userDescription": "The compiler listing of one ABL file from OpenEdge.",
+        "modelDescription": "The compiler listing (LISTING) of one ABL file from the OpenEdge compiler: the source with its line numbers and the block table. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_debug_listing",
+        "toolReferenceName": "oxablDebugListing",
+        "displayName": "Show ABL Debug Listing",
+        "userDescription": "The debug listing of one ABL file from OpenEdge.",
+        "modelDescription": "The debug listing (DEBUG-LIST) of one ABL file from the OpenEdge compiler: the source with the includes expanded and each line numbered, the numbers a stack trace names. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
         "canBeReferencedInPrompt": true,
         "icon": "$(symbol-misc)",
         "tags": [

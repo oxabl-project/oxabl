@@ -1,7 +1,7 @@
 //! `oxabl build` without `--plan`: compile, and report.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ pub struct Options<'a> {
     pub no_remote_cache: bool,
     pub wait_lock: Option<u64>,
     pub yield_to_newer: bool,
+    /// The files that `--files` names, absolute.
+    pub named: Vec<PathBuf>,
 }
 
 fn fail(error: &BuildError) -> ExitCode {
@@ -87,6 +89,7 @@ pub fn run(workspace: &BuildWorkspace, options: Options<'_>) -> ExitCode {
         mode: selection.mode,
         wait_lock: options.wait_lock.map(Duration::from_secs),
         yield_to_newer: options.yield_to_newer,
+        named: options.named,
     };
     let report = match build(workspace, request) {
         Ok(report) => report,

@@ -17,6 +17,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+mod build;
+
 /// The versions of the protocol this server speaks, newest first. The server
 /// answers `initialize` with the version the client asked for when it is in the
 /// list, and with the newest otherwise.
@@ -39,6 +42,11 @@ const REQUEST_CANCELLED: i64 = -32800;
 /// thread. A client that sends more waits (its lines) or is refused (its calls).
 const MAX_QUEUED_CALLS: usize = 256;
 const MAX_QUEUED_LINES: usize = 256;
+
+/// The longest the end of the input waits for the worker to stop its call. A
+/// build gets a `SIGINT`, a second one and then `SIGKILL` (`mcp/build.rs`), and
+/// the server ends only after the build, so that no build is left with no owner.
+const EXIT_WAIT: Duration = Duration::from_secs(40);
 
 /// What the agent is told about the tools, in the answer to `initialize`.
 const INSTRUCTIONS: &str = "Questions about Progress ABL (OpenEdge 4GL) code. Give a path \
@@ -247,7 +255,7 @@ fn progress_notification(token: &Value, progress: u64, elapsed: Duration) -> Val
         "params": {
             "progressToken": token,
             "progress": progress,
-            "message": format!("waiting for the oxabl daemon: {} s", elapsed.as_secs()),
+            "message": format!("waiting for oxabl: {} s", elapsed.as_secs()),
         }
     })
 }
@@ -416,8 +424,9 @@ impl<W: Write> Protocol<W> {
 /// `tools/*` to the third, the worker, which asks the daemon, one call at a time.
 /// So a client that gave up on a call can cancel it, and a client that went away
 /// ends the server, while a call still waits. The end of the input cancels the
-/// calls and ends the server at once: no answer is sent to a request that was not
-/// answered by then.
+/// calls and ends the server when they have stopped (a call that runs a child
+/// process stops it first, for at most [`EXIT_WAIT`]): no answer is sent to a
+/// request that was not answered by then.
 fn serve<B, R, W>(backend: B, mut input: R, output: W) -> std::io::Result<()>
 where
     B: Backend + 'static,
@@ -429,9 +438,14 @@ where
     });
     let in_flight: InFlight = Arc::default();
     let (jobs, job_queue) = mpsc::sync_channel(MAX_QUEUED_CALLS);
+    // The worker sends once when it ends.
+    let (worker_ended, worker_end) = mpsc::sync_channel(1);
     {
         let (output, in_flight) = (Arc::clone(&output), Arc::clone(&in_flight));
-        std::thread::spawn(move || work(backend, &job_queue, &output, &in_flight));
+        std::thread::spawn(move || {
+            work(backend, &job_queue, &output, &in_flight);
+            worker_ended.send(()).ok();
+        });
     }
     let (found, incoming) = mpsc::sync_channel(MAX_QUEUED_LINES);
     std::thread::spawn(move || {
@@ -448,33 +462,68 @@ where
         jobs,
         in_flight,
     };
-    while let Ok(next) = incoming.recv() {
-        match next {
-            Incoming::Line(line) => {
-                let line = line.trim();
-                if !line.is_empty() {
-                    protocol.handle(line)?;
+    let served = protocol.serve(&incoming);
+    // The calls stop, and the worker ends when its queue is closed. Wait for it, so
+    // that a call that runs a child process stops the child before this one ends.
+    protocol.cancel_all();
+    drop(protocol);
+    worker_end.recv_timeout(EXIT_WAIT).ok();
+    served
+}
+
+impl<W: Write> Protocol<W> {
+    /// Handle the lines of `incoming` until the input ends or fails.
+    fn serve(&self, incoming: &mpsc::Receiver<Incoming>) -> std::io::Result<()> {
+        while let Ok(next) = incoming.recv() {
+            match next {
+                Incoming::Line(line) => {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        self.handle(line)?;
+                    }
                 }
-            }
-            Incoming::NotUtf8 => protocol.output.send(&failure(
-                &Value::Null,
-                PARSE_ERROR,
-                "the message is not valid UTF-8",
-            ))?,
-            Incoming::End => break,
-            Incoming::Failed(reason) => {
-                protocol.cancel_all();
-                return Err(std::io::Error::other(reason));
+                Incoming::NotUtf8 => self.output.send(&failure(
+                    &Value::Null,
+                    PARSE_ERROR,
+                    "the message is not valid UTF-8",
+                ))?,
+                Incoming::End => break,
+                Incoming::Failed(reason) => return Err(std::io::Error::other(reason)),
             }
         }
+        Ok(())
     }
-    protocol.cancel_all();
-    Ok(())
+}
+
+/// A backend that adds the tools that start a worker (`build`, `xref`, `listing`
+/// and `debug_listing`) to the tools of the daemon. They are answered here and
+/// never reach the daemon.
+#[cfg(unix)]
+struct WithWorkerTools<B: Backend> {
+    daemon: B,
+    worker: build::WorkerTools,
+}
+
+#[cfg(unix)]
+impl<B: Backend> Backend for WithWorkerTools<B> {
+    fn tools(&mut self, control: &Control<'_>) -> Result<Vec<Value>, RpcError> {
+        let mut tools = self.daemon.tools(control)?;
+        tools.extend(build::descriptors());
+        Ok(tools)
+    }
+
+    fn call(&mut self, params: Value, control: &Control<'_>) -> Result<Value, RpcError> {
+        match params["tool"].as_str() {
+            Some(name) if build::handles(name) => self.worker.call(&params, control),
+            _ => self.daemon.call(params, control),
+        }
+    }
 }
 
 /// `oxabl mcp`: serve MCP over stdio for the workspace at `root`, or at the
-/// current directory.
-pub fn run(root: Option<&Path>) -> ExitCode {
+/// current directory. With `allow_build` the tools that start the worker command
+/// of `oxabl.toml` are served too.
+pub fn run(root: Option<&Path>, allow_build: bool) -> ExitCode {
     let root = match root {
         Some(root) => root.to_path_buf(),
         None => match std::env::current_dir() {
@@ -492,7 +541,7 @@ pub fn run(root: Option<&Path>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let backend = match daemon::Daemon::new(root) {
+    let backend = match daemon::Daemon::new(root.clone()) {
         Ok(backend) => backend,
         Err(error) => {
             eprintln!("oxabl mcp: {error}");
@@ -500,13 +549,39 @@ pub fn run(root: Option<&Path>) -> ExitCode {
         }
     };
     let input = std::io::BufReader::new(std::io::stdin());
-    match serve(backend, input, std::io::stdout()) {
+    let served = if allow_build {
+        serve_with_workers(backend, root, input)
+    } else {
+        serve(backend, input, std::io::stdout())
+    };
+    match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("oxabl mcp: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(unix)]
+fn serve_with_workers(
+    daemon: daemon::Daemon,
+    root: PathBuf,
+    input: std::io::BufReader<std::io::Stdin>,
+) -> std::io::Result<()> {
+    let worker = build::WorkerTools::new(root).map_err(std::io::Error::other)?;
+    serve(WithWorkerTools { daemon, worker }, input, std::io::stdout())
+}
+
+#[cfg(not(unix))]
+fn serve_with_workers(
+    _daemon: daemon::Daemon,
+    _root: PathBuf,
+    _input: std::io::BufReader<std::io::Stdin>,
+) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "--allow-build needs `oxabl build`, which is not available on Windows; run oxabl in WSL",
+    ))
 }
 
 /// The daemon side: a connection to the daemon of the workspace, made when the

@@ -20,8 +20,17 @@ const PAIRS: [(&str, &str); 6] = [
     ("oxabl_definition", "definition"),
 ];
 
-/// The tool that no daemon tool backs: it asks `oxabl/checkSyntax`.
-const BUILD: &str = "oxabl_build";
+/// The tools that no daemon tool backs. `oxabl_compile` asks `oxabl/checkSyntax`, the three views
+/// ask `oxabl/compileView`, and `oxabl_build` runs `oxabl build`. All start the worker command of
+/// `oxabl.toml`. `oxabl mcp --allow-build` serves the same four with the same inputs under the names
+/// `build`, `xref`, `listing` and `debug_listing` (`mcp_stdio.rs` compares those schemas).
+const WORKER_TOOLS: [&str; 5] = [
+    "oxabl_compile",
+    "oxabl_xref",
+    "oxabl_listing",
+    "oxabl_debug_listing",
+    "oxabl_build",
+];
 
 /// Inputs that the extension adds to every schema, or to the two that name a symbol.
 const EXTENSION_INPUTS: [&str; 2] = ["folder", "name"];
@@ -70,7 +79,7 @@ fn the_manifest_contributes_exactly_the_tools_of_the_extension() {
     let expected: BTreeSet<String> = PAIRS
         .iter()
         .map(|(name, _)| (*name).to_string())
-        .chain([BUILD.to_string()])
+        .chain(WORKER_TOOLS.iter().map(|name| (*name).to_string()))
         .collect();
     assert_eq!(names(tools.iter().copied(), "name"), expected);
     let events: BTreeSet<String> = manifest["activationEvents"]
@@ -149,21 +158,37 @@ fn each_schema_takes_the_inputs_of_its_daemon_tool() {
 }
 
 #[test]
-fn the_build_tool_asks_for_a_file() {
+fn the_tools_that_start_a_worker_take_a_file_and_the_build_takes_files() {
     let manifest = manifest();
     let tools = contributed(&manifest);
-    let build = tools
-        .iter()
-        .find(|tool| tool["name"] == BUILD)
-        .expect("the build tool is contributed");
-    assert_eq!(
-        required(&build["inputSchema"]),
-        BTreeSet::from(["path".to_string()])
-    );
-    assert!(
-        build["modelDescription"]
-            .as_str()
-            .is_some_and(|d| d.contains("[build.workers]")),
-        "the model learns when the tool works"
-    );
+    let find = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is contributed"))
+    };
+    for name in [
+        "oxabl_compile",
+        "oxabl_xref",
+        "oxabl_listing",
+        "oxabl_debug_listing",
+    ] {
+        let tool = find(name);
+        assert_eq!(
+            required(&tool["inputSchema"]),
+            BTreeSet::from(["path".to_string()]),
+            "{name} asks for a file"
+        );
+    }
+    let build = find("oxabl_build");
+    assert!(required(&build["inputSchema"]).is_empty());
+    assert_eq!(build["inputSchema"]["properties"]["files"]["type"], "array");
+    for name in WORKER_TOOLS {
+        assert!(
+            find(name)["modelDescription"]
+                .as_str()
+                .is_some_and(|d| d.contains("[build.workers]")),
+            "the model learns when {name} works"
+        );
+    }
 }

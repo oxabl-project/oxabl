@@ -33,7 +33,23 @@ A `path` is absolute or relative to the workspace root, and it names a file belo
 - `expand` (`path`): the file after preprocessing: its includes, `&IF` branches and `{&name}` references resolved as the compiler reads them. A `note:` line names each include that could not be read.
 - `effects` (`table`, `limit`): the routines of the workspace that read, write or lock the table, as `file:line  routine: operations`. It analyses every program, so it takes about as long as `check` of the workspace, and it says when it stopped early.
 
-`build` has no tool here: compiling needs OpenEdge workers.
+### Tools that start a worker
+
+`build`, `xref`, `listing` and `debug_listing` run the worker command of `[build.workers]` in `oxabl.toml`: an OpenEdge AVM, which can take a license seat. A worker command is code from the workspace folder and MCP has no prompt to ask the person, so these tools exist only when the person starts the server with `--allow-build`. Do not add the option yourself. Without it `tools/list` does not show them and a call of one is `-32602`.
+
+- `build` (`files`): runs `oxabl build` in the root, as the editor's build does: it compiles the units that changed and the units that depend on them, and writes r-code to the output of the project. `files` names files to treat as changed (absolute, or relative to the root, below the root); the units that reach them compile too. The answer counts the units compiled, fetched from a cache, up to date and failed, and lists the messages of each failed unit as `file:line:column: severity: text (number)`. A second call with nothing changed compiles nothing. A failed unit is an answer, not an error result. A build that could not run (no worker command, a bad configuration, a lock that another build holds) is an error result with the reason. The call waits up to 30 s for a build outside the server, then says that a build is running. A cancellation stops the build as `Ctrl-C` does.
+- `xref`, `listing`, `debug_listing` (`path`): the XREF (text), the compiler listing and the debug listing of one file from the compiler, after the messages of the compile and `---`. They write no r-code. The answer is cut as the others are.
+
+```json
+{
+  "mcpServers": {
+    "oxabl": {
+      "command": "oxabl",
+      "args": ["mcp", "--allow-build", "--root", "/path/to/workspace"]
+    }
+  }
+}
+```
 
 ## Answers and errors
 

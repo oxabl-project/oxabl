@@ -24,7 +24,12 @@ export type DaemonCall = { tool: string } & Record<string, unknown>;
 export type Request =
   | { kind: "daemon"; call: DaemonCall }
   | { kind: "named"; verb: "definition" | "references"; name: string; path: string | undefined; includeDeclaration: boolean | undefined }
-  | { kind: "build"; path: string };
+  | { kind: "compile"; path: string }
+  | { kind: "view"; view: ViewKind; path: string }
+  | { kind: "build"; files: string[] };
+
+/** The views of `oxabl/compileView` that the tools show. */
+export type ViewKind = "xref" | "listing" | "debug-list";
 
 /** A file and the 1-based line and column of a name in it. */
 export interface Place {
@@ -41,8 +46,15 @@ export const TOOLS = [
   "oxabl_expand",
   "oxabl_references",
   "oxabl_definition",
+  "oxabl_compile",
+  "oxabl_xref",
+  "oxabl_listing",
+  "oxabl_debug_listing",
   "oxabl_build",
 ] as const;
+
+/** The tools that start the worker command of `oxabl.toml`, and ask the person first. */
+export const WORKER_TOOLS: readonly ToolName[] = ["oxabl_compile", "oxabl_xref", "oxabl_listing", "oxabl_debug_listing", "oxabl_build"];
 
 export type ToolName = (typeof TOOLS)[number];
 
@@ -55,10 +67,13 @@ export interface Schema {
 }
 
 export interface PropertySchema {
-  type: "string" | "integer" | "boolean";
+  type: "string" | "integer" | "boolean" | "array";
   minimum?: number;
   maximum?: number;
   minLength?: number;
+  /** For an array: the type of its items, which are strings. */
+  items?: { type: "string"; minLength?: number };
+  maxItems?: number;
   description?: string;
 }
 
@@ -100,6 +115,9 @@ function checkValue(name: string, property: PropertySchema, value: unknown): str
   if (property.type === "boolean") {
     return typeof value === "boolean" ? undefined : `\`${name}\` must be true or false`;
   }
+  if (property.type === "array") {
+    return checkArray(name, property, value);
+  }
   if (property.type === "string") {
     if (typeof value !== "string") {
       return `\`${name}\` must be a string`;
@@ -116,6 +134,21 @@ function checkValue(name: string, property: PropertySchema, value: unknown): str
     return `\`${name}\` must be at most ${property.maximum}`;
   }
   return undefined;
+}
+
+/** A list of non-empty strings, at most `maxItems` long. */
+function checkArray(name: string, property: PropertySchema, value: unknown): string | undefined {
+  if (!Array.isArray(value)) {
+    return `\`${name}\` must be a list of strings`;
+  }
+  if (property.maxItems !== undefined && value.length > property.maxItems) {
+    return `\`${name}\` must have at most ${property.maxItems} items`;
+  }
+  const minLength = property.items?.minLength ?? 0;
+  if (value.some((item) => typeof item !== "string")) {
+    return `\`${name}\` must be a list of strings`;
+  }
+  return (value as string[]).some((item) => item.trim().length < minLength) ? `\`${name}\` must not hold an empty string` : undefined;
 }
 
 type Input = Record<string, unknown>;
@@ -157,11 +190,25 @@ export function plan(tool: ToolName, input: Input): { request: Request } | { err
       return planPlace("references", input);
     case "oxabl_definition":
       return planPlace("definition", input);
+    case "oxabl_compile":
+      return planFile(input, (path) => ({ kind: "compile", path }));
+    case "oxabl_xref":
+      return planFile(input, (path) => ({ kind: "view", view: "xref", path }));
+    case "oxabl_listing":
+      return planFile(input, (path) => ({ kind: "view", view: "listing", path }));
+    case "oxabl_debug_listing":
+      return planFile(input, (path) => ({ kind: "view", view: "debug-list", path }));
     case "oxabl_build": {
-      const path = text(input, "path");
-      return path ? { request: { kind: "build", path } } : { error: "`path` is required" };
+      const files = input.files;
+      return { request: { kind: "build", files: Array.isArray(files) ? (files as string[]) : [] } };
     }
   }
+}
+
+/** A tool that takes one file. */
+function planFile(input: Input, request: (path: string) => Request): { request: Request } | { error: string } {
+  const path = text(input, "path");
+  return path ? { request: request(path) } : { error: "`path` is required" };
 }
 
 /** The tools that ask about the name at a position, or about a name. */
@@ -395,11 +442,11 @@ const NO_CONFIG = /oxabl\.toml: No such file or directory/;
  * compile, and why"), because the model can act on it; any other failure is an
  * error.
  */
-export function buildFailure(message: string): { text: string } | { error: string } {
+export function buildFailure(message: string, tool: ToolName = "oxabl_compile"): { text: string } | { error: string } {
   if (message.includes(NO_WORKERS) || NO_CONFIG.test(message)) {
     return {
       text:
-        "oxabl_build did not compile: no worker command is configured" +
+        `${tool} did not compile: no worker command is configured` +
         (NO_CONFIG.test(message) ? " (this folder has no oxabl.toml)" : "") +
         ". Set `[build.workers].command` in oxabl.toml " +
         "(a worker is an OpenEdge AVM that compiles). Use oxabl_check for the findings of oxabl itself, which need no OpenEdge.",
@@ -431,6 +478,28 @@ export function formatCompile(answer: CompileAnswer): { text: string; truncated:
 }
 
 /**
+ * One view of a file with the notes and the messages of the compiler before it:
+ * `The compiler's xref view of src/a.p. No r-code was written.`, then the notes
+ * and the messages, then `---` and the text. Bounded, as `formatCompile` is.
+ */
+export function formatView(answer: CompileAnswer, view: ViewKind): { text: string; truncated: boolean } {
+  const lines = [`The compiler's ${view} view of ${answer.unit}. No r-code was written.`];
+  for (const note of answer.notes) {
+    lines.push(`note: ${note}`);
+  }
+  for (const message of answer.messages) {
+    const place = `${message.file}:${message.range.start.line + 1}:${message.range.start.character + 1}`;
+    lines.push(`${place}: ${message.severity}: ${messageText(message)}`);
+  }
+  if (answer.text === null) {
+    lines.push(`The compiler wrote no output for ${answer.unit}.`);
+  } else {
+    lines.push("---", ...answer.text.replace(/\n$/, "").split("\n"));
+  }
+  return bound(lines.join("\n"), "Ask about a smaller file.");
+}
+
+/**
  * What the model-given `value` is in a Markdown line: one code span that no text of `value` can end.
  * A value over 200 characters is cut and keeps its start, or its end for a path (`keep: "end"`),
  * whose last part, the file name, is what the person must check.
@@ -445,10 +514,86 @@ export function codeSpan(value: string, keep: "start" | "end" = "start"): string
   return `${fence}${pad}${shown}${pad}${fence}`;
 }
 
-/** The `command` of an `oxabl/compileCommand` answer, or `undefined` when it is empty or not a list of texts. */
-export function parseCompileCommand(answer: unknown): string[] | undefined {
-  const command = (answer as { command?: unknown } | null)?.command;
-  return Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === "string") ? (command as string[]) : undefined;
+/** The worker command and its extra environment, as the server reports them. */
+export interface WorkerSetup {
+  command: string[];
+  /** `undefined` when the server does not say (a server older than the question about the environment). */
+  env: Record<string, string> | undefined;
+}
+
+/**
+ * The `command` of an `oxabl/compileCommand` answer, with its `env`, or `undefined`
+ * when the command is empty or not a list of texts. An `env` that is not a table
+ * of texts is not known.
+ */
+export function parseCompileCommand(answer: unknown): WorkerSetup | undefined {
+  const { command, env } = (answer as { command?: unknown; env?: unknown } | null) ?? {};
+  if (!Array.isArray(command) || command.length === 0 || !command.every((part) => typeof part === "string")) {
+    return undefined;
+  }
+  const known =
+    typeof env === "object" && env !== null && !Array.isArray(env) && Object.values(env).every((value) => typeof value === "string");
+  return { command: command as string[], env: known ? (env as Record<string, string>) : undefined };
+}
+
+/** The longest list of environment entries a question shows, in characters of text. */
+const MAX_ENV_TEXT = 1500;
+/** The longest value of an entry that a question shows. A longer one is cut. */
+const MAX_ENV_VALUE = 60;
+/** The longest name of an entry that a question shows whole. */
+const MAX_ENV_NAME = 100;
+
+/** The environment of a question in words, and whether the text names every entry. */
+export interface EnvSummary {
+  text: string;
+  /** `false` when the list is cut: the person was not shown every name. */
+  complete: boolean;
+}
+
+/**
+ * The environment of the worker command in the words of a question: each entry
+ * (`NAME=value`) in a code span, since it is workspace content that changes what
+ * runs (`LD_PRELOAD`, the `PROPATH` and the startup parameters of the AVM). Every
+ * name is listed and a long value may be cut. A list that does not fit in
+ * `MAX_ENV_TEXT` shows the names alone, and one that still does not fit is cut and
+ * `complete` is `false`: a plan whose question hid an entry is not to be built.
+ */
+export function envSummary(env: Record<string, string> | undefined): EnvSummary {
+  if (env === undefined) {
+    return { text: "Its environment variables could not be read.", complete: true };
+  }
+  const entries = Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (entries.length === 0) {
+    return { text: "It sets no environment variables.", complete: true };
+  }
+  const withValues = entries.map(([name, value]) => {
+    const flat = Array.from(value);
+    return codeSpan(`${name}=${flat.length > MAX_ENV_VALUE ? `${flat.slice(0, MAX_ENV_VALUE).join("")}…` : value}`);
+  });
+  const fits = (spans: string[]) => spans.join(", ").length <= MAX_ENV_TEXT;
+  const nameLong = entries.some(([name]) => Array.from(name).length > MAX_ENV_NAME);
+  if (fits(withValues) && !nameLong) {
+    return { text: `It sets the environment variables ${withValues.join(", ")}.`, complete: true };
+  }
+  const names = entries.map(([name]) => codeSpan(name));
+  if (fits(names) && !nameLong) {
+    return { text: `It sets the environment variables ${names.join(", ")} (the values are not shown).`, complete: true };
+  }
+  const shown: string[] = [];
+  let length = 0;
+  for (const name of names) {
+    if (length + name.length + 2 > MAX_ENV_TEXT) {
+      break;
+    }
+    shown.push(name);
+    length += name.length + 2;
+  }
+  return { text: `It sets the environment variables ${shown.join(", ")} and ${entries.length - shown.length} more (the list is cut).`, complete: false };
+}
+
+/** `envSummary`, as text. */
+export function envText(env: Record<string, string> | undefined): string {
+  return envSummary(env).text;
 }
 
 /** What the extension knows about a compile before it asks the person. */
@@ -461,6 +606,8 @@ export interface BuildFacts {
   folder: string | undefined;
   /** The worker command that the server of the folder reports for a compile; `undefined` when none is configured or it cannot say. */
   command: string[] | undefined;
+  /** The extra environment of that command; `undefined` when the server does not say. */
+  env: Record<string, string> | undefined;
   trusted: boolean;
 }
 
@@ -469,35 +616,47 @@ export interface Preparation {
   invocationMessage: string;
   /** Markdown. Every piece of it that the model can choose is in a code span. */
   confirmation?: { title: string; message: string };
+  /** `false` when the question does not show everything that the call runs: no build may follow it. */
+  complete?: boolean;
 }
+
+/** What each compiling tool asks the compiler for, in the words of its question. */
+const COMPILES: Partial<Record<ToolName, { verb: string; asks: string }>> = {
+  oxabl_compile: { verb: "Compiling", asks: "for its messages" },
+  oxabl_xref: { verb: "Compiling", asks: "for its XREF" },
+  oxabl_listing: { verb: "Compiling", asks: "for its listing" },
+  oxabl_debug_listing: { verb: "Compiling", asks: "for its debug listing" },
+};
 
 /**
  * What the extension shows before a tool runs. Compiling starts the worker
  * command of `oxabl.toml` (an OpenEdge AVM, which can take a license seat and
- * database connections), so `oxabl_build` asks the person first, and says which
- * file, which folder and which command. The tools that only read files ask
- * nothing. A compile that the tool will refuse (an untrusted workspace, a file
- * outside the folder) asks nothing either.
+ * database connections), so each tool that compiles asks the person first, and
+ * says which file, which folder and which command. The tools that only read
+ * files ask nothing. A compile that the tool will refuse (an untrusted
+ * workspace, a file outside the folder) asks nothing either. `oxabl_build` has
+ * its own question (`buildPreparation`).
  */
 export function preparation(tool: ToolName, input: Input, facts: BuildFacts | undefined): Preparation {
-  if (tool !== "oxabl_build" || facts === undefined) {
+  const compiles = COMPILES[tool];
+  if (compiles === undefined || facts === undefined) {
     const subject = text(input, "path") ?? text(input, "table") ?? text(input, "name") ?? "the workspace";
     return { invocationMessage: `Asking oxabl about ${subject}` };
   }
   if (!facts.trusted) {
-    return { invocationMessage: "oxabl_build will not compile: the workspace is not trusted" };
+    return { invocationMessage: `${tool} will not compile: the workspace is not trusted` };
   }
   if (facts.file === undefined) {
-    return { invocationMessage: `oxabl_build will not compile ${facts.given}: it is outside the workspace folder` };
+    return { invocationMessage: `${tool} will not compile ${facts.given}: it is outside the workspace folder` };
   }
   const command = facts.command ? codeSpan(facts.command.join(" ")) : "the worker command of the language server (it is not configured, or the server could not say)";
   return {
-    invocationMessage: `Compiling ${facts.file} with the OpenEdge compiler`,
+    invocationMessage: `${compiles.verb} ${facts.file} with the OpenEdge compiler`,
     confirmation: {
       title: "Compile with OpenEdge?",
       message:
-        `Compile ${codeSpan(facts.file, "end")} in the folder ${codeSpan(facts.folder ?? "", "end")} with the OpenEdge compiler? ` +
-        `This runs ${command} (an OpenEdge AVM, which may take a license seat). It writes no r-code.`,
+        `Compile ${codeSpan(facts.file, "end")} ${compiles.asks} in the folder ${codeSpan(facts.folder ?? "", "end")} with the OpenEdge compiler? ` +
+        `This runs ${command} (an OpenEdge AVM, which may take a license seat). ${envText(facts.env)} It writes no r-code.`,
     },
   };
 }

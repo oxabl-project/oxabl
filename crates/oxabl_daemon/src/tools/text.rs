@@ -21,7 +21,7 @@ const MAX_HINT_BYTES: usize = 120;
 /// The lines of an answer, up to [`MAX_TEXT_BYTES`]. A line that does not fit, and
 /// every line after it, is counted and left out; the answer then says so.
 #[derive(Default)]
-pub(crate) struct Report {
+pub struct Report {
     text: String,
     omitted: usize,
     /// Something was left out or cut: the tool left items out before it reached
@@ -30,13 +30,13 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Report::default()
     }
 
     /// Add `line`, or each line of it when it holds line breaks. Returns `false`
     /// once the report is full.
-    pub(crate) fn push(&mut self, line: &str) -> bool {
+    pub fn push(&mut self, line: &str) -> bool {
         let mut fits = true;
         for part in line.lines() {
             fits &= self.push_one(part);
@@ -61,19 +61,19 @@ impl Report {
     }
 
     /// Whether a line has been left out.
-    pub(crate) fn is_full(&self) -> bool {
+    pub fn is_full(&self) -> bool {
         self.omitted > 0
     }
 
     /// The tool left some items out by its own limit (a count of matches, a number
     /// of files), and has said so in a line.
-    pub(crate) fn mark_limited(&mut self) {
+    pub fn mark_limited(&mut self) {
         self.limited = true;
     }
 
     /// The answer. `hint` says how to ask for less when lines were left out; it
     /// is at most [`MAX_HINT_BYTES`] long.
-    pub(crate) fn finish(mut self, hint: &str) -> ToolResult {
+    pub fn finish(mut self, hint: &str) -> ToolResult {
         debug_assert!(hint.len() <= MAX_HINT_BYTES, "a hint is one short sentence");
         let omitted = self.omitted;
         if omitted > 0 {

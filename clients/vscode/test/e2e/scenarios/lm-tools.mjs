@@ -11,9 +11,12 @@ import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 // A real `oxabl` (OXABL_E2E_OXABL) in a real VS Code: each language model tool of the extension is
 // invoked through `vscode.lm.invokeTool` (by the driver extension, `driver-extension/`, which runs in the
 // extension host) against the real language server. The tools give the answers of the daemon's tools
-// (`oxabl mcp` gives the same ones), bounded; a bad input is an error that names the input; `oxabl_build`
+// (`oxabl mcp` gives the same ones), bounded; a bad input is an error that names the input; `oxabl_compile`
 // compiles with the fake AVM, says so when no worker command is configured, and does not compile in an
-// untrusted workspace. A file outside the folder, or a link to one, is refused before it is read or compiled. OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
+// untrusted workspace. `oxabl_xref`, `oxabl_listing` and `oxabl_debug_listing` show the compiler's views.
+// `oxabl_build` runs `oxabl build`: it writes r-code, a second call compiles nothing, named files and what
+// reaches them compile, the compiler messages of a failed unit are listed, a cancel stops the build and its
+// workers, and a build never runs beside the build loop of the editor. A file outside the folder, or a link to one, is refused before it is read or compiled. OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
 
 const MAIN = [
   "{defs.i}",
@@ -58,13 +61,13 @@ function fakeAvm(oxabl) {
   return path.join(profileDir, "oxabl_fake_avm");
 }
 
-const configWith = (fake) =>
+const configWith = (fake, workerEnv = "") =>
   [
     '[workspace]\nname = "lm-tools"\n[workspace.preprocessor]\nproversion = "12.8"\n',
     '[workspace.sources]\ninclude_paths = ["."]\n',
     '[workspace.schema]\nfiles = ["shop.df"]\n',
     '[build]\noutput = "build/r"\n',
-    `[build.workers]\ncommand = [${JSON.stringify(fake)}, "{program}", "--env", "{root}/env.json"]\ncount = 1\n`,
+    `[build.workers]\ncommand = [${JSON.stringify(fake)}, "{program}", "--env", "{root}/env.json"]\ncount = 1\ncancel_grace = "5s"\n${workerEnv}`,
   ].join("\n");
 
 const NO_BUILD_CONFIG = '[workspace]\nname = "lm-tools"\n[workspace.sources]\ninclude_paths = ["."]\n[workspace.schema]\nfiles = ["shop.df"]\n';
@@ -90,12 +93,14 @@ function driver(dir) {
   return {
     list: () => ask({ op: "list" }),
     call: (name, input) => ask({ op: "invoke", name, input }),
+    /** Cancels the call after `ms`, as an agent that gives up on a tool does. */
+    cancelled: (name, input, ms) => ask({ op: "invoke", name, input, cancelAfterMs: ms }),
   };
 }
 
 const bytes = (text) => Buffer.byteLength(text, "utf8");
 
-async function session(ctx, name, { config, settings = {}, launchOptions = {} }, body) {
+async function session(ctx, name, { config, settings = {}, launchOptions = {}, omit = [], add = {}, noLink = false }, body) {
   const oxabl = process.env.OXABL_E2E_OXABL;
   if (!oxabl) throw new Error("OXABL_E2E_OXABL must name the oxabl binary");
   if (!process.env.OXABL_E2E_RUNTIME) throw new Error("OXABL_E2E_RUNTIME must name a short directory");
@@ -108,17 +113,19 @@ async function session(ctx, name, { config, settings = {}, launchOptions = {} },
       "oxabl.build.enable": false,
       // The profile of the other scenarios turns the chat features off; the tools need them.
       "chat.disableAIFeatures": false,
-      // With the driver's test key: approve the confirmation that `oxabl_build` asks for.
+      // With the driver's test key: approve the confirmation that `oxabl_compile` asks for.
       "chat.tools.global.autoApprove": true,
       ...settings,
     },
   });
-  for (const [file, text] of Object.entries(files(config))) {
+  const toml = typeof config === "function" ? config(profile.workspace) : config;
+  for (const [file, text] of Object.entries({ ...files(toml), ...add })) {
+    if (omit.includes(file)) continue;
     fs.mkdirSync(path.dirname(path.join(profile.workspace, file)), { recursive: true });
     fs.writeFileSync(path.join(profile.workspace, file), text);
   }
   // A link in the folder to a file outside it: a tool must follow the link before it decides.
-  fs.symlinkSync("/etc/passwd", path.join(profile.workspace, "link.p"));
+  if (!noLink) fs.symlinkSync("/etc/passwd", path.join(profile.workspace, "link.p"));
   installVsix(ctx.exe, profile, ctx.vsix);
   const requests = path.join(profile.root, "lm-requests");
   fs.mkdirSync(requests, { recursive: true });
@@ -141,7 +148,56 @@ async function session(ctx, name, { config, settings = {}, launchOptions = {} },
   }
 }
 
-const TOOLS = ["oxabl_check", "oxabl_explain", "oxabl_effects", "oxabl_expand", "oxabl_references", "oxabl_definition", "oxabl_build"];
+/** The build cache is off, so a unit compiles in every run (the cache of the machine would give it). */
+const NO_CACHE = { "oxabl.build.args": ["--no-cache"] };
+
+/** The pids of the `oxabl build` processes of the project in `root` that build (`--events`; a read of the configuration is no build). */
+function buildProcesses(root) {
+  const real = fs.realpathSync(root);
+  const found = [];
+  for (const pid of fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    try {
+      const args = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      const at = args.indexOf("--root");
+      if (path.basename(args[0]).startsWith("oxabl") && args[1] === "build" && args.includes("--events") && at > 0 && fs.realpathSync(args[at + 1]) === real) {
+        found.push(pid);
+      }
+    } catch {
+      // The process ended while it was read.
+    }
+  }
+  return found;
+}
+
+/** Counts the `oxabl build` processes of `root` every 40 ms until `stop` is called, and keeps the most. */
+function watchBuilds(root) {
+  const seen = { most: 0, samples: 0 };
+  const timer = setInterval(() => {
+    seen.most = Math.max(seen.most, buildProcesses(root).length);
+    seen.samples++;
+  }, 40);
+  return { seen, stop: () => clearInterval(timer) };
+}
+
+/** The compile names that the fake AVM logged: its other lines (start, exit, schema, raw) are no compiles. */
+const readLog = (file) =>
+  (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : [])
+    .map((line) => line.slice(line.indexOf(" ") + 1))
+    .filter((what) => what !== "start" && what !== "exit" && !what.startsWith("schema ") && !what.startsWith("raw "));
+
+const TOOLS = [
+  "oxabl_check",
+  "oxabl_explain",
+  "oxabl_effects",
+  "oxabl_expand",
+  "oxabl_references",
+  "oxabl_definition",
+  "oxabl_compile",
+  "oxabl_xref",
+  "oxabl_listing",
+  "oxabl_debug_listing",
+  "oxabl_build",
+];
 
 export async function lmTools(ctx) {
   const name = "lm-tools";
@@ -152,13 +208,13 @@ export async function lmTools(ctx) {
       return answer.tools?.length === TOOLS.length ? answer : undefined;
     }, { timeout: 60_000, interval: 500 });
     const byName = Object.fromEntries(listed.tools.map((t) => [t.name, t]));
-    check(`${name}: the seven tools are registered`, TOOLS.every((t) => byName[t]), Object.keys(byName).join(", "));
+    check(`${name}: the eleven tools are registered`, TOOLS.every((t) => byName[t]), Object.keys(byName).join(", "));
     check(
       `${name}: each tool has an input schema and a description`,
       listed.tools.every((t) => t.inputSchema?.type === "object" && t.description.length > 40),
       JSON.stringify(listed.tools.map((t) => [t.name, t.inputSchema?.type])),
     );
-    check(`${name}: oxabl_build requires a path`, byName.oxabl_build?.inputSchema?.required?.includes("path"));
+    check(`${name}: oxabl_compile requires a path`, byName.oxabl_compile?.inputSchema?.required?.includes("path"));
 
     const ok = async (what, tool, input, test) => {
       const answer = await lm.call(tool, input);
@@ -179,9 +235,13 @@ export async function lmTools(ctx) {
     await ok("oxabl_definition by name and file goes to the procedure", "oxabl_definition", { name: "greet", path: "main.p" }, (t) => t.includes("main.p:2:11  PROCEDURE greet:"));
     await ok("oxabl_references by name alone finds the declaration in the workspace", "oxabl_references", { name: "greet" }, (t) => t.startsWith("2 references:"));
 
-    await ok("oxabl_build returns the message of the compiler", "oxabl_build", { path: "fail.p" }, (t) => t.includes("FAKE-FAIL") && t.includes("1234") && t.includes("fail.p:1:") && t.includes("No r-code was written"));
-    await ok("oxabl_build says the compiler found nothing in a clean file", "oxabl_build", { path: "main.p" }, (t) => t.includes("The compiler found nothing in"));
-    check(`${name}: oxabl_build wrote no r-code`, !fs.existsSync(path.join(profile.workspace, "build")), "a build directory exists");
+    await ok("oxabl_compile returns the message of the compiler", "oxabl_compile", { path: "fail.p" }, (t) => t.includes("FAKE-FAIL") && t.includes("1234") && t.includes("fail.p:1:") && t.includes("No r-code was written"));
+    await ok("oxabl_compile says the compiler found nothing in a clean file", "oxabl_compile", { path: "main.p" }, (t) => t.includes("The compiler found nothing in"));
+    await ok("oxabl_xref shows the XREF of the compiler", "oxabl_xref", { path: "main.p" }, (t) => t.startsWith("The compiler's xref view of main.p. No r-code was written.\n---\n") && t.includes("INCLUDE defs.i"));
+    await ok("oxabl_listing shows the listing of the compiler", "oxabl_listing", { path: "main.p" }, (t) => t.startsWith("The compiler's listing view of main.p. No r-code was written.\n---\n") && t.includes("main.p"));
+    await ok("oxabl_debug_listing shows the source with the include expanded", "oxabl_debug_listing", { path: "main.p" }, (t) => t.startsWith("The compiler's debug-list view of main.p. No r-code was written.\n---\n") && t.includes("giCount"));
+    await ok("a view says the messages of the compiler before the text", "oxabl_xref", { path: "fail.p" }, (t) => t.includes("fail.p:1:1: error: FAKE-FAIL (1234)"));
+    check(`${name}: oxabl_compile and the views wrote no r-code`, !fs.existsSync(path.join(profile.workspace, "build")), "a build directory exists");
 
     const many = await ok("a long answer is bounded and says it is cut", "oxabl_check", { path: "many.p" }, (t) => bytes(t) <= 32 * 1024 && t.includes("[output truncated:"));
     check(`${name}: the cut answer holds at most 32 KiB`, bytes(many.text ?? "") <= 32 * 1024, `${bytes(many.text ?? "")} bytes`);
@@ -197,8 +257,16 @@ export async function lmTools(ctx) {
     await bad("a file outside the workspace is the error of the server", "oxabl_expand", { path: "/etc/passwd" }, "is outside the workspace");
     await bad("a name with a file outside the folder is refused, and says nothing of the file", "oxabl_definition", { name: "root", path: "/etc/passwd" }, "is outside the workspace folder");
     await bad("a name with a link to a file outside the folder is refused", "oxabl_references", { name: "root", path: "link.p" }, "is outside the workspace folder");
-    await bad("a file outside the folder is not compiled", "oxabl_build", { path: "/etc/passwd" }, "is outside the workspace folder");
-    await bad("a link to a file outside the folder is not compiled", "oxabl_build", { path: "link.p" }, "is outside the workspace folder");
+    await bad("a file outside the folder is not compiled", "oxabl_compile", { path: "/etc/passwd" }, "is outside the workspace folder");
+    await bad("a link to a file outside the folder is not compiled", "oxabl_compile", { path: "link.p" }, "is outside the workspace folder");
+    for (const view of ["oxabl_xref", "oxabl_listing", "oxabl_debug_listing"]) {
+      await bad(`${view} compiles no file outside the folder`, view, { path: "/etc/passwd" }, "is outside the workspace folder");
+      await bad(`${view} compiles no link to a file outside the folder`, view, { path: "link.p" }, "is outside the workspace folder");
+    }
+    await bad("oxabl_build builds no file outside the folder", "oxabl_build", { files: ["/etc/passwd"] }, "is outside the workspace folder");
+    await bad("oxabl_build builds no link to a file outside the folder", "oxabl_build", { files: ["link.p"] }, "is outside the workspace folder");
+    await bad("oxabl_build takes files and no path", "oxabl_build", { path: "main.p" }, "`path` is not an input of this tool");
+    await bad("oxabl_build takes a list of files", "oxabl_build", { files: "main.p" }, "`files` must be a list of strings");
     await bad("a name that is not in the file is an error", "oxabl_definition", { name: "nosuchname", path: "main.p" }, "does not appear as code in main.p");
     await bad("a name that the workspace does not declare is an error", "oxabl_definition", { name: "nosuchname" }, "no declaration named `nosuchname`");
   });
@@ -207,11 +275,23 @@ export async function lmTools(ctx) {
     await waitFor("the tools to be registered", async () => (await lm.list()).tools?.length === TOOLS.length, { timeout: 60_000, interval: 500 });
     const check1 = await lm.call("oxabl_check", { path: "lint.p" });
     check(`${name}: a workspace with no oxabl.toml is checked with the defaults`, /unused variable `iUnused`/.test(check1.text ?? ""), JSON.stringify(check1).slice(0, 300));
-    const build = await lm.call("oxabl_build", { path: "main.p" });
+    const build = await lm.call("oxabl_compile", { path: "main.p" });
     check(
-      `${name}: oxabl_build says that no worker command is configured`,
+      `${name}: oxabl_compile says that no worker command is configured`,
       build.error === undefined && build.text.includes("no worker command is configured") && build.text.includes("oxabl_check"),
       JSON.stringify(build).slice(0, 300),
+    );
+    const views = await lm.call("oxabl_xref", { path: "main.p" });
+    check(
+      `${name}: a view says that no worker command is configured`,
+      views.error === undefined && views.text.includes("no worker command is configured") && views.text.includes("oxabl_xref did not compile"),
+      JSON.stringify(views).slice(0, 300),
+    );
+    const none = await lm.call("oxabl_build", {});
+    check(
+      `${name}: oxabl_build builds nothing in a folder with no project that builds, and says why`,
+      none.error === undefined && none.text.includes("oxabl_build did not build") && none.text.includes("[build.workers].command"),
+      JSON.stringify(none).slice(0, 300),
     );
   });
 
@@ -221,15 +301,100 @@ export async function lmTools(ctx) {
     "security.workspace.trust.banner": "never",
     "security.workspace.trust.emptyWindow": false,
   };
-  await session(ctx, `${name}-untrusted`, { config: configWith(fake), settings: untrusted, launchOptions: { untrusted: true } }, async (lm) => {
+  await session(ctx, `${name}-untrusted`, { config: configWith(fake), settings: untrusted, launchOptions: { untrusted: true } }, async (lm, profile) => {
     await waitFor("the tools to be registered", async () => (await lm.list()).tools?.length === TOOLS.length, { timeout: 60_000, interval: 500 });
     const analysis = await lm.call("oxabl_check", { path: "lint.p" });
     check(`${name}: an untrusted workspace is still checked`, /unused variable `iUnused`/.test(analysis.text ?? ""), JSON.stringify(analysis).slice(0, 300));
-    const build = await lm.call("oxabl_build", { path: "fail.p" });
+    const build = await lm.call("oxabl_compile", { path: "fail.p" });
     check(
       `${name}: an untrusted workspace is not compiled`,
       build.error === undefined && build.text.includes("needs a trusted workspace") && !build.text.includes("FAKE-FAIL"),
       JSON.stringify(build).slice(0, 300),
     );
+    for (const [tool, input] of [["oxabl_xref", { path: "fail.p" }], ["oxabl_listing", { path: "fail.p" }], ["oxabl_debug_listing", { path: "fail.p" }], ["oxabl_build", {}]]) {
+      const answer = await lm.call(tool, input);
+      check(
+        `${name}: ${tool} does nothing in an untrusted workspace`,
+        answer.error === undefined && answer.text.includes("needs a trusted workspace") && !answer.text.includes("FAKE-FAIL"),
+        JSON.stringify(answer).slice(0, 300),
+      );
+    }
+    check(`${name}: no r-code was written`, !fs.existsSync(path.join(profile.workspace, "build")), "a build directory exists");
+  });
+
+  await buildSession(ctx, name, fake);
+  await loopSession(ctx, name, fake);
+}
+
+/** `oxabl_build` against the fake AVM: r-code, an idle second call, named files, messages, and a cancel. */
+async function buildSession(ctx, name, fake) {
+  const config = (ws) => configWith(fake, `env = { FAKE_AVM_LOG = ${JSON.stringify(path.join(ws, "fake.log"))} }\n`);
+  await session(ctx, `${name}-build`, { config, omit: ["fail.p", "many.p"], noLink: true, settings: NO_CACHE }, async (lm, profile) => {
+    const ws = profile.workspace;
+    const log = path.join(ws, "fake.log");
+    await waitFor("the tools to be registered", async () => (await lm.list()).tools?.length === TOOLS.length, { timeout: 60_000, interval: 500 });
+    const build = async (what, input, test) => {
+      const answer = await lm.call("oxabl_build", input);
+      check(`${name}: ${what}`, answer.error === undefined && test(answer.text), answer.error ?? answer.text.slice(0, 500));
+      return answer;
+    };
+
+    await build("the first build compiles the units and writes r-code", {}, (t) => /succeeded: 2 compiled, 0 fetched from a cache, 0 up to date, 0 failed\./.test(t));
+    check(`${name}: the r-code is in the output of the project`, fs.existsSync(path.join(ws, "build/r/main.r")) && fs.existsSync(path.join(ws, "build/r/lint.r")), "no r-code");
+    const first = readLog(log).length;
+    check(`${name}: the fake compiled each unit once`, first === 2, `${first} compiles`);
+
+    await build("a second build with nothing changed compiles nothing", {}, (t) => /succeeded: 0 compiled, 0 fetched from a cache, 2 up to date, 0 failed\./.test(t));
+    check(`${name}: the second build started no compile`, readLog(log).length === first, `${readLog(log).length} compiles`);
+
+    await build("a named file compiles although nothing changed", { files: ["lint.p"] }, (t) => t.includes("1 compiled") && t.includes("1 named file treated as changed"));
+    check(`${name}: only the named file compiled`, readLog(log).length === first + 1, `${readLog(log).length} compiles`);
+
+    await build("a named include compiles the unit that includes it", { files: ["defs.i"] }, (t) => t.includes("1 compiled") && t.includes("1 named file treated as changed"));
+    check(`${name}: the includer compiled and not the other unit`, readLog(log).length === first + 2, `${readLog(log).length} compiles`);
+
+    fs.writeFileSync(path.join(ws, "fail.p"), "/* FAKE-FAIL */\nMESSAGE 1.\n");
+    await build(
+      "the compiler messages of a failed unit are listed with the file, line, number and text",
+      {},
+      (t) => /failed: .* 1 failed\./.test(t) && t.includes("failed: fail.p\n  fail.p:1:1: error: FAKE-FAIL (1234)"),
+    );
+    fs.rmSync(path.join(ws, "fail.p"));
+
+    // A cancel: four slow units on one worker, and the call is cancelled after 3.5 s.
+    for (let n = 1; n <= 4; n++) fs.writeFileSync(path.join(ws, `slow${n}.p`), "/* FAKE-SLOW */\nMESSAGE 1.\n");
+    const before = readLog(log).length;
+    const watch = watchBuilds(ws);
+    const cancelled = await lm.cancelled("oxabl_build", {}, 3500);
+    watch.stop();
+    check(`${name}: a cancelled call is an error of the tool`, typeof cancelled.error === "string", JSON.stringify(cancelled).slice(0, 300));
+    check(`${name}: the build was running when the call was cancelled`, watch.seen.most >= 1, `most processes seen: ${watch.seen.most}`);
+    await waitFor("the build process to end after the cancel", () => buildProcesses(ws).length === 0, { timeout: 30_000, interval: 200 });
+    const compiled = readLog(log).length - before;
+    check(`${name}: the cancel stopped the build before it compiled the four slow units`, compiled < 4, `${compiled} compiles after the cancel was sent`);
+    for (let n = 1; n <= 4; n++) fs.rmSync(path.join(ws, `slow${n}.p`));
+    await build("the root is free after a cancel: the next build runs", {}, (t) => t.includes("succeeded"));
+  });
+}
+
+/** The build loop of the editor builds the project at open; a tool build waits for it and never runs beside it. */
+async function loopSession(ctx, name, fake) {
+  const config = (ws) => configWith(fake, `env = { FAKE_AVM_LOG = ${JSON.stringify(path.join(ws, "fake.log"))} }\n`);
+  const add = Object.fromEntries([1, 2, 3].map((n) => [`slow${n}.p`, "/* FAKE-SLOW */\nMESSAGE 1.\n"]));
+  await session(ctx, `${name}-loop`, { config, omit: ["fail.p", "many.p"], noLink: true, add, settings: { ...NO_CACHE, "oxabl.build.enable": true } }, async (lm, profile) => {
+    const ws = profile.workspace;
+    const log = path.join(ws, "fake.log");
+    await waitFor("the tools to be registered", async () => (await lm.list()).tools?.length === TOOLS.length, { timeout: 60_000, interval: 500 });
+    await waitFor("the build loop to compile the first unit", () => readLog(log).length >= 1, { timeout: 60_000, interval: 100 });
+    const watch = watchBuilds(ws);
+    const answer = await lm.call("oxabl_build", {});
+    watch.stop();
+    check(
+      `${name}: a tool build waits for the build of the loop, and then finds nothing to compile`,
+      answer.error === undefined && /succeeded: 0 compiled, 0 fetched from a cache, 5 up to date, 0 failed\./.test(answer.text),
+      answer.error ?? answer.text.slice(0, 400),
+    );
+    check(`${name}: two builds of the root never ran at once`, watch.seen.most === 1, `most processes seen: ${watch.seen.most} in ${watch.seen.samples} samples`);
+    check(`${name}: each unit compiled once: the tool build did not stop the loop's`, readLog(log).length === 5, `${readLog(log).length} compiles`);
   });
 }
