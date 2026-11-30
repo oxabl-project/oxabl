@@ -216,7 +216,10 @@ surface of a class"). A surface is not complete when:
    with `ClassDescriptor::members_complete = false`. For the class of the
    analysed file, the same holds when an include did not arrive inside its body
    (`AnalysisContext::elided_includes`) or when the file is an include fragment
-   analysed alone.
+   analysed alone. An include that does not resolve counts also inside a
+   method body: it can close the method and declare more members. Member
+   types of such a class are lost (no `LINT0004` on a call of its methods)
+   until the include path is fixed; see `docs/design/type-hierarchy.md`.
 3. **The inheritance has a cycle.** `CLASS a INHERITS b` with
    `CLASS b INHERITS a` does not compile. The walk stops on its visited set,
    as today, and every member of a class on the cycle has the type `Unknown`,

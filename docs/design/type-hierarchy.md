@@ -266,13 +266,13 @@ its type. It answers `Yes`, `No` or `Unknown`:
 | A list that an `{include}` or `&IF` hides | `Unknown` |
 
 The facts of a class file that names an include, or that holds a `{&NAME}` or
-`{N}` reference anywhere in a class (its header, a member, a method body),
-come from its expanded text when its expansion settles: every include
+`{N}` reference anywhere in a class (its header, a member, a method body, a
+quoted string) come from its expanded text when its expansion settles: every include
 resolves and the preprocessor gives no warning. A reference that expands to
 nothing, such as a Prolint suppression `{&_proparse_ ...}`, then changes no
 fact. When the expansion settles and its text does not parse, the facts are
 read as written, and the member list is whole only when the value of each
-reference in the class has no period or colon that can end a statement. Then a list that an include writes, with the
+reference in the class is empty or one token that is not a period or a colon. A reference also counts inside a quoted string, because the preprocessor expands it there and its value can end the string. Only the forms that the preprocessor expands in a string count: `{&name}` and `{N}`. A `~{` is text, so `"~{~{NAME~}~}"` adds nothing, and `~~{&name}` is an escaped tilde and a real reference. A `{file.i}` in a string stays text. The count reads the rule through `oxabl_preprocessor::string_references`, which the body scan of the preprocessor tests against. A brace that stays in the text of an expansion, as `~{` does, would otherwise keep a class that settled from ever being whole. Then a list that an include writes, with the
 `{&NAME}` values of the file that includes it, is compared as written there.
 One include read with two values of a name gives two lists: an overload, or
 `Unknown`, and never `Yes`. When the expansion does not settle (an include
@@ -280,6 +280,18 @@ that does not resolve, also one outside the list, which can define a name
 that the list reads), a list that holds an include or a preprocessor
 reference is `Unknown`. The parser skips such a reference in a parameter
 list, so the facts never take the rest of the list for the whole list.
+
+An include that does not resolve costs the whole class its member list, also
+when it stands inside a method body. The include can close the method and
+declare more members, so the index cannot know which members follow it. The
+list is then not whole, and the callers treat the method set as open: a call
+of a method of such a class, or of a class below it, has the type `Unknown`
+(the rule `LINT0004` stays silent), and hover and completion lose the member
+types. The cost is a lost answer and never a false one. It falls on a
+workspace whose include paths are incomplete (no `$DLC/src`, a missing
+library): fix the include path to get the answers back. A list that keeps the
+members before the first unresolved include would not help: an overload that
+follows the include can change which method a call selects.
 
 A method counts only when it is not `PRIVATE` and not `STATIC`. An `Unknown`
 match is listed and says that it may be an overload.

@@ -824,6 +824,58 @@ fn a_class_with_a_missing_include_makes_its_own_methods_unknown() {
     assert_findings(&check(&ws, "app/Partial.cls"), Vec::new());
 }
 
+#[test]
+fn escaped_braces_in_strings_keep_the_inherited_members_known() {
+    let ws = Workspace::new();
+    ws.write(
+        "app/PageBase.cls",
+        r#"CLASS app.PageBase:
+    DEFINE PUBLIC PROPERTY Title AS CHARACTER NO-UNDO GET. SET.
+    METHOD PUBLIC INTEGER Count():
+        RETURN 1.
+    END METHOD.
+    METHOD PUBLIC CHARACTER Head():
+        DEFINE VARIABLE s AS CHARACTER NO-UNDO.
+        s = s + "<script>~{~{~{TEMPLATE_gridsetup~}~}~}</script>".
+        s = s + "<style> #x ~{ max-width:980px; ~} </style>".
+        s = s + "~{~{REPEAT_periods~}~}".
+        s = s + "~~{&FILE-NAME}".
+        RETURN s.
+    END METHOD.
+END CLASS.
+"#,
+    );
+    ws.write(
+        "app/PageMid.cls",
+        r#"CLASS app.PageMid INHERITS app.PageBase:
+    METHOD PUBLIC CHARACTER Tail():
+        DEFINE VARIABLE s AS CHARACTER NO-UNDO.
+        s = s + "~{~{~{TEMPLATE_footer~}~}~}".
+        RETURN s.
+    END METHOD.
+END CLASS.
+"#,
+    );
+    assert_program(
+        &ws,
+        "escaped.p",
+        r#"DEFINE VARIABLE oP AS app.PageMid NO-UNDO.
+DEFINE VARIABLE l AS LOGICAL NO-UNDO.
+l = oP:Title.
+l = oP:Count().
+l = oP:Head().
+l = oP:Tail().
+MESSAGE oP l.
+"#,
+        list(&[
+            ("l = oP:Title.", mismatch("CHARACTER", "LOGICAL"), "l"),
+            ("l = oP:Count().", mismatch("INTEGER", "LOGICAL"), "l"),
+            ("l = oP:Head().", mismatch("CHARACTER", "LOGICAL"), "l"),
+            ("l = oP:Tail().", mismatch("CHARACTER", "LOGICAL"), "l"),
+        ]),
+    );
+}
+
 // ---------------------------------------------------------------------------
 // J. Existing rules: no new false positive
 // ---------------------------------------------------------------------------
