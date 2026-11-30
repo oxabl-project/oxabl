@@ -260,7 +260,7 @@ struct Registry {
     by_id: Vec<IndexedFile>,
     /// The include files some indexed file's facts were read through, and the
     /// revision each input is set to.
-    includes: HashMap<PathBuf, (IndexedInclude, u32)>,
+    includes: HashMap<PathBuf, IncludeEntry>,
     /// Created once, by whichever of registration and [`IndexHandle::set_environment`]
     /// comes first; the main loop's sync reconciles its value either way.
     environment: Option<IndexEnvironment>,
@@ -274,7 +274,7 @@ struct Registry {
 /// The revision is mirrored here rather than read back from the database, so
 /// bumping needs no database read at all — which keeps the watcher path off the
 /// query graph entirely.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Registered {
     input: IndexedFile,
     /// Mirrored for the same reason: the `SHARED`-producer scan needs every
@@ -282,6 +282,17 @@ struct Registered {
     /// a database read on a path that has no snapshot to read from.
     index_id: u32,
     disk_revision: u32,
+    /// The file as it was before it was first read, or last invalidated, for
+    /// [`IndexHandle::refresh_disk`].
+    stamp: crate::session::FileStamp,
+}
+
+/// One include file: its salsa input, the revision that input is set to, and the
+/// file as it was before it was first read or last invalidated.
+struct IncludeEntry {
+    input: IndexedInclude,
+    revision: u32,
+    stamp: crate::session::FileStamp,
 }
 
 impl IndexHandle {
@@ -326,11 +337,12 @@ impl IndexHandle {
         debug_assert_eq!(registry.by_id.len() + 1, index_id as usize);
         registry.by_id.push(input);
         registry.by_path.insert(
-            key,
+            key.clone(),
             Registered {
                 input,
                 index_id,
                 disk_revision: 0,
+                stamp: crate::session::FileStamp::capture(key.clone()),
             },
         );
         input
@@ -343,11 +355,19 @@ impl IndexHandle {
     fn include_for(&self, db: &dyn AblDatabase, path: &Path) -> IndexedInclude {
         let key = search::normalize_lexically(path);
         let mut registry = self.registry();
-        if let Some((input, _)) = registry.includes.get(&key) {
-            return *input;
+        if let Some(entry) = registry.includes.get(&key) {
+            return entry.input;
         }
         let input = IndexedInclude::new(db, key.clone(), 0);
-        registry.includes.insert(key, (input, 0));
+        let stamp = crate::session::FileStamp::capture(key.clone());
+        registry.includes.insert(
+            key,
+            IncludeEntry {
+                input,
+                revision: 0,
+                stamp,
+            },
+        );
         input
     }
 
@@ -395,11 +415,13 @@ impl IndexHandle {
         let mut registry = self.registry();
         let file = registry.by_path.get_mut(&key).map(|entry| {
             entry.disk_revision = entry.disk_revision.wrapping_add(1);
+            entry.stamp = crate::session::FileStamp::capture(key.clone());
             (entry.input, entry.disk_revision)
         });
-        let include = registry.includes.get_mut(&key).map(|(input, revision)| {
-            *revision = revision.wrapping_add(1);
-            (*input, *revision)
+        let include = registry.includes.get_mut(&key).map(|entry| {
+            entry.revision = entry.revision.wrapping_add(1);
+            entry.stamp = crate::session::FileStamp::capture(key.clone());
+            (entry.input, entry.revision)
         });
         // The guard is dropped before the write: `set_*` waits for outstanding
         // snapshots to drop, and a worker thread blocked on this very lock while
@@ -412,6 +434,35 @@ impl IndexHandle {
             input.set_disk_revision(db).to(revision);
         }
         file.is_some() || include.is_some()
+    }
+
+    /// Bump every registered file and include whose file on disk differs from
+    /// the one that was read, for a session whose clients send no file events: an
+    /// agent's edits reach the index only through this. One `stat` for each
+    /// registered file, and only the files that changed are bumped. A write: call
+    /// it on the owning thread.
+    pub fn refresh_disk(&self, db: &mut AnalysisDatabase) -> bool {
+        let changed: Vec<PathBuf> = {
+            let registry = self.registry();
+            registry
+                .by_path
+                .iter()
+                .filter(|(_, entry)| entry.stamp.differs())
+                .map(|(path, _)| path.clone())
+                .chain(
+                    registry
+                        .includes
+                        .iter()
+                        .filter(|(_, entry)| entry.stamp.differs())
+                        .map(|(path, _)| path.clone()),
+                )
+                .collect()
+        };
+        let mut any = false;
+        for path in &changed {
+            any |= self.bump(db, path);
+        }
+        any
     }
 
     /// The shared environment input, created from the snapshot's configuration if
@@ -1514,6 +1565,35 @@ pub fn compute_diagnostics(
     );
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         diagnostics(snapshot, buffer, schema)
+    }))
+    .ok()
+}
+
+/// The database effects of `file`, from the memoized summaries: of the open
+/// `buffer` when there is one (its text may differ from the disk), else of the
+/// file on disk. The path says how the summaries name the file. `None` when a
+/// concurrent write cancelled the read.
+pub fn compute_file_effects(
+    snapshot: &AnalysisDatabase,
+    schema: SchemaHandle,
+    file: &Path,
+    buffer: Option<Buffer>,
+) -> Option<(Arc<oxabl_pipeline::WorkspaceEffects>, PathBuf)> {
+    salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| match buffer {
+        Some(buffer) => {
+            let spelled = buffer
+                .path(snapshot)
+                .clone()
+                .unwrap_or_else(|| file.to_path_buf());
+            (effect_summaries(snapshot, buffer, schema), spelled)
+        }
+        None => {
+            let input = snapshot.config().index.file_for(snapshot, file);
+            (
+                file_effect_summaries(snapshot, input, schema),
+                file.to_path_buf(),
+            )
+        }
     }))
     .ok()
 }

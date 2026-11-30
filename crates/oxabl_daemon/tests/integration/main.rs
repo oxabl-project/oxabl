@@ -9,3 +9,4 @@ mod incremental_graph;
 mod methods;
 mod parity_daemon;
 mod threading;
+mod tools;

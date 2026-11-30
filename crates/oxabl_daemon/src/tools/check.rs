@@ -1,0 +1,205 @@
+//! The `check` tool: the diagnostics of one file or of the workspace, as text.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use oxabl_common::{Diagnostic, Severity};
+use oxabl_daemon_protocol::ToolResult;
+
+use super::text::{Lines, Report};
+use super::unit::Unit;
+use crate::db::{ExpansionInspection, compute_expansion_inspection};
+
+/// The longest a check of the workspace runs before it stops and says how far it got.
+const WORKSPACE_BUDGET: Duration = Duration::from_secs(25);
+
+/// More finding lines than any answer holds: a check of the workspace stops
+/// analysing once it has them.
+const ENOUGH_LINES: usize = 1_000;
+
+/// What the findings of some files add up to.
+#[derive(Default)]
+struct Tally {
+    errors: usize,
+    warnings: usize,
+    others: usize,
+}
+
+impl Tally {
+    fn add(&mut self, severity: Severity) {
+        match severity {
+            Severity::Error => self.errors += 1,
+            Severity::Warning => self.warnings += 1,
+            Severity::Info | Severity::Hint => self.others += 1,
+        }
+    }
+
+    fn total(&self) -> usize {
+        self.errors + self.warnings + self.others
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{} finding{} ({} error{}, {} warning{}, {} other)",
+            self.total(),
+            plural(self.total()),
+            self.errors,
+            plural(self.errors),
+            self.warnings,
+            plural(self.warnings),
+            self.others
+        )
+    }
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+pub(super) fn check(unit: &Unit<'_>, path: Option<&str>) -> Result<ToolResult, String> {
+    match path {
+        Some(path) => check_file(unit, path),
+        None => check_workspace(unit),
+    }
+}
+
+fn check_file(unit: &Unit<'_>, path: &str) -> Result<ToolResult, String> {
+    let file = unit.file(path)?;
+    let inspected = inspect(unit, &file)?;
+    let mut tally = Tally::default();
+    let lines = findings(unit, &inspected, &mut tally);
+    let mut report = Report::new();
+    for warning in unit.warnings.iter() {
+        report.push(&format!("configuration warning: {warning}"));
+    }
+    if lines.is_empty() {
+        report.push(&format!("No findings in {}.", unit.display(&file)));
+    } else {
+        report.push(&format!(
+            "{} in {} and the include files it expands:",
+            tally.describe(),
+            unit.display(&file)
+        ));
+    }
+    for line in &lines {
+        report.push(line);
+    }
+    if inspected.diagnostics.parse_recovered {
+        report.push("note: the parser recovered from a syntax error, so findings can be missing.");
+    }
+    Ok(report.finish("Check one file at a time, or fix the first findings and ask again."))
+}
+
+fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
+    let extensions = &unit.snapshot.config().pipeline.root_extensions;
+    let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
+    let started = Instant::now();
+    let mut report = Report::new();
+    let mut tally = Tally::default();
+    let (mut checked, mut with_findings) = (0, 0);
+    let mut unreadable: Vec<String> = Vec::new();
+    let mut body = Vec::new();
+    for file in &files {
+        if started.elapsed() > WORKSPACE_BUDGET {
+            break;
+        }
+        match inspect(unit, file) {
+            Ok(inspected) => {
+                checked += 1;
+                let lines = findings(unit, &inspected, &mut tally);
+                with_findings += usize::from(!lines.is_empty());
+                body.extend(lines);
+            }
+            Err(reason) => {
+                checked += 1;
+                unreadable.push(format!("{}: {reason}", unit.display(file)));
+            }
+        }
+        // Past the report's size, more analysis cannot add a line to it.
+        if body.len() > ENOUGH_LINES {
+            break;
+        }
+    }
+    for warning in unit.warnings.iter() {
+        report.push(&format!("configuration warning: {warning}"));
+    }
+    report.push(&format!(
+        "Checked {checked} of {} files: {} in {with_findings} file{}.",
+        files.len(),
+        tally.describe(),
+        plural(with_findings)
+    ));
+    if checked < files.len() {
+        report.push(&format!(
+            "Stopped after {checked} files (a limit of {} s or of the answer's size). Check a \
+             subfolder's files one at a time for the rest.",
+            WORKSPACE_BUDGET.as_secs()
+        ));
+        report.mark_limited();
+    }
+    for line in unreadable.iter().chain(&body) {
+        report.push(line);
+    }
+    Ok(report.finish("Check one file at a time."))
+}
+
+/// One file analysed as its own root, over the open buffers.
+fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
+    unit.settle(|unit| {
+        compute_expansion_inspection(&unit.snapshot, unit.schema, file, unit.overlay.clone()).map(
+            |answer| {
+                answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
+            },
+        )
+    })
+}
+
+/// The findings of one analysis, one line each (a second line for its help), in
+/// the file where each sits. A finding in an include names the include.
+fn findings(unit: &Unit<'_>, inspected: &ExpansionInspection, tally: &mut Tally) -> Vec<String> {
+    let mut out = Vec::new();
+    let root_text = inspected.sources.get(&inspected.root);
+    let root_lines = root_text.map(|text| Lines::new(Arc::clone(text)));
+    for found in inspected.diagnostics.all() {
+        tally.add(found.diagnostic.severity);
+        out.push(line(
+            &unit.display(&inspected.root),
+            root_lines.as_ref(),
+            &found.diagnostic,
+        ));
+    }
+    for found in &inspected.diagnostics.include_origin {
+        tally.add(found.diagnostic.severity);
+        let lines = inspected
+            .sources
+            .get(&found.path)
+            .map(|text| Lines::new(Arc::clone(text)));
+        out.push(line(
+            &unit.display(&found.path),
+            lines.as_ref(),
+            &found.diagnostic,
+        ));
+    }
+    out
+}
+
+fn line(file: &str, lines: Option<&Lines>, found: &Diagnostic) -> String {
+    let place = match lines {
+        Some(lines) => {
+            let (line, column) = lines.position(found.span.span.start);
+            format!("{file}:{line}:{column}")
+        }
+        None => file.to_string(),
+    };
+    let mut text = format!(
+        "{place}: {} {}: {}",
+        found.severity.as_str(),
+        found.code.0,
+        found.message
+    );
+    if let Some(help) = &found.help {
+        text.push_str(&format!("\n  help: {help}"));
+    }
+    text
+}

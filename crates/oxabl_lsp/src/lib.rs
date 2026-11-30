@@ -574,6 +574,25 @@ fn find_or_start_daemon(
     }
 }
 
+/// Find the daemon serving `root` for a client that is not an editor, such as
+/// `oxabl mcp`, and start one if there is none. The rules are those of `oxabl lsp`:
+/// a daemon of an older build is replaced, a newer one is an error, and all
+/// attempts share one limit of 60 s. What the editor would see goes to stderr,
+/// under the name `client`.
+#[cfg(unix)]
+pub fn locate_daemon(
+    root: &Path,
+    client: &'static str,
+) -> Result<oxabl_daemon_protocol::Registration> {
+    let mut notices = Vec::new();
+    let mut progress = StartProgress::standalone(client, start_limit(root));
+    let registration = find_or_start_daemon(root, &mut notices, &mut progress);
+    for notice in notices {
+        eprintln!("{client}: {notice}");
+    }
+    registration
+}
+
 /// Whether a daemon exited because another process holds the start lock of its root.
 #[cfg(unix)]
 fn lost_start_lock(status: std::process::ExitStatus) -> bool {
@@ -639,7 +658,10 @@ const SLOW_START: std::time::Duration = std::time::Duration::from_secs(1);
 /// the few messages a server may send before it answers `initialize`.
 #[cfg(unix)]
 struct StartProgress<'a> {
-    connection: &'a Connection,
+    /// The editor's connection, or none for a client that is not an editor.
+    connection: Option<&'a Connection>,
+    /// Names the client in what goes to stderr.
+    client: &'static str,
     token: Option<lsp_types::ProgressToken>,
     since: std::time::Instant,
     /// The longest wait, and the time it ends: the same for every attempt.
@@ -657,8 +679,23 @@ impl<'a> StartProgress<'a> {
     ) -> Self {
         let since = std::time::Instant::now();
         StartProgress {
-            connection,
+            connection: Some(connection),
+            client: "oxabl lsp",
             token: init.work_done_progress_params.work_done_token.clone(),
+            since,
+            limit,
+            deadline: since + limit,
+            shown: false,
+        }
+    }
+
+    /// A start for a client with no editor: a slow start is written to stderr only.
+    fn standalone(client: &'static str, limit: std::time::Duration) -> Self {
+        let since = std::time::Instant::now();
+        StartProgress {
+            connection: None,
+            client,
+            token: None,
             since,
             limit,
             deadline: since + limit,
@@ -678,15 +715,17 @@ impl<'a> StartProgress<'a> {
             root.display(),
             self.limit.as_secs()
         );
-        eprintln!("oxabl lsp: {message}");
-        let _ = self
-            .connection
+        eprintln!("{}: {message}", self.client);
+        let Some(connection) = self.connection else {
+            return;
+        };
+        let _ = connection
             .sender
             .send(Message::Notification(Notification::new(
                 "window/logMessage".to_string(),
                 lsp_types::LogMessageParams {
                     typ: lsp_types::MessageType::INFO,
-                    message: format!("oxabl lsp: {message}"),
+                    message: format!("{}: {message}", self.client),
                 },
             )));
         self.report(lsp_types::WorkDoneProgress::Begin(
@@ -700,11 +739,10 @@ impl<'a> StartProgress<'a> {
     }
 
     fn report(&self, value: lsp_types::WorkDoneProgress) {
-        let Some(token) = self.token.clone() else {
+        let (Some(token), Some(connection)) = (self.token.clone(), self.connection) else {
             return;
         };
-        let _ = self
-            .connection
+        let _ = connection
             .sender
             .send(Message::Notification(Notification::new(
                 "$/progress".to_string(),

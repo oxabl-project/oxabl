@@ -187,6 +187,31 @@ pub struct Session {
     completion: Arc<crate::completion::Bases>,
     /// The subtype index, and the build that makes it.
     subtypes: Arc<crate::subtypes::IndexSlot>,
+    /// The configuration the tools installed, when no editor installed one first.
+    tool_config: Option<ToolConfig>,
+}
+
+/// A configuration that the tools resolved and installed, and what decides when
+/// it is out of date.
+#[derive(Clone)]
+pub(crate) struct ToolConfig {
+    /// The value of [`Session::config_generation`] right after the install. A
+    /// client that installs its own configuration moves it, and the tools then
+    /// leave the session alone.
+    generation: u64,
+    stamps: Arc<ConfigStamps>,
+    /// The warnings the resolution gave, in words.
+    pub warnings: Arc<Vec<String>>,
+}
+
+/// What the tools find in a session's configuration.
+pub(crate) enum ToolConfigState {
+    /// No client installed a configuration, or the files of the one the tools
+    /// installed changed: the tools resolve and install one. `generation` is the
+    /// value to install over.
+    Needed { generation: u64 },
+    /// A configuration is installed, and the tools leave it as it is.
+    Installed { warnings: Arc<Vec<String>> },
 }
 
 /// Live counters for one whole-workspace pass, plus the signal that it ended.
@@ -541,6 +566,15 @@ impl FileStamp {
             || metadata.modified().ok() != self.modified
             || file_identity(&metadata) != self.identity
     }
+
+    /// [`changed`](Self::changed), except that a file that was missing when the
+    /// stamp was taken and is still missing has not changed.
+    pub(crate) fn differs(&self) -> bool {
+        if self.modified.is_none() {
+            return std::fs::metadata(&self.path).is_ok();
+        }
+        self.changed()
+    }
 }
 
 impl Session {
@@ -569,6 +603,7 @@ impl Session {
             workspace_progress: None,
             completion: Arc::default(),
             subtypes: Arc::default(),
+            tool_config: None,
         }
     }
 
@@ -787,6 +822,13 @@ impl Session {
         }
     }
 
+    /// The open buffer of the file at `path`, which [`canonical_path`] has
+    /// resolved.
+    pub fn buffer_for_path(&self, path: &Path) -> Option<Buffer> {
+        let (key, _) = self.buffer_paths.iter().find(|(_, open)| *open == path)?;
+        self.buffers.get(key).copied()
+    }
+
     /// The buffer for `key`, if it is open.
     pub fn buffer(&self, key: &str) -> Option<Buffer> {
         self.buffers.get(key).copied()
@@ -933,6 +975,59 @@ impl Session {
     fn sync_index_preprocessor(&mut self) {
         let config = self.db.config().clone();
         config.index.set_environment(&mut self.db, &config.pipeline);
+    }
+
+    /// Whether the tools must install a configuration for `root` before they
+    /// answer: when no client installed one, or when the files of the one the
+    /// tools installed changed. A configuration that a client installed is never
+    /// replaced here (see [`install_config`](Self::install_config)).
+    pub(crate) fn tool_config_state(&self, root: &Path) -> ToolConfigState {
+        match &self.tool_config {
+            _ if self.config_generation == 0 => ToolConfigState::Needed { generation: 0 },
+            Some(ours) if ours.generation == self.config_generation => {
+                if ours.stamps.is_current(root) {
+                    ToolConfigState::Installed {
+                        warnings: Arc::clone(&ours.warnings),
+                    }
+                } else {
+                    ToolConfigState::Needed {
+                        generation: self.config_generation,
+                    }
+                }
+            }
+            _ => ToolConfigState::Installed {
+                warnings: Arc::default(),
+            },
+        }
+    }
+
+    /// Install a configuration that the tools resolved, unless a client installed
+    /// one since [`tool_config_state`](Self::tool_config_state) answered
+    /// `expected`.
+    pub(crate) fn install_tool_config(
+        &mut self,
+        expected: u64,
+        pipeline: PipelineConfig,
+        stamps: Arc<ConfigStamps>,
+        warnings: Vec<String>,
+    ) {
+        if self.config_generation != expected {
+            return;
+        }
+        self.install_config(pipeline);
+        self.tool_config = Some(ToolConfig {
+            generation: self.config_generation,
+            stamps,
+            warnings: Arc::new(warnings),
+        });
+    }
+
+    /// Bump the index inputs of the files that changed on disk since they were
+    /// read: no client of this session need send file events for the tools to
+    /// see an edit.
+    pub(crate) fn refresh_disk_inputs(&mut self) {
+        let index = Arc::clone(&self.db.config().index);
+        index.refresh_disk(&mut self.db);
     }
 
     /// Bump the schema revision, invalidating every buffer's diagnostics.

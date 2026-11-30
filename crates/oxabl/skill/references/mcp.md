@@ -1,0 +1,42 @@
+# oxabl mcp
+
+Read this when your host can register an MCP server and you want to ask oxabl about ABL code with tool calls. The server answers from the same analysis as an editor that has the workspace open, and it reads that editor's unsaved text. It needs no OpenEdge.
+
+## Register the server
+
+Add this to the host's MCP configuration. Use the workspace root: the folder with `oxabl.toml`, or the project folder.
+
+```json
+{
+  "mcpServers": {
+    "oxabl": {
+      "command": "oxabl",
+      "args": ["mcp", "--root", "/path/to/workspace"]
+    }
+  }
+}
+```
+
+Without `--root` the server uses the current directory of the process that the host starts. The host starts `oxabl mcp` and talks to it over stdio: do not run it in a shell. The server starts the oxabl daemon of the workspace when none runs, as `oxabl lsp` does. The daemon writes to the stderr of the server, which the host keeps as a log.
+
+## Tools
+
+A `path` is absolute or relative to the workspace root. A `line` and a `column` count from 1, and a column counts characters.
+
+- `check`: findings of one file (`path`), or of every program in the workspace when `path` is absent, as `file:line:column: severity CODE: message`. A finding in an include file names the include.
+- `definition` (`path`, `line`, `column`): where the name is declared.
+- `references` (`path`, `line`, `column`, `include_declaration`): where the name is used, across the workspace. Lines that start with `incomplete:` say why the list can miss a use. Do not read the list as complete then.
+- `hover` (`path`, `line`, `column`): what the name or keyword is, as Markdown. The effects of a routine are included.
+- `outline` (`path`): the declarations of one file, nested, with lines.
+- `workspace_symbols` (`query`, `limit`): programs, classes, procedures, functions and tables whose name contains `query`. The first call can take as long as a workspace pass.
+- `explain` (`path`, `line`): the database effects of a program, as `oxabl explain` gives them. The `line` selects the routine at that line of the file.
+
+These tools have no answer yet: `build`, the effects of a table (use `oxabl explain` on the programs), and the expanded text of a file.
+
+## Answers and errors
+
+- An answer is text of at most 32 KiB. When it is cut, its last line starts with `[output truncated:` and says how to ask for less. A list that stops at its `limit` says `N of M matches`.
+- A question that has no answer comes back as a tool result with `isError: true` and the reason in the text: a file that does not exist, a line outside the file, a file that does not preprocess.
+- An unknown tool, or arguments of the wrong shape, are JSON-RPC errors (`-32602`).
+- The tools read the files as they are on disk, and the unsaved buffers of an attached editor over them. You need not tell the server that a file changed.
+- Do not set a rule to `off` to make `check` pass. The tools only read: the files are yours to change.
