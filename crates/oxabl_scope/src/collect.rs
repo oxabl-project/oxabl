@@ -536,11 +536,13 @@ impl<'a> Collector<'a> {
                 let end = self.phrase_end(self.range(s.span), s.span.end);
                 let hidden = self.hidden(s.span.start, buffer.span.end, end);
                 let statement = &self.tokens[self.range(s.span)];
-                let after_name = statement.partition_point(|t| (t.start as u32) < buffer.span.end);
+                let after_name = statement.partition_point(|t| t.start < buffer.span.end as usize);
                 let phrase = self.lock_place(
                     &statement[after_name..],
-                    s.span.start,
-                    buffer.span.end,
+                    Span {
+                        start: s.span.start,
+                        end: buffer.span.end,
+                    },
                     hidden,
                     false,
                 );
@@ -1112,14 +1114,7 @@ impl<'a> Collector<'a> {
     /// A colon or period inside the phrase is part of an expression
     /// (`obj:Name`), so only the last token of `rest` can end it. `extra`
     /// stops at the words that follow an `OPEN QUERY` record phrase.
-    fn lock_place(
-        &self,
-        rest: &[Token],
-        start: u32,
-        name_end: u32,
-        hidden: bool,
-        extra: bool,
-    ) -> Option<Span> {
+    fn lock_place(&self, rest: &[Token], name: Span, hidden: bool, extra: bool) -> Option<Span> {
         if hidden {
             return None;
         }
@@ -1128,7 +1123,7 @@ impl<'a> Collector<'a> {
             _ => rest,
         };
         let mut depth = 0i32;
-        let mut end = name_end;
+        let mut end = name.end as usize;
         for t in rest {
             match t.kind {
                 Kind::LeftParen | Kind::LeftBracket => depth += 1,
@@ -1145,9 +1140,13 @@ impl<'a> Collector<'a> {
             if depth < 0 {
                 return None;
             }
-            end = t.end as u32;
+            end = t.end;
         }
-        (depth == 0).then_some(Span { start, end })
+        let end = u32::try_from(end).ok()?;
+        (depth == 0).then_some(Span {
+            start: name.start,
+            end,
+        })
     }
 
     /// Whether `t` starts a part of an `OPEN QUERY` statement that comes after
@@ -1347,8 +1346,10 @@ impl<'a> Collector<'a> {
             let after = self.skip_name(toks, *j);
             let phrase = self.lock_place(
                 toks.get(after..prange.end.max(after)).unwrap_or(&[]),
-                s.span.start,
-                span.end,
+                Span {
+                    start: s.span.start,
+                    end: span.end,
+                },
                 hidden,
                 false,
             );
@@ -1631,8 +1632,10 @@ impl<'a> Collector<'a> {
             let after = self.skip_name(toks, *j);
             let phrase = self.lock_place(
                 toks.get(after..prange.end.max(after)).unwrap_or(&[]),
-                s.span.start,
-                span.end,
+                Span {
+                    start: s.span.start,
+                    end: span.end,
+                },
                 hidden,
                 true,
             );
@@ -1964,8 +1967,10 @@ impl<'a> Collector<'a> {
             self.tokens
                 .get(after..close.saturating_sub(1).max(after))
                 .unwrap_or(&[]),
-            sc.origin,
-            span.end,
+            Span {
+                start: sc.origin,
+                end: span.end,
+            },
             hidden,
             false,
         );

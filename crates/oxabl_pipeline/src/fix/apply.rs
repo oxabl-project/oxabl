@@ -197,11 +197,13 @@ fn overlap(edits: &[(usize, &Replacement)]) -> bool {
 /// The position of `at` in the fixed text: each edit that ends at or before
 /// it moves it by the length that edit adds or removes.
 fn shifted(edits: &[(usize, &Replacement)], at: usize) -> usize {
-    let mut moved = at as isize;
+    let (mut added, mut removed) = (0usize, 0usize);
     for (_, edit) in edits.iter().filter(|(_, edit)| edit.end <= at) {
-        moved += edit.new_text.len() as isize - (edit.end - edit.start) as isize;
+        added += edit.new_text.len();
+        removed += edit.end - edit.start;
     }
-    moved.max(0) as usize
+    // Every counted edit lies before `at`, so `removed` is at most `at`.
+    (at + added).saturating_sub(removed)
 }
 
 #[cfg(test)]

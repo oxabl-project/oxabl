@@ -1939,6 +1939,29 @@ impl<'a> LintPipeline<'a> {
         }
     }
 
+    /// Write the keyword case and line breaks of the fixes of `diagnostics`,
+    /// fill their `USING` edits from the class catalog, and drop each fix that
+    /// fails the token guard.
+    fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
+        let entries = self.class_catalog.map(|_| {
+            self.config
+                .include_paths_for(self.file(), expansion.source())
+        });
+        let using = self
+            .class_catalog
+            .zip(entries.as_deref())
+            .map(|(catalog, entries)| crate::fix::UsingLookup { catalog, entries });
+        crate::fix::place_fixes(
+            diagnostics
+                .diagnostics
+                .iter_mut()
+                .map(|c| &mut c.diagnostic),
+            expansion.source(),
+            self.config.style.keyword_case,
+            using,
+        );
+    }
+
     /// [`collect`](Self::collect) with a choice of what to report.
     ///
     /// With `raw`, an expansion that is the identity reads the tokens and the
@@ -2001,23 +2024,7 @@ impl<'a> LintPipeline<'a> {
                         provider,
                     ),
                 });
-                let entries = self.class_catalog.map(|_| {
-                    self.config
-                        .include_paths_for(self.file(), expansion.source())
-                });
-                let using = self
-                    .class_catalog
-                    .zip(entries.as_deref())
-                    .map(|(catalog, entries)| crate::fix::UsingLookup { catalog, entries });
-                crate::fix::place_fixes(
-                    diagnostics
-                        .diagnostics
-                        .iter_mut()
-                        .map(|c| &mut c.diagnostic),
-                    expansion.source(),
-                    self.config.style.keyword_case,
-                    using,
-                );
+                self.place_fixes(expansion, &mut diagnostics);
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
                     .with_unread_includes(expanded)
             }

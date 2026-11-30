@@ -164,17 +164,23 @@ pub(crate) fn apply(
         if requests.is_empty() {
             continue;
         }
-        fix_file(
-            &mut report,
-            lint,
-            decoding,
+        let target = Target {
             file,
-            &display,
+            display: &display,
             source,
-            requests,
-        );
+        };
+        fix_file(&mut report, lint, decoding, &target, requests);
     }
     report
+}
+
+/// The file to fix: its path, the path as the report spells it, and the text
+/// that the findings came from.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    file: &'a Path,
+    display: &'a str,
+    source: &'a str,
 }
 
 /// Fix one file: apply, check the fixed text, and write it. A refusal leaves
@@ -183,11 +189,14 @@ fn fix_file(
     report: &mut Report,
     lint: &LintPipeline<'_>,
     decoding: SourceDecoding,
-    file: &Path,
-    display: &str,
-    source: &str,
+    target: &Target<'_>,
     requests: Vec<FixRequest>,
 ) {
+    let Target {
+        file,
+        display,
+        source,
+    } = *target;
     let applied = match oxabl_common::catch_panic(|| apply_fixes(source, source, requests)) {
         Ok(Ok(applied)) => applied,
         Ok(Err(refusal)) => {

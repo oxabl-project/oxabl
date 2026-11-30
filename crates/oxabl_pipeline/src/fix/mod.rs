@@ -239,8 +239,8 @@ fn filled_using(
     };
     let (from, to) = lines_around(text, probe.min(text.len()), probe.min(text.len()));
     let statement = Span {
-        start: from as u32,
-        end: to as u32,
+        start: u32::try_from(from).ok()?,
+        end: u32::try_from(to).ok()?,
     };
     let point = Span {
         start: edit.at,

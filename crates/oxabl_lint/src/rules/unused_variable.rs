@@ -59,14 +59,13 @@
 
 use oxabl_ast::{AccessModifier, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Edit, Fix, FixCondition};
-use oxabl_lexer::Kind;
 use oxabl_semantic::{
     AnalysisContext, NamespaceId, ScopeId, ScopeTree, Semantic, SymbolId, SymbolKind,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::LINT0002;
-use super::syntactic::{Visitor, file_span, leading_tokens, walk_block};
+use super::syntactic::{Visitor, file_span, walk_block};
 use super::unused_symbol_shared::{
     declaration_span, display_name, is_candidate, is_skipped, is_table_like_param,
 };
@@ -181,8 +180,8 @@ impl Declarations {
         let statement = *self.removable.get(&name_start)?;
         let (start, end) = whole_lines(ctx.source, statement)?;
         let range = Span {
-            start: start as u32,
-            end: end as u32,
+            start: u32::try_from(start).ok()?,
+            end: u32::try_from(end).ok()?,
         };
         Some(
             Fix::new(
@@ -229,20 +228,37 @@ impl Visitor for Finder<'_> {
                 ..
             } if !self.listed.contains(&stmt.span.start)
                 && matches!(access, None | Some(AccessModifier::Private))
-                && !(*is_new_shared || *is_shared || *is_new_global_shared) =>
-            {
+                && !(*is_new_shared || *is_shared || *is_new_global_shared)
                 // `DEFINE VARIABLE` takes constants only. A `VAR` initial value
-                // can be a call, which the removal would drop.
-                let defined = leading_tokens(self.ctx.source, stmt.span, 1)
-                    .first()
-                    .is_some_and(|(token, _)| token.kind == Kind::Define);
-                if defined || initial_value.is_none() {
-                    self.removable.insert(name.span.start, stmt.span);
-                }
+                // can be a call, which the removal would drop. The statement is
+                // read only when it has an initial value: no lexing for the
+                // many that have none.
+                && (initial_value.is_none() || self.starts_with_define(stmt.span)) =>
+            {
+                self.removable.insert(name.span.start, stmt.span);
             }
             _ => {}
         }
         true
+    }
+}
+
+impl Finder<'_> {
+    /// Whether the statement starts with `DEFINE` or an abbreviation of it
+    /// (`DEF`, `DEFI`, ...), and not with `VAR`.
+    fn starts_with_define(&self, span: Span) -> bool {
+        let text = self
+            .ctx
+            .source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("");
+        let word = text
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or("");
+        word.len() >= 3
+            && "DEFINE".len() >= word.len()
+            && "DEFINE"[..word.len()].eq_ignore_ascii_case(word)
     }
 }
 
