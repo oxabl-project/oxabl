@@ -33,3 +33,19 @@ export async function extensionState(profile, mutate) {
     db.close();
   }
 }
+
+/**
+ * The stored `globalState` of the extension while VS Code runs, or `undefined`
+ * when the database has no entry yet or is busy. Read-only.
+ */
+export async function peekExtensionState(profile) {
+  const db = await openDb(profile);
+  try {
+    const row = db.prepare("SELECT value FROM ItemTable WHERE key = ?").get(EXT_STATE_KEY);
+    return row ? JSON.parse(row.value) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    db.close();
+  }
+}
