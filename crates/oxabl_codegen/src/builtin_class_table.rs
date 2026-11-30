@@ -25,6 +25,7 @@ struct Row<'a> {
     type_params: Vec<&'a str>,
     inherits: Option<&'a str>,
     implements: &'a [String],
+    is_final: bool,
     page: &'a str,
     reference: bool,
     members: Vec<String>,
@@ -240,6 +241,7 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
                 type_params,
                 inherits: entry.inherits.as_deref().or_else(|| supertype_fix(base)),
                 implements: &entry.implements,
+                is_final: entry.is_final,
                 page: &entry.page,
                 reference: in_abl_reference(&entry.page),
                 members: member_lines(base, entry)?,
@@ -294,6 +296,8 @@ pub struct BuiltinClass {
     pub inherits: Option<&'static str>,
     /// The implemented interfaces, as documented.
     pub implements: &'static [&'static str],
+    /// The documentation says that no class inherits it.
+    pub is_final: bool,
     /// The file name of its reference page.
     page: &'static str,
     /// The page is in the ABL Reference, else in the API reference.
@@ -322,6 +326,11 @@ impl BuiltinClass {
         let (start, end) = self.members;
         BUILTIN_MEMBERS[start as usize..end as usize].split_terminator('\\n')
     }
+}
+
+/// Every documented built-in type, sorted by lookup key.
+pub fn all_builtin_classes() -> &'static [BuiltinClass] {
+    BUILTIN_CLASSES
 }
 
 /// The documented built-in type named `name`, which may be written in any case
@@ -370,6 +379,7 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
         }
         let implements: Vec<&str> = row.implements.iter().map(String::as_str).collect();
         out.push_str(&str_slice("implements", &implements, 8));
+        let _ = writeln!(out, "        is_final: {},", row.is_final);
         out.push_str(&format!("        page: {:?},\n", row.page));
         out.push_str(&format!("        reference: {},\n", row.reference));
         let end = start + row.members.iter().map(|line| line.len() + 1).sum::<usize>();

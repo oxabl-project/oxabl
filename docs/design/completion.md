@@ -716,8 +716,14 @@ being made, and when it is incomplete, type lists get `isIncomplete: true`.
 The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).
 
-Until #154, `Progress.Lang` and the other built-in packages give no items,
-so every type list gets `isIncomplete: true`.
+The documented built-in classes, interfaces and enums (`OpenEdge.*`, `Ccs.*`
+and `Progress.*`, from the table of `handle-completion.md`) are one more list,
+after the lists of the include paths: a class of the workspace with the same
+qualified name hides the built-in one. The package `Progress.Lang` is imported
+by every file, so its types keep their simple name and add no `USING`. The
+table says which classes are final and which are enums, and not which are
+abstract, so a `NEW` can offer an abstract built-in class. A .NET type is not
+listed, so every type list gets `isIncomplete: true`.
 
 **As built.**
 
@@ -725,8 +731,9 @@ so every type list gets `isIncomplete: true`.
   not `ClassSource::classes_in`: a types request reads the text and the
   listing and makes no base (`wants_base` is false), and the listing is made
   for each include path entry of the open file, with no workspace index. The
-  daemon's `ClassListings` is the catalog. #154 adds a catalog for the built-in
-  classes next to it. `ClassSource::classes_in` stays as it was.
+  daemon's `ClassListings` is the catalog. The built-in classes are appended
+  to its answer in the collector, as the last list. `ClassSource::classes_in`
+  stays as it was.
 - The listing is made for each entry, not for the whole path, because the
   entries of a class file differ (its package root). The first request that
   needs an entry starts its walk on a worker thread and answers with what it
@@ -1190,11 +1197,10 @@ The first request after a document opens makes its base and can take longer.
 ## Out of scope, and the seams left
 
 - **Built-in classes (#154).** A value or a type name of a built-in class
-  lists its members (`handle-completion.md`). The built-in types in type
-  completion plug into `ClassCatalog` for the types of a package, and the
-  members a user class inherits from a built-in class plug into
-  `ClassSource` (see "The class source"). Until then, those member and type
-  lists have `isIncomplete: true`.
+  lists its members (`handle-completion.md`), and the built-in types are in
+  type completion. The members a user class inherits from a built-in class
+  plug into `ClassSource` (see "The class source"). Until then, the member
+  lists of a user class have `isIncomplete: true`.
 - **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
   types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
   .NET type gives `null`.

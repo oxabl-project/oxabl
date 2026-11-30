@@ -24,8 +24,7 @@ use oxabl_pipeline::completion::{
     CachedListing, CallArguments, ClassCatalog, ClassMemo, CompletionBase, CompletionList,
     CompletionRequest, DeclaredCallees, DirListing, ListingCache, Prior, Token, complete,
     keyword_documentation, lex, member_documentation, path_documentation, reference_documentation,
-    symbol_documentation,
-    table_documentation, wants_base,
+    symbol_documentation, table_documentation, wants_base,
 };
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
 use oxabl_workspace::FileSystem;

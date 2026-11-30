@@ -7,14 +7,37 @@
 //! the current text, so a stale base cannot place an edit wrong.
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use oxabl_lexer::{Kind, Lexer, Token};
-use oxabl_semantic::{ClassKind, ClassListing};
+use oxabl_semantic::{ClassKind, ClassListing, all_builtin_classes};
 
 use super::context::{TypeSlot, is_directive, is_word_byte};
 use super::header::{ends_statement, kind_of, read_header};
 use super::rank::{self, Quality, fit, nearness};
 use super::{Candidate, Engine, Insertion, ItemData, ItemKind, LIMIT, ListedClasses};
+
+/// The documented built-in classes, interfaces and enums, as one list.
+/// The documentation does not say which classes are abstract, so a `NEW`
+/// can offer one.
+fn builtin_listing() -> Arc<[ClassListing]> {
+    static LIST: OnceLock<Arc<[ClassListing]>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        all_builtin_classes()
+            .iter()
+            .map(|class| ClassListing {
+                name: class.name.to_string(),
+                kind: Some(class.kind),
+                is_abstract: false,
+                is_final: class.is_final,
+            })
+            .collect()
+    })
+    .clone()
+}
+
+/// The package that every file imports with no `USING`.
+const IMPLICIT_PACKAGE: &str = "Progress.Lang.";
 
 /// The data types that a declaration takes after `AS`.
 const DATA_TYPES: [&str; 15] = [
@@ -64,9 +87,11 @@ impl Preamble {
         let Some(at) = qualified.rfind('.') else {
             return true;
         };
-        self.packages
-            .iter()
-            .any(|package| package.eq_ignore_ascii_case(&qualified[..=at]))
+        qualified[..=at].eq_ignore_ascii_case(IMPLICIT_PACKAGE)
+            || self
+                .packages
+                .iter()
+                .any(|package| package.eq_ignore_ascii_case(&qualified[..=at]))
             || self
                 .explicit
                 .iter()
@@ -84,7 +109,7 @@ struct Own {
 
 impl Engine<'_, '_, '_, '_> {
     /// The types of a type position `slot`, and whether the list can miss
-    /// items. Built-in classes are not listed, so a list always can.
+    /// items. It always can: a .NET type is not listed.
     pub(super) fn types(&self, slot: TypeSlot) -> Option<(Vec<Candidate>, bool)> {
         let text = self.request.text;
         let cursor = (self.request.offset as usize).min(text.len());
@@ -110,15 +135,22 @@ impl Engine<'_, '_, '_, '_> {
         Some((items, true))
     }
 
+    /// The classes of the include paths, then the documented built-in
+    /// classes as the last list: a class of the workspace with the name of a
+    /// built-in class hides it.
     fn listed_classes(&self) -> ListedClasses {
         let request = self.request;
-        let Some(catalog) = request.classes else {
-            return ListedClasses::default();
+        let mut listed = match request.classes {
+            Some(catalog) => {
+                let entries = request
+                    .config
+                    .include_paths_for(Some(request.path), request.text);
+                catalog.classes(&entries)
+            }
+            None => ListedClasses::default(),
         };
-        let entries = request
-            .config
-            .include_paths_for(Some(request.path), request.text);
-        catalog.classes(&entries)
+        listed.lists.push(builtin_listing());
+        listed
     }
 
     /// The data types, `BLOB` and `CLOB` of a field, and `VOID` of a method

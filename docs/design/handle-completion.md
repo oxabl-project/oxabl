@@ -86,7 +86,7 @@ The generated Rust source is 0.45 MB for the handles (about 1,000 attribute and 
 ## Out of scope, and the seams left
 
 - **User classes that inherit a built-in class.** The members of `Progress.Lang.Object` and of a built-in parent are not in the surface of a user class yet: that needs the built-in table as a `ClassSource` (`completion.md`, "The class source"), so every user-class list stays incomplete.
-- **Built-in class names in type positions** (`AS`, `NEW`, `INHERITS`): the type collector of `completion.md`, "Types", asks `classes_in`. The built-in table can answer it when that collector is in. That collector is not in this branch yet, so the names are not offered.
+- **Built-in class names in type positions** (`AS`, `NEW`, `INHERITS`, `IMPLEMENTS`, `CATCH ... AS`, `USING`) are in the list of `completion.md`, "Types": the table is the last list, after the lists of the include paths. The table has no `ABSTRACT` mark, so a `NEW` can offer an abstract built-in class.
 - **Chains through a built-in class member** (`oErr:GetClass():`) give `null`.
 - **Widgets of a frame** (`hFrame:FIRST-CHILD:`) are handles of unknown type: the docs give `HANDLE` for every widget link.
 - **Browse columns.** The browse widget lists its attributes for the browse, its columns and its cells together.

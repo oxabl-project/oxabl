@@ -90,15 +90,16 @@ you also get, with no setup:
   `CAST(x, Cls):`, a class name or a chain (`obj:Child:`) come the members that
   the receiver reaches: the public ones, and the private and protected ones of
   the class you are in; a class name gives only the `STATIC` ones. A variable
-  of a built-in class (`AS Progress.Lang.AppError`) gives the members of that
-  class. After a system handle (`SESSION:`), `BUFFER Customer:` or a variable
+  of a built-in class (`AS Progress.Lang.AppError`, also the variable of a
+  `CATCH e AS Progress.Lang.Error` block) gives the members of that class. After a system handle (`SESSION:`), `BUFFER Customer:` or a variable
   `AS HANDLE` come the attributes and methods of the handle type, with the
   data type and a `read-only` mark; the type of a variable comes from the
   statements that store into it (`CREATE QUERY h`, `h = BUFFER b:HANDLE`), and
   a handle whose type oxabl cannot see gives the attributes and methods of
   every handle type. After `AS`,
   `NEW`, `INHERITS`, `IMPLEMENTS`, `CAST(x,`, `CATCH e AS` and `USING` come the
-  data types and the classes, interfaces and enums of the include path; a type
+  data types and the classes, interfaces and enums of the include path and
+  the documented built-in classes; a type
   of a package the file does not import is written with its simple name and
   adds the `USING` line. After `FIND FIRST` or `FOR EACH` come the
   buffers, temp-tables and tables of the schema; after `Customer.` its fields;
