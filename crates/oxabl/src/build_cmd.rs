@@ -14,35 +14,44 @@ use oxabl_build::verify::policy::Policy;
 
 use crate::{build_probe, build_run, build_view};
 
-/// The environment variable by which `oxabl mcp` asks its `oxabl build` child to
-/// stop with it. Its value is the pid of the server.
-pub(crate) const STOP_WITH_PARENT: &str = "OXABL_BUILD_STOP_WITH_PARENT";
+/// How many reads the watch of standard input makes before it gives up. A
+/// parent that holds the pipe writes nothing, so a stream that sends data is
+/// not one.
+const STDIN_WATCH_READS: usize = 1 << 16;
 
-/// When the environment names a server to stop with, get a `SIGINT` when it ends,
-/// as a cancel does, and stop at once when it has ended already. A safe call of
-/// the kernel in this process, so the server needs no code between `fork` and
-/// `exec`. Linux only: elsewhere the server waits for its build instead.
-#[cfg(target_os = "linux")]
-fn stop_with_parent() -> Result<(), String> {
-    let Some(server) = std::env::var(STOP_WITH_PARENT)
-        .ok()
-        .and_then(|pid| pid.parse::<i32>().ok())
-    else {
-        return Ok(());
-    };
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::INT))
-        .map_err(|error| format!("cannot ask for a signal when the server ends: {error}"))?;
-    // The server may have ended before the signal was set; its pid is then no longer our parent.
-    let parent = rustix::process::getppid().map(rustix::process::Pid::as_raw_nonzero);
-    match parent {
-        Some(parent) if parent.get() == server => Ok(()),
-        _ => Err("the oxabl mcp server that asked for this build has ended".to_string()),
+/// Whether `reader` ends (or fails) before `STDIN_WATCH_READS` reads.
+fn ends_within_bound(mut reader: impl std::io::Read) -> bool {
+    let mut buffer = [0_u8; 64];
+    for _ in 0..STDIN_WATCH_READS {
+        match reader.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return true,
+        }
     }
+    false
 }
 
-#[cfg(not(target_os = "linux"))]
-fn stop_with_parent() -> Result<(), String> {
-    Ok(())
+/// Send this process a `SIGINT` when standard input reaches its end, as `Ctrl-C`
+/// does. The parent that asked for this (`oxabl mcp`) holds the other end of a
+/// pipe for as long as it runs, so a parent that ends in any way closes it, on
+/// every Unix. The flag is not inherited: the workers get a stdin of their own.
+fn stop_on_stdin_eof() {
+    let watch = std::thread::Builder::new()
+        .name("stdin-watch".to_string())
+        .spawn(|| {
+            if !ends_within_bound(std::io::stdin().lock()) {
+                return;
+            }
+            let me = rustix::process::getpid();
+            if let Err(error) = rustix::process::kill_process(me, rustix::process::Signal::INT) {
+                eprintln!("warning: cannot stop on the end of standard input: {error}");
+            }
+        });
+    if let Err(error) = watch {
+        eprintln!("warning: cannot watch standard input: {error}");
+    }
 }
 
 fn fail(error: &BuildError) -> ExitCode {
@@ -109,6 +118,8 @@ pub struct Options<'a> {
     /// The view to compile, or `syntax` for check syntax.
     pub view: Option<&'a str>,
     pub stdin: bool,
+    /// Stop as a `SIGINT` does when standard input ends (hidden flag).
+    pub stop_on_stdin_eof: bool,
     pub file: Option<&'a Path>,
 }
 
@@ -133,6 +144,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         yield_to_newer,
         view,
         stdin,
+        stop_on_stdin_eof: stop_on_stdin_eof_requested,
         file,
     } = options;
     if probe && !plan_only && !files.is_empty() {
@@ -140,9 +152,8 @@ pub fn run(options: Options<'_>) -> ExitCode {
             "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
         ));
     }
-    if let Err(reason) = stop_with_parent() {
-        eprintln!("error: {reason}");
-        return ExitCode::from(130);
+    if stop_on_stdin_eof_requested {
+        stop_on_stdin_eof();
     }
     let overlay = overlay_file(config_overlay);
     let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {

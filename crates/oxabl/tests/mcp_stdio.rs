@@ -1264,12 +1264,114 @@ fn a_build_of_a_server_that_was_killed_stops_with_its_workers() {
     common::assert_gone(&pids, Duration::from_secs(15));
 }
 
+/// Waits until the fake worker of `built` has started and returns its pid.
+fn hung_worker(built: &Built) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while built.compiled().is_empty() {
+        assert!(Instant::now() < deadline, "the build never started");
+        thread::sleep(Duration::from_millis(25));
+    }
+    *common::started_pids(&built.log())
+        .first()
+        .expect("the log names the worker")
+}
+
+#[test]
+fn a_build_with_the_stdin_flag_stops_as_a_sigint_does_when_its_stdin_ends() {
+    let built = project("");
+    built.workers("count = 1\ncancel_grace = \"1s\"");
+    built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
+    let mut child = built
+        .command(&["--stop-on-stdin-eof"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let worker = hung_worker(&built);
+    // The workers get a stdin of their own, not the pipe of the build.
+    let own = std::fs::read_link(format!("/proc/{}/fd/0", child.id())).unwrap();
+    let theirs = std::fs::read_link(format!("/proc/{worker}/fd/0")).unwrap();
+    assert_ne!(own, theirs, "the worker holds the stdin of the build");
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "stopped with stdin open"
+    );
+
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+
+    assert_eq!(status.code(), Some(130), "{status}");
+    common::assert_gone(&[worker], Duration::from_secs(15));
+}
+
+#[test]
+fn a_plain_build_with_stdin_at_its_end_does_not_stop() {
+    let built = project("");
+    built.workers("count = 1");
+    built.write("src/slow.p", "/* FAKE-SLOW */\nMESSAGE \"slow\".\n");
+
+    // `spawn` gives the build a stdin at its end.
+    let output = built.spawn(&[]).wait_with_output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(built.compiled().len() > 1, "{:?}", built.compiled());
+}
+
+/// A build that the test started and that a failed assertion must not leave
+/// behind: on drop it gets a `SIGINT`, and the workers it named are killed when
+/// they outlive it.
+struct StopOnDrop {
+    child: Child,
+    workers: Vec<u32>,
+}
+
+impl StopOnDrop {
+    fn new(child: Child) -> Self {
+        Self {
+            child,
+            workers: Vec::new(),
+        }
+    }
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            Command::new("kill")
+                .args(["-INT", &self.child.id().to_string()])
+                .status()
+                .ok();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().ok().flatten().is_none() {
+            if Instant::now() >= deadline {
+                self.child.kill().ok();
+                self.child.wait().ok();
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        for pid in &self.workers {
+            let fake = std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("oxabl_fake_avm"));
+            if fake {
+                Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status()
+                    .ok();
+            }
+        }
+    }
+}
+
 #[test]
 fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     let built = project("-OXABL-TEST-LIMIT:mcp.lock-wait@0");
     built.workers("count = 1\ncancel_grace = \"1s\"");
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
-    let mut holder = built.spawn(&[]);
+    let mut holder = StopOnDrop::new(built.spawn(&[]));
     let deadline = Instant::now() + Duration::from_secs(60);
     while built.compiled().is_empty() {
         assert!(Instant::now() < deadline, "the other build never started");
@@ -1277,6 +1379,7 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     }
     let workers = common::started_pids(&built.log());
     assert!(!workers.is_empty(), "the log names the worker");
+    holder.workers = workers.clone();
     built.clear_log();
     let mut mcp = builder(&built);
 
@@ -1284,10 +1387,10 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
 
     // `SIGINT` lets the build stop its workers; a kill would leave them running.
     Command::new("kill")
-        .args(["-INT", &holder.id().to_string()])
+        .args(["-INT", &holder.child.id().to_string()])
         .status()
         .unwrap();
-    holder.wait().unwrap();
+    holder.child.wait().unwrap();
     common::assert_gone(&workers, Duration::from_secs(15));
     assert_eq!(answer["isError"], true, "{answer}");
     let text = answer["content"][0]["text"].as_str().unwrap();

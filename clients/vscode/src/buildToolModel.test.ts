@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   BUSY,
   BuildConfirmations,
+  CONFIRMATION_TTL_MS,
   TOOL_LOCK_WAIT_SECONDS,
   buildArgs,
   buildNotRun,
@@ -104,12 +105,44 @@ describe("buildPreparation", () => {
     expect(message).toContain(`variables ${span}.`);
   });
 
-  it("lists at most ten environment entries and counts the rest", () => {
-    const env = Object.fromEntries(Array.from({ length: 13 }, (_, at) => [`V${String(at).padStart(2, "0")}`, "1"]));
-    const message = buildPreparation({ ...plan, env }, true, undefined).confirmation?.message ?? "";
-    expect(message).toContain("`V09=1`");
-    expect(message).not.toContain("V10");
-    expect(message).toContain("and 3 more.");
+  it("lists every name, so that an entry cannot hide behind padding", () => {
+    const env = Object.fromEntries(Array.from({ length: 13 }, (_, at) => [`A${String(at).padStart(2, "0")}`, "1"]));
+    env.LD_PRELOAD = "/tmp/x.so";
+    const prepared = buildPreparation({ ...plan, env }, true, undefined);
+    const message = prepared.confirmation?.message ?? "";
+    for (const name of Object.keys(env)) {
+      expect(message).toContain(`\`${name}=`);
+    }
+    expect(prepared.complete).toBe(true);
+  });
+
+  it("cuts a long value and keeps its name", () => {
+    const message = buildPreparation({ ...plan, env: { PROPATH: "x".repeat(500) } }, true, undefined).confirmation?.message ?? "";
+    expect(message).toContain("`PROPATH=");
+    expect(message).toContain("…`");
+    expect(message).not.toContain("x".repeat(100));
+  });
+
+  it("shows the names alone when the values do not fit, and still lists every one", () => {
+    const env = Object.fromEntries(Array.from({ length: 40 }, (_, at) => [`VARIABLE_${String(at).padStart(2, "0")}`, "y".repeat(60)]));
+    const prepared = buildPreparation({ ...plan, env }, true, undefined);
+    const message = prepared.confirmation?.message ?? "";
+    expect(message).toContain("(the values are not shown)");
+    for (const name of Object.keys(env)) {
+      expect(message).toContain(`\`${name}\``);
+    }
+    expect(prepared.complete).toBe(true);
+  });
+
+  it("says that the list is cut when even the names do not fit, and marks the question incomplete", () => {
+    const env = Object.fromEntries(Array.from({ length: 400 }, (_, at) => [`VARIABLE_NUMBER_${String(at).padStart(4, "0")}`, "1"]));
+    const prepared = buildPreparation({ ...plan, env }, true, undefined);
+    expect(prepared.confirmation?.message).toMatch(/and \d+ more \(the list is cut\)/);
+    expect(prepared.complete).toBe(false);
+  });
+
+  it("marks a name too long to show whole as a cut list", () => {
+    expect(buildPreparation({ ...plan, env: { ["N".repeat(150)]: "1" } }, true, undefined).complete).toBe(false);
   });
 
   it("names the first three files and counts the rest", () => {
@@ -214,6 +247,22 @@ describe("BuildConfirmations", () => {
     asked.remember({}, plan);
     asked.remember({}, undefined);
     expect(asked.take({})).toBeUndefined();
+  });
+
+  it("forgets a question after its time: it may have been denied, not answered", () => {
+    let now = 1_000;
+    const asked = new BuildConfirmations(() => now);
+    asked.remember({}, plan);
+    now += CONFIRMATION_TTL_MS + 1;
+    expect(asked.take({})).toBeUndefined();
+  });
+
+  it("gives a question that waited less than its time", () => {
+    let now = 1_000;
+    const asked = new BuildConfirmations(() => now);
+    asked.remember({}, plan);
+    now += CONFIRMATION_TTL_MS - 1;
+    expect(asked.take({})).toBe(plan);
   });
 
   it("keeps a bounded number of questions", () => {

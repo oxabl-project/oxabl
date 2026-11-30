@@ -116,7 +116,7 @@ const loopBuild = () => state.spawned.find((run) => run.args.includes("--yield")
 const toolBuilds = () => state.spawned.filter((run) => !run.args.includes("--yield"));
 
 /** A window whose loop has a build running, and a tool call that waits for it. */
-async function waitingCall(): Promise<{ call: Promise<ToolBuild>; loop: Child; cancel: () => void }> {
+async function waitingCall(recheck?: () => Promise<string | undefined>): Promise<{ call: Promise<ToolBuild>; loop: Child; cancel: () => void }> {
   controller = new BuildController({
     log: { info() {}, warn() {} } as never,
     prepare: async () => "/bin/oxabl",
@@ -127,7 +127,7 @@ async function waitingCall(): Promise<{ call: Promise<ToolBuild>; loop: Child; c
   await controller.start();
   await vi.waitFor(() => expect(loopBuild()).toBeDefined());
   const own = token();
-  const call = controller.runTool(state.folder, [], own as never);
+  const call = controller.runTool(state.folder, [], own as never, recheck);
   return { call, loop: loopBuild()!, cancel: () => own.cancel() };
 }
 
@@ -159,6 +159,33 @@ afterEach(async () => {
 describe("a tool call that waits for the build of the loop", () => {
   it("starts its build when the loop's build ends on its own", async () => {
     const { call, loop } = await waitingCall();
+
+    loop.end(1);
+    await vi.waitFor(() => expect(toolBuilds()).toHaveLength(1));
+    (toolBuilds()[0].child as Child).end(0);
+
+    expect(await call).toMatchObject({ kind: "ran", exit: 0 });
+  });
+
+  it("checks the plan once it has the root, and starts no build that the check refuses", async () => {
+    let checked = 0;
+    const { call, loop } = await waitingCall(async () => {
+      checked++;
+      return "the setup changed";
+    });
+    await settle();
+    expect(checked).toBe(0);
+
+    loop.end(1);
+    await settle();
+
+    expect(await call).toEqual({ kind: "refused", reason: "the setup changed" });
+    expect(checked).toBe(1);
+    expect(toolBuilds()).toHaveLength(0);
+  });
+
+  it("starts its build when the check passes", async () => {
+    const { call, loop } = await waitingCall(async () => undefined);
 
     loop.end(1);
     await vi.waitFor(() => expect(toolBuilds()).toHaveLength(1));

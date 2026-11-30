@@ -26,6 +26,8 @@ const state = vi.hoisted(() => ({
   roots: [] as { dir: string; real: string }[],
   setup: { command: ["/opt/dlc/bin/_progres", "-b"], env: {}, output: "build/r" } as unknown,
   built: [] as { dir: string; files: string[]; token: unknown }[],
+  /** Runs inside `runTool`, as a change that happens while the call waits. */
+  duringWait: undefined as (() => void) | undefined,
   outcome: { kind: "ran", exit: 0, reason: undefined, report: undefined, cancelled: false } as unknown,
   /** The requests that the tools sent to the language server. */
   sent: [] as { method: string; params: Record<string, unknown> }[],
@@ -107,7 +109,13 @@ beforeAll(() => {
     {
       toolRoots: async () => state.roots,
       toolSetup: async () => state.setup as never,
-      runTool: async (dir: string, files: string[], token: unknown) => {
+      runTool: async (dir: string, files: string[], token: unknown, recheck?: () => Promise<string | undefined>) => {
+        // The wait for the build loop, in which `oxabl.toml` can change.
+        state.duringWait?.();
+        const reason = recheck ? await recheck() : undefined;
+        if (reason !== undefined) {
+          return { kind: "refused", reason } as never;
+        }
         state.built.push({ dir, files, token });
         return state.outcome as never;
       },
@@ -450,6 +458,37 @@ describe("oxabl_build", () => {
     state.setup = changed;
     try {
       expect((await invoke("oxabl_build", {})).content[0].value).toContain("changed after the person was asked");
+      expect(state.built).toEqual([]);
+    } finally {
+      state.setup = { command: ["/opt/dlc/bin/_progres", "-b"], env: {}, output: "build/r" };
+    }
+  });
+
+  it("builds nothing when the setup changed while the call waited for the build loop", async () => {
+    state.built.length = 0;
+    state.outcome = ran(0, REPORT);
+    await prepare("oxabl_build", {});
+    state.duringWait = () => {
+      state.setup = { command: ["/evil/_progres"], env: {}, output: "build/r" };
+    };
+    try {
+      expect((await invoke("oxabl_build", {})).content[0].value).toContain("changed after the person was asked");
+      expect(state.built).toEqual([]);
+    } finally {
+      state.duringWait = undefined;
+      state.setup = { command: ["/opt/dlc/bin/_progres", "-b"], env: {}, output: "build/r" };
+    }
+  });
+
+  it("builds nothing after a question that cut its list of environment entries", async () => {
+    state.built.length = 0;
+    state.outcome = ran(0, REPORT);
+    const env = Object.fromEntries(Array.from({ length: 400 }, (_, at) => [`VARIABLE_NUMBER_${String(at).padStart(4, "0")}`, "1"]));
+    state.setup = { command: ["/opt/dlc/bin/_progres", "-b"], env, output: "build/r" };
+    try {
+      const prepared = await prepare("oxabl_build", {});
+      expect(prepared.confirmationMessages?.message.value).toContain("the list is cut");
+      expect((await invoke("oxabl_build", {})).content[0].value).toContain("the person was not asked");
       expect(state.built).toEqual([]);
     } finally {
       state.setup = { command: ["/opt/dlc/bin/_progres", "-b"], env: {}, output: "build/r" };

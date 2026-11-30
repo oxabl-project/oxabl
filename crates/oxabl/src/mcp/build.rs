@@ -200,9 +200,13 @@ impl WorkerTools {
         Ok(answer(view_answer(&finished)))
     }
 
+    /// The child gets a pipe on its stdin and `--stop-on-stdin-eof`: the pipe
+    /// closes when this server ends in any way, and the child then stops as a
+    /// `SIGINT` does.
     fn base_args(&self) -> Vec<OsString> {
         vec![
             "build".into(),
+            "--stop-on-stdin-eof".into(),
             "--root".into(),
             self.root.clone().into_os_string(),
         ]
@@ -262,10 +266,9 @@ impl WorkerTools {
         command
             .args(args)
             .current_dir(&self.root)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        stop_with_parent(&mut command);
         let mut child = command.spawn().map_err(|error| {
             RpcError::new(
                 INTERNAL_ERROR,
@@ -394,18 +397,6 @@ fn read_in_thread(
         sender.send((kept, cut)).ok();
     });
     receiver
-}
-
-/// Ask the `oxabl build` child to stop with this server: it sets a parent death
-/// signal on itself at its start (`stop_with_parent_requested`), so a server that
-/// crashes or is killed leaves no build with no owner. The child checks that this
-/// process is still its parent, so a server that ended before the child started
-/// stops it too.
-fn stop_with_parent(command: &mut Command) {
-    command.env(
-        crate::build_cmd::STOP_WITH_PARENT,
-        std::process::id().to_string(),
-    );
 }
 
 /// Wait for `child`, looking at the cancellation of the call every [`POLL`].

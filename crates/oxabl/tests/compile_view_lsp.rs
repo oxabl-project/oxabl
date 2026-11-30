@@ -462,7 +462,7 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
     let mut session = Session::start(dir.path());
     let a = canonical(&dir.path().join("src/a.p"));
     session.open(&a, "/* FAKE-HANG */\n");
-    send_view(&mut session, &a);
+    let hung = send_view(&mut session, &a);
     wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
     let slow = canonical(&dir.path().join("src/inc.i"));
     session.open(
@@ -479,6 +479,15 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
             json!({"textDocument": {"uri": file_uri(path)}}),
         );
         assert!(answer.get("error").is_none(), "{answer}");
+    }
+
+    // The hung compile ends with the test, so that no worker is left running.
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": hung}
+    }));
+    session.wait_for(|m| m["id"] == json!(hung));
+    for pid in worker_pids(dir.path()) {
+        wait_until("a stopped worker", || !session::is_running(pid));
     }
 }
 

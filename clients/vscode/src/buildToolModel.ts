@@ -5,7 +5,7 @@
 
 import * as path from "node:path";
 
-import { bound, codeSpan, envText, type Preparation } from "./lmToolsModel";
+import { bound, codeSpan, envSummary, type Preparation } from "./lmToolsModel";
 import { isInside } from "./roots";
 
 /** The most failed units, and the most messages of one unit, that an answer lists. */
@@ -107,13 +107,15 @@ export function buildPreparation(plan: BuildPlan | undefined, trusted: boolean, 
     plan.files.length === 0
       ? "It builds what changed."
       : `It treats ${plan.files.length} named file${plan.files.length === 1 ? "" : "s"} as changed (${shown.join(", ")}${plan.files.length > 3 ? ", …" : ""}).`;
+  const env = envSummary(plan.env);
   return {
     invocationMessage: `Building ${plan.root} with the OpenEdge compiler`,
+    complete: env.complete,
     confirmation: {
       title: "Build with OpenEdge?",
       message:
         `Build the project in ${codeSpan(plan.root, "end")} and write r-code ${where}? ` +
-        `This runs ${codeSpan(plan.command.join(" "))} (an OpenEdge AVM, which may take a license seat). ${envText(plan.env)} ${files}`,
+        `This runs ${codeSpan(plan.command.join(" "))} (an OpenEdge AVM, which may take a license seat). ${env.text} ${files}`,
     },
   };
 }
@@ -128,15 +130,26 @@ export function samePlan(a: BuildPlan, b: BuildPlan): boolean {
 /** The most questions that wait for their call. */
 const MAX_REMEMBERED = 64;
 
+/** How long a question waits for its call, in milliseconds. */
+export const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
+
 /**
  * What the person was asked before each `oxabl_build` call: the call builds that
  * plan and no other. `prepareInvocation` remembers the plan of its question and
  * `invoke` takes it once. A call with no plan (the setup could not be read, no
  * question was asked) builds nothing, so a failure of the question never lets a
  * build through without it. The key is the input of the call, as the model gave it.
+ * A plan is kept for `CONFIRMATION_TTL_MS`.
+ *
+ * A remembered plan means that a question was put, not that the person answered
+ * it: VS Code puts no dialog for an auto-approved tool, and it gives the call no
+ * signal that tells the two apart. The wait limit stops a question that the
+ * person denied from approving a later call.
  */
 export class BuildConfirmations {
-  private readonly plans = new Map<string, BuildPlan>();
+  private readonly plans = new Map<string, { plan: BuildPlan; at: number }>();
+
+  constructor(private readonly now: () => number = Date.now) {}
 
   /** The question of `input` asked about `plan`; `undefined` when it asked nothing that a build may follow. */
   remember(input: unknown, plan: BuildPlan | undefined): void {
@@ -145,18 +158,18 @@ export class BuildConfirmations {
     if (plan === undefined) {
       return;
     }
-    this.plans.set(key, plan);
+    this.plans.set(key, { plan, at: this.now() });
     if (this.plans.size > MAX_REMEMBERED) {
       this.plans.delete(this.plans.keys().next().value as string);
     }
   }
 
-  /** The plan that was asked for `input`; a plan is taken once. */
+  /** The plan that was asked for `input`; a plan is taken once, and not after its time. */
   take(input: unknown): BuildPlan | undefined {
     const key = JSON.stringify(canonical(input));
-    const plan = this.plans.get(key);
+    const kept = this.plans.get(key);
     this.plans.delete(key);
-    return plan;
+    return kept !== undefined && this.now() - kept.at <= CONFIRMATION_TTL_MS ? kept.plan : undefined;
   }
 }
 

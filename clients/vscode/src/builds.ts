@@ -60,6 +60,7 @@ export type ToolBuild =
   | { kind: "busy" }
   | { kind: "cancelled" }
   | { kind: "no-binary" }
+  | { kind: "refused"; reason: string }
   | { kind: "ran"; exit: number; reason: string | undefined; report: string | undefined; cancelled: boolean };
 
 class Root {
@@ -247,9 +248,10 @@ export class BuildController implements vscode.Disposable {
    * (the build is up to date work, so the call then finds little to do), and the
    * loop starts no build of the root while the call runs. A second call of the tool
    * for the root is told that a build runs. `token` stops the build as the editor's
-   * cancel does.
+   * cancel does. `recheck` runs once the root is granted, right before the build
+   * starts, and a text it returns refuses the build (`refused`).
    */
-  async runTool(dir: string, files: string[], token: vscode.CancellationToken): Promise<ToolBuild> {
+  async runTool(dir: string, files: string[], token: vscode.CancellationToken, recheck?: () => Promise<string | undefined>): Promise<ToolBuild> {
     const root = this.roots.get(dir);
     if (!root) {
       return { kind: "no-root" };
@@ -269,6 +271,14 @@ export class BuildController implements vscode.Disposable {
       }
       try {
         // The root may have been granted at once, or between the cancel and now.
+        if (root.toolAborted) {
+          return { kind: "cancelled" };
+        }
+        // The setup that the person was asked about may have changed during the wait.
+        const reason = recheck ? await recheck() : undefined;
+        if (reason !== undefined) {
+          return { kind: "refused", reason };
+        }
         return root.toolAborted ? { kind: "cancelled" } : await this.buildForTool(root, files, token);
       } finally {
         release();

@@ -61,11 +61,14 @@ interface Target {
   root: string | undefined;
 }
 
+const CHANGED = "oxabl_build did not build: the project, its files, its worker command or its environment changed after the person was asked. Ask again.";
+
 /** The part of the build loop that `oxabl_build` uses (`BuildController`). */
 export interface ToolBuilds {
   toolRoots(): Promise<RootEntry[]>;
   toolSetup(dir: string): Promise<ToolSetup | { error: string }>;
-  runTool(dir: string, files: string[], token: vscode.CancellationToken): Promise<ToolBuild>;
+  /** `recheck` runs when the root is granted, right before the build starts; a text it returns refuses the build. */
+  runTool(dir: string, files: string[], token: vscode.CancellationToken, recheck?: () => Promise<string | undefined>): Promise<ToolBuild>;
 }
 
 /** The part of the clients that the tools use. */
@@ -133,7 +136,8 @@ async function prepare(
   if (name === "oxabl_build") {
     const asked = await prepareBuild(clients, builds, input);
     // Only a plan that the person is asked about may be built.
-    confirmations.remember(input, asked.preparation.confirmation ? asked.plan : undefined);
+    // A question that cut its list of entries did not show what runs, so no build may follow it.
+    confirmations.remember(input, asked.preparation.confirmation && asked.preparation.complete !== false ? asked.plan : undefined);
     prepared = asked.preparation;
   } else {
     let facts: BuildFacts | undefined;
@@ -478,14 +482,21 @@ async function buildTool(
   }
   // Fail closed: only the project, files, command and environment that the person was asked about are built.
   if (confirmed === undefined) {
-    return "oxabl_build did not build: the person was not asked what it would run (the question could not be put). Ask again.";
+    return "oxabl_build did not build: the person was not asked what it would run (the question could not be put in full, or at all). Ask again.";
   }
   if (!samePlan(confirmed, current.plan)) {
-    return "oxabl_build did not build: the project, its files, its worker command or its environment changed after the person was asked. Ask again.";
+    return CHANGED;
   }
   const resolved = current.plan;
-  const outcome = await builds.runTool(resolved.root, resolved.files, token);
+  // The call may wait for the build loop for a long time, and `oxabl.toml` can change meanwhile.
+  const recheck = async (): Promise<string | undefined> => {
+    const again = await currentPlan(clients, builds, input);
+    return "plan" in again && samePlan(confirmed, again.plan) ? undefined : CHANGED;
+  };
+  const outcome = await builds.runTool(resolved.root, resolved.files, token, recheck);
   switch (outcome.kind) {
+    case "refused":
+      return outcome.reason;
     case "busy":
       return BUSY;
     case "no-root":

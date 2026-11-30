@@ -536,25 +536,64 @@ export function parseCompileCommand(answer: unknown): WorkerSetup | undefined {
   return { command: command as string[], env: known ? (env as Record<string, string>) : undefined };
 }
 
-/** The most environment entries a question lists. */
-const MAX_SHOWN_ENV = 10;
+/** The longest list of environment entries a question shows, in characters of text. */
+const MAX_ENV_TEXT = 1500;
+/** The longest value of an entry that a question shows. A longer one is cut. */
+const MAX_ENV_VALUE = 60;
+/** The longest name of an entry that a question shows whole. */
+const MAX_ENV_NAME = 100;
+
+/** The environment of a question in words, and whether the text names every entry. */
+export interface EnvSummary {
+  text: string;
+  /** `false` when the list is cut: the person was not shown every name. */
+  complete: boolean;
+}
 
 /**
  * The environment of the worker command in the words of a question: each entry
  * (`NAME=value`) in a code span, since it is workspace content that changes what
- * runs (`LD_PRELOAD`, the `PROPATH` and the startup parameters of the AVM).
+ * runs (`LD_PRELOAD`, the `PROPATH` and the startup parameters of the AVM). Every
+ * name is listed and a long value may be cut. A list that does not fit in
+ * `MAX_ENV_TEXT` shows the names alone, and one that still does not fit is cut and
+ * `complete` is `false`: a plan whose question hid an entry is not to be built.
  */
-export function envText(env: Record<string, string> | undefined): string {
+export function envSummary(env: Record<string, string> | undefined): EnvSummary {
   if (env === undefined) {
-    return "Its environment variables could not be read.";
+    return { text: "Its environment variables could not be read.", complete: true };
   }
   const entries = Object.entries(env).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   if (entries.length === 0) {
-    return "It sets no environment variables.";
+    return { text: "It sets no environment variables.", complete: true };
   }
-  const shown = entries.slice(0, MAX_SHOWN_ENV).map(([name, value]) => codeSpan(`${name}=${value}`));
-  const more = entries.length > MAX_SHOWN_ENV ? ` and ${entries.length - MAX_SHOWN_ENV} more` : "";
-  return `It sets the environment variables ${shown.join(", ")}${more}.`;
+  const withValues = entries.map(([name, value]) => {
+    const flat = Array.from(value);
+    return codeSpan(`${name}=${flat.length > MAX_ENV_VALUE ? `${flat.slice(0, MAX_ENV_VALUE).join("")}…` : value}`);
+  });
+  const fits = (spans: string[]) => spans.join(", ").length <= MAX_ENV_TEXT;
+  const nameLong = entries.some(([name]) => Array.from(name).length > MAX_ENV_NAME);
+  if (fits(withValues) && !nameLong) {
+    return { text: `It sets the environment variables ${withValues.join(", ")}.`, complete: true };
+  }
+  const names = entries.map(([name]) => codeSpan(name));
+  if (fits(names) && !nameLong) {
+    return { text: `It sets the environment variables ${names.join(", ")} (the values are not shown).`, complete: true };
+  }
+  const shown: string[] = [];
+  let length = 0;
+  for (const name of names) {
+    if (length + name.length + 2 > MAX_ENV_TEXT) {
+      break;
+    }
+    shown.push(name);
+    length += name.length + 2;
+  }
+  return { text: `It sets the environment variables ${shown.join(", ")} and ${entries.length - shown.length} more (the list is cut).`, complete: false };
+}
+
+/** `envSummary`, as text. */
+export function envText(env: Record<string, string> | undefined): string {
+  return envSummary(env).text;
 }
 
 /** What the extension knows about a compile before it asks the person. */
@@ -577,6 +616,8 @@ export interface Preparation {
   invocationMessage: string;
   /** Markdown. Every piece of it that the model can choose is in a code span. */
   confirmation?: { title: string; message: string };
+  /** `false` when the question does not show everything that the call runs: no build may follow it. */
+  complete?: boolean;
 }
 
 /** What each compiling tool asks the compiler for, in the words of its question. */

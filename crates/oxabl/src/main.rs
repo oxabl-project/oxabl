@@ -676,6 +676,11 @@ enum Cli {
         #[arg(long, requires = "file")]
         stdin: bool,
 
+        /// Stop as `Ctrl-C` does when standard input ends. For a parent that
+        /// holds a pipe on it, so the build ends with its parent.
+        #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
+        stop_on_stdin_eof: bool,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -1090,6 +1095,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             view,
             check_syntax,
             stdin,
+            stop_on_stdin_eof,
             file,
         } => build_cmd::run(build_cmd::Options {
             plan,
@@ -1115,6 +1121,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 view.as_deref()
             },
             stdin,
+            stop_on_stdin_eof,
             file: file.as_deref(),
         }),
     }
