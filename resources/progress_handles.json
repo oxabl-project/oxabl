@@ -248,10 +248,7 @@
         "XML-NODE-NAME-attribute.html",
         "XML-NODE-TYPE-attribute.html"
       ],
-      "methods": [
-        "BUFFER-VALUE-method.html",
-        "STRING-VALUE-method.html"
-      ]
+      "methods": []
     },
     {
       "title": "Call object handle",

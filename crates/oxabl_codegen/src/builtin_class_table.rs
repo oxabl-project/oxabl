@@ -8,7 +8,9 @@
 
 use std::fmt::Write as _;
 
-use crate::progress_docs::{BuiltinIndex, Member, TypeEntry, TypeKind};
+use crate::progress_docs::{
+    BuiltinIndex, Member, TypeEntry, TypeKind, is_identifier, strip_type_prefix,
+};
 
 /// The JSON the table is compiled from, relative to the workspace root.
 pub const JSON_PATH: &str = "resources/progress_builtin_classes.json";
@@ -23,7 +25,8 @@ struct Row<'a> {
     type_params: Vec<&'a str>,
     inherits: Option<&'a str>,
     implements: &'a [String],
-    url: String,
+    page: &'a str,
+    reference: bool,
     members: Vec<String>,
 }
 
@@ -83,9 +86,10 @@ fn supertype_fix(name: &str) -> Option<&'static str> {
         .map(|(_, parent)| *parent)
 }
 
-/// The URL of a type page. The `Progress.*` pages of the ABL Reference end
-/// in the kind of the type; the other pages are in the API reference.
-fn page_url(page: &str) -> String {
+/// Whether the page of a type is in the ABL Reference. Its `Progress.*`
+/// pages end in the kind of the type; the other pages are in the API
+/// reference.
+fn in_abl_reference(page: &str) -> bool {
     let stem = page.trim_end_matches(".html");
     let stem = stem.rsplit_once('_').map_or(stem, |(head, tail)| {
         if tail.bytes().all(|b| b.is_ascii_digit()) {
@@ -94,51 +98,108 @@ fn page_url(page: &str) -> String {
             stem
         }
     });
-    let bundle = if ["-class", "-interface", "-enumeration"]
+    ["-class", "-interface", "-enumeration"]
         .iter()
         .any(|kind| stem.ends_with(kind))
-    {
-        crate::progress_docs::ABL_REFERENCE_BUNDLE_ID
+}
+
+/// The name of a member as a line of the table: an ABL identifier, after the
+/// `Type:` prefix that a page can put before it. Anything else is text of
+/// the page that is no name, and no table is written with it.
+fn member_name<'a>(class: &str, name: &'a str) -> Result<&'a str, String> {
+    let bare = strip_type_prefix(name);
+    if is_identifier(bare) {
+        Ok(bare)
     } else {
-        crate::progress_docs::DEFAULT_BUNDLE_ID
+        Err(format!(
+            "{class}: the member name {name:?} is not an ABL identifier"
+        ))
+    }
+}
+
+/// A type as the table writes it, or `?` for the text of a page that is no
+/// type name. The pages add the kind of a type to it (`Progress.Lang.Enum
+/// class`, `... enumeration`, `CLASS System.Enum`) and put the word
+/// `EXTENT` after the type of an array.
+fn type_text(raw: &str) -> String {
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    let (extent, words) = match words.split_last() {
+        Some((&"EXTENT", rest)) => (true, rest),
+        _ => (false, &words[..]),
     };
-    format!("https://docs-be.progress.com/bundle/{bundle}/page/{page}")
+    let words = match words {
+        [first, rest @ ..] if first.eq_ignore_ascii_case("CLASS") && !rest.is_empty() => rest,
+        _ => words,
+    };
+    let words = match words {
+        [rest @ .., last]
+            if !rest.is_empty()
+                && ["class", "interface", "enumeration"]
+                    .iter()
+                    .any(|kind| last.eq_ignore_ascii_case(kind)) =>
+        {
+            rest
+        }
+        _ => words,
+    };
+    let [name] = words else {
+        return "?".to_string();
+    };
+    let base = name.strip_suffix("[]").unwrap_or(name);
+    let simple = base.split_once('<').map_or(base, |(head, _)| head);
+    if !simple.split('.').all(is_identifier) || base.contains('<') && !base.ends_with('>') {
+        return "?".to_string();
+    }
+    if extent {
+        format!("{name} EXTENT")
+    } else {
+        (*name).to_string()
+    }
 }
 
 /// The members of `entry` as lines of `BUILTIN_MEMBERS`: methods, then
 /// properties, then events, then enum members, each sorted by name. An enum
 /// member is a static property of the enum `class`.
-fn member_lines(class: &str, entry: &TypeEntry) -> Vec<String> {
+fn member_lines(class: &str, entry: &TypeEntry) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for method in &entry.methods {
-        let returns = method.return_type.as_deref().unwrap_or("VOID");
+        let returns = method
+            .return_type
+            .as_deref()
+            .map_or_else(|| "VOID".to_string(), type_text);
         lines.push(format!(
             "METHOD {}{}({}) AS {returns}",
             statik(method),
-            method.name,
+            member_name(class, &method.name)?,
             params(method)
         ));
     }
     for property in &entry.properties {
-        let ty = property.return_type.as_deref().unwrap_or("?");
+        let ty = property
+            .return_type
+            .as_deref()
+            .map_or_else(|| "?".to_string(), type_text);
         lines.push(format!(
             "PROPERTY {}{} AS {ty}",
             statik(property),
-            property.name
+            member_name(class, &property.name)?
         ));
     }
     for event in &entry.events {
         lines.push(format!(
             "EVENT {}{}({})",
             statik(event),
-            event.name,
+            member_name(class, &event.name)?,
             params(event)
         ));
     }
     for name in &entry.enum_members {
-        lines.push(format!("PROPERTY STATIC {name} AS {class}"));
+        lines.push(format!(
+            "PROPERTY STATIC {} AS {class}",
+            member_name(class, name)?
+        ));
     }
-    lines
+    Ok(lines)
 }
 
 fn statik(member: &Member) -> &'static str {
@@ -150,9 +211,12 @@ fn params(member: &Member) -> String {
     member
         .params
         .iter()
-        .map(|p| match &p.name {
-            Some(name) => format!("{name} AS {}", p.type_name),
-            None => p.type_name.clone(),
+        .map(|p| {
+            let ty = type_text(&p.type_name);
+            match &p.name {
+                Some(name) if is_identifier(name) => format!("{name} AS {ty}"),
+                _ => ty,
+            }
         })
         .collect::<Vec<_>>()
         .join(", ")
@@ -160,12 +224,12 @@ fn params(member: &Member) -> String {
 
 /// Generate `builtin_classes.rs` from `index`.
 pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
-    let mut rows: Vec<Row> = index
+    let mut rows: Vec<Row<'_>> = index
         .types
         .iter()
         .map(|(name, entry)| {
             let (base, type_params) = split_generic(name);
-            Row {
+            Ok(Row {
                 key: base.to_ascii_lowercase(),
                 name: base,
                 kind: match entry.kind {
@@ -176,11 +240,12 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
                 type_params,
                 inherits: entry.inherits.as_deref().or_else(|| supertype_fix(base)),
                 implements: &entry.implements,
-                url: page_url(&entry.page),
-                members: member_lines(base, entry),
-            }
+                page: &entry.page,
+                reference: in_abl_reference(&entry.page),
+                members: member_lines(base, entry)?,
+            })
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     rows.sort_by(|a, b| a.key.cmp(&b.key));
     if let Some(pair) = rows.windows(2).find(|w| w[0].key == w[1].key) {
         return Err(format!(
@@ -193,8 +258,12 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
     out.push_str("// Generated by oxabl_codegen - DO NOT EDIT\n\n");
     let _ = writeln!(
         out,
-        "//! The documented OpenEdge {} built-in classes, interfaces and enums.",
-        index.version
+        "//! The documented built-in classes, interfaces and enums. The `OpenEdge.*` and `Ccs.*`\n\
+         //! types, with their members, are from the OpenEdge {} API reference; the `Progress.*`\n\
+         //! types, with their members, are from the ABL Reference, which is the current docs\n\
+         //! (OpenEdge 13.1 when they were crawled), so a `Progress.*` member that is new after\n\
+         //! {} is listed.",
+        index.version, index.version
     );
     out.push_str(
         "//!
@@ -202,7 +271,8 @@ pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
 //! `cargo run -p oxabl_codegen -- builtin-class-table`. A name is looked up
 //! case-insensitively and without its generic parameters, the way ABL source
 //! names a type: `progress.collections.hashmap` finds `HashMap<K,V>`.
-//! The members are lines of ABL-like text, read on a completion request only.
+//! The members are lines of ABL-like text in one string, read on a completion
+//! request only.
 
 use std::cmp::Ordering;
 
@@ -224,18 +294,33 @@ pub struct BuiltinClass {
     pub inherits: Option<&'static str>,
     /// The implemented interfaces, as documented.
     pub implements: &'static [&'static str],
-    /// The reference page of the type.
-    pub url: &'static str,
-    /// The range of its own members in `BUILTIN_MEMBERS`.
+    /// The file name of its reference page.
+    page: &'static str,
+    /// The page is in the ABL Reference, else in the API reference.
+    reference: bool,
+    /// The byte range of its own members in `BUILTIN_MEMBERS`.
     members: (u32, u32),
 }
 
 impl BuiltinClass {
+    /// The reference page of the type.
+    pub fn url(&self) -> String {
+        let bundle = if self.reference {
+            \"abl-reference\"
+        } else {
+            \"openedge-abl-api-reference-128\"
+        };
+        format!(
+            \"https://docs-be.progress.com/bundle/{bundle}/page/{}\",
+            self.page
+        )
+    }
+
     /// The members the type documents itself, not the inherited ones, as
     /// lines that [`BuiltinMember::parse`](crate::BuiltinMember::parse) reads.
-    pub fn member_lines(&self) -> &'static [&'static str] {
+    pub fn member_lines(&self) -> impl Iterator<Item = &'static str> {
         let (start, end) = self.members;
-        &BUILTIN_MEMBERS[start as usize..end as usize]
+        BUILTIN_MEMBERS[start as usize..end as usize].split_terminator('\\n')
     }
 }
 
@@ -285,22 +370,26 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
         }
         let implements: Vec<&str> = row.implements.iter().map(String::as_str).collect();
         out.push_str(&str_slice("implements", &implements, 8));
-        out.push_str(&format!("        url: {:?},\n", row.url));
-        let end = start + row.members.len();
+        out.push_str(&format!("        page: {:?},\n", row.page));
+        out.push_str(&format!("        reference: {},\n", row.reference));
+        let end = start + row.members.iter().map(|line| line.len() + 1).sum::<usize>();
         out.push_str(&format!("        members: ({start}, {end}),\n"));
         start = end;
         out.push_str("    },\n");
     }
     out.push_str("];\n\n");
+    let lines: usize = rows.iter().map(|row| row.members.len()).sum();
     out.push_str(&format!(
-        "/// The members of each type, in the order of `BUILTIN_CLASSES` ({start} lines).\npub(crate) static BUILTIN_MEMBERS: &[&str] = &[\n"
+        "/// The members of each type, one line each ({lines} lines, {start} bytes), in the order of\n\
+         /// `BUILTIN_CLASSES`. One string holds them all, so the table needs no pointer for each line.\n\
+         pub(crate) static BUILTIN_MEMBERS: &str = \"\\\n"
     ));
     for row in &rows {
         for line in &row.members {
-            out.push_str(&format!("    {line:?},\n"));
+            out.push_str(&format!("{}\\n\\\n", line.escape_debug()));
         }
     }
-    out.push_str("];\n");
+    out.push_str("\";\n");
     Ok(out)
 }
 
@@ -341,5 +430,119 @@ mod tests {
                 "        implements: &[\n            {long:?},\n            {long:?},\n        ],\n"
             )
         );
+    }
+
+    fn member(name: &str, return_type: Option<&str>, params: &[(Option<&str>, &str)]) -> Member {
+        Member {
+            name: name.to_string(),
+            return_type: return_type.map(str::to_string),
+            params: params
+                .iter()
+                .map(|(name, ty)| crate::progress_docs::Param {
+                    name: name.map(str::to_string),
+                    type_name: ty.to_string(),
+                })
+                .collect(),
+            is_static: false,
+            is_abstract: false,
+            is_final: false,
+        }
+    }
+
+    fn index_with(methods: Vec<Member>, properties: Vec<Member>) -> BuiltinIndex {
+        let entry = TypeEntry {
+            kind: TypeKind::Class,
+            package: "Progress.Lang".to_string(),
+            page: "Progress.Lang.Thing-class.html".to_string(),
+            inherits: None,
+            implements: Vec::new(),
+            is_abstract: false,
+            is_final: false,
+            constructors: Vec::new(),
+            methods,
+            properties,
+            events: Vec::new(),
+            enum_members: Vec::new(),
+        };
+        BuiltinIndex {
+            bundle_ids: vec!["abl-reference".to_string()],
+            version: "12.8".to_string(),
+            generated_at: String::new(),
+            packages: Vec::new(),
+            types: [("Progress.Lang.Thing".to_string(), entry)].into(),
+        }
+    }
+
+    #[test]
+    fn a_member_name_that_is_no_identifier_is_refused() {
+        for bad in [
+            "file-name at line line-number",
+            "&ltFile> Files",
+            "Name\nproperty",
+            "",
+            "[ return-value = ] class-reference:Invoke",
+        ] {
+            let index = index_with(Vec::new(), vec![member(bad, Some("CHARACTER"), &[])]);
+            let error = generate(&index).unwrap_err();
+            assert!(error.contains("not an ABL identifier"), "{bad}: {error}");
+            let index = index_with(vec![member(bad, None, &[])], Vec::new());
+            assert!(generate(&index).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_type_prefix_of_a_member_name_is_stripped() {
+        let index = index_with(
+            vec![member("EnumHelper:Add", Some("INT64"), &[])],
+            Vec::new(),
+        );
+        let table = generate(&index).unwrap();
+        assert!(table.contains("METHOD Add() AS INT64\\n"), "{table}");
+        assert!(!table.contains("EnumHelper"));
+    }
+
+    #[test]
+    fn the_text_of_a_page_is_not_written_as_a_type() {
+        let cases = [
+            (
+                "Progress.Reflect.Method class EXTENT",
+                "Progress.Reflect.Method EXTENT",
+            ),
+            (
+                "Progress.Reflect.AccessMode enumeration",
+                "Progress.Reflect.AccessMode",
+            ),
+            ("CLASS System.Enum", "System.Enum"),
+            ("CHARACTER[]", "CHARACTER[]"),
+            (
+                "Progress.Collections.IMap<K,V>",
+                "Progress.Collections.IMap<K,V>",
+            ),
+            ("Enum type", "?"),
+            ("The type of the data member", "?"),
+            ("INTEGER )", "?"),
+            ("[", "?"),
+        ];
+        for (raw, wanted) in cases {
+            assert_eq!(type_text(raw), wanted, "{raw}");
+        }
+        let index = index_with(
+            vec![member(
+                "Run",
+                Some("Any data type"),
+                &[(Some("x y"), "INTEGER"), (None, "Enum type")],
+            )],
+            Vec::new(),
+        );
+        let table = generate(&index).unwrap();
+        assert!(table.contains("METHOD Run(INTEGER, ?) AS ?\\n"), "{table}");
+    }
+
+    #[test]
+    fn the_header_says_which_docs_each_part_comes_from() {
+        let table = generate(&index_with(Vec::new(), Vec::new())).unwrap();
+        assert!(table.contains("12.8 API reference"));
+        assert!(table.contains("the ABL Reference"));
+        assert!(table.contains("13.1"));
     }
 }

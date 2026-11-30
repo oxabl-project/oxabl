@@ -917,6 +917,7 @@ impl<'a> Walker<'a> {
                     SymbolFlags::CATCH_VARIABLE,
                     None,
                 );
+                self.symbols.mark_has_class_typed_decl();
                 self.walk_block(*body, cs);
             }
             StatementKind::Finally { body } => {
@@ -2165,6 +2166,11 @@ enum ClassTypedDecl {
     /// that might know it. Carries the declared symbol, the class name as
     /// written, and a span to hang a synthesized symbol on.
     Foreign(SymbolId, IndexName, VirtualSpan),
+    /// The variable of a `CATCH` block, in the scope given, and the class it
+    /// names as written. Only a documented built-in class is recorded, for
+    /// completion: the variable keeps its `Unknown` type, so no check reads
+    /// a new fact.
+    Catch(SymbolId, ScopeId, String),
 }
 
 /// What the enclosing class's inherited surface says about a name.
@@ -2956,6 +2962,12 @@ impl<'a> ResolveWalker<'a> {
         for decl in decls {
             match decl {
                 ClassTypedDecl::Local(sid, rt) => self.symbols.get_mut(sid).data_type = Some(rt),
+                ClassTypedDecl::Catch(sid, scope, raw) => {
+                    let span = self.symbols.get(sid).name_span;
+                    if let TypeLookup::Builtin(class) = self.resolve_type_name(&raw, scope, span) {
+                        self.symbols.record_builtin_type(sid, class);
+                    }
+                }
                 // A class only the workspace knows. Written into `data_type`
                 // exactly as the local branch above does: the declaration's type
                 // *is* that class, and holding the link in a side map instead was
@@ -3018,6 +3030,19 @@ impl<'a> ResolveWalker<'a> {
                 } => return_type.class_name().and_then(|class_name| {
                     self.class_upgrade_in_ns(class_name, scope, NamespaceId::Functions, name)
                 }),
+                StatementKind::Catch {
+                    error_var,
+                    error_type,
+                    ..
+                } => self
+                    .find_child_scope(scope, stmt.id, ScopeKind::Catch)
+                    .and_then(|cs| {
+                        let sym = self
+                            .tree
+                            .get(cs)
+                            .get_in(NamespaceId::Values, self.fid(error_var)?)?;
+                        Some(ClassTypedDecl::Catch(sym, scope, error_type.clone()))
+                    }),
                 // Each declaration of an overload set is its own symbol, found
                 // by its declaration node rather than by its name.
                 StatementKind::Method {

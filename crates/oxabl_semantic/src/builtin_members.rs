@@ -125,7 +125,7 @@ pub const MAX_BUILTIN_SUPERTYPES: usize = 32;
 /// The members `class` reaches: its own, then those of its parent classes,
 /// then those of its interfaces, nearest first, each type once. A class with
 /// no documented parent inherits `Progress.Lang.Object`, as the language
-/// says. The second value is false when a supertype is not in the table (a
+/// says, and an enum with none `Progress.Lang.Enum`. The second value is false when a supertype is not in the table (a
 /// .NET type) or the walk stopped at its bound.
 pub fn builtin_surface(
     class: &'static BuiltinClass,
@@ -149,8 +149,7 @@ pub fn builtin_surface(
         members.extend(
             current
                 .member_lines()
-                .iter()
-                .filter_map(|line| BuiltinMember::parse(line))
+                .filter_map(BuiltinMember::parse)
                 .map(|member| (current, member)),
         );
         let parent = match current.inherits {
@@ -160,6 +159,8 @@ pub fn builtin_surface(
             {
                 Some("Progress.Lang.Object")
             }
+            // The documentation names no parent for one enum.
+            None if current.kind == crate::ClassKind::Enum => Some("Progress.Lang.Enum"),
             None => None,
         };
         for name in parent.into_iter().chain(current.implements.iter().copied()) {
@@ -213,13 +214,68 @@ mod tests {
         assert_eq!(BuiltinMember::parse("CONSTRUCTOR X()"), None);
     }
 
+    fn is_identifier(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+
     #[test]
-    fn every_line_of_the_table_reads() {
+    fn every_line_of_the_table_reads_and_has_the_name_of_a_member() {
         let lines = crate::builtin_classes::BUILTIN_MEMBERS;
-        assert!(lines.len() > 10_000);
-        for line in lines {
-            assert!(BuiltinMember::parse(line).is_some(), "{line}");
+        assert!(lines.lines().count() > 10_000);
+        for line in lines.lines() {
+            let member = BuiltinMember::parse(line).unwrap_or_else(|| panic!("{line}"));
+            assert!(is_identifier(member.name), "{line}");
         }
+    }
+
+    #[test]
+    fn the_members_that_the_pages_hide_behind_an_example_have_their_names() {
+        let names = |class: &str| -> Vec<&'static str> {
+            builtin_class(class)
+                .unwrap()
+                .member_lines()
+                .filter_map(BuiltinMember::parse)
+                .map(|m| m.name)
+                .collect()
+        };
+        assert!(names("Progress.Lang.ProError").contains(&"CallStack"));
+        for wanted in ["Invoke", "GetPropertyValue", "SetPropertyValue"] {
+            assert!(names("Progress.Lang.Class").contains(&wanted), "{wanted}");
+        }
+        assert!(names("Progress.Util.EnumHelper").contains(&"Add"));
+        assert!(names("OpenEdge.Core.Folder").contains(&"Files"));
+    }
+
+    /// `?`, or a dotted name with its generic arguments, `[]` and `EXTENT`.
+    fn is_type(ty: &str) -> bool {
+        let ty = ty.strip_suffix(" EXTENT").unwrap_or(ty);
+        let ty = ty.strip_suffix("[]").unwrap_or(ty);
+        let head = ty.split_once('<').map_or(ty, |(head, _)| head);
+        ty == "?" || head.split('.').all(is_identifier)
+    }
+
+    #[test]
+    fn no_type_of_the_table_is_the_text_of_a_page() {
+        for line in crate::builtin_classes::BUILTIN_MEMBERS.lines() {
+            let member = BuiltinMember::parse(line).unwrap();
+            let params = member.param_types();
+            let params = params.split(", ").filter(|t| !t.is_empty());
+            for ty in std::iter::once(member.ty).chain(params) {
+                assert!(ty.is_empty() || is_type(ty), "{ty:?} in {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_enum_without_a_parent_reaches_progress_lang_enum() {
+        let (members, complete) = builtin_surface(builtin_class("Progress.IO.ByteOrder").unwrap());
+        assert!(complete);
+        let names: Vec<&str> = members.iter().map(|(_, m)| m.name).collect();
+        assert!(names.contains(&"GetValue"), "{names:?}");
     }
 
     #[test]

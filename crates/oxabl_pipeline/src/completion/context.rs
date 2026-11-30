@@ -299,6 +299,19 @@ struct Window {
     after_branch: bool,
 }
 
+/// Whether the token `at` is in the header of a `DO`, `REPEAT` or `FOR`
+/// block, where a `:` that follows a frame, a browse or a stream name ends
+/// the header (`DO WITH FRAME f:`). An include or a macro in the statement
+/// also gives true: oxabl cannot read it, so it takes no list.
+pub(super) fn in_block_header(text: &str, tokens: &TokenStream<'_>, at: usize) -> bool {
+    match statement_window(text, tokens, at) {
+        None => true,
+        Some(window) => window.tokens.first().is_some_and(|first| {
+            matches!(tokens[*first].kind, Kind::Do | Kind::Repeat | Kind::KwFor)
+        }),
+    }
+}
+
 /// The statement window that ends before token `before`. `None` when it
 /// holds an include or macro reference: oxabl cannot read the statement as
 /// the compiler sees it.

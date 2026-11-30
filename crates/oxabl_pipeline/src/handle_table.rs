@@ -46,7 +46,13 @@ pub(crate) struct HandleAttribute {
     /// The access is read-only for every handle type.
     pub read_only: bool,
     pub summary: &'static str,
-    pub url: &'static str,
+}
+
+impl HandleAttribute {
+    /// The page in the ABL Reference.
+    pub fn url(&self) -> String {
+        format!("{PAGE_URL}{}.html", self.key)
+    }
 }
 
 /// One method page.
@@ -59,8 +65,16 @@ pub(crate) struct HandleMethod {
     /// The first syntax block of the page.
     pub syntax: &'static str,
     pub summary: &'static str,
-    pub url: &'static str,
 }
+
+impl HandleMethod {
+    /// The page in the ABL Reference.
+    pub fn url(&self) -> String {
+        format!("{PAGE_URL}{}.html", self.key)
+    }
+}
+
+const PAGE_URL: &str = "https://docs-be.progress.com/bundle/abl-reference/page/";
 
 /// Sorted by `name` (74 entries).
 pub(crate) static HANDLE_TYPES: &[HandleType] = &[
@@ -518,7 +532,7 @@ pub(crate) static HANDLE_TYPES: &[HandleType] = &[
             "XML-NODE-NAME-attribute",
             "XML-NODE-TYPE-attribute",
         ],
-        methods: &["BUFFER-VALUE-method", "STRING-VALUE-method"],
+        methods: &[],
     },
     HandleType {
         name: "BUTTON",
@@ -3367,7 +3381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The key label of the keyboard accelerator for the menu item.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ACCELERATOR-attribute.html",
     },
     HandleAttribute {
         key: "ACTIVE-attribute",
@@ -3376,7 +3389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether an individual data-relation between two ProDataSet object buffers is active or inactive. Set to TRUE to activate an individual data-relation. Set to FALSE to deactivate a data-relation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ACTIVE-attribute.html",
     },
     HandleAttribute {
         key: "ACTOR-attribute",
@@ -3385,7 +3397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the value of the actor attribute for the SOAP-header-entryref object as a URL. Identifies the recipient of a header element.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ACTOR-attribute.html",
     },
     HandleAttribute {
         key: "ADM-DATA-attribute",
@@ -3394,7 +3405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "An arbitrary string value associated with a persistent procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADM-DATA-attribute.html",
     },
     HandleAttribute {
         key: "AFTER-BUFFER-attribute",
@@ -3403,7 +3413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle to the default buffer of the after-image table that corresponds to the buffer of the before-image table currently associated with this buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AFTER-BUFFER-attribute.html",
     },
     HandleAttribute {
         key: "AFTER-ROWID-attribute",
@@ -3412,7 +3421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the ROWID of the row in the after-image table that is the current version of the row in the before-image table currently associated with this buffer handle. This row can be a new or modified row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AFTER-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "AFTER-TABLE-attribute",
@@ -3421,7 +3429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of the after-image table that corresponds to the before-image table currently associated with this temp-table handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AFTER-TABLE-attribute.html",
     },
     HandleAttribute {
         key: "ALLOW-COLUMN-SEARCHING-attribute",
@@ -3430,7 +3437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ALLOW-COLUMN-SEARCHING-attribute.html",
     },
     HandleAttribute {
         key: "ALWAYS-ON-TOP-attribute",
@@ -3439,7 +3445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ALWAYS-ON-TOP-attribute.html",
     },
     HandleAttribute {
         key: "AMBIGUOUS-attribute",
@@ -3448,7 +3453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether more than one record matched the FIND predicate.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AMBIGUOUS-attribute.html",
     },
     HandleAttribute {
         key: "APPL-ALERT-BOXES-attribute",
@@ -3457,7 +3461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Directs application messages to alert boxes or the default message area.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPL-ALERT-BOXES-attribute.html",
     },
     HandleAttribute {
         key: "APPL-CONTEXT-ID-attribute",
@@ -3466,7 +3469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the universally unique identifier (UUID) for the application context in effect for the current session, as a Base64 character string. The UUID is 22 characters in length (the two trailing Base64 pad characters are removed).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPL-CONTEXT-ID-attribute.html",
     },
     HandleAttribute {
         key: "APPSERVER-INFO-attribute",
@@ -3475,7 +3477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Connection parameter for the AppServer CONNECT( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPSERVER-INFO-attribute.html",
     },
     HandleAttribute {
         key: "APPSERVER-PASSWORD-attribute",
@@ -3484,7 +3485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Password parameter for the AppServer CONNECT( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPSERVER-PASSWORD-attribute.html",
     },
     HandleAttribute {
         key: "APPSERVER-USERID-attribute",
@@ -3493,7 +3493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Userid parameter for the AppServer CONNECT( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPSERVER-USERID-attribute.html",
     },
     HandleAttribute {
         key: "ASYNC-REQUEST-COUNT-attribute",
@@ -3502,7 +3501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of active asynchronous requests for the specified procedure or application server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ASYNC-REQUEST-COUNT-attribute.html",
     },
     HandleAttribute {
         key: "ASYNC-REQUEST-HANDLE-attribute",
@@ -3511,7 +3509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read Only",
         read_only: true,
         summary: "A handle to an asynchronous-request object providing information on an asynchronous invoke.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ASYNC-REQUEST-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "ASYNCHRONOUS-attribute",
@@ -3520,7 +3517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Makes a dynamic invoke asynchronously. That is, the INVOKE( ) method with ASYNCHRONOUS set to TRUE does dynamically what the RUN statement with the ASYNCHRONOUS option does statically.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ASYNCHRONOUS-attribute.html",
     },
     HandleAttribute {
         key: "ATTACHED-PAIRLIST-attribute",
@@ -3529,7 +3525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of field name pairs for fields in a ProDataSet temp-table buffer that are mapped to corresponding fields in an attached data-source object. This list includes only the field name pairs you specified with the most recently attached data-source object (in the order you specified them).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ATTACHED-PAIRLIST-attribute.html",
     },
     HandleAttribute {
         key: "ATTR-SPACE-attribute",
@@ -3538,7 +3533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "This attribute is deprecated.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ATTR-SPACE-attribute.html",
     },
     HandleAttribute {
         key: "ATTRIBUTE-NAMES-attribute",
@@ -3547,7 +3541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of an element's attribute names. The attribute names are contained in the XML document. If the element does not have any attributes, the empty string (\"\") is returned.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ATTRIBUTE-NAMES-attribute.html",
     },
     HandleAttribute {
         key: "AUDIT-EVENT-CONTEXT-attribute",
@@ -3556,7 +3549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The audit event context for a client-principal object. The AVM stores this application-defined audit context in the _Event-detail field in the audit record created for an audit event generated during user authentication with the SEAL( ) method, SECURITY-POLICY:SET-CLIENT( ) method, SET-DB-CLIENT function, or AUTHENTICATION-FAILED( ) method, and with the LOGOUT( ) method. If not specified, the _Event-detail field in the audit record is left blank.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUDIT-EVENT-CONTEXT-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-COMPLETION-attribute",
@@ -3565,7 +3557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-COMPLETION-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-DELETE-XML-attribute",
@@ -3574,7 +3565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Determines whether the X-document object handle is deleted on a new web request. The default is YES.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-DELETE-XML-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-DELETE-attribute",
@@ -3583,7 +3573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies whether a dynamic buffer and temp-table object associated with a ProDataSet object is automatically deleted when the ProDataSet object is deleted. Dynamic buffer and temp-table objects associated with a ProDataSet object are deleted when the ProDataSet object is deleted, by default.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-DELETE-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-END-KEY-attribute",
@@ -3592,7 +3581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Directs the AVM to apply the ENDKEY event to the current frame when a user chooses the button.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-END-KEY-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-GO-attribute",
@@ -3601,7 +3589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Directs the AVM to apply the GO event to the current frame when a user chooses the button.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-GO-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-INDENT-attribute",
@@ -3610,7 +3597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the text indentation behavior in the editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-INDENT-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-RESIZE-attribute",
@@ -3619,7 +3605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-RESIZE-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-RETURN-attribute",
@@ -3628,7 +3613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the behavior that occurs when a user types the last allowable character in the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-RETURN-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-SYNCHRONIZE-attribute",
@@ -3637,7 +3621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM automatically synchronizes a hierarchy of queries on a ProDataSet temp-table buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-SYNCHRONIZE-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-VALIDATE-attribute",
@@ -3646,7 +3629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies when the AVM runs the validation for a browse column.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-VALIDATE-attribute.html",
     },
     HandleAttribute {
         key: "AUTO-ZAP-attribute",
@@ -3655,7 +3637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies what happens to the existing contents of the widget when the user types new information into the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTO-ZAP-attribute.html",
     },
     HandleAttribute {
         key: "AVAILABLE-FORMATS-attribute",
@@ -3664,7 +3645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list of names that specify the formats available for the data currently stored in the clipboard.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AVAILABLE-FORMATS-attribute.html",
     },
     HandleAttribute {
         key: "AVAILABLE-attribute",
@@ -3673,7 +3653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a buffer contains a record.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AVAILABLE-attribute.html",
     },
     HandleAttribute {
         key: "BACKGROUND-attribute",
@@ -3682,7 +3661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Specifies the handle for the background iteration of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BACKGROUND-attribute.html",
     },
     HandleAttribute {
         key: "BASE-ADE-attribute",
@@ -3691,7 +3669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Sets the location of the ADE r-code directory. When set, the AVM adds the directory, followed by all the libraries (procedure libraries (.pl) and archive files (.apl)) in the directory, to the PROPATH.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BASE-ADE-attribute.html",
     },
     HandleAttribute {
         key: "BASIC-LOGGING-attribute",
@@ -3700,7 +3677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Turns on QryInfo logging for an individual query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BASIC-LOGGING-attribute.html",
     },
     HandleAttribute {
         key: "BATCH-MODE-attribute",
@@ -3709,7 +3685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the current ABL session is running in batch mode or interactive mode.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BATCH-MODE-attribute.html",
     },
     HandleAttribute {
         key: "BATCH-SIZE-attribute",
@@ -3718,7 +3693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum number of ProDataSet temp-table rows to retrieve in each FILL operation. The default value is zero (which retrieves all rows that satisfy the associated query).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BATCH-SIZE-attribute.html",
     },
     HandleAttribute {
         key: "BEFORE-BUFFER-attribute",
@@ -3727,7 +3701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle to the default buffer of the before-image table that corresponds to the buffer of the after-image table currently associated with this buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BEFORE-BUFFER-attribute.html",
     },
     HandleAttribute {
         key: "BEFORE-ROWID-attribute",
@@ -3736,7 +3709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the ROWID of the row in the before-image table that corresponds to the row in the after-image table currently associated with this buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BEFORE-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "BEFORE-TABLE-attribute",
@@ -3745,7 +3717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of the before-image table that corresponds to the after-image table currently associated with this temp-table handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BEFORE-TABLE-attribute.html",
     },
     HandleAttribute {
         key: "BGCOLOR-attribute",
@@ -3754,7 +3725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "BLANK-attribute",
@@ -3763,7 +3733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Suppresses the display of sensitive data in a field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BLANK-attribute.html",
     },
     HandleAttribute {
         key: "BLOCK-ITERATION-DISPLAY-attribute",
@@ -3772,7 +3741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Specifies if the Frame phrase of the frame contains the NO-HIDE option or if the frame has multiple iterations (is a DOWN frame).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BLOCK-ITERATION-DISPLAY-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-BOTTOM-CHARS-attribute",
@@ -3781,7 +3749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in character units, of the border at the bottom of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-BOTTOM-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-BOTTOM-PIXELS-attribute",
@@ -3790,7 +3757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in pixels, of the border at the bottom of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-BOTTOM-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-LEFT-CHARS-attribute",
@@ -3799,7 +3765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in character units, of the border at the left side of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-LEFT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-LEFT-PIXELS-attribute",
@@ -3808,7 +3773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in pixels, of the border at the left side of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-LEFT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-RIGHT-CHARS-attribute",
@@ -3817,7 +3781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in character units, of the border at the right side of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-RIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-RIGHT-PIXELS-attribute",
@@ -3826,7 +3789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in pixels, of the border at the right side of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-RIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-TOP-CHARS-attribute",
@@ -3835,7 +3797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in character units, of the border at the top of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-TOP-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "BORDER-TOP-PIXELS-attribute",
@@ -3844,7 +3805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The thickness, in pixels, of the border at the top of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BORDER-TOP-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "BOX-SELECTABLE-attribute",
@@ -3853,7 +3813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BOX-SELECTABLE-attribute.html",
     },
     HandleAttribute {
         key: "BOX-attribute",
@@ -3862,7 +3821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the widget has a graphical border around it.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BOX-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-CHARS-attribute",
@@ -3871,7 +3829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-FIELD-attribute",
@@ -3880,7 +3837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the browse column's buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-FIELD-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-GROUP-ID-attribute",
@@ -3889,7 +3845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The group ID (as an integer) of the tenant group to which the current record in the buffer specified by the buffer handle belongs. If the buffer does not contain a record from a tenant group, the function returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-GROUP-ID-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-GROUP-NAME-attribute",
@@ -3898,7 +3853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name (as a character string) of the tenant group to which the current record in the buffer specified by the buffer handle belongs. If the buffer does not contain a record from a tenant group, the function returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-GROUP-NAME-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-HANDLE-attribute",
@@ -3907,7 +3861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the buffer object to which the buffer-field belongs.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-LINES-attribute",
@@ -3916,7 +3869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-LINES-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-NAME-attribute",
@@ -3925,7 +3877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the buffer object to which the buffer-field object belongs.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-NAME-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-PARTITION-ID-attribute",
@@ -3934,7 +3885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The partition ID of the partition of the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-PARTITION-ID-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-TENANT-ID-attribute",
@@ -3943,7 +3893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The tenant ID (as an integer) of the tenant that owns the current record in the buffer specified by a buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-TENANT-ID-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-TENANT-NAME-attribute",
@@ -3952,7 +3901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the tenant (as a character string) that owns the current record in the buffer specified by a buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-TENANT-NAME-attribute.html",
     },
     HandleAttribute {
         key: "BUFFER-VALUE-method",
@@ -3961,7 +3909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The current value of a buffer-field object. If you modify the BUFFER-VALUE(), the AVM sets the buffer-field object to the new value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-VALUE-method.html",
     },
     HandleAttribute {
         key: "BYTES-READ-attribute",
@@ -3970,7 +3917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the number of bytes read from the socket via the last READ( ) method. If the last READ( ) method failed, this attribute will return 0.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BYTES-READ-attribute.html",
     },
     HandleAttribute {
         key: "BYTES-WRITTEN-attribute",
@@ -3979,7 +3925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the number of bytes written to the socket via the last WRITE( ) method. If the last WRITE( ) method failed, this attribute will return 0.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BYTES-WRITTEN-attribute.html",
     },
     HandleAttribute {
         key: "CACHE-attribute",
@@ -3988,7 +3933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies how many records a NO-LOCK query should hold in memory.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CACHE-attribute.html",
     },
     HandleAttribute {
         key: "CALL-NAME-attribute",
@@ -3997,7 +3941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The name of one of the following:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CALL-NAME-attribute.html",
     },
     HandleAttribute {
         key: "CALL-TYPE-attribute",
@@ -4006,7 +3949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The type of call, which must be the dynamic version of one of the following:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CALL-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "CAN-CREATE-attribute",
@@ -4015,7 +3957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the ABL user has permission to insert into the database the record associated with a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAN-CREATE-attribute.html",
     },
     HandleAttribute {
         key: "CAN-DELETE-attribute",
@@ -4024,7 +3965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the ABL user has permission to delete from the database the record associated with a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAN-DELETE-attribute.html",
     },
     HandleAttribute {
         key: "CAN-DO-DOMAIN-SUPPORT-attribute",
@@ -4033,7 +3973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether or not the CAN-DO function treats \"@\" as the domain delimiter in a fully qualified user ID or as a regular character.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAN-DO-DOMAIN-SUPPORT-attribute.html",
     },
     HandleAttribute {
         key: "CAN-READ-attribute",
@@ -4042,7 +3981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the ABL user has permission to read the record associated with a buffer or buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAN-READ-attribute.html",
     },
     HandleAttribute {
         key: "CAN-WRITE-attribute",
@@ -4051,7 +3989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the ABL user has permission to modify the record associated with a buffer or buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAN-WRITE-attribute.html",
     },
     HandleAttribute {
         key: "CANCEL-BUTTON-attribute",
@@ -4060,7 +3997,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A button widget in the frame or dialog box to receive the CHOOSE event when a user cancels the current frame or dialog box by pressing the ESC key.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CANCEL-BUTTON-attribute.html",
     },
     HandleAttribute {
         key: "CANCELLED-attribute",
@@ -4069,7 +4005,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates if the asynchronous request was cancelled using either the CANCEL-REQUESTS( ) method or the DISCONNECT( ) method on the associated server handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CANCELLED-attribute.html",
     },
     HandleAttribute {
         key: "CAREFUL-PAINT-attribute",
@@ -4078,7 +4013,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether overlapping widgets in a 3D frame will refresh (repaint) carefully but more slowly (TRUE), or quickly, but possibly not as carefully (FALSE).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CAREFUL-PAINT-attribute.html",
     },
     HandleAttribute {
         key: "CASE-SENSITIVE-attribute",
@@ -4087,7 +4021,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a buffer-field is case-sensitive.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CASE-SENSITIVE-attribute.html",
     },
     HandleAttribute {
         key: "CENTERED-attribute",
@@ -4096,7 +4029,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM automatically centers the frame in a window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CENTERED-attribute.html",
     },
     HandleAttribute {
         key: "CHARSET-attribute",
@@ -4105,7 +4037,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current setting of the Character Set (-charset) parameter.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CHARSET-attribute.html",
     },
     HandleAttribute {
         key: "CHECKED-attribute",
@@ -4114,7 +4045,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The display state for a toggle box or a toggle-box menu item.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CHECKED-attribute.html",
     },
     HandleAttribute {
         key: "CHILD-BUFFER-attribute",
@@ -4123,7 +4053,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the buffer handle of the child member of the data-relation object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CHILD-BUFFER-attribute.html",
     },
     HandleAttribute {
         key: "CHILD-NUM-attribute",
@@ -4132,7 +4061,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the relative number assigned to this XML node among its siblings. XML nodes that have the same parent are called siblings, and are numbered from 1 to the number of siblings.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CHILD-NUM-attribute.html",
     },
     HandleAttribute {
         key: "CLASS-TYPE-attribute",
@@ -4141,7 +4069,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the class type of the most recently compiled class definition (.cls) file. If the most recently compiled file was not a class definition file, this attribute returns the empty string (\"\").",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLASS-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "CLIENT-CONNECTION-ID-attribute",
@@ -4150,7 +4077,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "For a session-managed application, this attribute returns the connection ID for the physical application server connection associated with this server handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLIENT-CONNECTION-ID-attribute.html",
     },
     HandleAttribute {
         key: "CLIENT-TYPE-attribute",
@@ -4159,7 +4085,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the type of ABL client currently executing.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLIENT-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "CLIENT-WORKSTATION-attribute",
@@ -4168,7 +4093,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The name of the host workstation on which the user, represented by the client-principal object, is working. If not specified, the AVM returns a zero-length character string.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLIENT-WORKSTATION-attribute.html",
     },
     HandleAttribute {
         key: "CODE-attribute",
@@ -4177,7 +4101,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A numeric code associated with the last event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CODE-attribute.html",
     },
     HandleAttribute {
         key: "CODEPAGE-attribute",
@@ -4186,7 +4109,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page of specified r-code.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CODEPAGE-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-BGCOLOR-attribute",
@@ -4195,7 +4117,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The color number of the background color for the columns in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-BGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-DCOLOR-attribute",
@@ -4204,7 +4125,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-DCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-FGCOLOR-attribute",
@@ -4213,7 +4133,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The color number of the foreground color for the columns in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-FONT-attribute",
@@ -4222,7 +4141,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-FONT-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-LABEL-attribute",
@@ -4231,7 +4149,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A text string that describes a column of data associated with a buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-LABEL-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-MOVABLE-attribute",
@@ -4240,7 +4157,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-MOVABLE-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-PFCOLOR-attribute",
@@ -4249,7 +4165,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-PFCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-READ-ONLY-attribute",
@@ -4258,7 +4173,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether you can tab to a browse column but not edit it.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-READ-ONLY-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-RESIZABLE-attribute",
@@ -4267,7 +4181,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-RESIZABLE-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-SCROLLING-attribute",
@@ -4276,7 +4189,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-SCROLLING-attribute.html",
     },
     HandleAttribute {
         key: "COLUMN-attribute",
@@ -4285,7 +4197,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The column position of the left edge of the widget or the column position of the mouse cursor for the last mouse event on the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "COM-HANDLE-attribute",
@@ -4294,7 +4205,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COM-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "COMPLETE-attribute",
@@ -4303,7 +4213,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates if the asynchronous request is completed and its result is processed on the client.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COMPLETE-attribute.html",
     },
     HandleAttribute {
         key: "CONFIG-NAME-attribute",
@@ -4312,7 +4221,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The WebSpeed service name. This method is called by the get-config WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONFIG-NAME-attribute.html",
     },
     HandleAttribute {
         key: "CONTEXT-HELP-FILE-attribute",
@@ -4321,7 +4229,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONTEXT-HELP-FILE-attribute.html",
     },
     HandleAttribute {
         key: "CONTEXT-HELP-ID-attribute",
@@ -4330,7 +4237,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONTEXT-HELP-ID-attribute.html",
     },
     HandleAttribute {
         key: "CONTEXT-HELP-attribute",
@@ -4339,7 +4245,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONTEXT-HELP-attribute.html",
     },
     HandleAttribute {
         key: "CONTROL-BOX-attribute",
@@ -4348,7 +4253,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONTROL-BOX-attribute.html",
     },
     HandleAttribute {
         key: "CONVERT-3D-COLORS-attribute",
@@ -4357,7 +4261,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONVERT-3D-COLORS-attribute.html",
     },
     HandleAttribute {
         key: "COVERAGE-attribute",
@@ -4366,7 +4269,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines whether or not the profiler records information that can be used for coverage analysis. The default is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COVERAGE-attribute.html",
     },
     HandleAttribute {
         key: "CPCASE-attribute",
@@ -4375,7 +4277,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The case table the AVM uses to establish case rules for the Internal Code Page (-cpinternal) startup parameter.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPCASE-attribute.html",
     },
     HandleAttribute {
         key: "CPCOLL-attribute",
@@ -4384,7 +4285,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The collation table the AVM uses with the Internal Code Page (-cpinternal) startup parameter.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPCOLL-attribute.html",
     },
     HandleAttribute {
         key: "CPINTERNAL-attribute",
@@ -4393,7 +4293,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The internal code page the AVM uses in memory.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPINTERNAL-attribute.html",
     },
     HandleAttribute {
         key: "CPLOG-attribute",
@@ -4402,7 +4301,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page for all messages written to the log (.lg) file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPLOG-attribute.html",
     },
     HandleAttribute {
         key: "CPPRINT-attribute",
@@ -4411,7 +4309,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page the AVM uses for the OUTPUT TO PRINTER statement.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPPRINT-attribute.html",
     },
     HandleAttribute {
         key: "CPRCODEIN-attribute",
@@ -4420,7 +4317,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page the AVM uses to convert text strings into the text segment.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPRCODEIN-attribute.html",
     },
     HandleAttribute {
         key: "CPRCODEOUT-attribute",
@@ -4429,7 +4325,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page ABL uses at compile time to convert text strings into the text segment and marks the text segment with the code page name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPRCODEOUT-attribute.html",
     },
     HandleAttribute {
         key: "CPSTREAM-attribute",
@@ -4438,7 +4333,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page the AVM uses for stream I/O.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPSTREAM-attribute.html",
     },
     HandleAttribute {
         key: "CPTERM-attribute",
@@ -4447,7 +4341,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The code page the AVM uses for I/O with character terminals.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CPTERM-attribute.html",
     },
     HandleAttribute {
         key: "CRC-VALUE-attribute",
@@ -4456,7 +4349,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The cyclic redundancy check (CRC) value for either an r-code file, or a database table corresponding to a buffer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CRC-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-CHANGED-attribute",
@@ -4465,7 +4357,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a record in a buffer is different following a FIND CURRENT or GET CURRENT statement or method. If the record is different, CURRENT-CHANGED is TRUE. Otherwise, CURRENT-CHANGED is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-CHANGED-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-COLUMN-attribute",
@@ -4474,7 +4365,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The value of the browse column that contains the current cell. This attribute moves focus to the cell in the specified column in the current row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-ENVIRONMENT-attribute",
@@ -4483,7 +4373,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a list of CGI environment variable settings and HTTP header information, and is used by the get-cgi WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-ENVIRONMENT-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-ITERATION-attribute-Data-Objects",
@@ -4492,7 +4381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates which iteration level corresponds to the buffer handle during a recursive FILL of a ProDataSet.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-ITERATION-attribute-Data-Objects.html",
     },
     HandleAttribute {
         key: "CURRENT-ITERATION-attribute-Widget-Objects",
@@ -4501,7 +4389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A handle for the current iteration of the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-ITERATION-attribute-Widget-Objects.html",
     },
     HandleAttribute {
         key: "CURRENT-REQUEST-INFO-attribute",
@@ -4510,7 +4397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "An object reference to a Progress.Lang.OERequestInfo class that provides information about the current client request sent to and executing on an application server session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-REQUEST-INFO-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-RESPONSE-INFO-attribute",
@@ -4519,7 +4405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "An object reference to a Progress.Lang.OERequestInfo class that allows you to set the response to a current request that an application server session returns to a client.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-RESPONSE-INFO-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-RESULT-ROW-attribute",
@@ -4528,7 +4413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The sequence number of the current row of a dynamic query's result list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-RESULT-ROW-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-ROW-MODIFIED-attribute",
@@ -4537,7 +4421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether any cells in the current row have been changed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-ROW-MODIFIED-attribute.html",
     },
     HandleAttribute {
         key: "CURRENT-WINDOW-attribute",
@@ -4546,7 +4429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A current window for the specified procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-WINDOW-attribute.html",
     },
     HandleAttribute {
         key: "CURSOR-CHAR-attribute",
@@ -4555,7 +4437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The current character position of the text cursor on the current text line in an editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURSOR-CHAR-attribute.html",
     },
     HandleAttribute {
         key: "CURSOR-LINE-attribute",
@@ -4564,7 +4445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The line within an editor widget where the text cursor is positioned.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURSOR-LINE-attribute.html",
     },
     HandleAttribute {
         key: "CURSOR-OFFSET-attribute",
@@ -4573,7 +4453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The character offset of the cursor within a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURSOR-OFFSET-attribute.html",
     },
     HandleAttribute {
         key: "DATA-ENTRY-RETURN-attribute",
@@ -4582,7 +4461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The behavior of the RETURN key for the fill-in widgets of a frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-ENTRY-RETURN-attribute.html",
     },
     HandleAttribute {
         key: "DATA-SOURCE-COMPLETE-MAP-attribute",
@@ -4591,7 +4469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-delimited list of field name pairs for all fields in a ProDataSet temp-table buffer that are mapped to corresponding fields in an attached data-source object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-SOURCE-COMPLETE-MAP-attribute.html",
     },
     HandleAttribute {
         key: "DATA-SOURCE-MODIFIED-attribute",
@@ -4600,7 +4477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates that data in the data source associated with a ProDataSet temp-table buffer has been modified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-SOURCE-MODIFIED-attribute.html",
     },
     HandleAttribute {
         key: "DATA-SOURCE-ROWID-attribute",
@@ -4609,7 +4485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Identifies the data-source row corresponding to the buffer object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-SOURCE-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "DATA-SOURCE-attribute",
@@ -4618,7 +4493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle to the data-source object currently attached to the ProDataSet object buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-SOURCE-attribute.html",
     },
     HandleAttribute {
         key: "DATA-TYPE-attribute",
@@ -4627,7 +4501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A character value that represents the data type of the field associated with the widget. For example, the DATA-TYPE attribute of a slider widget always returns the value \"INTEGER\" because slider widgets can only represent integer values.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATA-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "DATASET-attribute",
@@ -4636,7 +4509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle for the ProDataSet object of which the buffer is a member. Use this handle to access the attributes and methods of the associated ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATASET-attribute.html",
     },
     HandleAttribute {
         key: "DATE-FORMAT-attribute",
@@ -4645,7 +4517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The format used to represent dates during the current ABL session (for the DATE, DATETIME, and DATETIME-TZ data types).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DATE-FORMAT-attribute.html",
     },
     HandleAttribute {
         key: "DB-CONTEXT-attribute",
@@ -4654,7 +4525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns the logical database to which the DSLOG-MANAGER system handle currently applies. Valid values are any valid, connected logical name or alias for a database of a supported database type. The default value is the Unknown value (?). If you set DB-CONTEXT to an alias, it returns the logical name of the database currently assigned to that alias.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DB-CONTEXT-attribute.html",
     },
     HandleAttribute {
         key: "DB-LIST-attribute",
@@ -4663,7 +4533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list of logical database names that is stored in the client-principal object for all OpenEdge multi-tenant databases for which a connection identity has been set in one or more ABL sessions using this object. A given logical database name is stored in the client-principal object whenever a user authentication or single-sign-on operation using this object sets the multi-tenant database connection identity. You can use a database name from this list as input to the TENANT-ID( ) and TENANT-NAME( ) methods in order to retrieve the corresponding tenant name and tenant ID that has been stored along with it.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DB-LIST-attribute.html",
     },
     HandleAttribute {
         key: "DB-REFERENCES-attribute",
@@ -4672,7 +4541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list of the databases, (in the form of logical database names) referenced by an r-code file or by a persistent procedure. Returns the Unknown value (?) for a Web service procedure or proxy procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DB-REFERENCES-attribute.html",
     },
     HandleAttribute {
         key: "DBNAME-attribute",
@@ -4681,7 +4549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The logical name of the database from which the field is taken.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DBNAME-attribute.html",
     },
     HandleAttribute {
         key: "DCOLOR-attribute",
@@ -4690,7 +4557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character Interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "DDE-ERROR-attribute",
@@ -4699,7 +4565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DDE-ERROR-attribute.html",
     },
     HandleAttribute {
         key: "DDE-ID-attribute",
@@ -4708,7 +4573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DDE-ID-attribute.html",
     },
     HandleAttribute {
         key: "DDE-ITEM-attribute",
@@ -4717,7 +4581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DDE-ITEM-attribute.html",
     },
     HandleAttribute {
         key: "DDE-NAME-attribute",
@@ -4726,7 +4589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DDE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "DDE-TOPIC-attribute",
@@ -4735,7 +4597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DDE-TOPIC-attribute.html",
     },
     HandleAttribute {
         key: "DEBLANK-attribute",
@@ -4744,7 +4605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "How to process leading blanks in fill-in widgets during user input.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEBLANK-attribute.html",
     },
     HandleAttribute {
         key: "DEBUG-ALERT-attribute",
@@ -4753,7 +4613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM provides access to ABL and .NET stack trace information, where applicable, when an error occurs during a session. Its primary use is for error alert boxes, so you can determine where an error occurred in your code.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEBUG-ALERT-attribute.html",
     },
     HandleAttribute {
         key: "DECIMALS-attribute",
@@ -4762,7 +4621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable; Read-only if the buffer-field object handle is for a database field",
         read_only: false,
         summary: "If the WRITE-XML() method is used on the object containing the buffer field, then the XML Document generated will write the decimal field with the number of decimal places specified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DECIMALS-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-BUFFER-HANDLE-attribute",
@@ -4771,7 +4629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Like static temp-tables, every dynamic temp-table is created with at least one buffer. This buffer's object handle is returned by this attribute. DEFAULT-BUFFER-HANDLE cannot be called until the TEMP-TABLE-PREPARE( ) method has been called, since the default buffer is not created until then.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-BUFFER-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-BUTTON-attribute",
@@ -4780,7 +4637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a button is a default button for the frame or dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-BUTTON-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-COMMIT-attribute",
@@ -4789,7 +4645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-COMMIT-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-STRING-attribute",
@@ -4798,7 +4653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The unformatted version of the INITIAL attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-STRING-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-VALUE-attribute",
@@ -4807,7 +4661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The initial value of a table column in the native data type of the buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "DEFAULT-attribute",
@@ -4816,7 +4669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the button is a default button.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEFAULT-attribute.html",
     },
     HandleAttribute {
         key: "DELIMITER-attribute",
@@ -4825,7 +4677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The character that separates values input to or output from a combo box or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELIMITER-attribute.html",
     },
     HandleAttribute {
         key: "DESCRIPTION-attribute",
@@ -4834,7 +4685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "A character description of the current profiling session. This string is included as part of the data that is written to the profile output file. The default value is the unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DESCRIPTION-attribute.html",
     },
     HandleAttribute {
         key: "DIRECTORY-attribute",
@@ -4843,7 +4693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The directory to which the output file is stored. The attribute cannot be set to the unknown value (?), and only accepts a valid directory. The default value is either the -T directory or the current working directory if -T was not specified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DIRECTORY-attribute.html",
     },
     HandleAttribute {
         key: "DISABLE-AUTO-ZAP-attribute",
@@ -4852,7 +4701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether the AVM ignores the value of the AUTO-ZAP attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISABLE-AUTO-ZAP-attribute.html",
     },
     HandleAttribute {
         key: "DISPLAY-TIMEZONE-attribute",
@@ -4861,7 +4709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The time zone offset, in minutes, used to display DATETIME-TZ data. The default value is the session's time zone offset.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISPLAY-TIMEZONE-attribute.html",
     },
     HandleAttribute {
         key: "DISPLAY-TYPE-attribute",
@@ -4870,7 +4717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The type of display for an r-code file or session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISPLAY-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "DOMAIN-DESCRIPTION-attribute",
@@ -4879,7 +4725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The description of the domain in which the user represented by the client-principal object was authenticated. If not specified, the AVM returns a blank (\"\") character string.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DOMAIN-DESCRIPTION-attribute.html",
     },
     HandleAttribute {
         key: "DOMAIN-NAME-attribute",
@@ -4888,7 +4733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The name of the OpenEdge domain in which to authenticate the user identity represented by the unsealed client-principal object. This domain is also configured with an access code used to validate the same identity after the client-principal has been sealed. You must set this attribute before you can seal the associated client-principal object with the:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DOMAIN-NAME-attribute.html",
     },
     HandleAttribute {
         key: "DOMAIN-TYPE-attribute",
@@ -4897,7 +4741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The name of the authentication system that is configured for the domain specified by the DOMAIN-NAME attribute. This authentication system authenticates or validates the user identity represented by the client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DOMAIN-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "DOWN-attribute",
@@ -4906,7 +4749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the number of iterations in a down frame that contain data or number of potential rows in a browse widget. For a one-down frame, the value of DOWN is 1. Sets the number of browse-rows that appear in the viewport.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DOWN-attribute.html",
     },
     HandleAttribute {
         key: "DRAG-ENABLED-attribute",
@@ -4915,7 +4757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the user can simultaneously hold down the mouse select button and drag the mouse cursor through the selection list. As the mouse cursor passes over an item, the item is highlighted. When the user releases the select button, the highlighted item becomes the selected item.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DRAG-ENABLED-attribute.html",
     },
     HandleAttribute {
         key: "DROP-TARGET-attribute",
@@ -4924,7 +4765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DROP-TARGET-attribute.html",
     },
     HandleAttribute {
         key: "DYNAMIC-attribute",
@@ -4933,7 +4773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the widget is dynamic or static.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DYNAMIC-attribute.html",
     },
     HandleAttribute {
         key: "EDGE-CHARS-attribute",
@@ -4942,7 +4781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The width, in character units, of the edge of a rectangle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDGE-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "EDGE-PIXELS-attribute",
@@ -4951,7 +4789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The width, in pixels, of the edge of a rectangle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDGE-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "EDIT-CAN-PASTE-attribute",
@@ -4960,7 +4797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-CAN-PASTE-attribute.html",
     },
     HandleAttribute {
         key: "EDIT-CAN-UNDO-attribute",
@@ -4969,7 +4805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-CAN-UNDO-attribute.html",
     },
     HandleAttribute {
         key: "EMPTY-attribute",
@@ -4978,7 +4813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the SCREEN-VALUE attribute for the editor contains text.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EMPTY-attribute.html",
     },
     HandleAttribute {
         key: "ENABLED-attribute",
@@ -4987,7 +4821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines whether or not the profiler is enabled. When set to TRUE, the profiler is activated and initialized. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENABLED-attribute.html",
     },
     HandleAttribute {
         key: "ENCODING-attribute",
@@ -4996,7 +4829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Returns the name of the character encoding used to encode the contents of an XML document. The default encoding is UTF-8.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENCODING-attribute.html",
     },
     HandleAttribute {
         key: "ENCRYPTION-SALT-attribute",
@@ -5005,7 +4837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The default salt value (a random series of bytes) to use with the GENERATE-PBE-KEY function. The default value is the Unknown value (?), which indicates that no salt value is used to generate the password-based encryption key.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENCRYPTION-SALT-attribute.html",
     },
     HandleAttribute {
         key: "END-USER-PROMPT-attribute",
@@ -5014,7 +4845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A freeform string that WebClient uses when prompting for a userid and password, if it does not find those values in the security cache.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/END-USER-PROMPT-attribute.html",
     },
     HandleAttribute {
         key: "ENTITY-EXPANSION-LIMIT-attribute",
@@ -5023,7 +4853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Data type: INTEGER",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENTITY-EXPANSION-LIMIT-attribute.html",
     },
     HandleAttribute {
         key: "ENTRY-TYPES-LIST-attribute",
@@ -5032,7 +4861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a character string containing a comma-separated list of all valid entry types for the current OpenEdge environment. For DataServer server logging, the string contains the valid entry types against the logical database specified by the DB-CONTEXT attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENTRY-TYPES-LIST-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-COLUMN-attribute",
@@ -5041,7 +4869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The character position at which a compiler error occurred.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-OBJECT-DETAIL-attribute",
@@ -5050,7 +4877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Identifies the SOAP-fault object that contains SOAP fault message detail.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-OBJECT-DETAIL-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-OBJECT-attribute",
@@ -5059,7 +4885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "An object reference to an instance of a class that implements the Progress.Lang.Error interface. The instance describes an ERROR condition raised by an asynchronous call to a procedure or Web service operation. This attribute holds the Unknown value (?) if there is no ERROR or relevant STOP condition.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-OBJECT-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-ROW-attribute",
@@ -5068,7 +4893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The line number at which a compiler error occurred.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-ROW-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-STACK-TRACE-attribute",
@@ -5077,7 +4901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "This attribute controls whether or not the CallStack property on error objects can be used. The default value is FALSE (disabled). However, if getting the call stack is important for troubleshooting your application, you should not hesitate to use it. When this attribute is FALSE, the default value, the CallStack property on an error object will be the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-STACK-TRACE-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-STRING-attribute",
@@ -5086,7 +4909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "An arbitrary string value associated with a buffer or temp-table object that provides descriptive information about an error on that object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-STRING-attribute.html",
     },
     HandleAttribute {
         key: "ERROR-attribute",
@@ -5095,7 +4917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A compile-time or run-time error condition.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ERROR-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-GROUP-ID-attribute",
@@ -5104,7 +4925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the universally unique identifier (UUID) for the audit event group in effect for the current session, as a Base64 character string. The UUID is 22 characters in length (the two trailing Base64 pad characters are removed).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-GROUP-ID-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-HANDLER-OBJECT-attribute",
@@ -5113,7 +4933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only for the Asynchronous request object handle, Readable/Writable for the SAX-reader object handle",
         read_only: false,
         summary: "For an asynchronous object, returns the object specified by EVENT-HANDLER-CONTEXT in the RUN statement. Otherwise, returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-HANDLER-OBJECT-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-HANDLER-attribute",
@@ -5122,7 +4941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the internal procedure or method to run on completion of an ABL event for an asynchronous request.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-HANDLER-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-PROCEDURE-CONTEXT-attribute",
@@ -5131,7 +4949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The procedure handle of the active procedure context where the event procedure is defined for an asynchronous request.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-PROCEDURE-CONTEXT-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-PROCEDURE-attribute",
@@ -5140,7 +4957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the internal procedure to run as the event procedure for an asynchronous request.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "EVENT-TYPE-attribute",
@@ -5149,7 +4965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The type of the last event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EVENT-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "EXECUTION-LOG-attribute",
@@ -5158,7 +4973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines whether the AVM traces the execution of procedures, user-define functions, and the publish and subscribe statements in the execution log. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXECUTION-LOG-attribute.html",
     },
     HandleAttribute {
         key: "EXIT-CODE-attribute",
@@ -5167,7 +4981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns an optional exit code set by the application, when the AVM process ends.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXIT-CODE-attribute.html",
     },
     HandleAttribute {
         key: "EXPAND-attribute",
@@ -5176,7 +4989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "How to set the size of a horizontal radio set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXPAND-attribute.html",
     },
     HandleAttribute {
         key: "EXPANDABLE-attribute",
@@ -5185,7 +4997,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXPANDABLE-attribute.html",
     },
     HandleAttribute {
         key: "EXTENT-attribute",
@@ -5194,7 +5005,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of elements in an array field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXTENT-attribute.html",
     },
     HandleAttribute {
         key: "FGCOLOR-attribute",
@@ -5203,7 +5013,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "FILE-CREATE-DATE-attribute",
@@ -5212,7 +5021,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-CREATE-DATE-attribute.html",
     },
     HandleAttribute {
         key: "FILE-CREATE-TIME-attribute",
@@ -5221,7 +5029,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-CREATE-TIME-attribute.html",
     },
     HandleAttribute {
         key: "FILE-MOD-DATE-attribute",
@@ -5230,7 +5037,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the last date the specified file was modified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-MOD-DATE-attribute.html",
     },
     HandleAttribute {
         key: "FILE-MOD-TIME-attribute",
@@ -5239,7 +5045,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the last time the specified file was modified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-MOD-TIME-attribute.html",
     },
     HandleAttribute {
         key: "FILE-NAME-attribute",
@@ -5248,7 +5053,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The name of the file associated with a handle. Returns the empty string for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "FILE-OFFSET-attribute",
@@ -5257,7 +5061,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The character offset in the source file in which a Compiler error occurred.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-OFFSET-attribute.html",
     },
     HandleAttribute {
         key: "FILE-SIZE-attribute",
@@ -5266,7 +5069,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the size of the specified file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-SIZE-attribute.html",
     },
     HandleAttribute {
         key: "FILE-TYPE-attribute",
@@ -5275,7 +5077,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A string of characters that indicate the type of file that is currently specified for the FILE-INFO handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILE-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "FILL-MODE-attribute",
@@ -5284,7 +5085,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the mode in which the FILL( ) method fills a ProDataSet member buffer. The default mode is MERGE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILL-MODE-attribute.html",
     },
     HandleAttribute {
         key: "FILL-WHERE-STRING-attribute",
@@ -5293,7 +5093,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The current WHERE expression for a data-source query, beginning with the keyword WHERE, and not including the prior FOR EACH phrase of an OPEN QUERY statement.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILL-WHERE-STRING-attribute.html",
     },
     HandleAttribute {
         key: "FILLED-attribute",
@@ -5302,7 +5101,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates if the background color of a rectangle is set to a certain value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILLED-attribute.html",
     },
     HandleAttribute {
         key: "FIPS-MODE-attribute",
@@ -5311,7 +5109,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether FIPS mode is enabled for the installation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIPS-MODE-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-ASYNC-REQUEST-attribute",
@@ -5320,7 +5117,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the first entry in the list of all current asynchronous request handles for the specified application server or Web service that have been created in the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-ASYNC-REQUEST-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-BUFFER-attribute",
@@ -5329,7 +5125,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle for the first dynamic buffer in the first table containing a dynamic buffer. The table may be either a temp-table or a connected database, in that order. If no dynamic temp-table or database buffers exist in the session, it returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-BUFFER-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-CHILD-attribute",
@@ -5338,7 +5133,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the first widget created in the container widget or the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-CHILD-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-COLUMN-attribute",
@@ -5347,7 +5141,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first column in a browse widget, regardless of the value of its READ-ONLY attribute or its VISIBLE attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-DATA-SOURCE-attribute",
@@ -5356,7 +5149,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first dynamic data-source object created in the current ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-DATA-SOURCE-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-DATASET-attribute",
@@ -5365,7 +5157,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first dynamic ProDataSet object created in the current ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-DATASET-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-FORM-attribute",
@@ -5374,7 +5165,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; GUI for .NET)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-FORM-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-OBJECT-attribute",
@@ -5383,7 +5173,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The object reference for the first class instance in the list of all valid ABL and .NET class instances created in the current ABL session. If there are no class instances in the current session, this attribute returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-OBJECT-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-PROCEDURE-attribute",
@@ -5392,7 +5181,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "For an application server, returns the first entry in the list of remote persistent, single-run, and singleton procedures that are active on the connected application server. For Web services, returns the first entry in the list of procedure objects associated with the Web service.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-QUERY-attribute",
@@ -5401,7 +5189,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first dynamic query created in the current ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-QUERY-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-SERVER-SOCKET-attribute",
@@ -5410,7 +5197,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first entry in the list of all valid server socket handles created in the current session. If there are no server socket handles in this session, FIRST-SERVER-SOCKET returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-SERVER-SOCKET-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-SERVER-attribute",
@@ -5419,7 +5205,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first entry in the list of server handles of the current ABL session. This includes both application server objects and Web service server objects.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-SERVER-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-SOCKET-attribute",
@@ -5428,7 +5213,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the first entry in the list of all valid socket handles created in the current session. If there are no socket handles in this session, FIRST-SOCKET returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-SOCKET-attribute.html",
     },
     HandleAttribute {
         key: "FIRST-TAB-ITEM-attribute",
@@ -5437,7 +5221,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The first widget in the tab order of a field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-TAB-ITEM-attribute.html",
     },
     HandleAttribute {
         key: "FIT-LAST-COLUMN-attribute",
@@ -5446,7 +5229,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIT-LAST-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "FLAT-BUTTON-attribute",
@@ -5455,7 +5237,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FLAT-BUTTON-attribute.html",
     },
     HandleAttribute {
         key: "FOCUSED-ROW-SELECTED-attribute",
@@ -5464,7 +5245,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the row that has focus is selected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FOCUSED-ROW-SELECTED-attribute.html",
     },
     HandleAttribute {
         key: "FOCUSED-ROW-attribute",
@@ -5473,7 +5253,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The 1-based index or position of the focused row in the viewport.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FOCUSED-ROW-attribute.html",
     },
     HandleAttribute {
         key: "FONT-attribute",
@@ -5482,7 +5261,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FONT-attribute.html",
     },
     HandleAttribute {
         key: "FOREGROUND-attribute",
@@ -5491,7 +5269,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the field group is a foreground or a background field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FOREGROUND-attribute.html",
     },
     HandleAttribute {
         key: "FOREIGN-KEY-HIDDEN-attribute",
@@ -5500,7 +5277,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Specifies whether to hide foreign key fields in the child records of a nested data-relation in a ProDataset.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FOREIGN-KEY-HIDDEN-attribute.html",
     },
     HandleAttribute {
         key: "FORM-INPUT-attribute",
@@ -5509,7 +5285,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns raw HTTP form input that is less than approximately 32K in size.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FORM-INPUT-attribute.html",
     },
     HandleAttribute {
         key: "FORM-LONG-INPUT-attribute",
@@ -5518,7 +5293,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns raw HTTP form input that is greater than 32K in size. The AVM performs no conversion on the data.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FORM-LONG-INPUT-attribute.html",
     },
     HandleAttribute {
         key: "FORMAT-attribute",
@@ -5527,7 +5301,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The text format of a widget or browse-cell.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FORMAT-attribute.html",
     },
     HandleAttribute {
         key: "FORMATTED-attribute",
@@ -5536,7 +5309,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Determines the format of XML output from a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FORMATTED-attribute.html",
     },
     HandleAttribute {
         key: "FORWARD-ONLY-attribute",
@@ -5545,7 +5317,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Lets you avoid building result-lists for static and dynamic queries.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FORWARD-ONLY-attribute.html",
     },
     HandleAttribute {
         key: "FRAGMENT-attribute",
@@ -5554,7 +5325,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies if the output of a SAX-writer object is a complete document or a fragment.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAGMENT-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-COL-attribute",
@@ -5563,7 +5333,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The decimal column position, in character units, of the left edge of the widget relative to the upper left corner of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-COL-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-NAME-attribute",
@@ -5572,7 +5341,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-NAME-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-ROW-attribute",
@@ -5581,7 +5349,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The decimal row position, in character units, of the top edge of the widget relative to the upper left corner of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-ROW-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-SPACING-attribute",
@@ -5590,7 +5357,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The number of display units between frames in a window. In graphical interfaces the display units are pixels. In character interfaces the display units are character cells.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-SPACING-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-X-attribute",
@@ -5599,7 +5365,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The location of the left edge of the widget relative to the upper left corner of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-X-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-Y-attribute",
@@ -5608,7 +5373,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The location of the top edge of the widget relative to the upper left corner of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-Y-attribute.html",
     },
     HandleAttribute {
         key: "FRAME-attribute",
@@ -5617,7 +5381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The handle of the frame that contains the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FRAME-attribute.html",
     },
     HandleAttribute {
         key: "FREQUENCY-attribute",
@@ -5626,7 +5389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the incremental display of the TIC-MARKS attribute. It is used exclusively with the TIC-MARKS attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FREQUENCY-attribute.html",
     },
     HandleAttribute {
         key: "FULL-HEIGHT-CHARS-attribute",
@@ -5635,7 +5397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The maximum internal height of the window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FULL-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "FULL-HEIGHT-PIXELS-attribute",
@@ -5644,7 +5405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The maximum internal height of the window, in pixel units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FULL-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "FULL-PATHNAME-attribute",
@@ -5653,7 +5413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The absolute pathname of the file specified in the FILE-NAME attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FULL-PATHNAME-attribute.html",
     },
     HandleAttribute {
         key: "FULL-WIDTH-CHARS-attribute",
@@ -5662,7 +5421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The maximum internal width of the window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FULL-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "FULL-WIDTH-PIXELS-attribute",
@@ -5671,7 +5429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The maximum internal width of the window, in pixel units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FULL-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "FUNCTION-attribute",
@@ -5680,7 +5437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The names of high-level events based on the EVENT-TYPE attribute value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FUNCTION-attribute.html",
     },
     HandleAttribute {
         key: "GRAPHIC-EDGE-attribute",
@@ -5689,7 +5445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRAPHIC-EDGE-attribute.html",
     },
     HandleAttribute {
         key: "GRID-FACTOR-HORIZONTAL-attribute",
@@ -5698,7 +5453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-FACTOR-HORIZONTAL-attribute.html",
     },
     HandleAttribute {
         key: "GRID-FACTOR-VERTICAL-attribute",
@@ -5707,7 +5461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-FACTOR-VERTICAL-attribute.html",
     },
     HandleAttribute {
         key: "GRID-SNAP-attribute",
@@ -5716,7 +5469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-SNAP-attribute.html",
     },
     HandleAttribute {
         key: "GRID-UNIT-HEIGHT-CHARS-attribute",
@@ -5725,7 +5477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-UNIT-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "GRID-UNIT-HEIGHT-PIXELS-attribute",
@@ -5734,7 +5485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-UNIT-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "GRID-UNIT-WIDTH-CHARS-attribute",
@@ -5743,7 +5493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-UNIT-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "GRID-UNIT-WIDTH-PIXELS-attribute",
@@ -5752,7 +5501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-UNIT-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "GRID-VISIBLE-attribute",
@@ -5761,7 +5509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GRID-VISIBLE-attribute.html",
     },
     HandleAttribute {
         key: "GROUP-BOX-attribute",
@@ -5770,7 +5517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GROUP-BOX-attribute.html",
     },
     HandleAttribute {
         key: "HANDLE-attribute",
@@ -5779,7 +5525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "HANDLER-attribute",
@@ -5788,7 +5533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "A handle to the procedure containing the SAX callbacks.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HANDLER-attribute.html",
     },
     HandleAttribute {
         key: "HAS-LOBS-attribute",
@@ -5797,7 +5541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns TRUE if the Buffer object has BLOB or CLOB fields defined in it. Otherwise, it returns FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HAS-LOBS-attribute.html",
     },
     HandleAttribute {
         key: "HAS-RECORDS-attribute",
@@ -5806,7 +5549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "This attribute returns TRUE when the corresponding temp-table has records. It returns FALSE when the temp-table does not have any records, or the temp-table is in an UNPREPARED state.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HAS-RECORDS-attribute.html",
     },
     HandleAttribute {
         key: "HEIGHT-CHARS-attribute",
@@ -5815,7 +5557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The height, in character units, of the widget. The HEIGHT-CHARS attribute of the SESSION handle contains the height of the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "HEIGHT-PIXELS-attribute",
@@ -5824,7 +5565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The height, in pixels, of the widget. The HEIGHT-PIXEL attribute of the SESSION handle contains the height of the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "HELP-attribute",
@@ -5833,7 +5573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The help text for a field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HELP-attribute.html",
     },
     HandleAttribute {
         key: "HIDDEN-attribute",
@@ -5842,7 +5581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether to \"hide\" a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HIDDEN-attribute.html",
     },
     HandleAttribute {
         key: "HORIZONTAL-attribute",
@@ -5851,7 +5589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The orientation of a slider, or of radio buttons in a radio set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HORIZONTAL-attribute.html",
     },
     HandleAttribute {
         key: "HTML-CHARSET-attribute",
@@ -5860,7 +5597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(WebSpeed only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-CHARSET-attribute.html",
     },
     HandleAttribute {
         key: "HTML-END-OF-LINE-attribute",
@@ -5869,7 +5605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Defaults to the newline character (ASCII 10; '~n'; '\\n'). A null string value causes a NEWLINE character (not a null string) to be output. You might want to set this to \"~n\" (the NEWLINE character) or to the null string (to force the NEWLINE character). Depending on the other attribute values, using the NEWLINE rather than the <BR> tag can result in more readable output when viewing document source in a browser.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-END-OF-LINE-attribute.html",
     },
     HandleAttribute {
         key: "HTML-END-OF-PAGE-attribute",
@@ -5878,7 +5613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Between stream pages, defaults to \"<HR>\". Output between stream pages to visually break up the sectioning caused by the PAGED or PAGE-SIZE options of the OUTPUT TO \"WEB\" statement. Does not affect the line count of any stream page.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-END-OF-PAGE-attribute.html",
     },
     HandleAttribute {
         key: "HTML-FRAME-BEGIN-attribute",
@@ -5887,7 +5621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Before a SpeedScript frame, defaults to \"<PRE>\". Generally, if you change this value you must change the value of HTML-FRAME-END. Output only before the data row(s) for the current iteration of a DOWN frame, not to column headers (see also HTML-HEADER-BEGIN and HTML-HEADER-END). Applies to any side-labels displayed in the frame, whether or not the frame is a DOWN frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-FRAME-BEGIN-attribute.html",
     },
     HandleAttribute {
         key: "HTML-FRAME-END-attribute",
@@ -5896,7 +5629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "After a SpeedScript frame, defaults to \"</PRE>\". Generally, if you change this value you must change the value of HTML-FRAME-BEGIN. Output at the end of the data row(s) for the current iteration of a DOWN frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-FRAME-END-attribute.html",
     },
     HandleAttribute {
         key: "HTML-HEADER-BEGIN-attribute",
@@ -5905,7 +5637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Before the column headers of a SpeedScript frame, defaults to \"<PRE>\". Generally, if you change this value you must change the value of HTML-HEADER-END. Output at the beginning of the column header section of a DOWN frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-HEADER-BEGIN-attribute.html",
     },
     HandleAttribute {
         key: "HTML-HEADER-END-attribute",
@@ -5914,7 +5645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "After the column headers of a SpeedScript frame, defaults to \"</PRE>\". Generally, if you change this value you must change the value of HTML-HEADER-BEGIN. Output at the end of the column header section of a DOWN frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-HEADER-END-attribute.html",
     },
     HandleAttribute {
         key: "HTML-TITLE-BEGIN-attribute",
@@ -5923,7 +5653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Before a SpeedScript frame title, Defaults to the null string (\"\"), no text. Generally, if you change this value you must change the value of HTML-TITLE-END. Output before the frame's TITLE value. Setting to a color or bold tag might improve readability.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-TITLE-BEGIN-attribute.html",
     },
     HandleAttribute {
         key: "HTML-TITLE-END-attribute",
@@ -5932,7 +5661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "After a SpeedScript frame title, defaults to the null string (\"\"), no text. Generally, if you change this value you must change the value of HTML-TITLE-BEGIN. Output after the frame's TITLE value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HTML-TITLE-END-attribute.html",
     },
     HandleAttribute {
         key: "HWND-attribute",
@@ -5941,7 +5669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/HWND-attribute.html",
     },
     HandleAttribute {
         key: "ICFPARAMETER-attribute",
@@ -5950,7 +5677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A character string that supplies Internet Component Framework (ICF) procedures (in Progress Dynamics) with ICF-related data.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ICFPARAMETER-attribute.html",
     },
     HandleAttribute {
         key: "ICON-attribute",
@@ -5959,7 +5685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the icon loaded by LOAD-ICON( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ICON-attribute.html",
     },
     HandleAttribute {
         key: "IMAGE-DOWN-attribute",
@@ -5968,7 +5693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the image loaded by LOAD-IMAGE-DOWN( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMAGE-DOWN-attribute.html",
     },
     HandleAttribute {
         key: "IMAGE-INSENSITIVE-attribute",
@@ -5977,7 +5701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the image loaded by LOAD-IMAGE-INSENSITIVE( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMAGE-INSENSITIVE-attribute.html",
     },
     HandleAttribute {
         key: "IMAGE-UP-attribute",
@@ -5986,7 +5709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the image loaded by LOAD-IMAGE( ) or LOAD-IMAGE-UP( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMAGE-UP-attribute.html",
     },
     HandleAttribute {
         key: "IMAGE-attribute",
@@ -5995,7 +5717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the image loaded by LOAD-IMAGE( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMAGE-attribute.html",
     },
     HandleAttribute {
         key: "IMMEDIATE-DISPLAY-attribute",
@@ -6004,7 +5725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMMEDIATE-DISPLAY-attribute.html",
     },
     HandleAttribute {
         key: "IN-HANDLE-attribute",
@@ -6013,7 +5733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Holds one of the following:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IN-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "INDEX-INFORMATION-attribute",
@@ -6022,7 +5741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A character string consisting of a comma-separated list of the index or indexes the query uses at the level of join specified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INDEX-INFORMATION-attribute.html",
     },
     HandleAttribute {
         key: "INDEX-attribute",
@@ -6031,7 +5749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The subscript value of the array element referenced by the current widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INDEX-attribute.html",
     },
     HandleAttribute {
         key: "INHERIT-BGCOLOR-attribute",
@@ -6040,7 +5757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INHERIT-BGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "INHERIT-FGCOLOR-attribute",
@@ -6049,7 +5765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INHERIT-FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "INITIAL-attribute",
@@ -6058,7 +5773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The value of the INITIAL schema field (which is always CHARACTER). If the INITIAL schema field has the Unknown value (?), the value of the INITIAL attribute is the null string (\"\").",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INITIAL-attribute.html",
     },
     HandleAttribute {
         key: "INNER-CHARS-attribute",
@@ -6067,7 +5781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The number of data columns within a selection list or editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INNER-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "INNER-LINES-attribute",
@@ -6076,7 +5789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The number of data lines within a combo-box drop down list, editor widget, or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INNER-LINES-attribute.html",
     },
     HandleAttribute {
         key: "INPUT-VALUE-attribute",
@@ -6085,7 +5797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Used for data-representation widgets, such as field-level widgets that represent variables or database fields. The value for the INPUT-VALUE attribute is the unformatted SCREEN-VALUE of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INPUT-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "INSTANTIATING-PROCEDURE-attribute",
@@ -6094,7 +5805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle to the procedure in which an object was instantiated.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSTANTIATING-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "INTERNAL-ENTRIES-attribute",
@@ -6103,7 +5813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list containing the names of all internal procedures and user-defined functions defined in the procedure associated with the specified handle. Returns the Unknown value (?) for a Web service procedure or proxy procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INTERNAL-ENTRIES-attribute.html",
     },
     HandleAttribute {
         key: "IS-CLASS-attribute",
@@ -6112,7 +5821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether an r-code file defines a class, interface, or enumeration or a procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-CLASS-attribute.html",
     },
     HandleAttribute {
         key: "IS-JSON-attribute",
@@ -6121,7 +5829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns whether a JSON string was posted to the transaction server. The AVM determines the value by checking if the content-type HTTP header is either \"application/json\" or \"text/json\".",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-JSON-attribute.html",
     },
     HandleAttribute {
         key: "IS-MULTI-TENANT-attribute",
@@ -6130,7 +5837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the table of the buffer is multi-tenant.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-MULTI-TENANT-attribute.html",
     },
     HandleAttribute {
         key: "IS-OPEN-attribute",
@@ -6139,7 +5845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a transaction or query object is open.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-OPEN-attribute.html",
     },
     HandleAttribute {
         key: "IS-PARAMETER-SET-attribute",
@@ -6148,7 +5853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether you have already set a particular parameter.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-PARAMETER-SET-attribute.html",
     },
     HandleAttribute {
         key: "IS-PARTITIONED-attribute",
@@ -6157,7 +5861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the table of the buffer is partitioned.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-PARTITIONED-attribute.html",
     },
     HandleAttribute {
         key: "IS-XML-attribute",
@@ -6166,7 +5869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns whether an XML document was posted to the transaction server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-XML-attribute.html",
     },
     HandleAttribute {
         key: "ITEMS-PER-ROW-attribute",
@@ -6175,7 +5877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "How to format multiple items written to the system clipboard using the CLIPBOARD handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ITEMS-PER-ROW-attribute.html",
     },
     HandleAttribute {
         key: "KEEP-CONNECTION-OPEN-attribute",
@@ -6184,7 +5885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether WebClient should keep any server connection, that it creates, open after downloading a file (TRUE) or not (FALSE).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/KEEP-CONNECTION-OPEN-attribute.html",
     },
     HandleAttribute {
         key: "KEEP-FRAME-Z-ORDER-attribute",
@@ -6193,7 +5893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The overlay order of the frames in a window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/KEEP-FRAME-Z-ORDER-attribute.html",
     },
     HandleAttribute {
         key: "KEEP-SECURITY-CACHE-attribute",
@@ -6202,7 +5901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether WebClient saves the values of the attributes in the security cache between sessions (TRUE) or not (FALSE), as requested by the user. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/KEEP-SECURITY-CACHE-attribute.html",
     },
     HandleAttribute {
         key: "KEY-attribute",
@@ -6211,7 +5909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the field corresponding to a buffer-field participates in an index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/KEY-attribute.html",
     },
     HandleAttribute {
         key: "KEYS-attribute",
@@ -6220,7 +5917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of key fields for a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/KEYS-attribute.html",
     },
     HandleAttribute {
         key: "LABEL-BGCOLOR-attribute",
@@ -6229,7 +5925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The color number of the background color for a column label or all column labels in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABEL-BGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "LABEL-DCOLOR-attribute",
@@ -6238,7 +5933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABEL-DCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "LABEL-FGCOLOR-attribute",
@@ -6247,7 +5941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The color number of the foreground color for a column label or all column labels in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABEL-FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "LABEL-FONT-attribute",
@@ -6256,7 +5949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The font for a column label or all column labels in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABEL-FONT-attribute.html",
     },
     HandleAttribute {
         key: "LABEL-attribute",
@@ -6265,7 +5957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The label of a widget or the name of a low-level event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABEL-attribute.html",
     },
     HandleAttribute {
         key: "LABELS-HAVE-COLONS-attribute",
@@ -6274,7 +5965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the r-code was compiled with the -nocolon startup parameter in effect. (See the Startup Command and Parameter Reference for more information about -nocolon.)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABELS-HAVE-COLONS-attribute.html",
     },
     HandleAttribute {
         key: "LABELS-attribute",
@@ -6283,7 +5973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a label appears with the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LABELS-attribute.html",
     },
     HandleAttribute {
         key: "LANGUAGES-attribute",
@@ -6292,7 +5981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list of all languages compiled into the r-code file specified by the RCODE-INFO:FILE-NAME attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LANGUAGES-attribute.html",
     },
     HandleAttribute {
         key: "LARGE-TO-SMALL-attribute",
@@ -6301,7 +5989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The default numeric range that a slider can display is small (minimum) to large (maximum). The LARGE-TO-SMALL option allows you to override this default behavior as follows:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LARGE-TO-SMALL-attribute.html",
     },
     HandleAttribute {
         key: "LARGE-attribute",
@@ -6310,7 +5997,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LARGE-attribute.html",
     },
     HandleAttribute {
         key: "LAST-ASYNC-REQUEST-attribute",
@@ -6319,7 +6005,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the last entry in the list of all current asynchronous request handles for the specified application server or Web service that have been created in the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-ASYNC-REQUEST-attribute.html",
     },
     HandleAttribute {
         key: "LAST-BATCH-attribute",
@@ -6328,7 +6013,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a FILL operation on a ProDataSet temp-table retrieved the last batch of rows in its associated query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-BATCH-attribute.html",
     },
     HandleAttribute {
         key: "LAST-CHILD-attribute",
@@ -6337,7 +6021,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the last widget created in the container widget or the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-CHILD-attribute.html",
     },
     HandleAttribute {
         key: "LAST-FORM-attribute",
@@ -6346,7 +6029,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; GUI for .NET)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-FORM-attribute.html",
     },
     HandleAttribute {
         key: "LAST-OBJECT-attribute",
@@ -6355,7 +6037,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The object reference for the last class instance in the list of all valid ABL and .NET class instances created in the current ABL session. If there are no class instances in the current session, this attribute returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-OBJECT-attribute.html",
     },
     HandleAttribute {
         key: "LAST-PROCEDURE-attribute",
@@ -6364,7 +6045,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "For an application server, returns a handle to the last entry in the list of remote persistent, single-run, and singleton procedures that are active on the connected application server. For Web services, returns a handle to the last entry in the list of procedure objects associated with the Web service.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "LAST-SERVER-SOCKET-attribute",
@@ -6373,7 +6053,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the last entry in the list of all valid server socket handles created in the current session. If there are no server socket handles in this session, LAST-SERVER-SOCKET returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-SERVER-SOCKET-attribute.html",
     },
     HandleAttribute {
         key: "LAST-SERVER-attribute",
@@ -6382,7 +6061,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the last entry in the list of server handles for the current ABL session. This includes both application server objects and Web service server objects.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-SERVER-attribute.html",
     },
     HandleAttribute {
         key: "LAST-SOCKET-attribute",
@@ -6391,7 +6069,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the last entry in the list of all valid socket handles created in the current session. If there are no socket handles in this session, LAST-SOCKET returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-SOCKET-attribute.html",
     },
     HandleAttribute {
         key: "LAST-TAB-ITEM-attribute",
@@ -6400,7 +6077,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The last widget in the tab order of a field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-TAB-ITEM-attribute.html",
     },
     HandleAttribute {
         key: "LENGTH-attribute",
@@ -6409,7 +6085,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The length (number of characters) of the current content of the editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LENGTH-attribute.html",
     },
     HandleAttribute {
         key: "LIBRARY-CALLING-CONVENTION-attribute",
@@ -6418,7 +6093,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Specifies the calling convention for a Windows Dynamic Link Library (DLL) or UNIX shared library.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LIBRARY-CALLING-CONVENTION-attribute.html",
     },
     HandleAttribute {
         key: "LIBRARY-attribute",
@@ -6427,7 +6101,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Specifies the name of a Windows Dynamic Link Library (DLL) or a UNIX shared library.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LIBRARY-attribute.html",
     },
     HandleAttribute {
         key: "LINE-attribute",
@@ -6436,7 +6109,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current logical line number (iteration number) of the frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LINE-attribute.html",
     },
     HandleAttribute {
         key: "LIST-ITEM-PAIRS-attribute",
@@ -6445,7 +6117,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A list of the label-value pairs associated with a combo box or selection list. The list is delimiter-separated.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LIST-ITEM-PAIRS-attribute.html",
     },
     HandleAttribute {
         key: "LIST-ITEMS-attribute",
@@ -6454,7 +6125,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A list of the items associated with a combo box or selection list. The list is delimiter-separated.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LIST-ITEMS-attribute.html",
     },
     HandleAttribute {
         key: "LISTINGS-attribute",
@@ -6463,7 +6133,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines whether or not the profiler automatically generates debug listing files for the ABL code being profiled. The default value is FALSE. LISTINGS requires access to source code.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LISTINGS-attribute.html",
     },
     HandleAttribute {
         key: "LITERAL-QUESTION-attribute",
@@ -6472,7 +6141,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Lets you specify how the AVM interprets a quoted character value during assignment into the BUFFER-VALUE attribute for a character BUFFER-FIELD object. That is, whether the AVM treats the quoted character value as a literal or non-literal character value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LITERAL-QUESTION-attribute.html",
     },
     HandleAttribute {
         key: "LOCAL-HOST-attribute",
@@ -6481,7 +6149,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the IP (Internet Protocol) address of the machine the socket object is communicating with.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCAL-HOST-attribute.html",
     },
     HandleAttribute {
         key: "LOCAL-NAME-attribute",
@@ -6490,7 +6157,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "This attribute returns the unqualified part of a namespace-aware XML node name or SOAP-header-entryref element name (that is, the part after the colon character). For nodes created with the CREATE-NODE( ) method, or nodes of any type other than ELEMENT or ATTRIBUTE, this attribute returns \" \".",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCAL-NAME-attribute.html",
     },
     HandleAttribute {
         key: "LOCAL-PORT-attribute",
@@ -6499,7 +6165,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the port number of the socket.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCAL-PORT-attribute.html",
     },
     HandleAttribute {
         key: "LOCAL-VERSION-INFO-attribute",
@@ -6508,7 +6173,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "An object reference to a Progreses.Lang.OEVersionInfo class that provides version information for the current instance of the OpenEdge ABL Virtual Machine (AVM). If an ABL client accesses this attribute, it describes the OpenEdge version of the client. If an application server session accesses this attribute, it describes the OpenEdge version of the application server session, and so on.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCAL-VERSION-INFO-attribute.html",
     },
     HandleAttribute {
         key: "LOCATOR-COLUMN-NUMBER-attribute",
@@ -6517,7 +6181,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current column in the XML source.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCATOR-COLUMN-NUMBER-attribute.html",
     },
     HandleAttribute {
         key: "LOCATOR-LINE-NUMBER-attribute",
@@ -6526,7 +6189,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current line in the XML source.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCATOR-LINE-NUMBER-attribute.html",
     },
     HandleAttribute {
         key: "LOCATOR-PUBLIC-ID-attribute",
@@ -6535,7 +6197,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the public identifier of the current XML source.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCATOR-PUBLIC-ID-attribute.html",
     },
     HandleAttribute {
         key: "LOCATOR-SYSTEM-ID-attribute",
@@ -6544,7 +6205,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the system identifier of the current XML source.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCATOR-SYSTEM-ID-attribute.html",
     },
     HandleAttribute {
         key: "LOCATOR-TYPE-attribute",
@@ -6553,7 +6213,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The type of server on which the application files are stored.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCATOR-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "LOCKED-attribute",
@@ -6562,7 +6221,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether another user has a lock on a record that a FIND . . . NO-WAIT or GET . . . NO-WAIT statement or method is trying to access.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCKED-attribute.html",
     },
     HandleAttribute {
         key: "LOG-ENTRY-TYPES-attribute",
@@ -6571,7 +6229,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable for LOG-MANAGER, Read-only for DSLOG-MANAGER",
         read_only: false,
         summary: "A comma-separated list of one or more types of log entries to write to the log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOG-ENTRY-TYPES-attribute.html",
     },
     HandleAttribute {
         key: "LOG-THRESHOLD-attribute",
@@ -6580,7 +6237,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The file size threshold of log files. When the current log file becomes equal to or greater than the specified size, the AVM renames and saves the log file and creates a new log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOG-THRESHOLD-attribute.html",
     },
     HandleAttribute {
         key: "LOGFILE-NAME-attribute",
@@ -6589,7 +6245,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable for LOG-MANAGER, Read-only for DSLOG-MANAGER",
         read_only: false,
         summary: "The name of log file OpenEdge uses to log messages and ABL stack trace information.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGFILE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "LOGGING-LEVEL-attribute",
@@ -6598,7 +6253,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The level at which log entries are written to the log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGGING-LEVEL-attribute.html",
     },
     HandleAttribute {
         key: "LOGIN-EXPIRATION-TIMESTAMP-attribute",
@@ -6607,7 +6261,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The time stamp specifying when the client-principal object will expire. If the client-principal object expires before you can seal or validate it, and you attempt to use it, the AVM sets the LOGIN-STATE attribute to \"EXPIRED\" and you can no longer validate or use the client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGIN-EXPIRATION-TIMESTAMP-attribute.html",
     },
     HandleAttribute {
         key: "LOGIN-HOST-attribute",
@@ -6616,7 +6269,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The name of the host system on which the user represented by the client-principal object was authenticated. If not specified, the AVM returns a zero-length character string.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGIN-HOST-attribute.html",
     },
     HandleAttribute {
         key: "LOGIN-STATE-attribute",
@@ -6625,7 +6277,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a character value that represents the current state of the client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGIN-STATE-attribute.html",
     },
     HandleAttribute {
         key: "MANDATORY-attribute",
@@ -6634,7 +6285,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a buffer-field is a required field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MANDATORY-attribute.html",
     },
     HandleAttribute {
         key: "MANUAL-HIGHLIGHT-attribute",
@@ -6643,7 +6293,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a widget exhibits custom or standard highlight behavior when selected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MANUAL-HIGHLIGHT-attribute.html",
     },
     HandleAttribute {
         key: "MAX-BUTTON-attribute",
@@ -6652,7 +6301,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-BUTTON-attribute.html",
     },
     HandleAttribute {
         key: "MAX-CHARS-attribute",
@@ -6661,7 +6309,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MAX-DATA-GUESS-attribute",
@@ -6670,7 +6317,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The estimated number of records in a browse query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-DATA-GUESS-attribute.html",
     },
     HandleAttribute {
         key: "MAX-HEIGHT-CHARS-attribute",
@@ -6679,7 +6325,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum height of the window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MAX-HEIGHT-PIXELS-attribute",
@@ -6688,7 +6333,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum height of the window, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "MAX-VALUE-attribute",
@@ -6697,7 +6341,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum value for a slider.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "MAX-WIDTH-CHARS-attribute",
@@ -6706,7 +6349,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum width of a window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MAX-WIDTH-PIXELS-attribute",
@@ -6715,7 +6357,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum width of a window, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAX-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "MAXIMUM-LEVEL-attribute",
@@ -6724,7 +6365,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Forces a recursive data-relation to stop at a specific number of iterations of a child buffer. This attribute causes a recursive ProDataSet FILL to stop when the number of iterations of the child buffer reaches the MAXIMUM-LEVEL.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MAXIMUM-LEVEL-attribute.html",
     },
     HandleAttribute {
         key: "MENU-BAR-attribute",
@@ -6733,7 +6373,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The handle of a menu bar widget associated with a window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MENU-BAR-attribute.html",
     },
     HandleAttribute {
         key: "MENU-KEY-attribute",
@@ -6742,7 +6381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The accelerator key sequence that activates the pop-up menu for a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MENU-KEY-attribute.html",
     },
     HandleAttribute {
         key: "MENU-MOUSE-attribute",
@@ -6751,7 +6389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MENU-MOUSE-attribute.html",
     },
     HandleAttribute {
         key: "MERGE-BY-FIELD-attribute",
@@ -6760,7 +6397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies whether the AVM merges changes on a field-by-field basis when saving changes from a ProDataSet temp-table buffer to the associated data source using the SAVE-ROW-CHANGES( ) method. The default value is TRUE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MERGE-BY-FIELD-attribute.html",
     },
     HandleAttribute {
         key: "MESSAGE-AREA-FONT-attribute",
@@ -6769,7 +6405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The font number of the font used in the message area of a window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MESSAGE-AREA-FONT-attribute.html",
     },
     HandleAttribute {
         key: "MESSAGE-AREA-attribute",
@@ -6778,7 +6413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MESSAGE-AREA-attribute.html",
     },
     HandleAttribute {
         key: "MIN-BUTTON-attribute",
@@ -6787,7 +6421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-BUTTON-attribute.html",
     },
     HandleAttribute {
         key: "MIN-COLUMN-WIDTH-CHARS-attribute",
@@ -6796,7 +6429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-COLUMN-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MIN-COLUMN-WIDTH-PIXELS-attribute",
@@ -6805,7 +6437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-COLUMN-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "MIN-HEIGHT-CHARS-attribute",
@@ -6814,7 +6445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The minimum height of a window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MIN-HEIGHT-PIXELS-attribute",
@@ -6823,7 +6453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The minimum height of a window, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "MIN-SCHEMA-MARSHAL-attribute",
@@ -6832,7 +6461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Set to TRUE to minimize schema information when marshaling data for a temp-table parameter. The temp-table may be an independent temp-table or a member of a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-SCHEMA-MARSHAL-attribute.html",
     },
     HandleAttribute {
         key: "MIN-VALUE-attribute",
@@ -6841,7 +6469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The minimum value of a slider.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "MIN-WIDTH-CHARS-attribute",
@@ -6850,7 +6477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The minimum width of a window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "MIN-WIDTH-PIXELS-attribute",
@@ -6859,7 +6485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The minimum width of a window, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MIN-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "MODIFIED-attribute",
@@ -6868,7 +6493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the value of the SCREEN-VALUE attribute for the widget has changed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MODIFIED-attribute.html",
     },
     HandleAttribute {
         key: "MOUSE-POINTER-attribute",
@@ -6877,7 +6501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the mouse pointer loaded by LOAD-MOUSE-POINTER( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOUSE-POINTER-attribute.html",
     },
     HandleAttribute {
         key: "MOVABLE-attribute",
@@ -6886,7 +6509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVABLE-attribute.html",
     },
     HandleAttribute {
         key: "MULTI-COMPILE-attribute",
@@ -6895,7 +6517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies whether ABL compiles all class definition files in the inherited class hierarchy or only those class definition files for which a cached version is not found.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MULTI-COMPILE-attribute.html",
     },
     HandleAttribute {
         key: "MULTIPLE-attribute",
@@ -6904,7 +6525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable (Read-only for browse)",
         read_only: false,
         summary: "Indicates the selection behavior of browse selection list widgets, and the read and write behavior of the system clipboard.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MULTIPLE-attribute.html",
     },
     HandleAttribute {
         key: "MULTITASKING-INTERVAL-attribute",
@@ -6913,7 +6533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MULTITASKING-INTERVAL-attribute.html",
     },
     HandleAttribute {
         key: "MUST-UNDERSTAND-attribute",
@@ -6922,7 +6541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a SOAP-header-entryref object is mandatory (TRUE) or optional (FALSE) for the recipient to process.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MUST-UNDERSTAND-attribute.html",
     },
     HandleAttribute {
         key: "NAME-attribute",
@@ -6931,7 +6549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A string identifier for the specified object or widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NAME-attribute.html",
     },
     HandleAttribute {
         key: "NAMESPACE-PREFIX-attribute",
@@ -6940,7 +6557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "This attribute returns or sets the qualified part of a namespace-aware XML node name (that is, the prefix before the colon character). The prefix is used to identify elements that belong to the namespace associated with the prefix (as set by the NAMESPACE-URI attribute). For nodes created with the CREATE-NODE( ) method, or nodes of any type other than ELEMENT or ATTRIBUTE, this attribute returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NAMESPACE-PREFIX-attribute.html",
     },
     HandleAttribute {
         key: "NAMESPACE-URI-attribute",
@@ -6949,7 +6565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The namespace URI of a namespace-aware XML node name, a SOAP-header-entryref object, or a ProDataSet or Temp-Table element and its child elements. The namespace of an XML document is used to scope XML attributes and elements. For nodes created with the CREATE-NODE( ) method, or nodes of any type other than ELEMENT or ATTRIBUTE, this attribute returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NAMESPACE-URI-attribute.html",
     },
     HandleAttribute {
         key: "NEEDS-APPSERVER-PROMPT-attribute",
@@ -6958,7 +6573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether WebClient should prompt for AppServer connection parameters, if it does not find those values in the security cache, (TRUE) or not (FALSE).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEEDS-APPSERVER-PROMPT-attribute.html",
     },
     HandleAttribute {
         key: "NEEDS-PROMPT-attribute",
@@ -6967,7 +6581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether WebClient should prompt for an Internet server userid and password, if it does not find those values in the security cache, (TRUE) or not (FALSE).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEEDS-PROMPT-attribute.html",
     },
     HandleAttribute {
         key: "NESTED-attribute",
@@ -6976,7 +6589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether child rows of a ProDataSet temp-table buffer are nested within their parent rows when writing the XML or JSON representation of a ProDataSet object that contains data-relations. This also causes the XML Schema definitions for the related temp-tables to be nested.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NESTED-attribute.html",
     },
     HandleAttribute {
         key: "NEW-ROW-attribute",
@@ -6985,7 +6597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the focused browse row exists in the database.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEW-ROW-attribute.html",
     },
     HandleAttribute {
         key: "NEW-attribute",
@@ -6994,7 +6605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the record in the buffer is newly created. If the record is newly created, NEW is TRUE. If the record in the buffer was read from the database, NEW is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEW-attribute.html",
     },
     HandleAttribute {
         key: "NEXT-COLUMN-attribute",
@@ -7003,7 +6613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the next sibling, in physical order, of the current browse column whether or not the column is visible. The browse MOVE-COLUMN method changes the physical order of columns and updates this attribute accordingly.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEXT-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "NEXT-ROWID-attribute",
@@ -7012,7 +6621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Provides the ROWID of the data source row at which the next FILL operation should start. The AVM sets this attribute after each FILL operation in a series of FILL operations to retrieve data source rows in batches. You typically assign the value of this attribute to the RESTART-ROWID attribute before each FILL operation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEXT-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "NEXT-SIBLING-attribute",
@@ -7021,7 +6629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The next entry in a list of handles, relative to a given handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEXT-SIBLING-attribute.html",
     },
     HandleAttribute {
         key: "NEXT-TAB-ITEM-attribute",
@@ -7030,7 +6637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the next widget in the tab order of a field group relative to the specified widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NEXT-TAB-ITEM-attribute.html",
     },
     HandleAttribute {
         key: "NO-CURRENT-VALUE-attribute",
@@ -7039,7 +6645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The default behavior for a slider is to display the current value for a given position on a slider control. The NO-CURRENT-VALUE attribute allows you to override this default behavior.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NO-CURRENT-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "NO-EMPTY-SPACE-attribute",
@@ -7048,7 +6653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interface only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NO-EMPTY-SPACE-attribute.html",
     },
     HandleAttribute {
         key: "NO-FOCUS-attribute",
@@ -7057,7 +6661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NO-FOCUS-attribute.html",
     },
     HandleAttribute {
         key: "NO-SCHEMA-MARSHAL-attribute",
@@ -7066,7 +6669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Set to TRUE to exclude schema information when marshaling data for a temp-table parameter. The temp-table may be an independent temp-table or a member of a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NO-SCHEMA-MARSHAL-attribute.html",
     },
     HandleAttribute {
         key: "NO-VALIDATE-attribute",
@@ -7075,7 +6677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies that the AVM ignore the validation conditions in the schema for all fields in a dynamic browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NO-VALIDATE-attribute.html",
     },
     HandleAttribute {
         key: "NODE-VALUE-attribute",
@@ -7084,7 +6685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns (or sets) the value of the XML node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NODE-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "NONAMESPACE-SCHEMA-LOCATION-attribute",
@@ -7093,7 +6693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines the location the XML Schema file to validate when elements do not contain a namespace.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NONAMESPACE-SCHEMA-LOCATION-attribute.html",
     },
     HandleAttribute {
         key: "NUM-BUFFERS-attribute",
@@ -7102,7 +6701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of buffers in a query or ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-BUFFERS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-BUTTONS-attribute",
@@ -7111,7 +6709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of items in a radio set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-BUTTONS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-CHILD-RELATIONS-attribute",
@@ -7120,7 +6717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of active relations for which the buffer is the parent. A buffer may be a parent in multiple relations, but a child in only one.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-CHILD-RELATIONS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-CHILDREN-attribute",
@@ -7129,7 +6725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the number of child nodes below the node referred to by a node reference. Attributes are not counted since they are not considered children of a node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-CHILDREN-attribute.html",
     },
     HandleAttribute {
         key: "NUM-COLUMNS-attribute",
@@ -7138,7 +6733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of columns in a browse. This number includes hidden as well as visible columns.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-COLUMNS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-DROPPED-FILES-attribute",
@@ -7147,7 +6741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-DROPPED-FILES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-ENTRIES-attribute",
@@ -7156,7 +6749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-ENTRIES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-FIELDS-attribute",
@@ -7165,7 +6757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of fields defined in the buffer's table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-FIELDS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-FORMATS-attribute",
@@ -7174,7 +6765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of formats available for reading the data currently stored in the clipboard.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-FORMATS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-HEADER-ENTRIES-attribute",
@@ -7183,7 +6773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of SOAP-header-entryref object entries attached to the SOAP-header object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-HEADER-ENTRIES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-ITEMS-attribute",
@@ -7192,7 +6781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of entries in a combo box, SAX-attributes object, or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-ITEMS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-ITERATIONS-attribute-data-objects",
@@ -7201,7 +6789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates how many levels deep you are in a recursive FILL of a ProDataSet.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-ITERATIONS-attribute-data-objects.html",
     },
     HandleAttribute {
         key: "NUM-ITERATIONS-attribute-widget-objects",
@@ -7210,7 +6797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of currently visible foreground iterations for a frame or the number of rows currently visible in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-ITERATIONS-attribute-widget-objects.html",
     },
     HandleAttribute {
         key: "NUM-LINES-attribute",
@@ -7219,7 +6805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of lines in an editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-LINES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-LOCKED-COLUMNS-attribute",
@@ -7228,7 +6813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The number of visible leading columns locked in a browse widget. If a locked column is hidden, the next visible non-locked column in the browse will then become locked.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-LOCKED-COLUMNS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-LOG-FILES-attribute",
@@ -7237,7 +6821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of rolled over log files to keep on disk at any one time, for ABL session, including the current log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-LOG-FILES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-MESSAGES-attribute",
@@ -7246,7 +6829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of error messages currently available through the specified system handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-MESSAGES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-PARAMETERS-attribute",
@@ -7255,7 +6837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The number of parameters expected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-PARAMETERS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-REFERENCES-attribute",
@@ -7264,7 +6845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of references to a buffer, ProDataSet, or temp-table object that is defined as a parameter to which reference-only objects are bound.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-REFERENCES-attribute.html",
     },
     HandleAttribute {
         key: "NUM-RELATIONS-attribute",
@@ -7273,7 +6853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of data-relation objects in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-RELATIONS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-REPLACED-attribute",
@@ -7282,7 +6861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the number of occurrences replaced by the last REPLACE( ) method executed for the Editor.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-REPLACED-attribute.html",
     },
     HandleAttribute {
         key: "NUM-RESULTS-attribute",
@@ -7291,7 +6869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of rows currently in a query's result list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-RESULTS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-SELECTED-ROWS-attribute",
@@ -7300,7 +6877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of rows currently selected in a browse widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-SELECTED-ROWS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-SELECTED-WIDGETS-attribute",
@@ -7309,7 +6885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of top-level widgets in a frame or window that the user has selected for direct manipulation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-SELECTED-WIDGETS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-SOURCE-BUFFERS-attribute",
@@ -7318,7 +6893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of source buffers in the data-source object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-SOURCE-BUFFERS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-TABS-attribute",
@@ -7327,7 +6901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of widgets in the field group with tab positions.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-TABS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-TO-RETAIN-attribute",
@@ -7336,7 +6909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of frame iterations to retain when a down frame scrolls to a new set of iterations.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-TO-RETAIN-attribute.html",
     },
     HandleAttribute {
         key: "NUM-TOP-BUFFERS-attribute",
@@ -7345,7 +6917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of top-level buffers in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-TOP-BUFFERS-attribute.html",
     },
     HandleAttribute {
         key: "NUM-VISIBLE-COLUMNS-attribute",
@@ -7354,7 +6925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the number of visible columns in a browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUM-VISIBLE-COLUMNS-attribute.html",
     },
     HandleAttribute {
         key: "NUMERIC-DECIMAL-POINT-attribute",
@@ -7363,7 +6933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The character that represents, in formatted text, a number's decimal point.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUMERIC-DECIMAL-POINT-attribute.html",
     },
     HandleAttribute {
         key: "NUMERIC-FORMAT-attribute",
@@ -7372,7 +6941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "How to interpret commas and periods within numeric values.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUMERIC-FORMAT-attribute.html",
     },
     HandleAttribute {
         key: "NUMERIC-SEPARATOR-attribute",
@@ -7381,7 +6949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The character that represents, in formatted text, a number's thousands separator.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NUMERIC-SEPARATOR-attribute.html",
     },
     HandleAttribute {
         key: "ON-FRAME-BORDER-attribute",
@@ -7390,7 +6957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the last event was a mouse event that occurred on a frame border.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ON-FRAME-BORDER-attribute.html",
     },
     HandleAttribute {
         key: "OPTIONS-attribute",
@@ -7399,7 +6965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the options enabled that control the behavior of the ABL compiler. The default value is the empty string (\"\") or the options specified by the -compileroptionsfile startup parameter. See OPTIONS under the COMPILE statement entry for a complete list of possible values.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/OPTIONS-attribute.html",
     },
     HandleAttribute {
         key: "ORDINAL-attribute",
@@ -7408,7 +6973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Specifies the number of the entry point (the nth routine) of the Windows Dynamic Link Library (DLL) to invoke.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ORDINAL-attribute.html",
     },
     HandleAttribute {
         key: "ORIGIN-HANDLE-attribute",
@@ -7417,7 +6981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of the temp-table in the original source ProDataSet object that corresponds to the temp-table currently associated with this temp-table handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ORIGIN-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "ORIGIN-ROWID-attribute",
@@ -7426,7 +6989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the ROWID of the row in the original before-image table that corresponds to the row in the change table currently associated with this buffer handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ORIGIN-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "OVERLAY-attribute",
@@ -7435,7 +6997,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the frame can overlay other frames on the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/OVERLAY-attribute.html",
     },
     HandleAttribute {
         key: "OWNER-DOCUMENT-attribute",
@@ -7444,7 +7005,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of the owning document of a node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/OWNER-DOCUMENT-attribute.html",
     },
     HandleAttribute {
         key: "OWNER-attribute",
@@ -7453,7 +7013,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the widget that owns a menu widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/OWNER-attribute.html",
     },
     HandleAttribute {
         key: "PAGE-BOTTOM-attribute",
@@ -7462,7 +7021,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a frame is a footer frame in paged output.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PAGE-BOTTOM-attribute.html",
     },
     HandleAttribute {
         key: "PAGE-TOP-attribute",
@@ -7471,7 +7029,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a frame is a header frame in paged output.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PAGE-TOP-attribute.html",
     },
     HandleAttribute {
         key: "PARAMETER-attribute",
@@ -7480,7 +7037,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The value of the Parameter (-param) startup parameter specified for the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARAMETER-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-BUFFER-attribute",
@@ -7489,7 +7045,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the buffer handle of the parent member of the data-relation object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-BUFFER-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-FIELDS-AFTER-attribute",
@@ -7498,7 +7053,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of fields from the parent record in the relation to be written to XML or JSON after all nested child records. The attribute returns the Unknown value (?) if it is not specified for the data-relation object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-FIELDS-AFTER-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-FIELDS-BEFORE-attribute",
@@ -7507,7 +7061,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of fields from the parent record in the relation to be written to XML or JSON before any nested child records. The attribute returns the Unknown value (?) if the data-relation object is not specified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-FIELDS-BEFORE-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-ID-RELATION-attribute",
@@ -7516,7 +7069,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a TRUE or FALSE value that indicates whether the relationship between parent and child records is based on the RECID of the parent record. If PARENT-ID-RELATION is TRUE, the value of RELATION-FIELDS attribute will be the name of the child buffer's RECID field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-ID-RELATION-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-RELATION-attribute",
@@ -7525,7 +7077,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle to the SELECTION data-relation object for the parent of this buffer. Since a buffer may be a child in only one relation, there can be only one parent for any buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-RELATION-attribute.html",
     },
     HandleAttribute {
         key: "PARENT-attribute",
@@ -7534,7 +7085,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The handle of the parent of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARENT-attribute.html",
     },
     HandleAttribute {
         key: "PARSE-STATUS-attribute",
@@ -7543,7 +7093,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current status of a SAX parse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PARSE-STATUS-attribute.html",
     },
     HandleAttribute {
         key: "PASSWORD-FIELD-attribute",
@@ -7552,7 +7101,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Displays password data in a field as a series of fill characters.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PASSWORD-FIELD-attribute.html",
     },
     HandleAttribute {
         key: "PASSWORD-HASH-ALGORITHM-attribute",
@@ -7561,7 +7109,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "A CHARACTER string containing the name of the hash algorithm to use with the GENERATE-PASSWORD-HASH function when the hash-algorithm argument is not specified.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PASSWORD-HASH-ALGORITHM-attribute.html",
     },
     HandleAttribute {
         key: "PASSWORD-HASH-ROUNDS-attribute",
@@ -7570,7 +7117,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The number of hash algorithm iterations to perform in the GENERATE-PASSWORD-HASH function. The value must be a positive integer. The default value is 200,000.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PASSWORD-HASH-ROUNDS-attribute.html",
     },
     HandleAttribute {
         key: "PASSWORD-HASH-SALT-attribute",
@@ -7579,7 +7125,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The salt value (a random series of bytes) to use with the GENERATE-PASSWORD-HASH function when salt is not specified. The default value is the Unknown value (?), which indicates that no salt value is used to generate the hashed password.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PASSWORD-HASH-SALT-attribute.html",
     },
     HandleAttribute {
         key: "PATHNAME-attribute",
@@ -7588,7 +7133,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The absolute or relative pathname of the file specified by the FILE-NAME attribute of the FILE-INFO Handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PATHNAME-attribute.html",
     },
     HandleAttribute {
         key: "PBE-ALGORITHM-attribute",
@@ -7597,7 +7141,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "A CHARACTER string containing the type of key derivation algorithm to use with the GENERATE-PBE-KEY function.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PBE-ALGORITHM-attribute.html",
     },
     HandleAttribute {
         key: "PBE-HASH-ALGORITHM-attribute",
@@ -7606,7 +7149,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A text string containing the name of the hash algorithm to use with the GENERATE-PBE-KEY function to generate a password-based encryption key.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PBE-HASH-ALGORITHM-attribute.html",
     },
     HandleAttribute {
         key: "PBE-KEY-ROUNDS-attribute",
@@ -7615,7 +7157,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The number of hash algorithm iterations to perform in the GENERATE-PBE-KEY function to generate a password-based encryption key. The value must be a positive integer. The default value is 1000.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PBE-KEY-ROUNDS-attribute.html",
     },
     HandleAttribute {
         key: "PERSISTENT-CACHE-DISABLED-attribute",
@@ -7624,7 +7165,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether WebClient disables the saving of security cache attribute values between sessions (TRUE) or not (FALSE).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PERSISTENT-CACHE-DISABLED-attribute.html",
     },
     HandleAttribute {
         key: "PERSISTENT-PROCEDURE-attribute",
@@ -7633,7 +7173,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "For the application server, this attribute returns the proxy remote persistent procedure handle of the remote procedure that contains the internal procedure executed for the specified asynchronous request. For Web services, this attribute returns the Web service procedure object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PERSISTENT-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "PERSISTENT-attribute",
@@ -7642,7 +7181,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether the procedure is persistent.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PERSISTENT-attribute.html",
     },
     HandleAttribute {
         key: "PFCOLOR-attribute",
@@ -7651,7 +7189,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PFCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "PIXELS-PER-COLUMN-attribute",
@@ -7660,7 +7197,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of pixels in each column of the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PIXELS-PER-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "PIXELS-PER-ROW-attribute",
@@ -7669,7 +7205,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of pixels in each row of the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PIXELS-PER-ROW-attribute.html",
     },
     HandleAttribute {
         key: "POPUP-MENU-attribute",
@@ -7678,7 +7213,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The pop-up menu associated with a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/POPUP-MENU-attribute.html",
     },
     HandleAttribute {
         key: "POPUP-ONLY-attribute",
@@ -7687,7 +7221,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a menu is pop-up or a menu bar.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/POPUP-ONLY-attribute.html",
     },
     HandleAttribute {
         key: "POSITION-attribute",
@@ -7696,7 +7229,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The position of a buffer-field within the database record.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/POSITION-attribute.html",
     },
     HandleAttribute {
         key: "PREFER-DATASET-attribute",
@@ -7705,7 +7237,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies whether the AVM ignores modifications to the data currently in the data source when saving changes from a ProDataSet temp-table buffer to the associated data source using the SAVE-ROW-CHANGES( ) method. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREFER-DATASET-attribute.html",
     },
     HandleAttribute {
         key: "PREPARE-STRING-attribute",
@@ -7714,7 +7245,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The character string passed to the most recent QUERY-PREPARE. If QUERY-PREPARE was not called, or the query was just opened with the OPEN QUERY statement, PREPARE-STRING has the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREPARE-STRING-attribute.html",
     },
     HandleAttribute {
         key: "PREPARED-attribute",
@@ -7723,7 +7253,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "This attribute returns TRUE if the TEMP-TABLE-PREPARE( ) method has been called with no subsequent CLEAR( ) method. That is, it is true when the temp-table is in the PREPARED state.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREPARED-attribute.html",
     },
     HandleAttribute {
         key: "PREV-COLUMN-attribute",
@@ -7732,7 +7261,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the previous sibling, in physical order, of the current browse column whether or not the column is visible. The browse MOVE-COLUMN method changes the physical order of columns and updates this attribute accordingly.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREV-COLUMN-attribute.html",
     },
     HandleAttribute {
         key: "PREV-SIBLING-attribute",
@@ -7741,7 +7269,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The previous entry in the list of handles, relative to a given handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREV-SIBLING-attribute.html",
     },
     HandleAttribute {
         key: "PREV-TAB-ITEM-attribute",
@@ -7750,7 +7277,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The handle of the previous widget in the tab order of a field group relative to the specified widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PREV-TAB-ITEM-attribute.html",
     },
     HandleAttribute {
         key: "PRIMARY-PASSPHRASE-attribute",
@@ -7759,7 +7285,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Write-only",
         read_only: false,
         summary: "Sets the secret passphrase (or password) required to authenticate the user identity asserted through attributes of an unsealed client-principal object (in the INITIAL state). This is the same value that you specify for the Password (-P) connection parameter when you connect to an OpenEdge database with the same user identity.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRIMARY-PASSPHRASE-attribute.html",
     },
     HandleAttribute {
         key: "PRIMARY-attribute",
@@ -7768,7 +7293,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "This attribute sets or returns the name of the primary index of the temp-table or buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRIMARY-attribute.html",
     },
     HandleAttribute {
         key: "PRINTER-CONTROL-HANDLE-attribute",
@@ -7777,7 +7301,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRINTER-CONTROL-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "PRINTER-HDC-attribute",
@@ -7786,7 +7309,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the current Windows device context for a print job.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRINTER-HDC-attribute.html",
     },
     HandleAttribute {
         key: "PRINTER-NAME-attribute",
@@ -7795,7 +7317,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRINTER-NAME-attribute.html",
     },
     HandleAttribute {
         key: "PRINTER-PORT-attribute",
@@ -7804,7 +7325,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRINTER-PORT-attribute.html",
     },
     HandleAttribute {
         key: "PRIVATE-DATA-attribute",
@@ -7813,7 +7333,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "An arbitrary string associated with the handle of an object or widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PRIVATE-DATA-attribute.html",
     },
     HandleAttribute {
         key: "PROCEDURE-NAME-attribute",
@@ -7822,7 +7341,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A string specifying the name of the remote procedure executed to instantiate the specified asynchronous request handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROCEDURE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "PROCEDURE-TYPE-attribute",
@@ -7831,7 +7349,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies whether an external procedure should be invoked as persistent, single-run, or singleton.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROCEDURE-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "PROFILING-attribute",
@@ -7840,7 +7357,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Starts measuring timings to profile performance.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROFILING-attribute.html",
     },
     HandleAttribute {
         key: "PROGRESS-SOURCE-attribute",
@@ -7849,7 +7365,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROGRESS-SOURCE-attribute.html",
     },
     HandleAttribute {
         key: "PROXY-PASSWORD-attribute",
@@ -7858,7 +7373,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Authenticates an application server or Web service client to the HTTP-based proxy server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROXY-PASSWORD-attribute.html",
     },
     HandleAttribute {
         key: "PROXY-USERID-attribute",
@@ -7867,7 +7381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Authenticates an application server or Web service client to the HTTP-based proxy server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROXY-USERID-attribute.html",
     },
     HandleAttribute {
         key: "PROXY-attribute",
@@ -7876,7 +7389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a procedure handle is a proxy procedure handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PROXY-attribute.html",
     },
     HandleAttribute {
         key: "PUBLIC-ID-attribute",
@@ -7885,7 +7397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "This attribute returns the public ID of the external DTD from which an XML document was generated.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PUBLIC-ID-attribute.html",
     },
     HandleAttribute {
         key: "PUBLISHED-EVENTS-attribute",
@@ -7894,7 +7405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A comma-separated list of ABL named events published by a particular procedure. Returns the empty string for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/PUBLISHED-EVENTS-attribute.html",
     },
     HandleAttribute {
         key: "QUALIFIED-USER-ID-attribute",
@@ -7903,7 +7413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Sets or reads the values of the USER-ID attribute (user name) and DOMAIN-NAME attribute separated by the '@' domain delimiter. This value represents a fully qualified user identity that you can use to establish identity in ABL sessions or database connections using the SECURITY-POLICY:SET-CLIENT( ) method or the SET-DB-CLIENT function. This user ID is then used to authorize such actions as accessing resources (run-time permissions checking) and providing an auditing identity, among other things. For a multi-tenant database connection, the user's identity also establishes the user's database tenant organization.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUALIFIED-USER-ID-attribute.html",
     },
     HandleAttribute {
         key: "QUERY-OFF-END-attribute",
@@ -7912,7 +7421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a query is positioned off either end of its result list (that is, either before the first record or after the last record).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUERY-OFF-END-attribute.html",
     },
     HandleAttribute {
         key: "QUERY-attribute",
@@ -7921,7 +7429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The handle of the query connected to a browse widget, a buffer object, a data-relation object, or a data-source object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUERY-attribute.html",
     },
     HandleAttribute {
         key: "QUIT-attribute",
@@ -7930,7 +7437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates that a QUIT condition was returned from the application server as a result of processing the specified asynchronous request. Returns FALSE for an asynchronous request made on a Web service.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUIT-attribute.html",
     },
     HandleAttribute {
         key: "RADIO-BUTTONS-attribute",
@@ -7939,7 +7445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The label and value associated with each radio button in a radio set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RADIO-BUTTONS-attribute.html",
     },
     HandleAttribute {
         key: "READ-ONLY-attribute",
@@ -7948,7 +7453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether an object is write-protected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-ONLY-attribute.html",
     },
     HandleAttribute {
         key: "RECID-attribute",
@@ -7957,7 +7461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The unique internal identifier of the database record currently associated with the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RECID-attribute.html",
     },
     HandleAttribute {
         key: "RECORD-LENGTH-attribute",
@@ -7966,7 +7469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The length, in bytes, of the record associated with a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RECORD-LENGTH-attribute.html",
     },
     HandleAttribute {
         key: "RECURSIVE-attribute",
@@ -7975,7 +7477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates if the data-relation is recursive.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RECURSIVE-attribute.html",
     },
     HandleAttribute {
         key: "REFRESHABLE-attribute",
@@ -7984,7 +7485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the rows that appear in a browse are refreshed when an application opens or repositions a query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REFRESHABLE-attribute.html",
     },
     HandleAttribute {
         key: "REJECTED-attribute",
@@ -7993,7 +7493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Set this attribute to indicate whether a change to the data in a ProDataSet object, a temp-table buffer, or a temp-table row is rejected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REJECTED-attribute.html",
     },
     HandleAttribute {
         key: "RELATION-FIELDS-attribute",
@@ -8002,7 +7501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of parent-field, child-field pairs describing the relationship between parent and child buffers as specified in the data-relation object definition.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RELATION-FIELDS-attribute.html",
     },
     HandleAttribute {
         key: "RELATIONS-ACTIVE-attribute",
@@ -8011,7 +7509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether all data-relation objects in a ProDataSet object are active or inactive. Set to TRUE to activate all data-relation objects. Set to FALSE to deactivate all data-relation objects. All data-relation objects in a ProDataSet object are active by default.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RELATIONS-ACTIVE-attribute.html",
     },
     HandleAttribute {
         key: "REMOTE-HOST-attribute",
@@ -8020,7 +7517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the IP (Internet Protocol) address of the machine with which the socket object is communicating.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOTE-HOST-attribute.html",
     },
     HandleAttribute {
         key: "REMOTE-PORT-attribute",
@@ -8029,7 +7525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the port number of the socket.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOTE-PORT-attribute.html",
     },
     HandleAttribute {
         key: "REMOTE-attribute",
@@ -8038,7 +7533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the specified procedure is running at the top level of an application server session as the result of a remote procedure call from a client application, or whether the current ABL session is an application server session. Returns FALSE for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOTE-attribute.html",
     },
     HandleAttribute {
         key: "REPOSITION-attribute",
@@ -8047,7 +7541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The reposition mode of a data-relation object. If TRUE, the relation mode is REPOSITION. If FALSE, the relation mode is SELECTION. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPOSITION-attribute.html",
     },
     HandleAttribute {
         key: "REQUEST-INFO-attribute",
@@ -8056,7 +7549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "An object reference to a Progress.Lang.OERequestInfo class that provides information about a client request sent from this ABL session to an application server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REQUEST-INFO-attribute.html",
     },
     HandleAttribute {
         key: "RESIZABLE-attribute",
@@ -8065,7 +7557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESIZABLE-attribute.html",
     },
     HandleAttribute {
         key: "RESIZE-attribute",
@@ -8074,7 +7565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESIZE-attribute.html",
     },
     HandleAttribute {
         key: "RESPONSE-INFO-attribute",
@@ -8083,7 +7573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "An object reference to a Progress.Lang.OERequestInfo class that provides information returned from an application server about its response to an application server client request.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESPONSE-INFO-attribute.html",
     },
     HandleAttribute {
         key: "RESTART-ROW-attribute",
@@ -8092,7 +7581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Allows the FILL query to be repositioned to an absolute row number. Similar to RESTART-ROWID, this attribute facilitates batching during a FILL on a ProDataSet temp-table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESTART-ROW-attribute.html",
     },
     HandleAttribute {
         key: "RESTART-ROWID-attribute",
@@ -8101,7 +7589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the ROWID of the data source row at which a FILL operation will start. Set this attribute before each FILL operation in a series of FILL operations to retrieve data source rows in batches. You typically set this attribute by assigning the value of the NEXT-ROWID attribute, which is set by the AVM after each FILL operation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESTART-ROWID-attribute.html",
     },
     HandleAttribute {
         key: "RETAIN-SHAPE-attribute",
@@ -8110,7 +7597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates that the image should retain its aspect ratio (expand or contract equally in both dimensions).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RETAIN-SHAPE-attribute.html",
     },
     HandleAttribute {
         key: "RETURN-INSERTED-attribute",
@@ -8119,7 +7605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RETURN-INSERTED-attribute.html",
     },
     HandleAttribute {
         key: "RETURN-VALUE-DATA-TYPE-attribute",
@@ -8128,7 +7613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "When you dynamically invoke a user-defined function, get an attribute, or run a method, RETURN-VALUE-DATA-TYPE lets you do one of the following to the return value:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RETURN-VALUE-DATA-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "RETURN-VALUE-DLL-TYPE-attribute",
@@ -8137,7 +7621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Specifies the expected data type returned from a Windows Dynamic Link Library (DLL) routine.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RETURN-VALUE-DLL-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "RETURN-VALUE-attribute",
@@ -8146,7 +7629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The value returned from a user-defined function, attribute, or method, or a Windows DLL routine, or a UNIX shared library routine.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RETURN-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "ROLE-attribute",
@@ -8155,7 +7637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROLE-attribute.html",
     },
     HandleAttribute {
         key: "ROLES-attribute",
@@ -8164,7 +7645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns a comma-separated list of domain roles for the user identity associated with the client-principal object. This list cannot contain embedded spaces. If not specified, the AVM returns a zero-length character string.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROLES-attribute.html",
     },
     HandleAttribute {
         key: "ROUNDED-attribute",
@@ -8173,7 +7653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROUNDED-attribute.html",
     },
     HandleAttribute {
         key: "ROW-HEIGHT-CHARS-attribute",
@@ -8182,7 +7661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "ROW-HEIGHT-PIXELS-attribute",
@@ -8191,7 +7669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "ROW-MARKERS-attribute",
@@ -8200,7 +7677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a browse uses row markers.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-MARKERS-attribute.html",
     },
     HandleAttribute {
         key: "ROW-RESIZABLE-attribute",
@@ -8209,7 +7685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-RESIZABLE-attribute.html",
     },
     HandleAttribute {
         key: "ROW-STATE-attribute",
@@ -8218,7 +7693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current change state of the ProDataSet temp-table row associated with the buffer object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-STATE-attribute.html",
     },
     HandleAttribute {
         key: "ROW-attribute",
@@ -8227,7 +7701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The row position of the top edge of the widget relative to the top edge of the current iteration of a parent widget or the display. Specifies the row position of the mouse cursor for the last mouse event relative to the top edge of the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROW-attribute.html",
     },
     HandleAttribute {
         key: "ROWID-attribute",
@@ -8236,7 +7709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The unique internal identifier of the database record currently associated with the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ROWID-attribute.html",
     },
     HandleAttribute {
         key: "SAVE-WHERE-STRING-attribute",
@@ -8245,7 +7717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns the WHERE clause used to find the database buffer identified by the buffer-index or buffer-name in a data-source object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAVE-WHERE-STRING-attribute.html",
     },
     HandleAttribute {
         key: "SCHEMA-CHANGE-attribute",
@@ -8254,7 +7725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Relaxes the requirement for exclusive access to a database in order to make the following schema changes online:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCHEMA-CHANGE-attribute.html",
     },
     HandleAttribute {
         key: "SCHEMA-LOCATION-attribute",
@@ -8263,7 +7733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines the list of namespace/location pairs of an XML Schema file to validate against.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCHEMA-LOCATION-attribute.html",
     },
     HandleAttribute {
         key: "SCHEMA-MARSHAL-attribute",
@@ -8272,7 +7741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the amount of schema information to marshal for a temp-table parameter. The temp-table may be an independent temp-table or a member of a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCHEMA-MARSHAL-attribute.html",
     },
     HandleAttribute {
         key: "SCHEMA-PATH-attribute",
@@ -8281,7 +7749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "A delimiter-separated list of directory paths used to locate the XML Document Type Definition (DTD) associated with a particular XML document. It is searched if the XML document contains a relative path to the DTD.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCHEMA-PATH-attribute.html",
     },
     HandleAttribute {
         key: "SCREEN-LINES-attribute",
@@ -8290,7 +7757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The number of display lines available in the window, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCREEN-LINES-attribute.html",
     },
     HandleAttribute {
         key: "SCREEN-VALUE-attribute",
@@ -8299,7 +7765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The data value in the screen buffer associated with the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCREEN-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "SCROLL-BARS-attribute",
@@ -8308,7 +7773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether scroll bars appear in a window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLL-BARS-attribute.html",
     },
     HandleAttribute {
         key: "SCROLLABLE-attribute",
@@ -8317,7 +7781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The scrolling capabilities of a frame or a dialog box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLLABLE-attribute.html",
     },
     HandleAttribute {
         key: "SCROLLBAR-HORIZONTAL-attribute",
@@ -8326,7 +7789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a horizontal scroll bar appears in an editor or a selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLLBAR-HORIZONTAL-attribute.html",
     },
     HandleAttribute {
         key: "SCROLLBAR-VERTICAL-attribute",
@@ -8335,7 +7797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLLBAR-VERTICAL-attribute.html",
     },
     HandleAttribute {
         key: "SEAL-TIMESTAMP-attribute",
@@ -8344,7 +7805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the time stamp (as a DATETIME-TZ value) for when the client-principal object was sealed in the LOGIN state. If the client-principal object is not sealed, this attribute returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SEAL-TIMESTAMP-attribute.html",
     },
     HandleAttribute {
         key: "SELECTABLE-attribute",
@@ -8353,7 +7813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECTABLE-attribute.html",
     },
     HandleAttribute {
         key: "SELECTED-attribute",
@@ -8362,7 +7821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECTED-attribute.html",
     },
     HandleAttribute {
         key: "SELECTION-END-attribute",
@@ -8371,7 +7829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The offset of the first character after the end of the currently selected text in the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECTION-END-attribute.html",
     },
     HandleAttribute {
         key: "SELECTION-START-attribute",
@@ -8380,7 +7837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The offset of the first character of the currently selected text in the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECTION-START-attribute.html",
     },
     HandleAttribute {
         key: "SELECTION-TEXT-attribute",
@@ -8389,7 +7845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The currently selected text in the widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECTION-TEXT-attribute.html",
     },
     HandleAttribute {
         key: "SENSITIVE-attribute",
@@ -8398,7 +7853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a widget can receive input focus or events. Indicates whether certain ABL objects can receive events.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SENSITIVE-attribute.html",
     },
     HandleAttribute {
         key: "SEPARATOR-FGCOLOR-attribute",
@@ -8407,7 +7861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SEPARATOR-FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "SEPARATORS-attribute",
@@ -8416,7 +7869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SEPARATORS-attribute.html",
     },
     HandleAttribute {
         key: "SERIALIZE-HIDDEN-attribute",
@@ -8425,7 +7877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a temp-table field or ProDataSet name is written when the temp-table or ProDataSet is serialized, for example into JSON or XML.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERIALIZE-HIDDEN-attribute.html",
     },
     HandleAttribute {
         key: "SERIALIZE-NAME-attribute",
@@ -8434,7 +7885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the name of a ProDataSet, a temp-table, a temp-table buffer, or a temp-table buffer-field object as it should appear when serialized, for example into JSON or XML.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERIALIZE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-CONNECTION-BOUND-REQUEST-attribute",
@@ -8443,7 +7893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-CONNECTION-BOUND-REQUEST-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-CONNECTION-BOUND-attribute",
@@ -8452,7 +7901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-CONNECTION-BOUND-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-CONNECTION-CONTEXT-attribute",
@@ -8461,7 +7909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-CONNECTION-CONTEXT-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-CONNECTION-ID-attribute",
@@ -8470,7 +7917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-CONNECTION-ID-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-OPERATING-MODE-attribute",
@@ -8479,7 +7925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(AppServer only; PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-OPERATING-MODE-attribute.html",
     },
     HandleAttribute {
         key: "SERVER-attribute",
@@ -8488,7 +7933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The server handle to one of the following:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERVER-attribute.html",
     },
     HandleAttribute {
         key: "SESSION-END-attribute",
@@ -8497,7 +7941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Sets the end of a logical WebSpeed session. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SESSION-END-attribute.html",
     },
     HandleAttribute {
         key: "SESSION-ID-attribute",
@@ -8506,7 +7949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the user login session ID for the user represented by the client-principal object. This attribute must be set before the associated unsealed client-principal object can be sealed in the LOGIN state using the SEAL( ) method, or using a SET-DB-CLIENT function or SECURITY-POLICY:SET-CLIENT( ) method call that performs a user authentication operation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SESSION-ID-attribute.html",
     },
     HandleAttribute {
         key: "SHOW-IN-TASKBAR-attribute",
@@ -8515,7 +7957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SHOW-IN-TASKBAR-attribute.html",
     },
     HandleAttribute {
         key: "SIDE-LABEL-HANDLE-attribute",
@@ -8524,7 +7965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A handle to the side label of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SIDE-LABEL-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "SIDE-LABELS-attribute",
@@ -8533,7 +7973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a frame displays labels to the left of each field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SIDE-LABELS-attribute.html",
     },
     HandleAttribute {
         key: "SIGNATURE-VALUE-attribute",
@@ -8542,7 +7981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the signature value stored in an r-code file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SIGNATURE-VALUE-attribute.html",
     },
     HandleAttribute {
         key: "SINGLE-RUN-attribute",
@@ -8551,7 +7989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The SINGLE-RUN attribute is TRUE when the RUN statement that invokes a procedure is executed with the SINGLE-RUN option. Otherwise, it is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SINGLE-RUN-attribute.html",
     },
     HandleAttribute {
         key: "SINGLETON-attribute",
@@ -8560,7 +7997,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The SINGLETON attribute is TRUE when the RUN statement that invokes a procedure is executed with the SINGLETON option. Otherwise, it is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SINGLETON-attribute.html",
     },
     HandleAttribute {
         key: "SKIP-DELETED-RECORD-attribute",
@@ -8569,7 +8005,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM should skip deleted records when accessing a dynamic query's result list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SKIP-DELETED-RECORD-attribute.html",
     },
     HandleAttribute {
         key: "SMALL-ICON-attribute",
@@ -8578,7 +8013,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the name of the icon loaded by LOAD-SMALL-ICON( ).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SMALL-ICON-attribute.html",
     },
     HandleAttribute {
         key: "SMALL-TITLE-attribute",
@@ -8587,7 +8021,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether the window has a palette-style title bar.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SMALL-TITLE-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-ACTOR-attribute",
@@ -8596,7 +8029,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The URI of the Web service actor that caused this SOAP fault. If the actor information is not provided, the attribute returns an empty string (\" \").",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-ACTOR-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-CODE-attribute",
@@ -8605,7 +8037,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Identifies the SOAP fault code for this SOAP-fault object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-CODE-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-DETAIL-attribute",
@@ -8614,7 +8045,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of the SOAP fault detail information associated with this SOAP-fault object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-DETAIL-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-MISUNDERSTOOD-HEADER-attribute",
@@ -8623,7 +8053,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-MISUNDERSTOOD-HEADER-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-NODE-attribute",
@@ -8632,7 +8061,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-NODE-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-ROLE-attribute",
@@ -8641,7 +8069,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-ROLE-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-STRING-attribute",
@@ -8650,7 +8077,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the SOAP fault string describing the fault for this SOAP-fault object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-STRING-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-FAULT-SUBCODE-attribute",
@@ -8659,7 +8085,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-FAULT-SUBCODE-attribute.html",
     },
     HandleAttribute {
         key: "SOAP-VERSION-attribute",
@@ -8668,7 +8093,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the SOAP version (for example \"1.1\", \"1.2\") of the Web service connection associated with a server handle. If the server handle does not have a Web service connection, the attribute returns the Unknown value (?)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SOAP-VERSION-attribute.html",
     },
     HandleAttribute {
         key: "SORT-ASCENDING-attribute",
@@ -8677,7 +8101,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the sort order for a browse column.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SORT-ASCENDING-attribute.html",
     },
     HandleAttribute {
         key: "SORT-NUMBER-attribute",
@@ -8686,7 +8109,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the sort-level number for a browse column.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SORT-NUMBER-attribute.html",
     },
     HandleAttribute {
         key: "SORT-attribute",
@@ -8695,7 +8117,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether to sort new additions to the item list of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SORT-attribute.html",
     },
     HandleAttribute {
         key: "SSL-SERVER-NAME-attribute",
@@ -8704,7 +8125,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the server for the current Secure Sockets Layer (TLS) session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SSL-SERVER-NAME-attribute.html",
     },
     HandleAttribute {
         key: "STANDALONE-attribute",
@@ -8713,7 +8133,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Determines the value of the standalone string in the XML declaration of a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STANDALONE-attribute.html",
     },
     HandleAttribute {
         key: "STARTUP-PARAMETERS-attribute",
@@ -8722,7 +8141,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a character string containing a comma-separated list of all startup parameters you defined at startup for the current ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STARTUP-PARAMETERS-attribute.html",
     },
     HandleAttribute {
         key: "STATE-DETAIL-attribute",
@@ -8731,7 +8149,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A description that provides detail about the current state of the client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STATE-DETAIL-attribute.html",
     },
     HandleAttribute {
         key: "STATISTICS-attribute",
@@ -8740,7 +8157,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Enables the collection of statistics from the profiler. When set to TRUE, the profiler collects internal statics information about an ABL application. This information is in addition to the COVERAGE details. The data collected includes the number of internal procedures, external procedures, class methods, user-defined functions, temp-tables, static queries, static buffers, static datasets, r-code size, startup parameters, database connections, and tables per database during the session. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STATISTICS-attribute.html",
     },
     HandleAttribute {
         key: "STATUS-AREA-FONT-attribute",
@@ -8749,7 +8165,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STATUS-AREA-FONT-attribute.html",
     },
     HandleAttribute {
         key: "STATUS-AREA-attribute",
@@ -8758,7 +8173,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a window has a status area.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STATUS-AREA-attribute.html",
     },
     HandleAttribute {
         key: "STOP-OBJECT-attribute",
@@ -8767,7 +8181,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "An object reference to an instance of a Progress.Lang.Stop class or one of its built-in subclasses. The instance describes a STOP condition raised by an asynchronous call to a procedure or Web service operation. This attribute holds the Unknown value (?) if there is no relevant STOP condition.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STOP-OBJECT-attribute.html",
     },
     HandleAttribute {
         key: "STOP-attribute",
@@ -8776,7 +8189,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Set to TRUE, if the asynchronous request was executing when the client issued the CANCEL REQUESTS( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STOP-attribute.html",
     },
     HandleAttribute {
         key: "STOPPED-attribute",
@@ -8785,7 +8197,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the last compilation stopped prior to completion.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STOPPED-attribute.html",
     },
     HandleAttribute {
         key: "STREAM-attribute",
@@ -8794,7 +8205,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A value that specifies the character set used for operating system file I/O — \"ibm850\" or \"iso8859-1\".",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STREAM-attribute.html",
     },
     HandleAttribute {
         key: "STRETCH-TO-FIT-attribute",
@@ -8803,7 +8213,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Forces the image to expand or contract to fit within the image widget's boundaries.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STRETCH-TO-FIT-attribute.html",
     },
     HandleAttribute {
         key: "STRICT-ENTITY-RESOLUTION-attribute",
@@ -8812,7 +8221,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether or not the XML parser (DOM or SAX) will attempt to resolve an external entity if the entity is located outside of the directories in the SCHEMA-PATH attribute of the given SAX-reader or X-document object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STRICT-ENTITY-RESOLUTION-attribute.html",
     },
     HandleAttribute {
         key: "STRICT-attribute",
@@ -8821,7 +8229,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Determines if the SAX-writer object should ensure that the XML document is well formed XML.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STRICT-attribute.html",
     },
     HandleAttribute {
         key: "STRING-VALUE-method",
@@ -8830,7 +8237,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The string value (which the AVM computes at run time) of the contents of the buffer-field object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STRING-VALUE-method.html",
     },
     HandleAttribute {
         key: "SUBTYPE-attribute",
@@ -8839,7 +8245,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The subtype of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SUBTYPE-attribute.html",
     },
     HandleAttribute {
         key: "SUPER-PROCEDURES-attribute",
@@ -8848,7 +8253,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A list of the super procedure handles associated with a procedure file or with the current ABL session. The handles appear in last in first out (LIFO) order, comma-delimited, in character format. Returns the empty string for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SUPER-PROCEDURES-attribute.html",
     },
     HandleAttribute {
         key: "SUPPRESS-NAMESPACE-PROCESSING-attribute",
@@ -8857,7 +8261,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether namespace processing is suppressed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SUPPRESS-NAMESPACE-PROCESSING-attribute.html",
     },
     HandleAttribute {
         key: "SUPPRESS-WARNINGS-LIST-attribute",
@@ -8866,7 +8269,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A character expression with a comma separated list of warning message numbers to suppress.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SUPPRESS-WARNINGS-LIST-attribute.html",
     },
     HandleAttribute {
         key: "SUPPRESS-WARNINGS-attribute",
@@ -8875,7 +8277,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM suppresses warning messages during the session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SUPPRESS-WARNINGS-attribute.html",
     },
     HandleAttribute {
         key: "SYMMETRIC-ENCRYPTION-AAD-attribute",
@@ -8884,7 +8285,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Optional input data to the ENCRYPT and DECRYPT functions that is authenticated but not encrypted. The value should be of type RAW. The default value is Unknown (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYMMETRIC-ENCRYPTION-AAD-attribute.html",
     },
     HandleAttribute {
         key: "SYMMETRIC-ENCRYPTION-ALGORITHM-attribute",
@@ -8893,7 +8293,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "A character string that specifies the name of the default cryptographic algorithm to use with the ENCRYPT and DECRYPT functions. The default value is \"AES_CBC_128\".",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYMMETRIC-ENCRYPTION-ALGORITHM-attribute.html",
     },
     HandleAttribute {
         key: "SYMMETRIC-ENCRYPTION-IV-attribute",
@@ -8902,7 +8301,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The default initialization vector value to use with the encryption key in the ENCRYPT and DECRYPT functions. The default value is the Unknown value (?), which indicates that no initialization vector value is used.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYMMETRIC-ENCRYPTION-IV-attribute.html",
     },
     HandleAttribute {
         key: "SYMMETRIC-ENCRYPTION-KEY-attribute",
@@ -8911,7 +8309,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Write-only",
         read_only: false,
         summary: "The default encryption key (a binary value) to use with the ENCRYPT and DECRYPT functions. The default value is the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYMMETRIC-ENCRYPTION-KEY-attribute.html",
     },
     HandleAttribute {
         key: "SYMMETRIC-SUPPORT-attribute",
@@ -8920,7 +8317,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of supported cryptographic algorithm names to use in encrypting and decrypting data. Each algorithm name is a concatenation of three character expressions that identify an algorithm, mode, and key size.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYMMETRIC-SUPPORT-attribute.html",
     },
     HandleAttribute {
         key: "SYSTEM-ALERT-BOXES-attribute",
@@ -8929,7 +8325,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the AVM displays system messages in alert boxes.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYSTEM-ALERT-BOXES-attribute.html",
     },
     HandleAttribute {
         key: "SYSTEM-ID-attribute",
@@ -8938,7 +8333,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the system ID of the external DTD from which an XML document was generated. This contains the path to the DTD which is either a file system path or an HTTP URL. The ABL parser uses this information to retrieve the DTD when parsing the document.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYSTEM-ID-attribute.html",
     },
     HandleAttribute {
         key: "TAB-POSITION-attribute",
@@ -8947,7 +8341,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The tab order of a widget within its field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TAB-POSITION-attribute.html",
     },
     HandleAttribute {
         key: "TAB-STOP-attribute",
@@ -8956,7 +8349,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Returns TRUE if the widget is in its parent's tab chain.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TAB-STOP-attribute.html",
     },
     HandleAttribute {
         key: "TABLE-CRC-LIST-attribute",
@@ -8965,7 +8357,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of the CRC value for each table referenced in the r-code file specified by the RCODE-INFO:FILE-NAME attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TABLE-CRC-LIST-attribute.html",
     },
     HandleAttribute {
         key: "TABLE-HANDLE-attribute",
@@ -8974,7 +8365,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns the handle of a temp-table object, if any, associated with the buffer object. If the buffer is not associated with a temp-table object, it returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TABLE-HANDLE-attribute.html",
     },
     HandleAttribute {
         key: "TABLE-LIST-attribute",
@@ -8983,7 +8373,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Returns a comma-separated list of all tables referenced in the r-code file specified by the RCODE-INFO:FILE-NAME attribute. Each table reference includes the table name and related database name (for example: Sports2020.CUSTOMER).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TABLE-LIST-attribute.html",
     },
     HandleAttribute {
         key: "TABLE-NUMBER-attribute",
@@ -8992,7 +8381,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The sequence number, within the database, of the table that corresponds to a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TABLE-NUMBER-attribute.html",
     },
     HandleAttribute {
         key: "TABLE-attribute",
@@ -9001,7 +8389,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the database table or temp-table containing the field associated with a widget, buffer, or buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TABLE-attribute.html",
     },
     HandleAttribute {
         key: "TEMP-DIRECTORY-attribute",
@@ -9010,7 +8397,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The name of the directory in which the AVM stores temporary files during the session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TEMP-DIRECTORY-attribute.html",
     },
     HandleAttribute {
         key: "TEXT-SELECTED-attribute",
@@ -9019,7 +8405,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether text is currently selected in a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TEXT-SELECTED-attribute.html",
     },
     HandleAttribute {
         key: "THREAD-SAFE-attribute",
@@ -9028,7 +8413,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether the DLL or shared library call specified is thread safe.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/THREAD-SAFE-attribute.html",
     },
     HandleAttribute {
         key: "THREE-D-attribute",
@@ -9037,7 +8421,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/THREE-D-attribute.html",
     },
     HandleAttribute {
         key: "TIC-MARKS-attribute",
@@ -9046,7 +8429,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TIC-MARKS-attribute.html",
     },
     HandleAttribute {
         key: "TIME-SOURCE-attribute",
@@ -9055,7 +8437,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the client or database server machine that serves as the time source for applications running during the ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TIME-SOURCE-attribute.html",
     },
     HandleAttribute {
         key: "TIMEZONE-attribute",
@@ -9064,7 +8445,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Specifies the time zone offset from UTC, in minutes, to use for the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TIMEZONE-attribute.html",
     },
     HandleAttribute {
         key: "TITLE-BGCOLOR-attribute",
@@ -9073,7 +8453,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TITLE-BGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "TITLE-DCOLOR-attribute",
@@ -9082,7 +8461,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TITLE-DCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "TITLE-FGCOLOR-attribute",
@@ -9091,7 +8469,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TITLE-FGCOLOR-attribute.html",
     },
     HandleAttribute {
         key: "TITLE-FONT-attribute",
@@ -9100,7 +8477,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The font number for the font of the widget title.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TITLE-FONT-attribute.html",
     },
     HandleAttribute {
         key: "TITLE-attribute",
@@ -9109,7 +8485,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The title string a widget displays.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TITLE-attribute.html",
     },
     HandleAttribute {
         key: "TOGGLE-BOX-attribute",
@@ -9118,7 +8493,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a menu-item appears and acts like a toggle box.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TOGGLE-BOX-attribute.html",
     },
     HandleAttribute {
         key: "TOOLTIP-attribute",
@@ -9127,7 +8501,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TOOLTIP-attribute.html",
     },
     HandleAttribute {
         key: "TOOLTIPS-attribute",
@@ -9136,7 +8509,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TOOLTIPS-attribute.html",
     },
     HandleAttribute {
         key: "TOP-NAV-QUERY-attribute",
@@ -9145,7 +8517,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Lets you get or set the default navigation query for a top-level buffer in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TOP-NAV-QUERY-attribute.html",
     },
     HandleAttribute {
         key: "TOP-ONLY-attribute",
@@ -9154,7 +8525,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether another frame or window can overlay a given frame or window, respectively.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TOP-ONLY-attribute.html",
     },
     HandleAttribute {
         key: "TRACE-FILTER-attribute",
@@ -9163,7 +8533,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The TRACE-FILTER attribute controls how the \"Tracing Data\" section is populated. TRACE-FILTER specifies a comma-separated string that uses wildcard matching for any procedure or class you want the profiler to write timing data for. The setting provides a quick way to find out timing data about specific procedures or classes in an ABL application. Because TRACE-FILTER has a performance impact, Progress does not recommend enabling it in production systems.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRACE-FILTER-attribute.html",
     },
     HandleAttribute {
         key: "TRACING-attribute",
@@ -9172,7 +8541,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The TRACING attribute only controls how the \"Tracing Data\" section is populated. TRACING specifies a comma-separated list of procedure or class and line number pairs. The setting provides a quick way to find out timing data about specific lines in an ABL application. Because TRACING has a performance impact, Progress does not recommend enabling it in production systems.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRACING-attribute.html",
     },
     HandleAttribute {
         key: "TRACKING-CHANGES-attribute",
@@ -9181,7 +8549,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Set to TRUE to start tracking changes to the data in an individual ProDataSet temp-table. The AVM tracks changes to the temp-table until you set this attribute to FALSE. When this attribute is FALSE, any changes you make to the data in the temp-table are considered part of the fill process. The default value is FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRACKING-CHANGES-attribute.html",
     },
     HandleAttribute {
         key: "TRANS-INIT-PROCEDURE-attribute",
@@ -9190,7 +8557,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRANS-INIT-PROCEDURE-attribute.html",
     },
     HandleAttribute {
         key: "TRANSACTION-attribute",
@@ -9199,7 +8565,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the current transaction object. Returns the Unknown value (?) for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRANSACTION-attribute.html",
     },
     HandleAttribute {
         key: "TRANSPARENT-attribute",
@@ -9208,7 +8573,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Makes the background color of the image transparent. The background color is determined by the color of the pixel in the lower-left corner of the image.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TRANSPARENT-attribute.html",
     },
     HandleAttribute {
         key: "TYPE-attribute",
@@ -9217,7 +8581,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The type of a handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TYPE-attribute.html",
     },
     HandleAttribute {
         key: "UNDO-THROW-SCOPE-attribute",
@@ -9226,7 +8589,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates if UNDO, THROW has been set as the default error handling directive at either the routine level or the block level.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/UNDO-THROW-SCOPE-attribute.html",
     },
     HandleAttribute {
         key: "UNDO-attribute",
@@ -9235,7 +8597,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "If TRUE, the temp-table is UNDO; if FALSE, the temp-table is NO-UNDO. The default is FALSE (NO-UNDO). The attribute can be set if there is no active transaction. Within an active transaction, it can be set as long as the temp-table is empty.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/UNDO-attribute.html",
     },
     HandleAttribute {
         key: "UNIQUE-ID-attribute",
@@ -9244,7 +8605,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A value, with one noted exception, that is guaranteed unique for a given handle object type within an ABL session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/UNIQUE-ID-attribute.html",
     },
     HandleAttribute {
         key: "UNIQUE-MATCH-attribute",
@@ -9253,7 +8613,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/UNIQUE-MATCH-attribute.html",
     },
     HandleAttribute {
         key: "URL-PASSWORD-attribute",
@@ -9262,7 +8621,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Password parameter for connecting to the server referenced in the URL, if required by the URL protocol.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/URL-PASSWORD-attribute.html",
     },
     HandleAttribute {
         key: "URL-USERID-attribute",
@@ -9271,7 +8629,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Userid parameter for connecting to the server referenced in the URL, if required by the URL protocol.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/URL-USERID-attribute.html",
     },
     HandleAttribute {
         key: "URL-attribute",
@@ -9280,7 +8637,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A URL to connect to an application server, through the APSV transport.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/URL-attribute.html",
     },
     HandleAttribute {
         key: "USER-ID-attribute",
@@ -9289,7 +8645,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The non-qualified user ID (user name) associated with a client-principal object. You must set this attribute before you can seal the associated client-principal object with the:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/USER-ID-attribute.html",
     },
     HandleAttribute {
         key: "V6DISPLAY-attribute",
@@ -9298,7 +8653,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/V6DISPLAY-attribute.html",
     },
     HandleAttribute {
         key: "VALIDATE-EXPRESSION-attribute",
@@ -9307,7 +8661,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The value of the validation expression in the database schema for the database field that corresponds to the buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-EXPRESSION-attribute.html",
     },
     HandleAttribute {
         key: "VALIDATE-MESSAGE-attribute",
@@ -9316,7 +8669,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The value of the validation message in the database schema for the database field that corresponds to the buffer-field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-MESSAGE-attribute.html",
     },
     HandleAttribute {
         key: "VALIDATE-XML-attribute",
@@ -9325,7 +8677,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Sets validation on parsing when an XML document is posted to the transaction server. The default is NO.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-XML-attribute.html",
     },
     HandleAttribute {
         key: "VALIDATION-ENABLED-attribute",
@@ -9334,7 +8685,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "Indicates whether the parser validates the XML document against the DTD.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATION-ENABLED-attribute.html",
     },
     HandleAttribute {
         key: "VALUE-attribute",
@@ -9343,7 +8693,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The data values in the system clipboard.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALUE-attribute.html",
     },
     HandleAttribute {
         key: "VERSION-attribute",
@@ -9352,7 +8701,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Determines the value of the version string in the XML declaration of a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VERSION-attribute.html",
     },
     HandleAttribute {
         key: "VIEW-AS-attribute",
@@ -9361,7 +8709,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Sets the widget type of a dynamic or static browse column for a buffer-field object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIEW-AS-attribute.html",
     },
     HandleAttribute {
         key: "VIEW-FIRST-COLUMN-ON-REOPEN-attribute",
@@ -9370,7 +8717,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Controls whether the browse, when an OPEN Query statement is run, displays the first column in the viewport or the columns that were in the viewport before the Query was reopened.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIEW-FIRST-COLUMN-ON-REOPEN-attribute.html",
     },
     HandleAttribute {
         key: "VIRTUAL-HEIGHT-CHARS-attribute",
@@ -9379,7 +8725,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum height of the widget, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIRTUAL-HEIGHT-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "VIRTUAL-HEIGHT-PIXELS-attribute",
@@ -9388,7 +8733,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum height of the widget, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIRTUAL-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "VIRTUAL-WIDTH-CHARS-attribute",
@@ -9397,7 +8741,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum width of the widget, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIRTUAL-WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "VIRTUAL-WIDTH-PIXELS-attribute",
@@ -9406,7 +8749,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The maximum width of the widget, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VIRTUAL-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "VISIBLE-attribute",
@@ -9415,7 +8757,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates whether a widget is currently visible on the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VISIBLE-attribute.html",
     },
     HandleAttribute {
         key: "WARNING-attribute",
@@ -9424,7 +8765,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether the last compilation produced warning messages.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WARNING-attribute.html",
     },
     HandleAttribute {
         key: "WC-ADMIN-APP-attribute",
@@ -9433,7 +8773,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates whether a WebClient application is an Administrator installation or a personal installation. If TRUE, a user with Administrator privileges installed the application. If FALSE, the user did not have those privileges and installed a personal instance of the application.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WC-ADMIN-APP-attribute.html",
     },
     HandleAttribute {
         key: "WHERE-STRING-attribute",
@@ -9442,7 +8781,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns and allows you to modify the current WHERE expression from the query generated for a specified data-relation that links the child table to its parent.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WHERE-STRING-attribute.html",
     },
     HandleAttribute {
         key: "WIDGET-ENTER-attribute",
@@ -9451,7 +8789,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle, in a trigger associated with an ENTRY event or a LEAVE event, to the next widget to receive input focus.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WIDGET-ENTER-attribute.html",
     },
     HandleAttribute {
         key: "WIDGET-ID-attribute",
@@ -9460,7 +8797,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WIDGET-ID-attribute.html",
     },
     HandleAttribute {
         key: "WIDGET-LEAVE-attribute",
@@ -9469,7 +8805,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle, in a trigger associated with an ENTRY event or a LEAVE event, to the widget that had input focus prior to the event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WIDGET-LEAVE-attribute.html",
     },
     HandleAttribute {
         key: "WIDTH-CHARS-attribute",
@@ -9478,7 +8813,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The width of the widget or the display used in the current session, in character units.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WIDTH-CHARS-attribute.html",
     },
     HandleAttribute {
         key: "WIDTH-PIXELS-attribute",
@@ -9487,7 +8821,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writable",
         read_only: false,
         summary: "The width of the widget or the screen display used in the current session, in pixels.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "WINDOW-STATE-attribute",
@@ -9496,7 +8829,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The current visual state of a window in the window system.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WINDOW-STATE-attribute.html",
     },
     HandleAttribute {
         key: "WINDOW-SYSTEM-attribute",
@@ -9505,7 +8837,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A value that indicates the windowing system the application is using.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WINDOW-SYSTEM-attribute.html",
     },
     HandleAttribute {
         key: "WINDOW-attribute",
@@ -9514,7 +8845,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "A handle to the window that owns a widget or that contains the owner of a widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WINDOW-attribute.html",
     },
     HandleAttribute {
         key: "WORD-WRAP-attribute",
@@ -9523,7 +8853,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WORD-WRAP-attribute.html",
     },
     HandleAttribute {
         key: "WORK-AREA-HEIGHT-PIXELS-attribute",
@@ -9532,7 +8861,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the height of the work-area in pixels. The work-area is the portion of the Windows desktop that is not hidden by task bars. That is, the dimensions of the work-area are the dimensions of the Windows desktop minus the dimensions of all task bars on the Windows desktop.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WORK-AREA-HEIGHT-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "WORK-AREA-WIDTH-PIXELS-attribute",
@@ -9541,7 +8869,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Indicates the width of the work-area in pixels. The work-area is the portion of the Windows desktop that is not hidden by task bars. That is, the dimensions of the work-area are the dimensions of the Windows desktop minus the dimensions of all task bars on the Windows desktop.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WORK-AREA-WIDTH-PIXELS-attribute.html",
     },
     HandleAttribute {
         key: "WORK-AREA-X-attribute",
@@ -9550,7 +8877,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The starting x-coordinate (the upper left-hand corner) of the work-area in pixels. The work-area is the portion of the Windows desktop that is not hidden by task bars. That is, the dimensions of the work-area are the dimensions of the Windows desktop minus the dimensions of all task bars on the Windows desktop.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WORK-AREA-X-attribute.html",
     },
     HandleAttribute {
         key: "WORK-AREA-Y-attribute",
@@ -9559,7 +8885,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The starting y-coordinate (the upper left-hand corner) of the work-area in pixels. The work-area is the portion of the Windows desktop that is not hidden by task bars. That is, the dimensions of the work-area are the dimensions of the Windows desktop minus the dimensions of all task bars on the Windows desktop.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WORK-AREA-Y-attribute.html",
     },
     HandleAttribute {
         key: "WRITE-STATUS-attribute",
@@ -9568,7 +8893,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "The current state of a XML write in a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-STATUS-attribute.html",
     },
     HandleAttribute {
         key: "X-DOCUMENT-attribute",
@@ -9577,7 +8901,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Read-only",
         read_only: true,
         summary: "Contains the X-document object handle of an XML document posted to the transaction server or the Unknown value (?) if there isn't one.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/X-DOCUMENT-attribute.html",
     },
     HandleAttribute {
         key: "X-attribute",
@@ -9586,7 +8909,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The pixel location of the left edge of a widget relative to the left edge of the parent widget or the display. The pixel location of the mouse cursor relative to the left edge of the display (for the last mouse event).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/X-attribute.html",
     },
     HandleAttribute {
         key: "XCODE-SESSION-KEY-attribute",
@@ -9595,7 +8917,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Write-only",
         read_only: false,
         summary: "Data type: CHARACTER",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XCODE-SESSION-KEY-attribute.html",
     },
     HandleAttribute {
         key: "XML-DATA-TYPE-attribute",
@@ -9604,7 +8925,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Returns the XML Schema data type for the temp-table buffer-field object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-DATA-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "XML-ENTITY-EXPANSION-LIMIT-attribute",
@@ -9613,7 +8933,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(WebSpeed Only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-ENTITY-EXPANSION-LIMIT-attribute.html",
     },
     HandleAttribute {
         key: "XML-NODE-NAME-attribute",
@@ -9622,7 +8941,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "Indicates the name of the XML element or attribute representing the ProDataSet, the temp-table, the temp-table buffer, or the temp-table buffer-field object name in an XML document.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-NODE-NAME-attribute.html",
     },
     HandleAttribute {
         key: "XML-NODE-TYPE-attribute",
@@ -9631,7 +8949,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The XML node type of the temp-table buffer-field or ProDataSet object, which lets you specify how the object is represented in XML and XML Schema.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-NODE-TYPE-attribute.html",
     },
     HandleAttribute {
         key: "XML-SCHEMA-PATH-attribute",
@@ -9640,7 +8957,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(WebSpeed Only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-SCHEMA-PATH-attribute.html",
     },
     HandleAttribute {
         key: "XML-STRICT-ENTITY-RESOLUTION-attribute",
@@ -9649,7 +8965,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(WebSpeed Only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-STRICT-ENTITY-RESOLUTION-attribute.html",
     },
     HandleAttribute {
         key: "XML-SUPPRESS-NAMESPACE-PROCESSING-attribute",
@@ -9658,7 +8973,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "(WebSpeed Only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/XML-SUPPRESS-NAMESPACE-PROCESSING-attribute.html",
     },
     HandleAttribute {
         key: "Y-attribute",
@@ -9667,7 +8981,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The pixel location of the top edge of the widget relative to the top edge of the parent widget or the display. The pixel location of the mouse cursor relative to the top edge of the display (for the last mouse event). This attribute is functionally equivalent to the ROW attribute.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/Y-attribute.html",
     },
     HandleAttribute {
         key: "YEAR-OFFSET-attribute",
@@ -9676,7 +8989,6 @@ pub(crate) static HANDLE_ATTRIBUTES: &[HandleAttribute] = &[
         access: "Readable/Writeable",
         read_only: false,
         summary: "The current start date for the ABL two-digit year-range of 100 years. Use this attribute to display DATE, DATETIME, and DATETIME-TZ data when the format specifies a two-digit year.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/YEAR-OFFSET-attribute.html",
     },
 ];
 
@@ -9688,7 +9000,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ACCEPT-CHANGES( )",
         summary: "Accepts changes to the data in one temp-table or all temp-tables in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ACCEPT-CHANGES-method.html",
     },
     HandleMethod {
         key: "ACCEPT-ROW-CHANGES-method",
@@ -9696,7 +9007,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ACCEPT-ROW-CHANGES( )",
         summary: "Accepts changes to the data in one row of a ProDataSet temp-table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ACCEPT-ROW-CHANGES-method.html",
     },
     HandleMethod {
         key: "ADD-BUFFER-method",
@@ -9704,7 +9014,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-BUFFER ( buffer )",
         summary: "Adds one new buffer to a query object or dynamic ProDataSet object, without affecting the other buffers, if any.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-BUFFER-method.html",
     },
     HandleMethod {
         key: "ADD-CALC-COLUMN-method",
@@ -9712,7 +9021,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "ADD-CALC-COLUMN ( datatype-exp , format-exp , initial-value-exp , label-exp [ , pos [ , widget-type]] )",
         summary: "Creates a browse column from the specified properties and returns the handle of the new column. This method can be used only after the browse's query attribute has been set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-CALC-COLUMN-method.html",
     },
     HandleMethod {
         key: "ADD-COLUMNS-FROM-method",
@@ -9720,7 +9028,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-COLUMNS-FROM ( buffer-handle |table-name-exp [ , except-list] )",
         summary: "Creates a browse column for each field found in the specified buffer or table. If a field is found that already has a corresponding browse column created, it is ignored. This method can be used only after the browse's query attribute has been set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-COLUMNS-FROM-method.html",
     },
     HandleMethod {
         key: "ADD-EVENTS-PROCEDURE-method",
@@ -9728,7 +9035,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-EVENTS-PROCEDURE ( procedure-handle )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-EVENTS-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "ADD-FIELDS-FROM-method",
@@ -9736,7 +9042,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-FIELDS-FROM ( { source-buffer-handle-exp | source-table-name-exp } [ , except-list-exp] )",
         summary: "Copies the field definitions from the specified source table to a temp-table. It is intended for use when a temp-table represents a join. If it finds fields that are already in the temp-table, it ignores them.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-FIELDS-FROM-method.html",
     },
     HandleMethod {
         key: "ADD-FIRST-method",
@@ -9744,7 +9049,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-FIRST ( { item-list | label , value } )",
         summary: "Adds one or more items to the top of a combo box or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-FIRST-method.html",
     },
     HandleMethod {
         key: "ADD-HEADER-ENTRY-method",
@@ -9752,7 +9056,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-HEADER-ENTRY ( header-entryref )",
         summary: "Creates a new entry in a SOAP-header object's list of entries and associates the new entry with an existing SOAP-header-entry-ref object. The method returns the handle to the new entry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-HEADER-ENTRY-method.html",
     },
     HandleMethod {
         key: "ADD-INDEX-FIELD-method",
@@ -9760,7 +9063,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-INDEX-FIELD ( index-name-exp , field-name-exp [ , mode-exp ] )",
         summary: "Adds the specified field to the specified index of a temp-table. It requires the named index to be added first.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-INDEX-FIELD-method.html",
     },
     HandleMethod {
         key: "ADD-LAST-method",
@@ -9768,7 +9070,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-LAST ( { item-list | label , value } )",
         summary: "Adds one or more items to the bottom of a combo box, radio set, or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-LAST-method.html",
     },
     HandleMethod {
         key: "ADD-LIKE-COLUMN-method",
@@ -9776,7 +9077,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "ADD-LIKE-COLUMN ( field-name-exp | buffer-field-handle [ , pos [ , widget-type ] ] )",
         summary: "Creates a browse column from the specified field and returns its handle. This method can be used only after the browse's query attribute has been set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-LIKE-COLUMN-method.html",
     },
     HandleMethod {
         key: "ADD-LIKE-FIELD-method",
@@ -9784,7 +9084,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-LIKE-FIELD ( field-name-exp , source-buffer-field-handle-exp | source-db-field-name-exp )",
         summary: "Adds a field, like the specified source field, to the temp-table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-LIKE-FIELD-method.html",
     },
     HandleMethod {
         key: "ADD-LIKE-INDEX-method",
@@ -9792,7 +9091,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-LIKE-INDEX ( index-name-exp , source-index-name-exp { , source-buffer-handle-exp | source-db-table-name-exp } )",
         summary: "Adds an index, like the specified source index, to the temp-table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-LIKE-INDEX-method.html",
     },
     HandleMethod {
         key: "ADD-NEW-FIELD-method",
@@ -9800,7 +9098,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-NEW-FIELD ( field-name-exp , datatype-exp[ , extent-exp[ , format-exp [ , initial-exp[ , label-exp[ , column-label-exp ]]]]] )",
         summary: "Adds a field with the specified properties to the temp-table. Additional properties can be manipulated by creating a buffer-field object for this field.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-NEW-FIELD-method.html",
     },
     HandleMethod {
         key: "ADD-NEW-INDEX-method",
@@ -9808,7 +9105,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-NEW-INDEX ( index-name-exp [ , unique-exp [ , primary-exp [ , wordix-exp ]]] )",
         summary: "Adds a new empty index with the specified name to the temp-table. Index components must be added with the ADD-INDEX-FIELD( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-NEW-INDEX-method.html",
     },
     HandleMethod {
         key: "ADD-PARENT-ID-RELATION-method",
@@ -9816,7 +9112,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "ADD-PARENT-ID-RELATION ( parent-buffer-handle , child-buffer-handle , [parent-id-field[ , parent-fields-before [ , parent-fields-after]]] )",
         summary: "Adds a data-relation object for a pair of parent and child buffers that is based on the RECID of the parent buffer to a dynamic ProDataSet object. It also sets the PARENT-ID-RELATION attribute to TRUE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-PARENT-ID-RELATION-method.html",
     },
     HandleMethod {
         key: "ADD-RELATION-method",
@@ -9824,7 +9119,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "ADD-RELATION ( parent-buffer-handle , child-buffer-handle , [ pairs-list [ , reposition-mode [ , nested [ , not-active [ , recursive [ , foreign-key-hidden ]]]]]])",
         summary: "Adds a data-relation object for a pair of parent and child buffers to a dynamic ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-RELATION-method.html",
     },
     HandleMethod {
         key: "ADD-SCHEMA-LOCATION-method",
@@ -9832,7 +9126,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-SCHEMA-LOCATION ( targetNamespace, location )",
         summary: "An XML Schema file location is specified by providing a pair of values: a namespace and a physical location. This method allows you to specify that value pair. The XML Schema file is used by an X-document or SAX-reader object to validate XML content.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-SCHEMA-LOCATION-method.html",
     },
     HandleMethod {
         key: "ADD-SOURCE-BUFFER-method",
@@ -9840,7 +9133,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-SOURCE-BUFFER ( buffer-handle, key-fields )",
         summary: "Adds a database buffer to a dynamic data-source object at run time.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-SOURCE-BUFFER-method.html",
     },
     HandleMethod {
         key: "ADD-SUPER-PROCEDURE-method",
@@ -9848,7 +9140,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ADD-SUPER-PROCEDURE ( super-proc-hdl[ , proc-search ] )",
         summary: "Associates a super procedure file with a procedure file or with the current ABL session. When a procedure file invokes an internal procedure or a user-defined function, ABL searches for it, among other places, in the super procedures (if any) of the procedure file and of the current ABL session. The procedure-search option determines which procedures are searched.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ADD-SUPER-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "APPEND-CHILD-method",
@@ -9856,7 +9147,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "APPEND-CHILD ( x-node-handle )",
         summary: "Appends a node as the last child node of this XML document or element node. Connects a node into the document structure after the node has been created with the CREATE-NODE( ) or CREATE-NODE-NAMESPACE( ) method, cloned with the CLONE-NODE( ) method, or disconnected with the REMOVE-NODE( ) method. This has no effect on the node reference.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPEND-CHILD-method.html",
     },
     HandleMethod {
         key: "APPLY-CALLBACK-method",
@@ -9864,7 +9154,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "APPLY-CALLBACK ( event-name )",
         summary: "Applies a callback procedure, which lets you execute a defined event without duplicating the event procedure definition.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/APPLY-CALLBACK-method.html",
     },
     HandleMethod {
         key: "ATTACH-DATA-SOURCE-method",
@@ -9872,7 +9161,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ATTACH-DATA-SOURCE ( datasource-hdl [[[ , pairs-list ] , except-fields ] , include-fields ] )",
         summary: "Attaches a data-source object to a temp-table buffer in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ATTACH-DATA-SOURCE-method.html",
     },
     HandleMethod {
         key: "AUTHENTICATION-FAILED-method",
@@ -9880,7 +9168,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "AUTHENTICATION-FAILED ( [ reason ] )",
         summary: "Indicates that the identity asserted in the unsealed client-principal object cannot be authenticated. This authentication failure signifies that the application or database user identity in the registered domain is not authentic. Once invalidated, the client-principal object's properties cannot be changed and the object cannot be sealed. This method also sets the LOGIN-STATE attribute on the client-principal object to \"FAILED\".",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/AUTHENTICATION-FAILED-method.html",
     },
     HandleMethod {
         key: "BEGIN-EVENT-GROUP-method",
@@ -9888,7 +9175,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "BEGIN-EVENT-GROUP( event-context[ , event-detail [ , audit-custom-detail]] )",
         summary: "Indicates (and records) the beginning of a group of related audit events in the current session. Audit event groups are used to group a series of related application and database audit events in one or more connected audit-enabled databases whose current audit policy has this audit event enabled.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BEGIN-EVENT-GROUP-method.html",
     },
     HandleMethod {
         key: "BUFFER-COMPARE-method",
@@ -9896,7 +9182,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-COMPARE ( source-buffer-handle[ , mode-exp [ , except-list [ , pairs-list[ , no-lobs ]]]] )",
         summary: "This method does a rough compare of any common fields, determined by name, data type, and extent-matching, between the source buffer and the target buffer. The resulting logical value is either TRUE or FALSE as a whole. A single field that does not compare causes the entire buffer to return FALSE. If there are fields in one buffer that do not exist in the other, they are ignored.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-COMPARE-method.html",
     },
     HandleMethod {
         key: "BUFFER-COPY-method",
@@ -9904,7 +9189,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-COPY ( source-buffer-handle [ , except-list[ , pairs-list[ , no-lobs ]]] )",
         summary: "This method copies any common fields, determined by name, data type, and extent-matching, from the source buffer to the receiving buffer. If there are fields in one buffer that do not exist in the other, they are ignored. This method is used to accommodate temp-tables of joins.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-COPY-method.html",
     },
     HandleMethod {
         key: "BUFFER-CREATE-method",
@@ -9912,7 +9196,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-CREATE ( [ tenant-expression ] )",
         summary: "Creates a record, sets fields to their default values, and moves a copy of the record into the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-CREATE-method.html",
     },
     HandleMethod {
         key: "BUFFER-DELETE-method",
@@ -9920,7 +9203,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-DELETE ( )",
         summary: "Deletes a record from the record buffer and from the database.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-DELETE-method.html",
     },
     HandleMethod {
         key: "BUFFER-EXPORT-FIELDS-method",
@@ -9928,7 +9210,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "BUFFER-EXPORT-FIELDS( stream-handle , delimiter , field-list )",
         summary: "Converts data from the buffer object to a standard character format and writes it to the current output destination or to a named output stream. Only fields specified in the field list are included and they are written in the order specified. You can use data exported to a file in standard format as input to other ABL procedures.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-EXPORT-FIELDS-method.html",
     },
     HandleMethod {
         key: "BUFFER-EXPORT-method",
@@ -9936,7 +9217,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "BUFFER-EXPORT( [ stream-handle [ , delimiter [ , except-list [ , no-lobs ] ] ] ] )",
         summary: "Converts data from the buffer object to a standard character format and writes it to the current output destination or to a named output stream. You can use data exported to a file in standard format as input to other ABL procedures.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-EXPORT-method.html",
     },
     HandleMethod {
         key: "BUFFER-FIELD-method",
@@ -9944,7 +9224,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "BUFFER-FIELD ( field-number | field-name )",
         summary: "Returns a handle to a particular field in the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-FIELD-method.html",
     },
     HandleMethod {
         key: "BUFFER-IMPORT-FIELDS-method",
@@ -9952,7 +9231,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "BUFFER-IMPORT-FIELDS( stream-handle , delimiter , field-list )",
         summary: "Reads a line from an input file that might have been created by the EXPORT statement or the BUFFER-EXPORT-FIELDS() method. Returns TRUE if the import is successful.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-IMPORT-FIELDS-method.html",
     },
     HandleMethod {
         key: "BUFFER-IMPORT-method",
@@ -9960,7 +9238,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "BUFFER-IMPORT( [ stream-handle [ , delimiter [ , except-list [ , no-lobs ] ] ] ] )",
         summary: "Reads a line from an input stream that might have been created by the EXPORT statement or the BUFFER-EXPORT() method. Returns TRUE if the import is successful.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-IMPORT-method.html",
     },
     HandleMethod {
         key: "BUFFER-RELEASE-method",
@@ -9968,7 +9245,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-RELEASE ( )",
         summary: "Releases a record from a buffer object. The BUFFER-RELEASE() method corresponds to the RELEASE statement.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-RELEASE-method.html",
     },
     HandleMethod {
         key: "BUFFER-VALIDATE-method",
@@ -9976,7 +9252,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "BUFFER-VALIDATE ( )",
         summary: "Verifies that a record in a buffer object complies with mandatory field and unique index definitions. The BUFFER-VALIDATE() method corresponds to the VALIDATE statement.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-VALIDATE-method.html",
     },
     HandleMethod {
         key: "BUFFER-VALUE-method",
@@ -9984,7 +9259,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "The data type of the corresponding buffer-field",
         syntax: "BUFFER-VALUE [ ( [ i ] ) ]",
         summary: "The current value of a buffer-field object. If you modify the BUFFER-VALUE(), the AVM sets the buffer-field object to the new value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/BUFFER-VALUE-method.html",
     },
     HandleMethod {
         key: "CANCEL-BREAK-method",
@@ -9992,7 +9266,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CANCEL-BREAK ( [ procedure [ , line-number ] ] )",
         summary: "Cancels a breakpoint from a debugging session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CANCEL-BREAK-method.html",
     },
     HandleMethod {
         key: "CANCEL-REQUESTS-AFTER-method",
@@ -10000,7 +9273,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CANCEL-REQUESTS-AFTER ( seconds )",
         summary: "Calls the CANCEL-REQUESTS-AFTER( ) method on the server object after the specified number of seconds have elapsed. When CANCEL-REQUESTS-AFTER( ) is called, all requests currently running or queued to run on the server object are cancelled, regardless of when they were started.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CANCEL-REQUESTS-AFTER-method.html",
     },
     HandleMethod {
         key: "CANCEL-REQUESTS-method",
@@ -10008,7 +9280,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CANCEL-REQUESTS( )",
         summary: "For a state-reset, state-aware, or stateless application server, this method raises a STOP condition in the context of the currently running asynchronous request and purges the send queue of any asynchronous requests that have not been executed on the specified application server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CANCEL-REQUESTS-method.html",
     },
     HandleMethod {
         key: "CLEAR-APPL-CONTEXT-method",
@@ -10016,7 +9287,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR-APPL-CONTEXT( )",
         summary: "Clears the application context for the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-APPL-CONTEXT-method.html",
     },
     HandleMethod {
         key: "CLEAR-LOG-method",
@@ -10024,7 +9294,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR-LOG( )",
         summary: "Clears all messages existing in the current client log file and leaves the file open for writing.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-LOG-method.html",
     },
     HandleMethod {
         key: "CLEAR-SELECTION-method",
@@ -10032,7 +9301,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR-SELECTION ( )",
         summary: "Removes the highlight from the currently selected text.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-SELECTION-method.html",
     },
     HandleMethod {
         key: "CLEAR-SORT-ARROWS-method",
@@ -10040,7 +9308,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR-SORT-ARROWS ( )",
         summary: "Clears sort-arrow indicators for all columns in a browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-SORT-ARROWS-method.html",
     },
     HandleMethod {
         key: "CLEAR-method-Call-Object-Handle",
@@ -10048,7 +9315,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR ( )",
         summary: "Resets each attribute of a call object to its default value, which lets you reuse a call object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-method-Call-Object-Handle.html",
     },
     HandleMethod {
         key: "CLEAR-method-DEBUGGER-Handle",
@@ -10056,7 +9322,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR ( )",
         summary: "Initializes the internal state of the Application Debugger.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-method-DEBUGGER-Handle.html",
     },
     HandleMethod {
         key: "CLEAR-method-FILL-IN-Widget",
@@ -10064,7 +9329,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR ( )",
         summary: "Clears a fill-in widget's data.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-method-FILL-IN-Widget.html",
     },
     HandleMethod {
         key: "CLEAR-method-ProDataSet-Object-Handle",
@@ -10072,7 +9336,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR ( )",
         summary: "Removes all elements from a dynamic ProDataSet object including buffers and relations.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-method-ProDataSet-Object-Handle.html",
     },
     HandleMethod {
         key: "CLEAR-method-Temp-Table-Object-Handle",
@@ -10080,7 +9343,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLEAR ( )",
         summary: "Clears temp-table definitions and removes temp-table data.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLEAR-method-Temp-Table-Object-Handle.html",
     },
     HandleMethod {
         key: "CLONE-NODE-method",
@@ -10088,7 +9350,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLONE-NODE ( x-node-handle , deep )",
         summary: "Clone the XML node referred to by a node reference. The first parameter must be a valid X-noderef handle and refers to the new cloned XML node if the method succeeds. The new node is associated with the same document, but needs to be inserted with INSERT-BEFORE( ) or APPEND-CHILD( ) to become part of the document structure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLONE-NODE-method.html",
     },
     HandleMethod {
         key: "CLOSE-LOG-method",
@@ -10096,7 +9357,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CLOSE-LOG( )",
         summary: "Closes the current log file, which stops an interactive or batch client from writing messages to the log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CLOSE-LOG-method.html",
     },
     HandleMethod {
         key: "CONNECT-method-AppServer",
@@ -10104,7 +9364,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CONNECT ( { connection-parms } [ , userid ] [ , password ] [ , app-server-info ] )",
         summary: "Physically connects and associates an AppServer instance, or logically connects an application service, with the specified server handle. The current application becomes a client application of the connected AppServer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONNECT-method-AppServer.html",
     },
     HandleMethod {
         key: "CONNECT-method-Progress-Application-Server-for-OpenEdge",
@@ -10112,7 +9371,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CONNECT ( {connection-parms} [,userid] [,password] [,app-server-info] )",
         summary: "Connects and associates an instance of the Progress Application Server (PAS) for OpenEdge with the specified server handle and defines the application session model for the connection. This allows a client program to run remote procedures on a PAS for OpenEdge instance. The CONNECT() method requires the host and port to connect to and the application server transport value (apsv) in a URL format. Optionally you can specify a web application name, userid, password, and other connection parameters. The CONNECT() method returns TRUE if it completes successfully.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONNECT-method-Progress-Application-Server-for-OpenEdge.html",
     },
     HandleMethod {
         key: "CONNECT-method-Socket-object",
@@ -10120,7 +9378,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CONNECT ( [ connection-parms ] )",
         summary: "Connects a socket to the specified TCP/IP port on the specified host.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONNECT-method-Socket-object.html",
     },
     HandleMethod {
         key: "CONNECT-method-Web-service",
@@ -10128,7 +9385,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CONNECT ( [ connection-parms ] )",
         summary: "Connects to and associates a Web service instance with the specified server handle. The current application becomes a client application of the connected Web service.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONNECT-method-Web-service.html",
     },
     HandleMethod {
         key: "CONNECTED-method",
@@ -10136,7 +9392,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CONNECTED ( )",
         summary: "Indicates whether a Progress Application Server for OpenEdge (PAS for OpenEdge) instance, or Web service is currently connected and associated with the server handle, or if a socket handle is currently connected to a port.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONNECTED-method.html",
     },
     HandleMethod {
         key: "CONVERT-TO-OFFSET-method",
@@ -10144,7 +9399,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "CONVERT-TO-OFFSET ( row , column )",
         summary: "Converts a row and column value to a character offset in an editor widget.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CONVERT-TO-OFFSET-method.html",
     },
     HandleMethod {
         key: "COPY-DATASET-method",
@@ -10152,7 +9406,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "targ-dataset-handle:COPY-DATASET ( src-dataset-handle [ , append-mode [ , replace-mode[ , loose-copy-mode[ , pairs-list[ , current-only [ , name-prefix]]]]]] )",
         summary: "Copies a source ProDataSet object to a target ProDataSet object. By default, the AVM empties the target ProDataSet object temp-tables of all records before copying the source ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COPY-DATASET-method.html",
     },
     HandleMethod {
         key: "COPY-SAX-ATTRIBUTES-method",
@@ -10160,7 +9413,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "target-handle:COPY-SAX-ATTRIBUTES ( source-handle )",
         summary: "Performs a deep copy of a SAX-attributes object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COPY-SAX-ATTRIBUTES-method.html",
     },
     HandleMethod {
         key: "COPY-TEMP-TABLE-method",
@@ -10168,7 +9420,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "targ-tt-handle:COPY-TEMP-TABLE ( src-tt-handle [ , append-mode [ , replace-mode [ , loose-copy-mode [ , name prefix]]]] )",
         summary: "Copies a source temp-table object to a target temp-table object. Either of the temp-tables (source or target) may be a member of a ProDataSet object. The AVM empties the target temp-table of all records before copying the source temp-table, by default.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/COPY-TEMP-TABLE-method.html",
     },
     HandleMethod {
         key: "CREATE-LIKE-SEQUENTIAL-method",
@@ -10176,7 +9427,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CREATE-LIKE-SEQUENTIAL ( { src-buffer-handle-exp | src-table-handle-exp | src-table-name-exp } [ , src-index-name-exp ] )",
         summary: "Creates a table like another existing database table or temp-table. Unlike CREATE-LIKE( ), which creates temp-table fields in metaschema _field._field-rpos order (POSITION order in the .df schema definition file) of the source table's fields, this method creates fields in _field._order sequence.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CREATE-LIKE-SEQUENTIAL-method.html",
     },
     HandleMethod {
         key: "CREATE-LIKE-method",
@@ -10184,7 +9434,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CREATE-LIKE ( { src-buffer-handle-exp | src-table-handle-exp | src-table-name-exp } [ , src-index-name-exp ] )",
         summary: "Creates a table like another existing table, or a dynamic ProDataSet object like another static or dynamic ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CREATE-LIKE-method.html",
     },
     HandleMethod {
         key: "CREATE-NODE-NAMESPACE-method",
@@ -10192,7 +9441,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CREATE-NODE-NAMESPACE ( x-node-handle , namespace-uri , qualified-name , type )",
         summary: "Creates a namespace-aware XML node whose name can be either a single string y or an x:y combination.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CREATE-NODE-NAMESPACE-method.html",
     },
     HandleMethod {
         key: "CREATE-NODE-method",
@@ -10200,7 +9448,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CREATE-NODE ( x-node-handle , name , type )",
         summary: "Create an XML node in the current document. The first parameter must be a valid X-noderef handle and will refer to the new XML node if the method succeeds. This method merely creates the XML node as part of the XML document. The INSERT-BEFORE or APPEND-CHILD methods are required to actually insert it into the document's tree.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CREATE-NODE-method.html",
     },
     HandleMethod {
         key: "CREATE-RESULT-LIST-ENTRY-method",
@@ -10208,7 +9455,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "CREATE-RESULT-LIST-ENTRY ( )",
         summary: "Creates an entry in the result list for the current row. Use the CREATE-RESULT-LIST-ENTRY method in conjunction with new browse rows or new query rows to synchronize the data with the query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CREATE-RESULT-LIST-ENTRY-method.html",
     },
     HandleMethod {
         key: "CURRENT-QUERY-method",
@@ -10216,7 +9462,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "CURRENT-QUERY ( [band-index] )",
         summary: "The handle to the ProDataSet query that contains the currently selected row in the ProBindingSource. This method enables access to the correct child query when a bound .NET grid edits, creates, or deletes a row from a child table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/CURRENT-QUERY-method.html",
     },
     HandleMethod {
         key: "DEBUG-method",
@@ -10224,7 +9469,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DEBUG ( )",
         summary: "Starts and initializes the Debugger, and immediately gives control to the Debugger in stand-alone mode while blocking the invoking procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DEBUG-method.html",
     },
     HandleMethod {
         key: "DECLARE-NAMESPACE-method",
@@ -10232,7 +9476,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DECLARE-NAMESPACE ( namespace-URI[ , prefix] )",
         summary: "Adds a namespace declaration to a tag in the XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DECLARE-NAMESPACE-method.html",
     },
     HandleMethod {
         key: "DELETE-CHAR-method",
@@ -10240,7 +9483,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-CHAR ( )",
         summary: "Deletes the character at the current text cursor position.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-CHAR-method.html",
     },
     HandleMethod {
         key: "DELETE-CURRENT-ROW-method",
@@ -10248,7 +9490,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-CURRENT-ROW ( )",
         summary: "Deletes the most recently selected row from a browse and the results list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-CURRENT-ROW-method.html",
     },
     HandleMethod {
         key: "DELETE-HEADER-ENTRY-method",
@@ -10256,7 +9497,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-HEADER-ENTRY ( )",
         summary: "Deletes the XML underlying a SOAP-header-entryref object, without deleting the object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-HEADER-ENTRY-method.html",
     },
     HandleMethod {
         key: "DELETE-LINE-method",
@@ -10264,7 +9504,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-LINE ( )",
         summary: "Deletes the line that currently contains the text cursor.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-LINE-method.html",
     },
     HandleMethod {
         key: "DELETE-NODE-method",
@@ -10272,7 +9511,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-NODE( )",
         summary: "Unlinks and deletes the node and its sub-tree from the XML document. The ABL handle is not deleted.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-NODE-method.html",
     },
     HandleMethod {
         key: "DELETE-RESULT-LIST-ENTRY-method",
@@ -10280,7 +9518,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-RESULT-LIST-ENTRY ( )",
         summary: "Deletes the current row of a query's result list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-RESULT-LIST-ENTRY-method.html",
     },
     HandleMethod {
         key: "DELETE-SELECTED-ROW-method",
@@ -10288,7 +9525,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-SELECTED-ROW ( n )",
         summary: "Deletes the nth selected row from a browse and the results list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-SELECTED-ROW-method.html",
     },
     HandleMethod {
         key: "DELETE-SELECTED-ROWS-method",
@@ -10296,7 +9532,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE-SELECTED-ROW ( )",
         summary: "Deletes all currently selected rows from a browse and the associated results list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-SELECTED-ROWS-method.html",
     },
     HandleMethod {
         key: "DELETE-method",
@@ -10304,7 +9539,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DELETE ( list-index|list-item )",
         summary: "Deletes an item from a combo box, radio-set, or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DELETE-method.html",
     },
     HandleMethod {
         key: "DESELECT-FOCUSED-ROW-method",
@@ -10312,7 +9546,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DESELECT-FOCUSED-ROW ( )",
         summary: "Deselects the row with current focus.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DESELECT-FOCUSED-ROW-method.html",
     },
     HandleMethod {
         key: "DESELECT-ROWS-method",
@@ -10320,7 +9553,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DESELECT-ROWS ( )",
         summary: "Deselects all currently selected rows in the browse and clears the associated record buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DESELECT-ROWS-method.html",
     },
     HandleMethod {
         key: "DESELECT-SELECTED-ROW-method",
@@ -10328,7 +9560,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DESELECT-SELECTED-ROW ( n )",
         summary: "Deselects the nth selected row in a browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DESELECT-SELECTED-ROW-method.html",
     },
     HandleMethod {
         key: "DETACH-DATA-SOURCE-method",
@@ -10336,7 +9567,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "",
         summary: "Detaches a data-source object from a temp-table buffer in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DETACH-DATA-SOURCE-method.html",
     },
     HandleMethod {
         key: "DISABLE-CONNECTIONS-method",
@@ -10344,7 +9574,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DISABLE-CONNECTIONS( )",
         summary: "Indicates that the AVM no longer listen for or accept new connections on the port associated with the server socket. However, all existing connections are still valid.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISABLE-CONNECTIONS-method.html",
     },
     HandleMethod {
         key: "DISABLE-DUMP-TRIGGERS-method",
@@ -10352,7 +9581,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DISABLE-DUMP-TRIGGERS ( )",
         summary: "Allows a user to access a buffer object's table without firing FIND triggers.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISABLE-DUMP-TRIGGERS-method.html",
     },
     HandleMethod {
         key: "DISABLE-LOAD-TRIGGERS-method",
@@ -10360,7 +9588,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DISABLE-LOAD-TRIGGERS ( allow-replication )",
         summary: "Allows you to create or update a buffer object's table without executing update triggers such as CREATE, WRITE, DELETE or ASSIGN.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISABLE-LOAD-TRIGGERS-method.html",
     },
     HandleMethod {
         key: "DISABLE-method",
@@ -10368,7 +9595,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DISABLE ( label )",
         summary: "Disables the radio set button. The selected radio-set button's SCREEN-VALUE is changed to the first enabled radio set button or to the Unknown value (?) if all radio set buttons are disabled.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISABLE-method.html",
     },
     HandleMethod {
         key: "DISCONNECT-method-Handle",
@@ -10376,7 +9602,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DISCONNECT ( )",
         summary: "Disconnects the client from the application server or Web service currently associated with the specified server handle. For the socket, closes the socket by terminating the connection between the socket and the port to which it is connected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISCONNECT-method-Handle.html",
     },
     HandleMethod {
         key: "DISPLAY-MESSAGE-method",
@@ -10384,7 +9609,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "DISPLAY-MESSAGE ( char-expression )",
         summary: "Displays a message in an alert box. The Debugger stores these messages and displays them to the user in an alert box when the Debugger regains control of an application.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DISPLAY-MESSAGE-method.html",
     },
     HandleMethod {
         key: "DUMP-LOGGING-NOW-method",
@@ -10392,7 +9616,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "DUMP-LOGGING-NOW ( reset-expression )",
         summary: "Writes the accumulated query statistics to the log file for the query associated with a query handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/DUMP-LOGGING-NOW-method.html",
     },
     HandleMethod {
         key: "EDIT-CLEAR-method",
@@ -10400,7 +9623,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EDIT-CLEAR ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-CLEAR-method.html",
     },
     HandleMethod {
         key: "EDIT-COPY-method",
@@ -10408,7 +9630,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EDIT-COPY ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-COPY-method.html",
     },
     HandleMethod {
         key: "EDIT-CUT-method",
@@ -10416,7 +9637,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EDIT-CUT ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-CUT-method.html",
     },
     HandleMethod {
         key: "EDIT-PASTE-method",
@@ -10424,7 +9644,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EDIT-PASTE ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-PASTE-method.html",
     },
     HandleMethod {
         key: "EDIT-UNDO-method",
@@ -10432,7 +9651,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EDIT-UNDO ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EDIT-UNDO-method.html",
     },
     HandleMethod {
         key: "EMPTY-DATASET-method",
@@ -10440,7 +9658,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EMPTY-DATASET ( )",
         summary: "Empties a ProDataSet object of all records in its associated temp-tables.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EMPTY-DATASET-method.html",
     },
     HandleMethod {
         key: "EMPTY-TEMP-TABLE-method",
@@ -10448,7 +9665,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EMPTY-TEMP-TABLE ( )",
         summary: "Deletes all records from a temp-table associated with a buffer object or from a temp-table directly identified by a temp-table object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EMPTY-TEMP-TABLE-method.html",
     },
     HandleMethod {
         key: "ENABLE-CONNECTIONS-method",
@@ -10456,7 +9672,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ENABLE-CONNECTIONS ( connection-parms )",
         summary: "Specifies the socket connection parameters the AVM uses to listen for and accept new connections.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENABLE-CONNECTIONS-method.html",
     },
     HandleMethod {
         key: "ENABLE-method",
@@ -10464,7 +9679,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "ENABLE ( label )",
         summary: "Enables the specified radio button within the radio set.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENABLE-method.html",
     },
     HandleMethod {
         key: "ENCODE-DOMAIN-ACCESS-CODE-method",
@@ -10472,7 +9686,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "ENCODE-DOMAIN-ACCESS-CODE ( data-to-encrypt )",
         summary: "Encrypts the specified character expression and returns a character value that you can store for later use as a domain access code in your database's domain configuration.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENCODE-DOMAIN-ACCESS-CODE-method.html",
     },
     HandleMethod {
         key: "ENCODE-PASSWORD-method",
@@ -10480,7 +9693,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "ENCODE-PASSWORD(password, prefix)",
         summary: "Encodes a specified character expression (typically a password) and returns it as a character value with a prefix.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENCODE-PASSWORD-method.html",
     },
     HandleMethod {
         key: "END-DOCUMENT-method",
@@ -10488,7 +9700,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "END-DOCUMENT( )",
         summary: "Closes the XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/END-DOCUMENT-method.html",
     },
     HandleMethod {
         key: "END-ELEMENT-method",
@@ -10496,7 +9707,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "END-ELEMENT ( name[, namespace-URI] )",
         summary: "Ends an XML node based upon the name of the node with in a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/END-ELEMENT-method.html",
     },
     HandleMethod {
         key: "END-EVENT-GROUP-method",
@@ -10504,7 +9714,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "END-EVENT-GROUP( )",
         summary: "Indicates the end of a group of related events in the current session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/END-EVENT-GROUP-method.html",
     },
     HandleMethod {
         key: "END-FILE-DROP-method",
@@ -10512,7 +9721,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "BOOLEAN",
         syntax: "END-FILE-DROP ( )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/END-FILE-DROP-method.html",
     },
     HandleMethod {
         key: "ENTRY-method",
@@ -10520,7 +9728,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "ENTRY ( list-index )",
         summary: "Returns the character-string value of the specified list entry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/ENTRY-method.html",
     },
     HandleMethod {
         key: "EXPORT-PRINCIPAL-method",
@@ -10528,7 +9735,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "RAW",
         syntax: "EXPORT-PRINCIPAL( )",
         summary: "Exports the unsealed or sealed client-principal object as a portable security token with the currently defined property and attribute settings by converting it to a RAW value. You can assign this value to a RAW variable and send it to another ABL session (such as an application server session) or assign it to a field in a secure database. The receiving ABL session can then import the RAW value into another client-principal object using the IMPORT-PRINCIPAL( ) method. Depending on its sealed or unsealed state, you can use the imported object to assert or set the user identity it represents using the SEAL( ) method, SECURITY-POLICY:SET-CLIENT( ) method, or SET-DB-CLIENT function, as appropriate.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXPORT-PRINCIPAL-method.html",
     },
     HandleMethod {
         key: "EXPORT-method",
@@ -10536,7 +9742,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "EXPORT ( [list] )",
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/EXPORT-method.html",
     },
     HandleMethod {
         key: "FETCH-SELECTED-ROW-method",
@@ -10544,7 +9749,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FETCH-SELECTED-ROW ( n )",
         summary: "Fetches the nth selected row in a browse and puts the row into the database buffer. In other words, this method specifies one row from the one-based index into all currently selected rows and puts that row into the record buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FETCH-SELECTED-ROW-method.html",
     },
     HandleMethod {
         key: "FILL-method",
@@ -10552,7 +9756,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FILL( )",
         summary: "Fills a ProDataSet object, recursively, based on its defined data sources, data relations, and queries. You can fill a ProDataSet object completely by running FILL on the ProDataSet handle itself, or partially by starting at the level of one of its member Buffer objects.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FILL-method.html",
     },
     HandleMethod {
         key: "FIND-BY-ROWID-method",
@@ -10560,7 +9763,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIND-BY-ROWID ( rowid [ , { SHARE-LOCK | EXCLUSIVE-LOCK | NO-LOCK } [ , NO-WAIT ] ] )",
         summary: "Locates the record with the rowid you specify, then moves the record into the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIND-BY-ROWID-method.html",
     },
     HandleMethod {
         key: "FIND-CURRENT-method",
@@ -10568,7 +9770,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIND-CURRENT ( [lockmode[ , waitmode]] )",
         summary: "Changes the lock mode of a record in a buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIND-CURRENT-method.html",
     },
     HandleMethod {
         key: "FIND-FIRST-method",
@@ -10576,7 +9777,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIND-FIRST ( predicate-expression [ , lockmode[ , waitmode]] )",
         summary: "Gets a single record. This method lets a user get the first record that satisfies the predicate expression.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIND-FIRST-method.html",
     },
     HandleMethod {
         key: "FIND-LAST-method",
@@ -10584,7 +9784,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIND-LAST ( predicate-expression[ , lockmode[ , waitmode]] )",
         summary: "Gets a single record. This method lets a user get the last record that satisfies the predicate expression.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIND-LAST-method.html",
     },
     HandleMethod {
         key: "FIND-UNIQUE-method",
@@ -10592,7 +9791,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIND-UNIQUE ( predicate-expression[ , lockmode[ , waitmode]] )",
         summary: "Gets a single record. This method lets a user get a unique record that satisfies the predicate expression.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIND-UNIQUE-method.html",
     },
     HandleMethod {
         key: "FIRST-OF-method",
@@ -10600,7 +9798,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "FIRST-OF ( level )",
         summary: "Returns TRUE if the current iteration of the query predicate FOR EACH . . . BREAK BY. . . is the first iteration for a new break group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/FIRST-OF-method.html",
     },
     HandleMethod {
         key: "GET-ATTRIBUTE-NODE-method",
@@ -10608,7 +9805,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-ATTRIBUTE-NODE ( attr-node-handle , name )",
         summary: "Returns the XML ATTRIBUTE node with the specified name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ATTRIBUTE-NODE-method.html",
     },
     HandleMethod {
         key: "GET-ATTRIBUTE-method",
@@ -10616,7 +9812,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-ATTRIBUTE ( name )",
         summary: "Returns the value of the specified attribute of an element referred to by an XML node reference.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ATTRIBUTE-method.html",
     },
     HandleMethod {
         key: "GET-BINARY-DATA-method",
@@ -10624,7 +9819,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "MEMPTR",
         syntax: "GET-BINARY-DATA ( INPUT field-name )",
         summary: "Returns a MEMPTR containing the binary data in the file specified in the form field. The AVM sets the size of the MEMPTR to match the size of the file. This method is called by the get-binary-data WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-BINARY-DATA-method.html",
     },
     HandleMethod {
         key: "GET-BLUE-VALUE-method",
@@ -10632,7 +9826,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-BLUE-VALUE ( index )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-BLUE-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-BROWSE-COLUMN-method",
@@ -10640,7 +9833,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-BROWSE-COLUMN ( col-index )",
         summary: "Returns the handle for the requested browse column.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-BROWSE-COLUMN-method.html",
     },
     HandleMethod {
         key: "GET-BUFFER-HANDLE-method",
@@ -10648,7 +9840,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-BUFFER-HANDLE ( buffer-sequence-number|buffer-name )",
         summary: "Gets the handle to a particular buffer of a query or ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-BUFFER-HANDLE-method.html",
     },
     HandleMethod {
         key: "GET-BYTES-AVAILABLE-method",
@@ -10656,7 +9847,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-BYTES-AVAILABLE( )",
         summary: "Indicates the number of bytes available for reading from the socket.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-BYTES-AVAILABLE-method.html",
     },
     HandleMethod {
         key: "GET-CALLBACK-PROC-CONTEXT-method",
@@ -10664,7 +9854,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-CALLBACK-PROC-CONTEXT ( event-name )",
         summary: "Returns the handle of the procedure that contains the internal procedure associated with the ABL callback for the specified event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CALLBACK-PROC-CONTEXT-method.html",
     },
     HandleMethod {
         key: "GET-CALLBACK-PROC-NAME-method",
@@ -10672,7 +9861,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-CALLBACK-PROC-NAME ( event-name )",
         summary: "Returns the name of the internal procedure associated with the ABL callback for the specified event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CALLBACK-PROC-NAME-method.html",
     },
     HandleMethod {
         key: "GET-CGI-LIST-method",
@@ -10680,7 +9868,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "",
         summary: "Gets the list of CGI environment variables. This method is called by the get-cgi WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CGI-LIST-method.html",
     },
     HandleMethod {
         key: "GET-CGI-LONG-VALUE-method",
@@ -10688,7 +9875,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LONGCHAR",
         syntax: "",
         summary: "Returns a LONGCHAR value in either the code page specified in the HTML-CHARSET attribute, if that code page is valid for a LONGCHAR, or -cpinternal. Otherwise, it returns the Unknown value (?) and displays an error message. You can suppress this message by using NO-ERROR on the statement containing the method. This method is called by the get-cgi-long and get-long-value WebSpeed API functions. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CGI-LONG-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-CGI-VALUE-method",
@@ -10696,7 +9882,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "",
         summary: "Gets the value of a specified CGI environment variable. This method is called by the get-cgi WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CGI-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-CHANGES-method",
@@ -10704,7 +9889,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "change-handle:GET-CHANGES ( original-handle[ , get-parent-mode] )",
         summary: "Loads all the temp-tables or a single temp-table of an empty target ProDataSet object with changed rows from all temp-tables or a single temp-table (respectively) of the original (source) ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CHANGES-method.html",
     },
     HandleMethod {
         key: "GET-CHILD-RELATION-method",
@@ -10712,7 +9896,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-CHILD-RELATION ( index )",
         summary: "Gets the handle to a data-relation object for which the buffer is the parent.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CHILD-RELATION-method.html",
     },
     HandleMethod {
         key: "GET-CHILD-method",
@@ -10720,7 +9903,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-CHILD ( x-node-handle , index )",
         summary: "Retrieves a specific child node of the current node. The first parameter must be a valid X-noderef handle and will refer to the specified child XML node if the method succeeds.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CHILD-method.html",
     },
     HandleMethod {
         key: "GET-CLIENT-method",
@@ -10728,7 +9910,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-CLIENT ( )",
         summary: "Returns the handle to a copy of the sealed client-principal object that represents the user identity for the ABL session. If no identity has been established for the session using the SECURITY-POLICY:SET-CLIENT( ) method, this method returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CLIENT-method.html",
     },
     HandleMethod {
         key: "GET-COLUMN-method",
@@ -10736,7 +9917,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-COLUMN ( n )",
         summary: "Returns the column number at which the nth message occurred during the preceding compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-COLUMN-method.html",
     },
     HandleMethod {
         key: "GET-CONFIG-VALUE-method",
@@ -10744,7 +9924,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "",
         summary: "Gets the value of parameters set in the WebSpeed configuration file. This method is called by the get-config WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CONFIG-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-CURRENT-method",
@@ -10752,7 +9931,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-CURRENT ( NO-LOCK | SHARE-LOCK [ , NO-WAIT ] | EXCLUSIVE-LOCK [ , NO-WAIT ] )",
         summary: "Refetches the current record or records associated with the query.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-CURRENT-method.html",
     },
     HandleMethod {
         key: "GET-DATASET-BUFFER-method",
@@ -10760,7 +9938,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-DATASET-BUFFER ( )",
         summary: "Gets the handle to the ProDataSet object buffer associated with the data-source object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-DATASET-BUFFER-method.html",
     },
     HandleMethod {
         key: "GET-DOCUMENT-ELEMENT-method",
@@ -10768,7 +9945,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-DOCUMENT-ELEMENT ( x-node-handle )",
         summary: "Retrieves the root element of the document. The parameter must be a valid X-noderef handle and will refer to the document's root element if the method succeeds.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-DOCUMENT-ELEMENT-method.html",
     },
     HandleMethod {
         key: "GET-DROPPED-FILE-method",
@@ -10776,7 +9952,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-DROPPED-FILE ( index )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-DROPPED-FILE-method.html",
     },
     HandleMethod {
         key: "GET-DYNAMIC-method",
@@ -10784,7 +9959,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-DYNAMIC ( index )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-DYNAMIC-method.html",
     },
     HandleMethod {
         key: "GET-ERROR-COLUMN-method",
@@ -10792,7 +9966,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-ERROR-COLUMN ( n )",
         summary: "Returns the listing column number at which the nth error occurred in the preceding ABL source code compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ERROR-COLUMN-method.html",
     },
     HandleMethod {
         key: "GET-ERROR-ROW-method",
@@ -10800,7 +9973,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-ERROR-ROW ( n )",
         summary: "Returns the listing line number at which the nth error occurred in the preceding ABL source code compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ERROR-ROW-method.html",
     },
     HandleMethod {
         key: "GET-FILE-NAME-method",
@@ -10808,7 +9980,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-FILE-NAME ( n )",
         summary: "Returns the name of the source file associated with the nth error that occurred in the preceding ABL source code compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-FILE-NAME-method.html",
     },
     HandleMethod {
         key: "GET-FILE-OFFSET-method",
@@ -10816,7 +9987,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-FILE-OFFSET ( n )",
         summary: "Returns the character offset at which the nth error occurred in the associated source file during the preceding ABL source code compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-FILE-OFFSET-method.html",
     },
     HandleMethod {
         key: "GET-FIRST-method",
@@ -10824,7 +9994,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-FIRST ( NO-LOCK | SHARE-LOCK [ , NO-WAIT ] | EXCLUSIVE-LOCK [ , NO-WAIT ] )",
         summary: "Moves a query object's result list pointer to the first row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-FIRST-method.html",
     },
     HandleMethod {
         key: "GET-GREEN-VALUE-method",
@@ -10832,7 +10001,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-GREEN-VALUE ( index )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-GREEN-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-HEADER-ENTRY-method",
@@ -10840,7 +10008,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-HEADER-ENTRY ( header-entryref , index )",
         summary: "Retrieves the SOAP-header-entryref object at the given header entry index (base 1). In other words, a SOAP-header object contains a list of entries. Each entry points to an existing SOAP-header-entryref object. This method finds the SOAP-header-entryref object associated with indexed header entry and copies its handle to the header-entryref handle you provided.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-HEADER-ENTRY-method.html",
     },
     HandleMethod {
         key: "GET-INDEX-BY-NAMESPACE-NAME-method",
@@ -10848,7 +10015,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-INDEX-BY-NAMESPACE-NAME ( uri , localname )",
         summary: "Gets the 1-based index of the attribute with the given namespace name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-INDEX-BY-NAMESPACE-NAME-method.html",
     },
     HandleMethod {
         key: "GET-INDEX-BY-QNAME-method",
@@ -10856,7 +10022,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-INDEX-BY-QNAME ( qname )",
         summary: "Gets the 1-based index of the attribute with the given XML qualified name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-INDEX-BY-QNAME-method.html",
     },
     HandleMethod {
         key: "GET-ITERATION-method-Data-Objects",
@@ -10864,7 +10029,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-ITERATION ( level )",
         summary: "Returns the buffer handle at a given level of iteration during a recursive FILL of a ProDataSet.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ITERATION-method-Data-Objects.html",
     },
     HandleMethod {
         key: "GET-ITERATION-method-Widget-Objects",
@@ -10872,7 +10036,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-ITERATION ( n )",
         summary: "Returns the handle for the field group that represents the nth visible iteration of the frame.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ITERATION-method-Widget-Objects.html",
     },
     HandleMethod {
         key: "GET-LAST-method",
@@ -10880,7 +10043,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-LAST ( NO-LOCK | SHARE-LOCK [ , NO-WAIT ] | EXCLUSIVE-LOCK [ , NO-WAIT ] )",
         summary: "Moves a query object's result list pointer to the last row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-LAST-method.html",
     },
     HandleMethod {
         key: "GET-LOCALNAME-BY-INDEX-method",
@@ -10888,7 +10050,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-LOCALNAME-BY-INDEX ( index )",
         summary: "Gets the local (unqualified) name of the attribute at the given 1-based index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-LOCALNAME-BY-INDEX-method.html",
     },
     HandleMethod {
         key: "GET-MESSAGE-TYPE-method",
@@ -10896,7 +10057,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-MESSAGE-TYPE ( n )",
         summary: "Returns the message type associated with the nth message that occurred during the preceding compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-MESSAGE-TYPE-method.html",
     },
     HandleMethod {
         key: "GET-MESSAGE-method-Handle",
@@ -10904,7 +10064,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-MESSAGE ( n )",
         summary: "Returns the message associated with a specified error currently recorded by the specified system handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-MESSAGE-method-Handle.html",
     },
     HandleMethod {
         key: "GET-NEXT-method",
@@ -10912,7 +10071,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-NEXT ( NO-LOCK | SHARE-LOCK [ , NO-WAIT ] | EXCLUSIVE-LOCK [ , NO-WAIT ] )",
         summary: "Moves a query object's result list pointer ahead one row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-NEXT-method.html",
     },
     HandleMethod {
         key: "GET-NODE-method",
@@ -10920,7 +10078,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-NODE ( x-noderef )",
         summary: "Returns a handle to an X-noderef object that refers to the XML underlying a SOAP-header-entryref object or SOAP fault entry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-NODE-method.html",
     },
     HandleMethod {
         key: "GET-NUMBER-method",
@@ -10928,7 +10085,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-NUMBER ( n )",
         summary: "Returns the error number associated with a specified error currently recorded by the specified system handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-NUMBER-method.html",
     },
     HandleMethod {
         key: "GET-PARENT-method",
@@ -10936,7 +10092,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-PARENT ( x-node-handle )",
         summary: "Retrieve the parent node of the node. The first parameter must be a valid X-noderef handle and will refer to the parent XML node if the node has a parent. If the node is the top \"root\" element in the document, the method will fail, and the X-noderef handle will not refer to a node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-PARENT-method.html",
     },
     HandleMethod {
         key: "GET-PREV-method",
@@ -10944,7 +10099,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "GET-NEXT ( NO-LOCK | SHARE-LOCK [ , NO-WAIT ] | EXCLUSIVE-LOCK [ , NO-WAIT ] )",
         summary: "Moves a query object's result list pointer back one row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-PREV-method.html",
     },
     HandleMethod {
         key: "GET-PRINTERS-method",
@@ -10952,7 +10106,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "SESSION:GET-PRINTERS( )",
         summary: "(Windows only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-PRINTERS-method.html",
     },
     HandleMethod {
         key: "GET-PROPERTY-method",
@@ -10960,7 +10113,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-PROPERTY ( property-name )",
         summary: "Gets the value of the specified application-defined property stored in the client-principal object. The client-principal object may be sealed or unsealed. If the specified property is not stored in the object, or the property does not have a value, this method returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-PROPERTY-method.html",
     },
     HandleMethod {
         key: "GET-QNAME-BY-INDEX-method",
@@ -10968,7 +10120,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-QNAME-BY-INDEX ( index )",
         summary: "Gets the XML qualified name of the attribute at the given 1-based index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-QNAME-BY-INDEX-method.html",
     },
     HandleMethod {
         key: "GET-RED-VALUE-method",
@@ -10976,7 +10127,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-RED-VALUE ( index )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-RED-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-RELATION-method",
@@ -10984,7 +10134,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-RELATION ( index|relation-name )",
         summary: "Gets the handle of the specified data-relation object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-RELATION-method.html",
     },
     HandleMethod {
         key: "GET-REPOSITIONED-ROW-method",
@@ -10992,7 +10141,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-REPOSITIONED-ROW ( )",
         summary: "Returns the row index of the browse viewport where the REPOSITION TO ROWID (or RECID) statement displays a repositioned record.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-REPOSITIONED-ROW-method.html",
     },
     HandleMethod {
         key: "GET-RGB-VALUE-method",
@@ -11000,7 +10148,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-RGB-VALUE ( index )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-RGB-VALUE-method.html",
     },
     HandleMethod {
         key: "GET-ROW-method",
@@ -11008,7 +10155,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-ROW ( n )",
         summary: "Returns the line number at which the nth message occurred during the preceding compilation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-ROW-method.html",
     },
     HandleMethod {
         key: "GET-SAFE-USER-method",
@@ -11016,7 +10162,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "GET-SAFE-USER ( logical-db-name )",
         summary: "This method only applies to a Progress Application Server (PAS) for OpenEdge application server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SAFE-USER-method.html",
     },
     HandleMethod {
         key: "GET-SELECTED-WIDGET-method",
@@ -11024,7 +10169,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-SELECTED-WIDGET ( n )",
         summary: "Returns the handle of the selected widget in a dialog box, frame, or window.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SELECTED-WIDGET-method.html",
     },
     HandleMethod {
         key: "GET-SERIALIZED-method",
@@ -11032,7 +10176,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LONGCHAR",
         syntax: "GET-SERIALIZED ( )",
         summary: "Returns a LONGCHAR that contains the serialized form of the XML underlying the SOAP-header-entryref or SOAP fault entry. (The SOAP-header object contains a list of entries that each point to an exiting SOAP-header-entryref object. It is the SOAP-header-entryref object that the method serializes.)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SERIALIZED-method.html",
     },
     HandleMethod {
         key: "GET-SIGNATURE-method",
@@ -11040,7 +10183,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-SIGNATURE ( int-proc-name )",
         summary: "Returns the signature of the internal procedure or user-defined function whose name you supply. Specifically:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SIGNATURE-method.html",
     },
     HandleMethod {
         key: "GET-SOCKET-OPTION-method",
@@ -11048,7 +10190,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-SOCKET-OPTION ( name )",
         summary: "Returns a comma separated string containing values appropriate for the specified socket option. Otherwise, it returns the Unknown value (?).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SOCKET-OPTION-method.html",
     },
     HandleMethod {
         key: "GET-SOURCE-BUFFER-method",
@@ -11056,7 +10197,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-SOURCE-BUFFER ( [buffer-index] )",
         summary: "Gets the handle to the source buffer in the data-source object at the specified index position.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-SOURCE-BUFFER-method.html",
     },
     HandleMethod {
         key: "GET-TAB-ITEM-method",
@@ -11064,7 +10204,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-TAB-ITEM ( n )",
         summary: "Returns the handle of a widget at a specified tab position in a field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TAB-ITEM-method.html",
     },
     HandleMethod {
         key: "GET-TEXT-HEIGHT-CHARS-method",
@@ -11072,7 +10211,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "DECIMAL",
         syntax: "GET-TEXT-HEIGHT-CHARS ( [font] )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TEXT-HEIGHT-CHARS-method.html",
     },
     HandleMethod {
         key: "GET-TEXT-HEIGHT-PIXELS-method",
@@ -11080,7 +10218,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-TEXT-HEIGHT-PIXELS ( [font] )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TEXT-HEIGHT-PIXELS-method.html",
     },
     HandleMethod {
         key: "GET-TEXT-WIDTH-CHARS-method",
@@ -11088,7 +10225,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "DECIMAL",
         syntax: "GET-TEXT-WIDTH-CHARS ( string[ , font] )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TEXT-WIDTH-CHARS-method.html",
     },
     HandleMethod {
         key: "GET-TEXT-WIDTH-PIXELS-method",
@@ -11096,7 +10232,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "GET-TEXT-WIDTH-PIXELS ( string[ , font] )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TEXT-WIDTH-PIXELS-method.html",
     },
     HandleMethod {
         key: "GET-TOP-BUFFER-method",
@@ -11104,7 +10239,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "HANDLE",
         syntax: "GET-TOP-BUFFER ( index )",
         summary: "Gets the top-level buffer in a ProDataSet object at the specified index position.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TOP-BUFFER-method.html",
     },
     HandleMethod {
         key: "GET-TYPE-BY-INDEX-method",
@@ -11112,7 +10246,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-TYPE-BY-INDEX ( index )",
         summary: "Gets the type of the attribute at the given 1-based index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TYPE-BY-INDEX-method.html",
     },
     HandleMethod {
         key: "GET-TYPE-BY-NAMESPACE-NAME-method",
@@ -11120,7 +10253,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-TYPE-BY-NAMESPACE-NAME ( uri , localname )",
         summary: "Gets the type of the attribute with the given namespace name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TYPE-BY-NAMESPACE-NAME-method.html",
     },
     HandleMethod {
         key: "GET-TYPE-BY-QNAME-method",
@@ -11128,7 +10260,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-TYPE-BY-QNAME ( qname )",
         summary: "Gets the type of the attribute with the given XML qualified name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-TYPE-BY-QNAME-method.html",
     },
     HandleMethod {
         key: "GET-URI-BY-INDEX-method",
@@ -11136,7 +10267,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-URI-BY-INDEX ( index )",
         summary: "Gets the namespace URI of the attribute at the given 1-based index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-URI-BY-INDEX-method.html",
     },
     HandleMethod {
         key: "GET-VALUE-BY-INDEX-method",
@@ -11144,7 +10274,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-VALUE-BY-INDEX ( index )",
         summary: "Gets the value of the attribute at the given 1-based index.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-VALUE-BY-INDEX-method.html",
     },
     HandleMethod {
         key: "GET-VALUE-BY-NAMESPACE-NAME-method",
@@ -11152,7 +10281,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-VALUE-BY-NAMESPACE-NAME ( uri , localname )",
         summary: "Gets the value of the attribute with the given namespace name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-VALUE-BY-NAMESPACE-NAME-method.html",
     },
     HandleMethod {
         key: "GET-VALUE-BY-QNAME-method",
@@ -11160,7 +10288,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-VALUE-BY-QNAME ( qname )",
         summary: "Gets the value of the attribute with the given XML qualified name.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-VALUE-BY-QNAME-method.html",
     },
     HandleMethod {
         key: "GET-WAIT-STATE-method",
@@ -11168,7 +10295,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "GET-WAIT-STATE ( )",
         summary: "Returns a string indicating the current wait-state.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/GET-WAIT-STATE-method.html",
     },
     HandleMethod {
         key: "IMPORT-NODE-method",
@@ -11176,7 +10302,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "IMPORT-NODE ( x-node , x-source-node , deep )",
         summary: "Import a copy of a node from another document into this document. The first parameter must be a valid X-noderef handle and will refer to the newly copied XML node if the method succeeds. The new node is associated with this document, but must be appended or inserted with APPEND-CHILD( ) or INSERT-BEFORE( ) to become part of the structure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMPORT-NODE-method.html",
     },
     HandleMethod {
         key: "IMPORT-PRINCIPAL-method",
@@ -11184,7 +10309,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "IMPORT-PRINCIPAL ( expression )",
         summary: "Imports an unsealed or sealed security token as a RAW data type, creates a corresponding client-principal object, and assigns its handle value to the current Client-principal object handle. This corresponding client-principal object assumes all the property and attribute settings of the source client-principal object when it was exported using the EXPORT-PRINCIPAL( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IMPORT-PRINCIPAL-method.html",
     },
     HandleMethod {
         key: "INDEX-INFORMATION-method",
@@ -11192,7 +10316,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "INDEX-INFORMATION ( i )",
         summary: "Returns index information in a comma-separated list for the ith index in the buffer's table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INDEX-INFORMATION-method.html",
     },
     HandleMethod {
         key: "INITIALIZE-DOCUMENT-TYPE-method",
@@ -11200,7 +10323,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INITIALIZE-DOCUMENT-TYPE ( namespace-uri , root-node-name , public-id , system-id )",
         summary: "Creates a new XML document, initializes the document based on the referenced DTD, and creates its root node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INITIALIZE-DOCUMENT-TYPE-method.html",
     },
     HandleMethod {
         key: "INITIALIZE-method",
@@ -11208,7 +10330,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INITIALIZE ( qualified-user-id [ , session-id [ , expiration [ , primary-passphrase]]] )",
         summary: "Simplifies initialization of client-principal object attributes that are required and commonly used to assert a given identity for user authentication. This method can be called on any client-principal object, whether it is sealed or unsealed. Each time the method is called, it returns the object to the INITIAL state (see the LOGIN-STATE attribute entry) initialized with values from the parameter list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INITIALIZE-method.html",
     },
     HandleMethod {
         key: "INITIATE-method",
@@ -11216,7 +10337,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INITIATE ( )",
         summary: "Initializes the Debugger, but does not pass control to the Debugger immediately. To start the Debugger from the procedure in application mode, you must set a breakpoint using the SET-BREAK( )method that the procedure encounters. When the procedure encounters the breakpoint, the Debugger takes control of the procedure at that point.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INITIATE-method.html",
     },
     HandleMethod {
         key: "INSERT-ATTRIBUTE-method",
@@ -11224,7 +10344,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-ATTRIBUTE ( attribute-name , attribute-value[ , namespaceURI] )",
         summary: "For a SAX-writer object, adds a single attribute to a start tag in the XML document represented by the SAX-writer object. For a SAX-attributes object, inserts an attribute and its value into the SAX-attributes object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-ATTRIBUTE-method.html",
     },
     HandleMethod {
         key: "INSERT-BACKTAB-method",
@@ -11232,7 +10351,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-BACKTAB ( )",
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-BACKTAB-method.html",
     },
     HandleMethod {
         key: "INSERT-BEFORE-method",
@@ -11240,7 +10358,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-BEFORE ( x-ref-handle1 , x-ref-handle2 )",
         summary: "Insert a node as a child of this document before another node (or last if the other node is unknown). This is one way to place the node into the document structure after the node has been created with the CREATE-NODE( ) or CREATE-NODE-NAMESPACE( ) method, cloned with the CLONE-NODE( ) method, or removed with the REMOVE-NODE( ) method. (Similar to the APPEND-CHILD( ) method.)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-BEFORE-method.html",
     },
     HandleMethod {
         key: "INSERT-FILE-method",
@@ -11248,7 +10365,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-FILE ( filename )",
         summary: "Inserts the text of filename into the editor widget at the current location of the text cursor.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-FILE-method.html",
     },
     HandleMethod {
         key: "INSERT-ROW-method",
@@ -11256,7 +10372,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-ROW ( BEFORE | AFTER )",
         summary: "Inserts a blank line in an updateable browse before or after the last selected row. The blank line is a placeholder for a new record to be added through the browse. This method cannot be used with a read-only browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-ROW-method.html",
     },
     HandleMethod {
         key: "INSERT-STRING-method",
@@ -11264,7 +10379,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-STRING ( string )",
         summary: "Inserts a string into the editor widget at the current location of the text cursor.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-STRING-method.html",
     },
     HandleMethod {
         key: "INSERT-TAB-method",
@@ -11272,7 +10386,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT-TAB ( )",
         summary: "(Character interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-TAB-method.html",
     },
     HandleMethod {
         key: "INSERT-method",
@@ -11280,7 +10393,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "INSERT ( {new-item-list|new-label , new-value} , {list-item|list-index} )",
         summary: "Inserts a new item before a specified item in a combo box or selection list. The new item can consist of a label, a list of labels, or a label-value pair.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INSERT-method.html",
     },
     HandleMethod {
         key: "INVOKE-method-Handle",
@@ -11288,7 +10400,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "None (Similar to the RUN statement.)",
         syntax: "INVOKE( )",
         summary: "Lets you do the following dynamically:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/INVOKE-method-Handle.html",
     },
     HandleMethod {
         key: "IS-ROW-SELECTED-method",
@@ -11296,7 +10407,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "IS-ROW-SELECTED ( n )",
         summary: "Returns TRUE if a specified row in the browse viewport is currently selected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-ROW-SELECTED-method.html",
     },
     HandleMethod {
         key: "IS-SELECTED-method",
@@ -11304,7 +10414,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "IS-SELECTED ( list-item|list-index )",
         summary: "Returns TRUE if a specified item in a selection list is currently selected. Otherwise, the method returns FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/IS-SELECTED-method.html",
     },
     HandleMethod {
         key: "LAST-OF-method",
@@ -11312,7 +10421,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LAST-OF ( level )",
         summary: "Returns TRUE if the current iteration of the query predicate FOR EACH . . . BREAK BY. . . is the last iteration for a new break group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LAST-OF-method.html",
     },
     HandleMethod {
         key: "LIST-PROPERTY-NAMES-method",
@@ -11320,7 +10428,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "LIST-PROPERTY-NAMES( )",
         summary: "Returns a comma-separated list of all application-defined properties stored in the client-principal object. The client-principal object can be sealed or unsealed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LIST-PROPERTY-NAMES-method.html",
     },
     HandleMethod {
         key: "LOAD-DOMAINS-method",
@@ -11328,7 +10435,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-DOMAINS ( integer-expression|logical-name|alias )",
         summary: "Loads registered domains from the specified (and connected) OpenEdge RDBMS into the ABL session domain registry. The AVM uses this registry to validate client-principal objects and set the user identity through a user authentication or single sign-on (SSO) operation for the session and its available database connections using the SET-CLIENT( ) method on the SECURITY-POLICY system handle, and for database connections using the SET-DB-CLIENT function—but only for connected databases that are configured to use the session (application) registry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-DOMAINS-method.html",
     },
     HandleMethod {
         key: "LOAD-ICON-method",
@@ -11336,7 +10442,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-ICON ( icon-filename [ , n] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-ICON-method.html",
     },
     HandleMethod {
         key: "LOAD-IMAGE-DOWN-method",
@@ -11344,7 +10449,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-IMAGE-DOWN ( filename[ , x-offset , y-offset , width , height ] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-IMAGE-DOWN-method.html",
     },
     HandleMethod {
         key: "LOAD-IMAGE-INSENSITIVE-method",
@@ -11352,7 +10456,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-IMAGE-INSENSITIVE ( filename [ , x-offset , y-offset , width , height ] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-IMAGE-INSENSITIVE-method.html",
     },
     HandleMethod {
         key: "LOAD-IMAGE-UP-method",
@@ -11360,7 +10463,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-IMAGE-UP ( filename[ , x-offset , y-offset , width , height ] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-IMAGE-UP-method.html",
     },
     HandleMethod {
         key: "LOAD-IMAGE-method",
@@ -11368,7 +10470,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-IMAGE ( filename [ , x-offset , y-offset , width , height ] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-IMAGE-method.html",
     },
     HandleMethod {
         key: "LOAD-MOUSE-POINTER-method",
@@ -11376,7 +10477,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-MOUSE-POINTER ( pointer-name )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-MOUSE-POINTER-method.html",
     },
     HandleMethod {
         key: "LOAD-SMALL-ICON-method",
@@ -11384,7 +10484,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD-SMALL-ICON ( smallicon-filename [ n ] )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-SMALL-ICON-method.html",
     },
     HandleMethod {
         key: "LOAD-method-Handle",
@@ -11392,7 +10491,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOAD ( mode , { file|memptr|longchar } , validate )",
         summary: "Loads an XML document into memory, parses it, and makes its contents available in ABL as an X-document object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOAD-method-Handle.html",
     },
     HandleMethod {
         key: "LOCK-REGISTRATION-method",
@@ -11400,7 +10498,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOCK-REGISTRATION( )",
         summary: "Prevents the registration of additional domains in the ABL session domain registry for the remainder of an ABL session. You must call this method to use the domains you have registered in the session domain registry using the REGISTER-DOMAIN( ) method.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOCK-REGISTRATION-method.html",
     },
     HandleMethod {
         key: "LOG-AUDIT-EVENT-method",
@@ -11408,7 +10505,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "LOG-AUDIT-EVENT ( event-id , event-context [ , event-detail [ , audit-custom-detail ]] )",
         summary: "Creates an audit record for the specified application-defined audit event in each connected audit-enabled database whose current audit policy has this audit event enabled.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOG-AUDIT-EVENT-method.html",
     },
     HandleMethod {
         key: "LOGOUT-method",
@@ -11416,7 +10512,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LOGOUT( )",
         summary: "Indicates that the user represented by the sealed client-principal object (in the LOGIN state) has logged out of their current user login session. This is a general purpose method an application can use to invalidate, or terminate access to, a sealed client-principal object. Once logged out, you can no longer use the client-principal object to set a user identity using either the SECURITY-POLICY:SET-CLIENT( ) method or SET-DB-CLIENT function.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOGOUT-method.html",
     },
     HandleMethod {
         key: "LONGCHAR-TO-NODE-VALUE-method",
@@ -11424,7 +10519,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "LONGCHAR-TO-NODE-VALUE ( longchar )",
         summary: "Sets the value of an X-noderef node to the contents of a LONGCHAR.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LONGCHAR-TO-NODE-VALUE-method.html",
     },
     HandleMethod {
         key: "LOOKUP-method",
@@ -11432,7 +10526,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "LOOKUP ( list-string )",
         summary: "Returns the index of the specified item in a combo-box list or selection list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LOOKUP-method.html",
     },
     HandleMethod {
         key: "LoadControls-method",
@@ -11440,7 +10533,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "None",
         syntax: "LoadControls ( control-filename , control-frame-name )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/LoadControls-method.html",
     },
     HandleMethod {
         key: "MARK-NEW-method",
@@ -11448,7 +10540,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "",
         summary: "For a table with only new data, creates a blank before-table record for each buffer record, with a ROW-STATE of ROW-CREATED.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MARK-NEW-method.html",
     },
     HandleMethod {
         key: "MARK-ROW-STATE-method",
@@ -11456,7 +10547,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MARK-ROW-STATE ( row-state [ , before-image-source-buffer-handle ] )",
         summary: "Forces the creation of before-table records and assigns ROW-STATE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MARK-ROW-STATE-method.html",
     },
     HandleMethod {
         key: "MEMPTR-TO-NODE-VALUE-method",
@@ -11464,7 +10554,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MEMPTR-TO-NODE-VALUE ( memptr )",
         summary: "Sets the value of an X-noderef node to the contents of a MEMPTR.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MEMPTR-TO-NODE-VALUE-method.html",
     },
     HandleMethod {
         key: "MERGE-CHANGES-method",
@@ -11472,7 +10561,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "change-handle:MERGE-CHANGES ( original-handle[ , copy-all-mode ] )",
         summary: "Merges the changed rows of all temp-tables or a single temp-table in a source ProDataSet object loaded with the GET-CHANGES( ) method into the corresponding rows of all temp-tables or a single temp-table (respectively) in the original (target) ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MERGE-CHANGES-method.html",
     },
     HandleMethod {
         key: "MERGE-ROW-CHANGES-method",
@@ -11480,7 +10568,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "change-handle:MERGE-ROW-CHANGES ( [original-handle[ , copy-all-mode]] )",
         summary: "Merges a single changed row from a source ProDataSet object loaded with the GET-CHANGES( ) method into the corresponding row in the original (target) ProDataSet temp-table buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MERGE-ROW-CHANGES-method.html",
     },
     HandleMethod {
         key: "MOVE-AFTER-TAB-ITEM-method",
@@ -11488,7 +10575,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-AFTER[-TAB-ITEM] ( handle )",
         summary: "Assigns the method widget to the tab position after a specified widget. Both the method widget and the specified widget must be in the same field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-AFTER-TAB-ITEM-method.html",
     },
     HandleMethod {
         key: "MOVE-BEFORE-TAB-ITEM-method",
@@ -11496,7 +10582,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-BEFORE[-TAB-ITEM] ( handle )",
         summary: "Assigns the method widget to the tab position before a specified widget. Both the method widget and the specified widget must be in the same field group.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-BEFORE-TAB-ITEM-method.html",
     },
     HandleMethod {
         key: "MOVE-COLUMN-method",
@@ -11504,7 +10589,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-COLUMN ( source , destination )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-COLUMN-method.html",
     },
     HandleMethod {
         key: "MOVE-TO-BOTTOM-method",
@@ -11512,7 +10596,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-TO-BOTTOM ( )",
         summary: "Moves the widget to the bottom (or back) of other widgets of the same class on the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-TO-BOTTOM-method.html",
     },
     HandleMethod {
         key: "MOVE-TO-EOF-method",
@@ -11520,7 +10603,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-TO-EOF ( )",
         summary: "Moves the cursor position in an editor to the end of the current text.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-TO-EOF-method.html",
     },
     HandleMethod {
         key: "MOVE-TO-TOP-method",
@@ -11528,7 +10610,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "MOVE-TO-TOP ( )",
         summary: "Moves the widget to the top (or front) of other widgets of the same class on the display.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/MOVE-TO-TOP-method.html",
     },
     HandleMethod {
         key: "NODE-VALUE-TO-LONGCHAR-method",
@@ -11536,7 +10617,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "NODE-VALUE-TO-LONGCHAR ( longchar [codepage ] )",
         summary: "Copies the contents of an XML X-noderef node to a LONGCHAR, and optionally converts the contents to a specific code page.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NODE-VALUE-TO-LONGCHAR-method.html",
     },
     HandleMethod {
         key: "NODE-VALUE-TO-MEMPTR-method",
@@ -11544,7 +10624,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "NODE-VALUE-TO-MEMPTR ( memptr )",
         summary: "Copies the contents of an XML X-noderef node to a MEMPTR. This makes it easier to manipulate when its length exceeds the ABL limit for text strings, which is approximately 32K.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NODE-VALUE-TO-MEMPTR-method.html",
     },
     HandleMethod {
         key: "NORMALIZE-method",
@@ -11552,7 +10631,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "NORMALIZE ( )",
         summary: "Normalizes TEXT and ATTRIBUTE nodes in the full depth of the sub-tree under this XML node.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/NORMALIZE-method.html",
     },
     HandleMethod {
         key: "QUERY-CLOSE-method",
@@ -11560,7 +10638,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "QUERY-CLOSE ( )",
         summary: "Closes a query object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUERY-CLOSE-method.html",
     },
     HandleMethod {
         key: "QUERY-OPEN-method",
@@ -11568,7 +10645,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "QUERY-OPEN ( )",
         summary: "Opens a query object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUERY-OPEN-method.html",
     },
     HandleMethod {
         key: "QUERY-PREPARE-method",
@@ -11576,7 +10652,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "QUERY-PREPARE ( predicate-expression )",
         summary: "Compiles a predicate (query condition).",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/QUERY-PREPARE-method.html",
     },
     HandleMethod {
         key: "RAW-TRANSFER-method",
@@ -11584,7 +10659,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "RAW-TRANSFER ( to-mode , handle-expression )",
         summary: "Copies data to or from a buffer object with no interpretation. This method works like the RAW-TRANSFER statement.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RAW-TRANSFER-method.html",
     },
     HandleMethod {
         key: "READ-FILE-method",
@@ -11592,7 +10666,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "READ-FILE ( filename )",
         summary: "Clears an editor widget, reads the contents of a specified text file into the widget, and sets the widget's MODIFIED attribute to FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-FILE-method.html",
     },
     HandleMethod {
         key: "READ-JSON-method",
@@ -11600,7 +10673,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "READ-JSON ( source-type , { file | memptr | handle | longchar | JsonArray | JsonObject } [ , read-mode ] )",
         summary: "Reads a specified JSON string, Progress.Json.ObjectModel.JsonArray object, or Progress.Json.ObjectModel.JsonObject object into a corresponding ProDataSet, a temp-table, or a temp-table buffer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-JSON-method.html",
     },
     HandleMethod {
         key: "READ-XML-method",
@@ -11608,7 +10680,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "READ-XML ( source-type , { file | memptr | handle | longchar } , read-mode , schema-location , override-default-mapping [ , field-type-mapping [ , verify-schema-mode ] ] )",
         summary: "Reads an XML document into a ProDataSet, temp-table, or temp-table buffer object. You can read data, schema, or both.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-XML-method.html",
     },
     HandleMethod {
         key: "READ-XMLSCHEMA-method",
@@ -11616,7 +10687,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "READ-XMLSCHEMA ( source-type , { file | memptr | handle | longchar } , override-default-mapping [ , field-type-mapping [ , verify-schema-mode ] ] )",
         summary: "Reads XML Schema from an XML document and uses that schema to either create a schema for a ProDataSet or temp-table object, or verify existing schema in a ProDataSet, temp-table, or temp-table buffer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-XMLSCHEMA-method.html",
     },
     HandleMethod {
         key: "READ-method-Socket",
@@ -11624,7 +10694,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "READ ( buffer , position , bytes-to-read , [ mode ] )",
         summary: "Reads data from the socket.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/READ-method-Socket.html",
     },
     HandleMethod {
         key: "REFRESH-AUDIT-POLICY-method",
@@ -11632,7 +10701,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REFRESH-AUDIT-POLICY ( integer-expression | logical-name | alias )",
         summary: "Notifies the specified audit-enabled database that its audit policy tables have changed, which causes the database to refresh its current run-time audit policy settings cache before performing any more database operations.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REFRESH-AUDIT-POLICY-method.html",
     },
     HandleMethod {
         key: "REFRESH-method-Handle",
@@ -11640,7 +10708,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REFRESH ( )",
         summary: "Forces the AVM to refresh the display of the current rows in a browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REFRESH-method-Handle.html",
     },
     HandleMethod {
         key: "REGISTER-DOMAIN-method",
@@ -11648,7 +10715,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REGISTER-DOMAIN ( domain-name , access-code [ , domain-description [ , domain-type ] ] )",
         summary: "Registers a security domain in the ABL session domain registry. The AVM uses this registry to authenticate or validate (through a single sign-on (SSO) operation) the session identity represented by a client-principal object, as well as the connection identity for any OpenEdge database configured to use the session (application) registry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REGISTER-DOMAIN-method.html",
     },
     HandleMethod {
         key: "REJECT-CHANGES-method",
@@ -11656,7 +10722,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REJECT-CHANGES( )",
         summary: "Rejects changes to the data in one temp-table or all temp-tables in a ProDataSet object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REJECT-CHANGES-method.html",
     },
     HandleMethod {
         key: "REJECT-ROW-CHANGES-method",
@@ -11664,7 +10729,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REJECT-ROW-CHANGES( )",
         summary: "Rejects changes to the data in one row of a ProDataSet temp-table.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REJECT-ROW-CHANGES-method.html",
     },
     HandleMethod {
         key: "REMOVE-ATTRIBUTE-method",
@@ -11672,7 +10736,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REMOVE-ATTRIBUTE ( { attribute-name | index } [ , namespaceURI ] )",
         summary: "Removes the specified attribute of an element. If the removed attribute has a default value (specified by the document's DTD) it is set to its default value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOVE-ATTRIBUTE-method.html",
     },
     HandleMethod {
         key: "REMOVE-CHILD-method",
@@ -11680,7 +10743,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REMOVE-CHILD ( x-node-handle )",
         summary: "Unlinks the node and its sub-tree from the XML document. The XML object is not deleted, only disconnected from the structure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOVE-CHILD-method.html",
     },
     HandleMethod {
         key: "REMOVE-EVENTS-PROCEDURE-method",
@@ -11688,7 +10750,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REMOVE-EVENTS-PROCEDURE ( procedure-handle )",
         summary: "(Windows only; Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOVE-EVENTS-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "REMOVE-SUPER-PROCEDURE-method",
@@ -11696,7 +10757,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REMOVE-SUPER-PROCEDURE ( super-proc-hdl )",
         summary: "Dissociates a super procedure file from a procedure file or from the current ABL session. Returns FALSE for a Web service procedure.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REMOVE-SUPER-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "REPLACE-CHILD-method",
@@ -11704,7 +10764,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPLACE-CHILD ( new-handle , old-handle )",
         summary: "Replace an old XML node with a new node. The old XML node is not deleted, only disconnected from the structure. If the new XML node is already in the tree, it is first disconnected.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPLACE-CHILD-method.html",
     },
     HandleMethod {
         key: "REPLACE-SELECTION-TEXT-method",
@@ -11712,7 +10771,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPLACE-SELECTION-TEXT ( new-text )",
         summary: "Replaces the currently selected text in an editor widget with the new text.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPLACE-SELECTION-TEXT-method.html",
     },
     HandleMethod {
         key: "REPLACE-method",
@@ -11720,7 +10778,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPLACE ( { new-item-list | new-label , new-value } , { list-item | list-index } )",
         summary: "Replaces an item in a combo box, radio set, or selection list. Replaces an existing text string in an editor with a new text string.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPLACE-method.html",
     },
     HandleMethod {
         key: "REPOSITION-BACKWARD-method",
@@ -11728,7 +10785,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPOSITION-BACKWARD ( n )",
         summary: "Moves a query object's result list pointer back a particular number of rows.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPOSITION-BACKWARD-method.html",
     },
     HandleMethod {
         key: "REPOSITION-FORWARD-method",
@@ -11736,7 +10792,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPOSITION-FORWARD ( n )",
         summary: "Moves a query object's result list pointer forward a particular number of rows.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPOSITION-FORWARD-method.html",
     },
     HandleMethod {
         key: "REPOSITION-TO-ROW-method",
@@ -11744,7 +10799,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPOSITION-TO-ROW ( n )",
         summary: "Moves a query object's result list pointer to the row corresponding to the specified sequence number.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPOSITION-TO-ROW-method.html",
     },
     HandleMethod {
         key: "REPOSITION-TO-ROWID-method",
@@ -11752,7 +10806,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "REPOSITION-TO-ROWID ( { rowid1 [ , rowid2 ] [ , tenant-expression ] | rowid-array }",
         summary: "Moves a query object's result list pointer to the row corresponding to the specified ROWID or ROWIDs.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/REPOSITION-TO-ROWID-method.html",
     },
     HandleMethod {
         key: "RESET-method",
@@ -11760,7 +10813,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "RESET( )",
         summary: "Closes the open stream and resets the SAX-writer object to its default values.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/RESET-method.html",
     },
     HandleMethod {
         key: "SAVE-FILE-method",
@@ -11768,7 +10820,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SAVE-FILE ( filename )",
         summary: "Saves the current contents of the editor widget to a specified text file and sets the widget's MODIFIED attribute to FALSE.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAVE-FILE-method.html",
     },
     HandleMethod {
         key: "SAVE-ROW-CHANGES-method",
@@ -11776,7 +10827,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "buffer-handle:SAVE-ROW-CHANGES ( [ buffer-index | buffer-name [ , skip-list [ , no-lobs ] ] ] )",
         summary: "Saves changes from one row of a ProDataSet temp-table to the associated data source.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAVE-ROW-CHANGES-method.html",
     },
     HandleMethod {
         key: "SAVE-method",
@@ -11784,7 +10834,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SAVE ( mode , { file | stream | stream-handle | memptr | longchar } )",
         summary: "Saves or sends an XML document as text generated from an X-document object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAVE-method.html",
     },
     HandleMethod {
         key: "SAX-PARSE-FIRST-method",
@@ -11792,7 +10841,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "None",
         syntax: "SAX-PARSE-FIRST ( )",
         summary: "Initializes and begins a progressive-scan parse of an XML document associated with a SAX-reader object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAX-PARSE-FIRST-method.html",
     },
     HandleMethod {
         key: "SAX-PARSE-NEXT-method",
@@ -11800,7 +10848,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "None",
         syntax: "SAX-PARSE-NEXT ( )",
         summary: "Continues a progressive-scan parse of an XML document associated with a SAX-reader object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAX-PARSE-NEXT-method.html",
     },
     HandleMethod {
         key: "SAX-PARSE-method",
@@ -11808,7 +10855,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "None",
         syntax: "SAX-PARSE ( )",
         summary: "Performs a single-call parse of an XML document associated with a SAX-reader object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SAX-PARSE-method.html",
     },
     HandleMethod {
         key: "SCROLL-TO-CURRENT-ROW-method",
@@ -11816,7 +10862,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SCROLL-TO-CURRENT-ROW ( )",
         summary: "Scrolls a browse (if necessary) to bring the currently selected row into view. If the browse supports multiple selections, then SCROLL-TO-CURRENT-ROW( ) brings the most recently selected row into view.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLL-TO-CURRENT-ROW-method.html",
     },
     HandleMethod {
         key: "SCROLL-TO-ITEM-method",
@@ -11824,7 +10869,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SCROLL-TO-ITEM ( list-item | list-index )",
         summary: "Scrolls a selection list so that the specified item appears at the top of the list.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLL-TO-ITEM-method.html",
     },
     HandleMethod {
         key: "SCROLL-TO-SELECTED-ROW-method",
@@ -11832,7 +10876,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SCROLL-TO-SELECTED-ROW ( n )",
         summary: "Scrolls a browse (if necessary) to bring a specified selected row into view.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SCROLL-TO-SELECTED-ROW-method.html",
     },
     HandleMethod {
         key: "SEAL-method",
@@ -11840,7 +10883,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SEAL ( domain-access-code )",
         summary: "As part of a successful application-performed authentication operation, you can invoke this method on an unsealed client-principal in order to seal the object using the domain access code you pass as a parameter. Sealing the client-principal begins a login session to assert the identity it represents. You can then pass the sealed object as input to the SECURITY-POLICY:SET-CLIENT( ) method method or the SET-DB-CLIENT function to set the identity for the current ABL session and one or more of its database connections using a single sign-on (SSO) operation.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SEAL-method.html",
     },
     HandleMethod {
         key: "SEARCH-method",
@@ -11848,7 +10890,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SEARCH ( string , flag )",
         summary: "Searches for a specified string in an editor widget starting from the current text cursor position. For graphical interfaces only, the string is highlighted when found.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SEARCH-method.html",
     },
     HandleMethod {
         key: "SELECT-ALL-method",
@@ -11856,7 +10897,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SELECT-ALL ( [ starting-row-table1 , starting-row-table2, ... ending-row-table1, ending-row-table2 ... ] )",
         summary: "Selects all rows, or a range of rows, in a query connected to the browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECT-ALL-method.html",
     },
     HandleMethod {
         key: "SELECT-FOCUSED-ROW-method",
@@ -11864,7 +10904,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SELECT-FOCUSED-ROW ( )",
         summary: "Selects the row that currently has focus in a browse widget, even if it is not currently displayed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECT-FOCUSED-ROW-method.html",
     },
     HandleMethod {
         key: "SELECT-NEXT-ROW-method",
@@ -11872,7 +10911,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SELECT-NEXT-ROW ( )",
         summary: "Deselects all currently selected rows in a browse and selects the row after the deselected row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECT-NEXT-ROW-method.html",
     },
     HandleMethod {
         key: "SELECT-PREV-ROW-method",
@@ -11880,7 +10918,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SELECT-PREV-ROW ( )",
         summary: "Deselects a currently selected row in a browse and selects the row before the deselected row.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECT-PREV-ROW-method.html",
     },
     HandleMethod {
         key: "SELECT-ROW-method",
@@ -11888,7 +10925,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SELECT-ROW ( n )",
         summary: "Selects the specified row if it is currently in the browse viewport. In a single-select browse, the previously selected row is deselected. No rows are deselected in a multiple-select browse.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SELECT-ROW-method.html",
     },
     HandleMethod {
         key: "SERIALIZE-ROW-method",
@@ -11896,7 +10932,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SERIALIZE-ROW ( target-format , target-type , { file | stream | stream-handle | memptr | longchar | JsonObject } [ , formatted [ , encoding [ , omit-initial-values [ , omit-outer-object ] ] ] ] )",
         summary: "Serializes a temp-table buffer's current row in either JSON or XML format as a string, or in JSON format as a Progress.Json.ObjectModel.JsonObject object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SERIALIZE-ROW-method.html",
     },
     HandleMethod {
         key: "SET-ACTOR-method",
@@ -11904,7 +10939,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-ACTOR ( character )",
         summary: "Sets the ACTOR attribute for this SOAP header entry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-ACTOR-method.html",
     },
     HandleMethod {
         key: "SET-APPL-CONTEXT-method",
@@ -11912,7 +10946,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "SET-APPL-CONTEXT ( event-context [ , event-detail [ , audit-custom-detail ] ] )",
         summary: "Sets (and records) the application context for the current session in each connected audit-enabled database whose current audit policy has this audit event enabled. Application context provides meaningful information about the conditions under which an application audit event occurred.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-APPL-CONTEXT-method.html",
     },
     HandleMethod {
         key: "SET-ATTRIBUTE-NODE-method",
@@ -11920,7 +10953,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-ATTRIBUTE-NODE ( attr-node-handle )",
         summary: "Associates an XML ATTRIBUTE node with the referenced X-noderef object handle.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-ATTRIBUTE-NODE-method.html",
     },
     HandleMethod {
         key: "SET-ATTRIBUTE-method",
@@ -11928,7 +10960,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-ATTRIBUTE ( name , value )",
         summary: "Adds a new attribute to an element. If an attribute with the same name is already present, its value is replaced with the specified value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-ATTRIBUTE-method.html",
     },
     HandleMethod {
         key: "SET-BLUE-VALUE-method",
@@ -11936,7 +10967,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-BLUE-VALUE ( index , blue-value )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-BLUE-VALUE-method.html",
     },
     HandleMethod {
         key: "SET-BREAK-method",
@@ -11944,7 +10974,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-BREAK ( [ procedure [ , line-number ] ] )",
         summary: "Sets a breakpoint for a debugging session.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-BREAK-method.html",
     },
     HandleMethod {
         key: "SET-BUFFERS-method",
@@ -11952,7 +10981,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-BUFFERS ( buffer [ , buffer ] ... )",
         summary: "Binds all buffers for a query or dynamic ProDataSet object at the same time. Any buffers previously added to the ProDataSet object are removed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-BUFFERS-method.html",
     },
     HandleMethod {
         key: "SET-CALLBACK-PROCEDURE-method",
@@ -11960,7 +10988,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-CALLBACK-PROCEDURE ( callback-name , internal-procedure [ , procedure-context ] )",
         summary: "Associates an internal procedure with an ABL callback event.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-CALLBACK-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "SET-CALLBACK-method",
@@ -11968,7 +10995,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-CALLBACK ( callback-name , routine-name [ , routine-context ] )",
         summary: "Return type: LOGICAL",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-CALLBACK-method.html",
     },
     HandleMethod {
         key: "SET-CLIENT-method",
@@ -11976,7 +11002,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-CLIENT ( client-principal-handle )",
         summary: "Sets the identity, using an unsealed or a sealed client-principal object, for the current ABL session, and for all connected and unlocked OpenEdge database connections.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-CLIENT-method.html",
     },
     HandleMethod {
         key: "SET-COMMIT-method",
@@ -11984,7 +11009,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-COMMIT ( )",
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-COMMIT-method.html",
     },
     HandleMethod {
         key: "SET-CONNECT-PROCEDURE-method",
@@ -11992,7 +11016,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-CONNECT-PROCEDURE ( event-internal-procedure [ , procedure-context ] )",
         summary: "Identifies the name of the procedure that is invoked when a CONNECT event occurs.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-CONNECT-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "SET-DYNAMIC-method",
@@ -12000,7 +11023,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-DYNAMIC ( index , logical-expr )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-DYNAMIC-method.html",
     },
     HandleMethod {
         key: "SET-GREEN-VALUE-method",
@@ -12008,7 +11030,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-GREEN-VALUE ( index , green-value )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-GREEN-VALUE-method.html",
     },
     HandleMethod {
         key: "SET-INPUT-SOURCE-method",
@@ -12016,7 +11037,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-INPUT-SOURCE ( mode , { file | memptr | handle | longchar } )",
         summary: "Specifies the source of XML text to be parsed by a SAX-reader object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-INPUT-SOURCE-method.html",
     },
     HandleMethod {
         key: "SET-MUST-UNDERSTAND-method",
@@ -12024,7 +11044,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-MUST-UNDERSTAND ( logical )",
         summary: "Sets the MUST-UNDERSTAND attribute for this SOAP header entry.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-MUST-UNDERSTAND-method.html",
     },
     HandleMethod {
         key: "SET-NODE-method",
@@ -12032,7 +11051,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-NODE ( x-noderef )",
         summary: "Replaces the underlying XML of a SOAP-header-entryref object with the DOM XML sub-tree rooted by the X-noderef object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-NODE-method.html",
     },
     HandleMethod {
         key: "SET-NUMERIC-FORMAT-method",
@@ -12040,7 +11058,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-NUMERIC-FORMAT ( separator , decimal-point )",
         summary: "Sets the NUMERIC-SEPARATOR and NUMERIC-DECIMAL-POINT attributes simultaneously.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-NUMERIC-FORMAT-method.html",
     },
     HandleMethod {
         key: "SET-OUTPUT-DESTINATION-method",
@@ -12048,7 +11065,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-OUTPUT-DESTINATION ( mode , { file | stream | stream-handle | memptr | longchar } )",
         summary: "Specifies the target for an XML document that a SAX-writer object creates.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-OUTPUT-DESTINATION-method.html",
     },
     HandleMethod {
         key: "SET-PARAMETER-method-Handle",
@@ -12056,7 +11072,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-PARAMETER ( parameter-number, data-type, iomode, parameter-value )",
         summary: "Lets you set parameters for one of the following:",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-PARAMETER-method-Handle.html",
     },
     HandleMethod {
         key: "SET-PROPERTY-method",
@@ -12064,7 +11079,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-PROPERTY ( property-name , property-value )",
         summary: "Creates and sets the value of the specified application-defined property stored in the unsealed client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-PROPERTY-method.html",
     },
     HandleMethod {
         key: "SET-READ-RESPONSE-PROCEDURE-method",
@@ -12072,7 +11086,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-READ-RESPONSE-PROCEDURE ( event-internal-procedure [ , procedure-context] )",
         summary: "Specifies the name of the procedure to invoke when a READ-RESPONSE event occurs.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-READ-RESPONSE-PROCEDURE-method.html",
     },
     HandleMethod {
         key: "SET-RED-VALUE-method",
@@ -12080,7 +11093,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-RED-VALUE ( index , red-value )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-RED-VALUE-method.html",
     },
     HandleMethod {
         key: "SET-REPOSITIONED-ROW-method",
@@ -12088,7 +11100,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-REPOSITIONED-ROW ( n , \"ALWAYS\" | \"CONDITIONAL\" )",
         summary: "Sets the row index where records positioned with the REPOSITION TO ROWID (or RECID) statement are displayed.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-REPOSITIONED-ROW-method.html",
     },
     HandleMethod {
         key: "SET-RGB-VALUE-method",
@@ -12096,7 +11107,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-RGB-VALUE ( index , integer-expression )",
         summary: "(Graphical interfaces only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-RGB-VALUE-method.html",
     },
     HandleMethod {
         key: "SET-ROLE-method",
@@ -12104,7 +11114,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-ROLE ( character )",
         summary: "(SOAP 1.2 only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-ROLE-method.html",
     },
     HandleMethod {
         key: "SET-ROLLBACK-method",
@@ -12112,7 +11121,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-ROLLBACK ( )",
         summary: "(PAS for OE only)",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-ROLLBACK-method.html",
     },
     HandleMethod {
         key: "SET-SAFE-USER-method",
@@ -12120,7 +11128,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "SET-SAFE-USER ( logical-db-name )",
         summary: "This method only applies to a Progress Application Server (PAS) for OpenEdge application server.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-SAFE-USER-method.html",
     },
     HandleMethod {
         key: "SET-SELECTION-method",
@@ -12128,7 +11135,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-SELECTION ( start-pos , end-pos )",
         summary: "Selects (and highlights) the text in a widget between two specified character offsets.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-SELECTION-method.html",
     },
     HandleMethod {
         key: "SET-SERIALIZED-method",
@@ -12136,7 +11142,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-SERIALIZED ( longchar )",
         summary: "Sets the SOAP-header-entryref object's underlying XML from serialized XML.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-SERIALIZED-method.html",
     },
     HandleMethod {
         key: "SET-SOCKET-OPTION-method",
@@ -12144,7 +11149,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-SOCKET-OPTION ( name , arguments )",
         summary: "Sets the specified socket option. TCP supports a number of socket options. Please refer to TCP documentation for a description of these options.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-SOCKET-OPTION-method.html",
     },
     HandleMethod {
         key: "SET-SORT-ARROW-method",
@@ -12152,7 +11156,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-SORT-ARROW ( column-index , ascending[ , n] )",
         summary: "Sets the sort-arrow indicator and, optionally, the sort-level number for a browse column.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-SORT-ARROW-method.html",
     },
     HandleMethod {
         key: "SET-WAIT-STATE-method",
@@ -12160,7 +11163,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "SET-WAIT-STATE ( state-string )",
         summary: "Sets or cancels an ABL wait state that blocks user and system input.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SET-WAIT-STATE-method.html",
     },
     HandleMethod {
         key: "START-DOCUMENT-method",
@@ -12168,7 +11170,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "START-DOCUMENT()",
         summary: "Creates the XML document with the prolog information.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/START-DOCUMENT-method.html",
     },
     HandleMethod {
         key: "START-ELEMENT-method",
@@ -12176,7 +11177,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "START-ELEMENT ( name[ , namespace-URI][ , SAX-attributes-handle] )",
         summary: "Starts an XML node based upon the name of the node in a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/START-ELEMENT-method.html",
     },
     HandleMethod {
         key: "STOP-PARSING-method",
@@ -12184,7 +11184,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "STOP-PARSING ( )",
         summary: "Causes the parser to stop parsing the XML document. This lets an application search for particular data, then abort the parse as soon as the data are found.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STOP-PARSING-method.html",
     },
     HandleMethod {
         key: "STRING-VALUE-method",
@@ -12192,7 +11191,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "STRING-VALUE [ ( [i] ) ]",
         summary: "The string value (which the AVM computes at run time) of the contents of the buffer-field object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/STRING-VALUE-method.html",
     },
     HandleMethod {
         key: "SYNCHRONIZE-method",
@@ -12200,7 +11198,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "hBuff:SYNCHRONIZE ( )",
         summary: "Synchronizes a hierarchy of data-relation queries on a parent buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/SYNCHRONIZE-method.html",
     },
     HandleMethod {
         key: "TEMP-TABLE-PREPARE-method",
@@ -12208,7 +11205,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "TEMP-TABLE-PREPARE ( temp-table-name-exp [ , before-table-exp] )",
         summary: "Signifies that all the field and index definitions for a temp-table have been supplied.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TEMP-TABLE-PREPARE-method.html",
     },
     HandleMethod {
         key: "TENANT-ID-method",
@@ -12216,7 +11212,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "INTEGER",
         syntax: "TENANT-ID ( [db-exp] )",
         summary: "Returns the tenant ID that is recorded in the client-principal object for an OpenEdge multi-tenant database. A tenant ID is returned if this client-principal instance has been used to set the connection identity for the specified multi-tenant database. The association of this tenant ID and multi-tenant database persists for this instance of the client-principal and cannot be removed for the duration of the user login session identified by this client-principal.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TENANT-ID-method.html",
     },
     HandleMethod {
         key: "TENANT-NAME-method",
@@ -12224,7 +11219,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "TENANT-NAME ( [db-exp] )",
         summary: "Returns the tenant name that is recorded in the client-principal object for an OpenEdge multi-tenant database. A tenant name is returned if this client-principal instance has been used to set the connection identity for the specified multi-tenant database. The association of this tenant name and multi-tenant database persists for this instance of the client-principal and cannot be removed for the duration of the user login session identified by this client-principal.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/TENANT-NAME-method.html",
     },
     HandleMethod {
         key: "UPDATE-ATTRIBUTE-method",
@@ -12232,7 +11226,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "UPDATE-ATTRIBUTE ( {attribute-name|index} , attribute-value [ , namespaceURI] ) )",
         summary: "Finds an attribute and updates its value within a SAX-attributes object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/UPDATE-ATTRIBUTE-method.html",
     },
     HandleMethod {
         key: "URL-DECODE-method",
@@ -12240,7 +11233,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "",
         summary: "Returns a URL string to decode. This method is called by the url-decode WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/URL-DECODE-method.html",
     },
     HandleMethod {
         key: "URL-ENCODE-method",
@@ -12248,7 +11240,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "CHARACTER",
         syntax: "",
         summary: "Returns characters to encode. This method is called by the url-encode WebSpeed API function. Intended for internal use only.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/URL-ENCODE-method.html",
     },
     HandleMethod {
         key: "USER-DATA-method",
@@ -12256,7 +11247,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "USER-DATA ( string-expression )",
         summary: "Allows an application to write custom information to a special section at the end of the profiler output file. The data to be written is specified by the parameter value passed to the method call. If successful, USER-DATA() returns TRUE. If it fails to write the data, then it returns FALSE. A failure can occur only if the profiler is unable to open a temporary file. If the value passed is unknown, then a question mark (?) is written; otherwise, the value passed is enclosed in quotation marks. In addition to the string value, the profiler writes an integer value that represents the number of microseconds that elapsed since the start of the profiling process.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/USER-DATA-method.html",
     },
     HandleMethod {
         key: "VALIDATE-DOMAIN-ACCESS-CODE-method",
@@ -12264,7 +11254,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "VALIDATE-DOMAIN-ACCESS-CODE ( encrypted-value , text-value )",
         summary: "Returns TRUE if the encrypted value of the domain access code matches the clear text value.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-DOMAIN-ACCESS-CODE-method.html",
     },
     HandleMethod {
         key: "VALIDATE-PASSWORD-method",
@@ -12272,7 +11261,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "VALIDATE-PASSWORD(password, encoded-value)",
         summary: "Validates whether a given cleartext password matches a previously encoded password.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-PASSWORD-method.html",
     },
     HandleMethod {
         key: "VALIDATE-SEAL-method",
@@ -12280,7 +11268,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "VALIDATE-SEAL ( [domain-access-code ] )",
         summary: "Validates the message authentication code (MAC) generated by the SEAL( ) method to seal a client-principal object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-SEAL-method.html",
     },
     HandleMethod {
         key: "VALIDATE-method",
@@ -12288,7 +11275,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "VALIDATE ( [ \"ENABLED-FIELDS\" ] )",
         summary: "Executes any validation tests established in a database or specified by the VALIDATE option of the Format phrase.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/VALIDATE-method.html",
     },
     HandleMethod {
         key: "WRITE-CDATA-method",
@@ -12296,7 +11282,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-CDATA ( CDATA_block )",
         summary: "Adds a CDATA block to an XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-CDATA-method.html",
     },
     HandleMethod {
         key: "WRITE-CHARACTERS-method",
@@ -12304,7 +11289,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-CHARACTERS ( { chardata | longchar } )",
         summary: "Adds character data to an XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-CHARACTERS-method.html",
     },
     HandleMethod {
         key: "WRITE-COMMENT-method",
@@ -12312,7 +11296,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-COMMENT ( value )",
         summary: "Adds a comment to the XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-COMMENT-method.html",
     },
     HandleMethod {
         key: "WRITE-DATA-ELEMENT-method",
@@ -12320,7 +11303,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-DATA-ELEMENT ( name , { chardata | longchar } [ , namespace-URI ] [ , SAX-attributes-handle ] )",
         summary: "Creates a complete XML node in a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-DATA-ELEMENT-method.html",
     },
     HandleMethod {
         key: "WRITE-DATA-method",
@@ -12328,7 +11310,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "",
         syntax: "WRITE-DATA()",
         summary: "Instructs the profiler to analyze the data that was recorded and to write the current information to the profile output file. If the write is successful, then the profiler returns TRUE. It returns FALSE if it fails to write the data. A failure to write data could mean either there is no new data or that the profiler could not open the specified output file. Time spent analyzing and writing the profiling data is deducted from any future data profiling.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-DATA-method.html",
     },
     HandleMethod {
         key: "WRITE-EMPTY-ELEMENT-method",
@@ -12336,7 +11317,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-EMPTY-ELEMENT ( name [ , namespace-URI ] [ , SAX-attributes-handle ] )",
         summary: "Creates an empty XML node in a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-EMPTY-ELEMENT-method.html",
     },
     HandleMethod {
         key: "WRITE-ENTITY-REF-method",
@@ -12344,7 +11324,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-ENTITY-REF ( value )",
         summary: "Adds an entity reference to the XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-ENTITY-REF-method.html",
     },
     HandleMethod {
         key: "WRITE-EXTERNAL-DTD-method",
@@ -12352,7 +11331,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-EXTERNAL-DTD ( name , systemID [ , publicID ] )",
         summary: "Adds an external Document Type Definition (DTD) reference to an XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-EXTERNAL-DTD-method.html",
     },
     HandleMethod {
         key: "WRITE-FRAGMENT-method",
@@ -12360,7 +11338,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-FRAGMENT ( { chardata | longchar | x-noderef } )",
         summary: "Adds character data to the XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-FRAGMENT-method.html",
     },
     HandleMethod {
         key: "WRITE-JSON-method",
@@ -12368,7 +11345,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-JSON ( target-type , { file | stream | stream-handle | memptr | longchar | JsonArray | JsonObject } [ , formatted [ , encoding [ , omit-initial-values [ , omit-outer-object [ , write-before-image ] ] ] ] ] )",
         summary: "Writes a specified JSON string, Progress.Json.ObjectModel.JsonArray object, or Progress.Json.ObjectModel.JsonObject object from a corresponding ProDataSet, temp-table, or temp-table buffer object. In the case of a temp-table buffer object, all the records of the temp-table associated with the buffer object are written to the JSON string or JsonArray object—not just the one record in the buffer.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-JSON-method.html",
     },
     HandleMethod {
         key: "WRITE-MESSAGE-method",
@@ -12376,7 +11352,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-MESSAGE ( msg-exp[ , subsys-expr])",
         summary: "Writes a user message to the current log file.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-MESSAGE-method.html",
     },
     HandleMethod {
         key: "WRITE-PROCESSING-INSTRUCTION-method",
@@ -12384,7 +11359,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-PROCESSING-INSTRUCTION ( target, data )",
         summary: "Creates a processing instruction node in an XML document represented by a SAX-writer object.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-PROCESSING-INSTRUCTION-method.html",
     },
     HandleMethod {
         key: "WRITE-XML-method",
@@ -12392,7 +11366,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-XML ( target-type , { file | stream | stream-handle | memptr | handle | longchar } [ , formatted [ , encoding [ , schema-location [ , write-xmlschema [ , min-xmlschema [ , write-before-image [ , omit-initial-values ] ] ] ] ] ] ] )",
         summary: "Writes an XML document from a ProDataSet, temp-table, or temp-table buffer object. In the case of the temp-table buffer object, all the records of the temp-table associated with the buffer object are written to the XML document—not just the one in the buffer. You can write the XML representation of the object with data, schema, or both. If you include schema, it is written using the XML Schema Definition (XSD) language.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-XML-method.html",
     },
     HandleMethod {
         key: "WRITE-XMLSCHEMA-method",
@@ -12400,7 +11373,6 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE-XMLSCHEMA ( target-type , { file | stream | stream-handle | memptr | handle | longchar } [ , formatted [ , encoding [ , min-xmlschema [ , omit-initial-values ] ] ] ] )",
         summary: "Writes an XML representation of the definition of a ProDataSet, temp-table, or temp-table buffer object (that is, an XML Schema file). The XML Schema is written using the XML Schema Definition (XSD) language.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-XMLSCHEMA-method.html",
     },
     HandleMethod {
         key: "WRITE-method-Socket",
@@ -12408,6 +11380,5 @@ pub(crate) static HANDLE_METHODS: &[HandleMethod] = &[
         returns: "LOGICAL",
         syntax: "WRITE ( buffer , position , bytes-to-write )",
         summary: "Writes data to the socket.",
-        url: "https://docs-be.progress.com/bundle/abl-reference/page/WRITE-method-Socket.html",
     },
 ];

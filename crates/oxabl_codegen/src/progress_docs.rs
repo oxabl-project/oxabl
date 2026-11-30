@@ -419,7 +419,8 @@ pub fn run_builtin_classes(args: &[String]) -> Result<(), String> {
                             continue;
                         }
                     };
-                for member in parse_dita_member_page(&member_html, mref.kind) {
+                let members = parse_dita_member_page(&member_html, mref.kind);
+                for member in reconcile_members(members, &mref.name) {
                     push_member(&mut te, mref.kind, member);
                 }
             }
@@ -703,6 +704,77 @@ pub fn parse_type_page(html: &str, dotted_name: &str) -> Option<TypeEntry> {
     })
 }
 
+/// Whether `name` is an ABL identifier: a letter or `_`, then letters,
+/// digits, `_` and `-`.
+pub(crate) fn is_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Strip a `Type:` prefix from a member name (`EnumHelper:Add`).
+pub(crate) fn strip_type_prefix(name: &str) -> &str {
+    match name.split_once(':') {
+        Some((head, tail)) if is_identifier(head) => tail,
+        _ => name,
+    }
+}
+
+/// Strip the modifier words that a signature can put before the name
+/// (`ABSTRACT Read`), and say whether `ABSTRACT` was one.
+fn strip_modifiers(name: &str) -> (&str, bool) {
+    let mut rest = name.trim();
+    let mut is_abstract = false;
+    while let Some((word, tail)) = rest.split_once(' ') {
+        match word.to_ascii_uppercase().as_str() {
+            "ABSTRACT" => is_abstract = true,
+            "STATIC" | "FINAL" | "OVERRIDE" | "PUBLIC" | "PROTECTED" | "PRIVATE" => {}
+            _ => break,
+        }
+        rest = tail.trim_start();
+    }
+    (rest, is_abstract)
+}
+
+/// Make the members read from the page of one member agree with the name
+/// that the class page links it by (`inventory`). A page can open with an
+/// example or a syntax diagram instead of the signature, and then the parsed
+/// name is text of that example, and its parameters are not trusted. The
+/// signatures that carry the name of the link stay as they are. When none
+/// does, the member keeps the link's name, its type and its modifiers, with
+/// no parameters, once.
+fn reconcile_members(members: Vec<Member>, inventory: &str) -> Vec<Member> {
+    let named: Vec<Member> = members
+        .into_iter()
+        .map(|member| {
+            let (name, is_abstract) = strip_modifiers(strip_type_prefix(&member.name));
+            Member {
+                name: name.to_string(),
+                is_abstract: member.is_abstract || is_abstract,
+                ..member
+            }
+        })
+        .collect();
+    if !is_identifier(inventory) {
+        return named;
+    }
+    let agrees = |member: &Member| member.name.eq_ignore_ascii_case(inventory);
+    if named.iter().any(agrees) {
+        return named.into_iter().filter(agrees).collect();
+    }
+    named
+        .into_iter()
+        .take(1)
+        .map(|member| Member {
+            name: inventory.to_string(),
+            params: Vec::new(),
+            ..member
+        })
+        .collect()
+}
+
 /// Sort a member list by name and drop exact duplicates (the docs emit some
 /// byte-identical overload entries).
 fn sort_and_dedup(members: &mut Vec<Member>) {
@@ -798,6 +870,7 @@ fn parse_member_table(doc: &Html, table_selector: &str) -> Vec<Member> {
                 }
             }
             let return_type = return_type.or(returns);
+            let (name, return_type) = move_generic_arguments(name, return_type);
 
             out.push(Member {
                 name,
@@ -810,6 +883,26 @@ fn parse_member_table(doc: &Html, table_selector: &str) -> Vec<Member> {
         }
     }
     out
+}
+
+/// The API reference writes the type arguments of a generic return type
+/// inside the member's anchor, as the escaped text `&ltFile> Files` for
+/// `Files` of type `IList<File>`. Move them to the return type.
+fn move_generic_arguments(name: String, return_type: Option<String>) -> (String, Option<String>) {
+    let Some(rest) = name.strip_prefix("&lt").or_else(|| name.strip_prefix('<')) else {
+        return (name, return_type);
+    };
+    let Some((arguments, member)) = rest.split_once('>') else {
+        return (name, return_type);
+    };
+    let member = member.trim();
+    let Some(base) = return_type else {
+        return (name, None);
+    };
+    (
+        member.to_string(),
+        Some(format!("{base}<{}>", arguments.trim())),
+    )
 }
 
 /// Read STATIC/ABSTRACT/FINAL flags from a member block. The modifier spans
@@ -1875,6 +1968,88 @@ mod tests {
             Some(" CHARACTER")
         );
         assert_eq!(strip_label_prefix("Access: PUBLIC", "Return type"), None);
+    }
+
+    #[test]
+    fn the_type_arguments_in_an_anchor_belong_to_the_return_type() {
+        assert_eq!(
+            move_generic_arguments("&ltFile> Files".to_string(), Some("IList".to_string())),
+            ("Files".to_string(), Some("IList<File>".to_string()))
+        );
+        assert_eq!(
+            move_generic_arguments("Files".to_string(), Some("IList".to_string())),
+            ("Files".to_string(), Some("IList".to_string()))
+        );
+    }
+
+    #[test]
+    fn identifiers_and_type_prefixes() {
+        assert!(is_identifier("NEXT-SIBLING"));
+        assert!(is_identifier("_x1"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("file-name at line line-number"));
+        assert!(!is_identifier("EnumHelper:Add"));
+        assert!(!is_identifier("Name\nproperty"));
+        assert_eq!(strip_type_prefix("EnumHelper:Add"), "Add");
+        assert_eq!(strip_type_prefix("Add"), "Add");
+    }
+
+    fn member(name: &str, params: usize) -> Member {
+        Member {
+            name: name.to_string(),
+            return_type: Some("CHARACTER".to_string()),
+            params: (0..params)
+                .map(|_| Param {
+                    name: None,
+                    type_name: "INTEGER".to_string(),
+                })
+                .collect(),
+            is_static: true,
+            is_abstract: false,
+            is_final: false,
+        }
+    }
+
+    #[test]
+    fn a_member_page_that_opens_with_an_example_takes_the_name_of_its_link() {
+        let fixed = reconcile_members(
+            vec![member("file-name at line line-number", 2), member("x y", 1)],
+            "CallStack",
+        );
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].name, "CallStack");
+        assert!(fixed[0].params.is_empty());
+        assert_eq!(fixed[0].return_type.as_deref(), Some("CHARACTER"));
+        assert!(fixed[0].is_static);
+    }
+
+    #[test]
+    fn a_member_page_that_agrees_with_its_link_keeps_its_signatures() {
+        let fixed = reconcile_members(vec![member("EnumHelper:Add", 2), member("Add", 1)], "Add");
+        let shape: Vec<(&str, usize)> = fixed
+            .iter()
+            .map(|m| (m.name.as_str(), m.params.len()))
+            .collect();
+        assert_eq!(shape, [("Add", 2), ("Add", 1)]);
+        let fixed = reconcile_members(vec![member("getmessage", 1)], "GetMessage");
+        assert_eq!(
+            (fixed[0].name.as_str(), fixed[0].params.len()),
+            ("getmessage", 1)
+        );
+    }
+
+    #[test]
+    fn a_modifier_before_the_name_is_not_part_of_it() {
+        let fixed = reconcile_members(vec![member("ABSTRACT Read", 3), member("Read", 3)], "Read");
+        assert_eq!(fixed.len(), 2);
+        assert!(fixed.iter().all(|m| m.name == "Read"));
+        assert!(fixed[0].is_abstract && !fixed[1].is_abstract);
+        // An example that stays a mismatch is dropped beside a signature that agrees.
+        let fixed = reconcile_members(
+            vec![member("DEFINE VARIABLE x", 0), member("Read", 1)],
+            "Read",
+        );
+        assert_eq!(fixed.len(), 1);
     }
 
     #[test]

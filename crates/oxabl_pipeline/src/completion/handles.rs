@@ -7,6 +7,8 @@
 //! b:HANDLE`). The tables are static ([`crate::handle_table`] and the
 //! built-in class table of `oxabl_semantic`), read only here.
 
+use std::collections::HashMap;
+
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::Kind;
 use oxabl_semantic::{
@@ -25,10 +27,14 @@ use crate::handle_table::{
 
 /// How many handle variables one inference follows through `h = h2`.
 const MAX_COPY_DEPTH: u8 = 4;
+/// The most tokens of a value that `h = <value>` reads; a longer value is not
+/// a form that oxabl types.
+const MAX_VALUE_TOKENS: usize = 24;
 /// How many `same_as` links one handle type follows.
 const MAX_SAME_AS: usize = 4;
 
 /// What a receiver that is no class of the workspace is.
+#[derive(Clone, Copy)]
 enum Special {
     /// A handle whose type the code shows.
     Handle(&'static HandleType),
@@ -110,6 +116,22 @@ fn handle_type_of_word(word: &str) -> Option<&'static HandleType> {
     handle_type(name).filter(|t| t.group != HandleGroup::System)
 }
 
+/// The system handles whose page names an abbreviation, and the full name.
+const FULL_NAMES: &[(&str, &str)] = &[("FILE-INFO", "FILE-INFORMATION")];
+
+/// Whether `text` is the name of the system handle `handle`, or a spelling
+/// of its full name that is at least as long as the page's name.
+fn spells(handle: &HandleType, text: &str) -> bool {
+    handle.name.eq_ignore_ascii_case(text)
+        || FULL_NAMES.iter().any(|(short, full)| {
+            *short == handle.name
+                && text.len() >= short.len()
+                && full
+                    .get(..text.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(text))
+        })
+}
+
 /// Whether the token `kind` with the text `text` names a system handle, also
 /// by an abbreviation the lexer reads as that keyword.
 pub(super) fn system_handle(text: &str, kind: Kind) -> Option<&'static HandleType> {
@@ -117,7 +139,7 @@ pub(super) fn system_handle(text: &str, kind: Kind) -> Option<&'static HandleTyp
         .iter()
         .filter(|t| t.group == HandleGroup::System)
         .find(|t| {
-            t.name.eq_ignore_ascii_case(text)
+            spells(t, text)
                 || kind != Kind::Identifier
                     && oxabl_lexer::tokenize(t.name)
                         .first()
@@ -148,6 +170,14 @@ struct HandleTyping<'a, 'e, 'b, 's, 'ba> {
     scope: ScopeId,
     /// The expanded byte of the cursor.
     place: u32,
+    /// The sites of the base that reference each symbol, as indexes of
+    /// `SymbolTable::sites`, made on first use.
+    sites_of: std::cell::OnceCell<HashMap<SymbolId, Vec<usize>>>,
+    /// The symbol that each site names, by the start of the site.
+    symbol_at: std::cell::OnceCell<HashMap<u32, SymbolId>>,
+    /// The inference of a variable at a copy depth: a request reads each
+    /// variable at most `MAX_COPY_DEPTH + 1` times.
+    memo: std::cell::RefCell<HashMap<(SymbolId, u8), Special>>,
 }
 
 /// What a statement of the base stores into a handle variable.
@@ -221,6 +251,15 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         if end >= 1 && !self.joined(end - 1, end) {
             let before = self.text(end - 1).to_ascii_uppercase();
             if let Some((_, name)) = STATIC_OBJECTS.iter().find(|(k, _)| *k == before) {
+                // `DO WITH FRAME f:` and `FOR EACH c WITH FRAME f:` end a
+                // block header; the colon starts no member.
+                if super::context::in_block_header(
+                    self.engine.request.text,
+                    self.engine.tokens,
+                    end - 1,
+                ) {
+                    return None;
+                }
                 return handle_type(name).map(Special::Handle);
             }
         }
@@ -316,7 +355,11 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         };
         let name = self.text(member).to_ascii_uppercase();
         let data_type = member_type(owner, &name)?;
-        if !data_type.to_ascii_uppercase().contains("HANDLE") {
+        // A COM-HANDLE is a COM object, not an ABL handle.
+        if !["HANDLE", "WIDGET-HANDLE"]
+            .iter()
+            .any(|ty| data_type.trim().eq_ignore_ascii_case(ty))
+        {
             return None;
         }
         Some(result_of(&name).map_or(Special::AnyHandle, Special::Handle))
@@ -387,14 +430,15 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
             tokens: navigation.parsed().tokens,
             text: &navigation.expanded.text,
         };
+        if let Some(known) = self.memo.borrow().get(&(sym, depth)) {
+            return *known;
+        }
+        let sites = semantic.symbols.sites();
         let mut found: Option<&'static HandleType> = None;
-        for site in semantic.symbols.sites() {
-            let SiteTarget::Reference(node) = site.target else {
-                continue;
-            };
-            if semantic.references.get(node) != Some(&Resolution::Resolved(sym)) {
-                continue;
-            }
+        let mut answer = None;
+        let indexes = self.sites_of();
+        for at in indexes.get(&sym).map_or(&[][..], Vec::as_slice) {
+            let site = &sites[*at];
             let stored = match self.stored_at(&expanded, site.span, site.write, depth) {
                 Stored::Nothing => continue,
                 Stored::Type(handle) => members_type(handle),
@@ -403,10 +447,31 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
             match (stored, found) {
                 (Some(t), None) => found = Some(t),
                 (Some(t), Some(f)) if std::ptr::eq(t, f) => {}
-                _ => return Special::AnyHandle,
+                _ => {
+                    answer = Some(Special::AnyHandle);
+                    break;
+                }
             }
         }
-        found.map_or(Special::AnyHandle, Special::Handle)
+        let answer = answer.unwrap_or_else(|| found.map_or(Special::AnyHandle, Special::Handle));
+        self.memo.borrow_mut().insert((sym, depth), answer);
+        answer
+    }
+
+    /// The sites that reference each symbol, in the order of the sites.
+    fn sites_of(&self) -> &HashMap<SymbolId, Vec<usize>> {
+        self.sites_of.get_or_init(|| {
+            let semantic = &self.base.navigation.model.semantic;
+            let mut map: HashMap<SymbolId, Vec<usize>> = HashMap::new();
+            for (at, site) in semantic.symbols.sites().iter().enumerate() {
+                if let SiteTarget::Reference(node) = site.target
+                    && let Some(Resolution::Resolved(sym)) = semantic.references.get(node)
+                {
+                    map.entry(*sym).or_default().push(at);
+                }
+            }
+            map
+        })
     }
 
     /// What the statement at the name `span` stores into the variable.
@@ -442,18 +507,35 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         }
     }
 
-    /// What `h = <value>` stores, the `=` being token `eq`.
+    /// What `h = <value>` stores, the `=` being token `eq`. The value is read
+    /// whole: a form is typed only when the value ends where the form does,
+    /// so `BUFFER b:HANDLE:BUFFER-FIELD(1)` is not a buffer.
     fn assigned(&self, e: &Expanded<'_>, eq: usize, depth: u8) -> Stored {
         let mut value: Vec<usize> = Vec::new();
         let mut next = e.after(eq);
         while let Some(at) = next {
-            if e.tokens[at].kind == Kind::Period || value.len() == 4 {
+            let kind = e.tokens[at].kind;
+            if kind == Kind::Period {
+                let touches_name = e
+                    .after(at)
+                    .is_some_and(|after| e.tokens[after].start == e.tokens[at].end);
+                if touches_name {
+                    return Stored::Unknown;
+                }
                 break;
+            }
+            let starts_next_pair = !value.is_empty()
+                && e.after(at)
+                    .is_some_and(|after| e.tokens[after].kind == Kind::Equals);
+            if kind == Kind::NoError || starts_next_pair {
+                break;
+            }
+            if value.len() == MAX_VALUE_TOKENS {
+                return Stored::Unknown;
             }
             value.push(at);
             next = e.after(at);
         }
-        let ends = |len: usize| value.len() == len || value.len() > len && ends_pair(e, value[len]);
         let word = |i: usize| value.get(i).map(|at| e.text(*at).to_ascii_uppercase());
         let colon = |i: usize| {
             value
@@ -462,8 +544,9 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         };
         match value.len() {
             0 => Stored::Unknown,
-            _ if word(0).as_deref() == Some("?") && ends(1) => Stored::Nothing,
-            _ if colon(2) && word(3).as_deref() == Some("HANDLE") => {
+            1 if word(0).as_deref() == Some("?") => Stored::Nothing,
+            1 => self.copied(e, value[0], depth),
+            4 if colon(2) && word(3).as_deref() == Some("HANDLE") => {
                 match STATIC_OBJECTS
                     .iter()
                     .find(|(k, _)| Some(*k) == word(0).as_deref())
@@ -472,13 +555,12 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
                     None => Stored::Unknown,
                 }
             }
-            _ if colon(1) && word(2).as_deref() == Some("HANDLE") => {
+            3 if colon(1) && word(2).as_deref() == Some("HANDLE") => {
                 self.object_handle(e.tokens[value[0]].start)
             }
-            _ if colon(1) => word(2)
+            _ if colon(1) && value.len() >= 3 && ends_after_call(e, &value, 3) => word(2)
                 .and_then(|name| result_of(&name))
                 .map_or(Stored::Unknown, Stored::Type),
-            _ if ends(1) => self.copied(e, value[0], depth),
             _ => Stored::Unknown,
         }
     }
@@ -520,29 +602,51 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
 
     /// The symbol the name that starts at expanded byte `start` resolves to.
     fn symbol_at(&self, start: u32) -> Option<SymbolId> {
-        let semantic = &self.base.navigation.model.semantic;
-        semantic
-            .symbols
-            .sites()
-            .iter()
-            .filter(|site| site.span.start == start)
-            .find_map(|site| match site.target {
-                SiteTarget::Reference(node) => match semantic.references.get(node)? {
-                    Resolution::Resolved(sym) => Some(*sym),
-                    Resolution::Unresolved { .. } => None,
-                },
-                SiteTarget::Symbol(sym) => Some(sym),
-                _ => None,
-            })
+        let map = self.symbol_at.get_or_init(|| {
+            let semantic = &self.base.navigation.model.semantic;
+            let mut map = HashMap::new();
+            for site in semantic.symbols.sites() {
+                let sym = match site.target {
+                    SiteTarget::Reference(node) => match semantic.references.get(node) {
+                        Some(Resolution::Resolved(sym)) => Some(*sym),
+                        _ => None,
+                    },
+                    SiteTarget::Symbol(sym) => Some(sym),
+                    _ => None,
+                };
+                if let Some(sym) = sym {
+                    map.entry(site.span.start).or_insert(sym);
+                }
+            }
+            map
+        });
+        map.get(&start).copied()
     }
 }
 
-/// Whether the token `at` starts the next pair of an `ASSIGN`, or a phrase
-/// that ends the value (`NO-ERROR`).
-fn ends_pair(e: &Expanded<'_>, at: usize) -> bool {
-    e.tokens[at].kind == Kind::NoError
-        || e.after(at)
-            .is_some_and(|next| e.tokens[next].kind == Kind::Equals)
+/// Whether the tokens `value` end after the member name that is at index 2,
+/// with or without a parenthesized argument list that starts at `open`.
+fn ends_after_call(e: &Expanded<'_>, value: &[usize], open: usize) -> bool {
+    if value.len() == open {
+        return true;
+    }
+    if e.tokens[value[open]].kind != Kind::LeftParen {
+        return false;
+    }
+    let mut nested = 0u32;
+    for (i, at) in value.iter().enumerate().skip(open) {
+        match e.tokens[*at].kind {
+            Kind::LeftParen => nested += 1,
+            Kind::RightParen => {
+                nested -= 1;
+                if nested == 0 {
+                    return i == value.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Engine<'_, '_, '_, '_> {
@@ -560,6 +664,9 @@ impl Engine<'_, '_, '_, '_> {
             base,
             scope,
             place,
+            sites_of: Default::default(),
+            symbol_at: Default::default(),
+            memo: Default::default(),
         };
         let incomplete = self.base_incomplete();
         match typing.receiver(receiver, 0)? {
@@ -680,7 +787,6 @@ fn builtin_item(
                 .param_types()
                 .split(", ")
                 .filter(|t| !t.is_empty())
-                .map(|t| format!("INPUT {t}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             let more = match overloads.saturating_sub(1) {
@@ -706,8 +812,7 @@ fn builtin_item(
     };
     let line = owner
         .member_lines()
-        .iter()
-        .position(|l| std::ptr::eq(*l, member.line))
+        .position(|l| std::ptr::eq(l, member.line))
         .unwrap_or(0);
     Candidate {
         insert: member.name.to_string(),
@@ -732,7 +837,7 @@ pub fn reference_documentation(key: &str) -> Option<String> {
             let (class, line) = rest.rsplit_once(':')?;
             let class = builtin_class(class)?;
             let line: usize = line.parse().ok()?;
-            member_doc(class, class.member_lines().get(line)?)
+            member_doc(class, class.member_lines().nth(line)?)
         }
         _ => None,
     }
@@ -762,7 +867,7 @@ fn attribute_doc(a: &HandleAttribute) -> String {
     doc.push_str(&format!(
         "Applies to: {}\n\n[ABL Reference]({})",
         applies_to(a.key, false),
-        a.url
+        a.url()
     ));
     doc
 }
@@ -779,7 +884,7 @@ fn method_doc(m: &HandleMethod) -> String {
     doc.push_str(&format!(
         "Applies to: {}\n\n[ABL Reference]({})",
         applies_to(m.key, true),
-        m.url
+        m.url()
     ));
     doc
 }
@@ -789,8 +894,7 @@ fn member_doc(class: &'static BuiltinClass, line: &'static str) -> Option<String
     let member = BuiltinMember::parse(line)?;
     let overloads: Vec<&str> = class
         .member_lines()
-        .iter()
-        .filter_map(|l| BuiltinMember::parse(l))
+        .filter_map(BuiltinMember::parse)
         .filter(|m| m.kind == member.kind && m.name.eq_ignore_ascii_case(member.name))
         .map(|m| m.line)
         .collect();
@@ -798,6 +902,83 @@ fn member_doc(class: &'static BuiltinClass, line: &'static str) -> Option<String
         "```abl\n{}\n```\n\nIn the built-in class `{}`\n\n[Reference]({})",
         overloads.join("\n"),
         class.name,
-        class.url
+        class.url()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sorted<T>(items: &[T], key: impl Fn(&T) -> &str) -> bool {
+        items.windows(2).all(|w| key(&w[0]) < key(&w[1]))
+    }
+
+    #[test]
+    fn the_tables_are_sorted_by_the_key_that_is_searched() {
+        assert!(sorted(HANDLE_TYPES, |t| t.name));
+        assert!(sorted(HANDLE_ATTRIBUTES, |a| a.key));
+        assert!(sorted(HANDLE_METHODS, |m| m.key));
+    }
+
+    #[test]
+    fn every_key_and_link_of_a_handle_type_resolves() {
+        for handle in HANDLE_TYPES {
+            for key in handle.attributes {
+                assert!(attribute(key).is_some(), "{}: attribute {key}", handle.name);
+            }
+            for key in handle.methods {
+                assert!(method(key).is_some(), "{}: method {key}", handle.name);
+            }
+            if let Some(other) = handle.same_as {
+                assert!(handle_type(other).is_some(), "{}: {other}", handle.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_typing_tables_name_handle_types_that_exist() {
+        for (member, ty) in HANDLE_RESULTS {
+            assert!(handle_type(ty).is_some(), "{member} gives {ty}");
+        }
+        for (keyword, ty) in STATIC_OBJECTS {
+            assert!(handle_type(ty).is_some(), "{keyword} is a {ty}");
+        }
+    }
+
+    #[test]
+    fn a_handle_type_lists_no_name_as_an_attribute_and_as_a_method() {
+        for handle in HANDLE_TYPES {
+            let names = |keys: &[&str], attributes: bool| -> Vec<&'static str> {
+                keys.iter()
+                    .filter_map(|k| {
+                        if attributes {
+                            attribute(k).map(|a| a.1.name)
+                        } else {
+                            method(k).map(|m| m.1.name)
+                        }
+                    })
+                    .collect()
+            };
+            let attributes = names(handle.attributes, true);
+            for name in names(handle.methods, false) {
+                assert!(
+                    !attributes.contains(&name),
+                    "{}: {name} is both an attribute and a method",
+                    handle.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_system_handle_has_a_full_spelling() {
+        let info = handle_type("FILE-INFO").unwrap();
+        assert!(spells(info, "FILE-INFO"));
+        assert!(spells(info, "file-information"));
+        assert!(spells(info, "FILE-INFORM"));
+        assert!(!spells(info, "FILE-INFORMATIONS"));
+        assert!(!spells(info, "FILE-INFOX"));
+        assert!(!spells(info, "FILE"));
+    }
 }

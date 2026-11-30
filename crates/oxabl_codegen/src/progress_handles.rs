@@ -231,7 +231,7 @@ fn crawl(pages: &[(String, String)], fetcher: &mut Fetcher) -> Result<HandleInde
         let Some(doc) = fetcher.page(page)? else {
             continue;
         };
-        let handle = parse_handle_page(&doc, title, page, pages)
+        let mut handle = parse_handle_page(&doc, title, page, pages)
             .ok_or_else(|| format!("{page}: not a handle page"))?;
         for (pages, members) in [
             (&handle.attributes, &mut index.attributes),
@@ -248,6 +248,7 @@ fn crawl(pages: &[(String, String)], fetcher: &mut Fetcher) -> Result<HandleInde
                 }
             }
         }
+        settle_double_pages(&mut handle, &index);
         index.handles.push(handle);
     }
     index.docs_version = fetcher.docs_version.clone();
@@ -372,6 +373,24 @@ fn named_handle(text: &str, page: &str, titles: &[(String, String)]) -> Option<S
         });
         found.then(|| other.clone())
     })
+}
+
+/// Some handle pages list one page under both `Attributes` and `Methods`
+/// (`BUFFER-VALUE`). The page of an attribute has an `Access:` line and the
+/// page of a method has none, so the page stays in one list only.
+fn settle_double_pages(handle: &mut HandleType, index: &HandleIndex) {
+    let attributes = handle.attributes.clone();
+    let methods = handle.methods.clone();
+    handle.methods.retain(|page| {
+        !attributes.contains(page) || index.methods.get(page).is_some_and(|m| m.access.is_none())
+    });
+    handle.attributes.retain(|page| {
+        !methods.contains(page)
+            || index
+                .attributes
+                .get(page)
+                .is_some_and(|m| m.access.is_some())
+    });
 }
 
 /// The name, summary, type, access and syntax of an attribute or method page.
@@ -538,5 +557,48 @@ to the temp-table.</p><p class="p"><strong>Return type:</strong> LOGICAL</p>
         assert_eq!(m.data_type.as_deref(), Some("LOGICAL"));
         assert_eq!(m.access.as_deref(), Some("Read-only"));
         assert_eq!(m.syntax, None);
+    }
+
+    fn member(access: Option<&str>) -> HandleMember {
+        HandleMember {
+            name: "X".to_string(),
+            summary: String::new(),
+            data_type: None,
+            access: access.map(str::to_string),
+            syntax: None,
+        }
+    }
+
+    #[test]
+    fn a_page_listed_twice_stays_in_the_list_of_its_kind() {
+        let pages = ["A-method.html", "B-method.html"].map(str::to_string);
+        let mut handle = HandleType {
+            title: "T".to_string(),
+            page: "T.html".to_string(),
+            summary: String::new(),
+            same_as: None,
+            any_type: false,
+            attributes: pages.to_vec(),
+            methods: pages.to_vec(),
+        };
+        let mut index = HandleIndex {
+            bundle_id: String::new(),
+            docs_version: String::new(),
+            docs_last_modified: String::new(),
+            fetched_on: String::new(),
+            handles: Vec::new(),
+            attributes: BTreeMap::new(),
+            methods: BTreeMap::new(),
+        };
+        for (page, access) in [
+            ("A-method.html", Some("Read-only")),
+            ("B-method.html", None),
+        ] {
+            index.attributes.insert(page.to_string(), member(access));
+            index.methods.insert(page.to_string(), member(access));
+        }
+        settle_double_pages(&mut handle, &index);
+        assert_eq!(handle.attributes, ["A-method.html"]);
+        assert_eq!(handle.methods, ["B-method.html"]);
     }
 }

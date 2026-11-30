@@ -497,7 +497,8 @@ methods of `handle-completion.md`. Any other receiver gives `null`: an event
 (`obj:Done:`), a parenthesized expression, an array element, a name that does
 not resolve, and a name declared in the changed region of a stale base. A
 name whose type is a buffer or table (`FOR EACH Customer:`) is a block colon,
-so the answer is `null` too.
+so the answer is `null` too. So is a frame, browse or stream name in the header
+of a `DO`, `REPEAT` or `FOR` block (`DO WITH FRAME f:`).
 
 **The surface.** The members come from `class_surface` (below) with the role
 of the receiver. Role, access and static rules are the ones of

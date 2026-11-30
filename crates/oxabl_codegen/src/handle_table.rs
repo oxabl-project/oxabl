@@ -13,8 +13,6 @@ pub const JSON_PATH: &str = crate::progress_handles::HANDLES_JSON_PATH;
 /// The generated tables, relative to the workspace root.
 pub const TABLE_RS_PATH: &str = "crates/oxabl_pipeline/src/handle_table.rs";
 
-const PAGE_URL: &str = "https://docs-be.progress.com/bundle/abl-reference/page/";
-
 /// Read the JSON index at `path`.
 pub fn read_index(path: &std::path::Path) -> Result<HandleIndex, String> {
     let text =
@@ -60,12 +58,52 @@ fn line(out: &mut String, text: String) {
 
 /// Generate `handle_table.rs` from `index`.
 pub fn generate(index: &HandleIndex) -> Result<String, String> {
+    check_pages(index)?;
     let mut out = String::new();
     write_preamble(&mut out, index);
     write_types(&mut out, index)?;
     write_attributes(&mut out, &index.attributes);
     write_methods(&mut out, &index.methods);
     Ok(out)
+}
+
+/// Every page that a handle type lists is crawled, and a handle type lists a
+/// page as an attribute or as a method, not both.
+fn check_pages(index: &HandleIndex) -> Result<(), String> {
+    for handle in &index.handles {
+        for (pages, members, what) in [
+            (&handle.attributes, &index.attributes, "attribute"),
+            (&handle.methods, &index.methods, "method"),
+        ] {
+            if let Some(page) = pages.iter().find(|p| !members.contains_key(*p)) {
+                return Err(format!(
+                    "{}: the {what} page {page} is not crawled",
+                    handle.title
+                ));
+            }
+        }
+        if let Some(page) = handle
+            .attributes
+            .iter()
+            .find(|p| handle.methods.contains(*p))
+        {
+            return Err(format!(
+                "{}: the page {page} is both an attribute and a method",
+                handle.title
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The entries of `members` in the order of their keys, the order the
+/// lookups of completion search in.
+fn by_key(
+    members: &std::collections::BTreeMap<String, HandleMember>,
+) -> Vec<(&String, &HandleMember)> {
+    let mut entries: Vec<_> = members.iter().collect();
+    entries.sort_by(|a, b| key(a.0).cmp(key(b.0)));
+    entries
 }
 
 fn write_preamble(out: &mut String, index: &HandleIndex) {
@@ -123,7 +161,13 @@ pub(crate) struct HandleAttribute {
     /// The access is read-only for every handle type.
     pub read_only: bool,
     pub summary: &'static str,
-    pub url: &'static str,
+}
+
+impl HandleAttribute {
+    /// The page in the ABL Reference.
+    pub fn url(&self) -> String {
+        format!(\"{PAGE_URL}{}.html\", self.key)
+    }
 }
 
 /// One method page.
@@ -136,8 +180,16 @@ pub(crate) struct HandleMethod {
     /// The first syntax block of the page.
     pub syntax: &'static str,
     pub summary: &'static str,
-    pub url: &'static str,
 }
+
+impl HandleMethod {
+    /// The page in the ABL Reference.
+    pub fn url(&self) -> String {
+        format!(\"{PAGE_URL}{}.html\", self.key)
+    }
+}
+
+const PAGE_URL: &str = \"https://docs-be.progress.com/bundle/abl-reference/page/\";
 
 ",
     );
@@ -209,7 +261,7 @@ fn write_attributes(
             attributes.len()
         ),
     );
-    for (page, attribute) in attributes {
+    for (page, attribute) in by_key(attributes) {
         out.push_str("    HandleAttribute {\n");
         line(out, format!("        key: {:?},", key(page)));
         line(out, format!("        name: {:?},", attribute.name));
@@ -219,10 +271,6 @@ fn write_attributes(
         line(out, format!("        access: {:?},", access.unwrap_or("")));
         line(out, format!("        read_only: {},", read_only(access)));
         line(out, format!("        summary: {:?},", attribute.summary));
-        line(
-            out,
-            format!("        url: {:?},", format!("{PAGE_URL}{page}")),
-        );
         out.push_str("    },\n");
     }
     out.push_str("];\n\n");
@@ -236,7 +284,7 @@ fn write_methods(out: &mut String, methods: &std::collections::BTreeMap<String, 
             methods.len()
         ),
     );
-    for (page, method) in methods {
+    for (page, method) in by_key(methods) {
         out.push_str("    HandleMethod {\n");
         line(out, format!("        key: {:?},", key(page)));
         line(out, format!("        name: {:?},", method.name));
@@ -245,10 +293,6 @@ fn write_methods(out: &mut String, methods: &std::collections::BTreeMap<String, 
         let syntax = method.syntax.as_deref().unwrap_or("");
         line(out, format!("        syntax: {syntax:?},"));
         line(out, format!("        summary: {:?},", method.summary));
-        line(
-            out,
-            format!("        url: {:?},", format!("{PAGE_URL}{page}")),
-        );
         out.push_str("    },\n");
     }
     out.push_str("];\n");
@@ -264,6 +308,70 @@ mod tests {
         let index = read_index(&root.join(JSON_PATH)).unwrap();
         let expected = std::fs::read_to_string(root.join(TABLE_RS_PATH)).unwrap();
         assert_eq!(generate(&index).unwrap(), expected);
+    }
+
+    fn member(name: &str) -> HandleMember {
+        HandleMember {
+            name: name.to_string(),
+            summary: String::new(),
+            data_type: None,
+            access: None,
+            syntax: None,
+        }
+    }
+
+    #[test]
+    fn the_pages_are_written_in_the_order_of_their_keys() {
+        // `-` sorts before `.`, so the file names and the keys differ in order.
+        let mut attributes = std::collections::BTreeMap::new();
+        for page in [
+            "X-attribute.html",
+            "X-attribute-1.html",
+            "X-attribute_2.html",
+        ] {
+            attributes.insert(page.to_string(), member("X"));
+        }
+        let keys: Vec<&str> = by_key(&attributes).iter().map(|(p, _)| key(p)).collect();
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        assert_eq!(keys, sorted);
+        assert_ne!(
+            attributes.keys().map(|p| key(p)).collect::<Vec<_>>(),
+            sorted,
+            "the case of this test is one where the two orders differ"
+        );
+    }
+
+    #[test]
+    fn a_page_that_is_both_an_attribute_and_a_method_is_refused() {
+        let handle = |attributes: Vec<String>, methods: Vec<String>| HandleType {
+            title: "T widget".to_string(),
+            page: "T.html".to_string(),
+            summary: String::new(),
+            same_as: None,
+            any_type: false,
+            attributes,
+            methods,
+        };
+        let mut index = HandleIndex {
+            bundle_id: String::new(),
+            docs_version: String::new(),
+            docs_last_modified: String::new(),
+            fetched_on: String::new(),
+            handles: Vec::new(),
+            attributes: std::collections::BTreeMap::new(),
+            methods: std::collections::BTreeMap::new(),
+        };
+        index.attributes.insert("A.html".to_string(), member("A"));
+        index.methods.insert("A.html".to_string(), member("A"));
+        index
+            .handles
+            .push(handle(vec!["A.html".to_string()], vec![]));
+        assert!(check_pages(&index).is_ok());
+        index.handles[0].methods.push("A.html".to_string());
+        assert!(check_pages(&index).unwrap_err().contains("both"));
+        index.handles[0].methods = vec!["B.html".to_string()];
+        assert!(check_pages(&index).unwrap_err().contains("not crawled"));
     }
 
     #[test]
