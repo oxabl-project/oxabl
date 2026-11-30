@@ -269,6 +269,95 @@ pub(crate) fn define_keywords(place: Place, seen: &[Kind]) -> Option<Vec<Keyword
     Some(keywords(words))
 }
 
+/// The statement that holds a record phrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhraseHead {
+    Find,
+    For,
+    OpenQuery,
+    Preselect,
+    CanFind,
+}
+
+/// What a record phrase holds when its `WHERE` condition ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Phrase {
+    pub head: PhraseHead,
+    /// The condition can go on: no option follows it yet.
+    pub condition_open: bool,
+    /// The phrase is the first record of the statement.
+    pub first_record: bool,
+    pub lock: bool,
+    pub no_wait: bool,
+    pub no_error: bool,
+    pub no_prefetch: bool,
+    pub use_index: bool,
+    pub of: bool,
+    pub outer_join: bool,
+    pub indexed_reposition: bool,
+    pub max_rows: bool,
+}
+
+/// The block options that `FOR` takes after its last record phrase.
+const FOR_BLOCK_OPTIONS: &[&str] = &[
+    "TRANSACTION",
+    "ON ERROR",
+    "ON ENDKEY",
+    "ON STOP",
+    "ON QUIT",
+    "WHILE",
+    "STOP-AFTER",
+    "QUERY-TUNING",
+];
+
+fn push_unless(words: &mut Vec<&'static str>, held: bool, word: &'static str) {
+    if !held {
+        words.push(word);
+    }
+}
+
+/// The words that may follow a record phrase whose `WHERE` condition is
+/// complete: a word the phrase holds is not offered again, and a phrase takes
+/// one lock.
+pub(crate) fn phrase_options(phrase: &Phrase) -> Vec<Keyword> {
+    let mut words: Vec<&'static str> = Vec::new();
+    if phrase.condition_open {
+        words.extend(["AND", "OR"]);
+    }
+    if !phrase.lock {
+        words.extend(["NO-LOCK", "SHARE-LOCK", "EXCLUSIVE-LOCK"]);
+    }
+    push_unless(&mut words, phrase.no_wait, "NO-WAIT");
+    push_unless(&mut words, phrase.use_index, "USE-INDEX");
+    push_unless(&mut words, phrase.no_prefetch, "NO-PREFETCH");
+    push_unless(&mut words, phrase.of, "OF");
+    let joins = matches!(
+        phrase.head,
+        PhraseHead::For | PhraseHead::OpenQuery | PhraseHead::Preselect
+    );
+    if phrase.head == PhraseHead::OpenQuery && !phrase.first_record {
+        push_unless(&mut words, phrase.outer_join, "OUTER-JOIN");
+    }
+    if phrase.head == PhraseHead::Find {
+        push_unless(&mut words, phrase.no_error, "NO-ERROR");
+    }
+    if joins {
+        words.push("BY");
+    }
+    if phrase.head == PhraseHead::For {
+        words.push("BREAK BY");
+        words.extend(FOR_BLOCK_OPTIONS);
+    }
+    if phrase.head == PhraseHead::OpenQuery {
+        push_unless(&mut words, phrase.indexed_reposition, "INDEXED-REPOSITION");
+        push_unless(&mut words, phrase.max_rows, "MAX-ROWS");
+    }
+    words
+        .into_iter()
+        .map(|word| Keyword { word, title: None })
+        .collect()
+}
+
 /// The second words of the `DEFINE ...` entries of the documentation index.
 fn define_words() -> impl Iterator<Item = &'static str> {
     KEYWORD_DOCS
