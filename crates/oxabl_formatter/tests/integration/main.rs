@@ -6,6 +6,7 @@
 mod attachment;
 mod formatting;
 mod idempotency;
+mod keyword_fix;
 mod keyword_names;
 mod layout_indent;
 mod range;
