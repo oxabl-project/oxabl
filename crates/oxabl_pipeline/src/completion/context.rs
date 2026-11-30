@@ -7,7 +7,7 @@
 
 use oxabl_lexer::{Kind, Token};
 
-use super::keywords::is_define_modifier;
+use super::keywords::{Phrase, PhraseHead, is_define_modifier};
 use super::tokens::TokenStream;
 
 /// Where the record names of a [`Context::Records`] come from.
@@ -47,6 +47,8 @@ pub(crate) enum Context {
     },
     /// An expression in the `WHERE` of a record phrase.
     Where,
+    /// After a complete `WHERE` condition: the options of the record phrase.
+    PhraseOptions(Phrase),
     /// The target of `RUN`.
     Run,
     Types,
@@ -443,6 +445,9 @@ fn classify(
         if record_phrase && (at == n - 1 || opens_operand(last)) {
             return Some(Context::Where);
         }
+        if let Some(phrase) = phrase_after_where(text, tokens, window, &kinds, at) {
+            return Some(Context::PhraseOptions(phrase));
+        }
     }
 
     // Types.
@@ -500,6 +505,116 @@ fn classify(
         return Some(Context::Values { target });
     }
     None
+}
+
+/// A token that ends an operand.
+fn ends_operand(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Identifier
+            | Kind::IntegerLiteral
+            | Kind::BigIntLiteral
+            | Kind::DecimalLiteral
+            | Kind::DateLiteral
+            | Kind::StringLiteral
+            | Kind::KwTrue
+            | Kind::KwFalse
+            | Kind::Unknown
+            | Kind::RightParen
+    )
+}
+
+/// An option a record phrase or its statement takes once.
+fn is_phrase_option(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::NoLock
+            | Kind::ShareLock
+            | Kind::ExclusiveLock
+            | Kind::NoWait
+            | Kind::NoError
+            | Kind::NoPrefetch
+    )
+}
+
+/// The statement that holds the `WHERE` at `at`, and the index where its
+/// record phrases start (after `CAN-FIND(` for that one).
+fn phrase_head(kinds: &[Kind], at: usize) -> Option<(PhraseHead, usize)> {
+    match open_call(kinds) {
+        Some(open) if open > 0 && kinds[open - 1] == Kind::CanFind => {
+            Some((PhraseHead::CanFind, (open < at).then_some(open + 1)?))
+        }
+        Some(_) => None,
+        None => {
+            let head = match kinds[0] {
+                _ if kinds.contains(&Kind::Preselect) => PhraseHead::Preselect,
+                Kind::Find => PhraseHead::Find,
+                Kind::KwFor => PhraseHead::For,
+                Kind::Open => PhraseHead::OpenQuery,
+                _ => return None,
+            };
+            Some((head, 0))
+        }
+    }
+}
+
+/// The record phrase of the `WHERE` at `at` when its condition is complete
+/// at the end of the window: the last token ends an operand or is an option
+/// the phrase already holds.
+fn phrase_after_where(
+    text: &str,
+    tokens: &TokenStream<'_>,
+    window: &[usize],
+    kinds: &[Kind],
+    at: usize,
+) -> Option<Phrase> {
+    let last = kinds[kinds.len() - 1];
+    if !(ends_operand(last) || is_phrase_option(last)) || open_call(&kinds[at..]).is_some() {
+        return None;
+    }
+    let (head, from) = phrase_head(kinds, at)?;
+    // The phrase starts after the last comma before its `WHERE`.
+    let mut depth = 0i32;
+    let mut start = from;
+    for index in (from..at).rev() {
+        match kinds[index] {
+            Kind::RightParen => depth += 1,
+            Kind::LeftParen => depth -= 1,
+            Kind::Comma if depth == 0 => {
+                start = index + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let phrase_kinds = &kinds[start..];
+    let tail = &phrase_kinds[at - start..];
+    if tail.contains(&Kind::By) {
+        return None;
+    }
+    let has = |kind: Kind| phrase_kinds.contains(&kind);
+    let spelled = |word: &str| {
+        window[start..].iter().any(|index| {
+            let token = &tokens[*index];
+            token.kind == Kind::Identifier && text[token.range()].eq_ignore_ascii_case(word)
+        })
+    };
+    Some(Phrase {
+        head,
+        condition_open: !tail
+            .iter()
+            .any(|kind| is_phrase_option(*kind) || *kind == Kind::UseIndex),
+        first_record: start == from,
+        lock: has(Kind::NoLock) || has(Kind::ShareLock) || has(Kind::ExclusiveLock),
+        no_wait: has(Kind::NoWait),
+        no_error: has(Kind::NoError),
+        no_prefetch: has(Kind::NoPrefetch),
+        use_index: has(Kind::UseIndex),
+        of: has(Kind::Of),
+        outer_join: spelled("OUTER-JOIN"),
+        indexed_reposition: spelled("INDEXED-REPOSITION"),
+        max_rows: spelled("MAX-ROWS"),
+    })
 }
 
 /// The index of the innermost `(` of the window that is not closed.
@@ -708,6 +823,63 @@ mod tests {
         let text = source.replacen('|', "", 1);
         let tokens = oxabl_lexer::tokenize(&text);
         find(&text, &TokenStream::from_slice(&tokens), at as u32).map(|found| found.context)
+    }
+
+    fn phrase(source: &str) -> Phrase {
+        match context(source) {
+            Some(Context::PhraseOptions(phrase)) => phrase,
+            other => panic!("{source}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_complete_where_condition_asks_for_the_phrase_options() {
+        let find = phrase("FIND FIRST c WHERE c.x = 1 |");
+        assert_eq!(find.head, PhraseHead::Find);
+        assert!(find.condition_open && find.first_record && !find.lock);
+        assert_eq!(
+            phrase("FOR EACH c WHERE c.x = \"a\" |").head,
+            PhraseHead::For
+        );
+        assert_eq!(
+            phrase("FOR EACH c WHERE c.n > f(1, 2) |").head,
+            PhraseHead::For
+        );
+        assert_eq!(
+            phrase("OPEN QUERY q FOR EACH c WHERE c.x = y |").head,
+            PhraseHead::OpenQuery
+        );
+        assert_eq!(
+            phrase("IF CAN-FIND(FIRST c WHERE c.x = 1 |").head,
+            PhraseHead::CanFind
+        );
+        let second = phrase("FOR EACH a WHERE a.x = 1 NO-LOCK, EACH b WHERE b.y = 2 |");
+        assert!(!second.first_record && !second.lock);
+        let locked = phrase("FIND c WHERE c.x = 1 NO-LOCK |");
+        assert!(locked.lock && !locked.condition_open);
+        let kept = phrase("FIND c WHERE c.x = 1 NO-ERROR |");
+        assert!(kept.no_error);
+        assert!(phrase("FIND c EXCLUSIVE-LOCK WHERE c.x = 1 |").lock);
+    }
+
+    #[test]
+    fn do_for_and_repeat_for_take_no_where() {
+        assert_eq!(context("DO FOR c WHERE c.x = 1 |"), None);
+        assert_eq!(context("REPEAT FOR c WHERE c.x = 1 |"), None);
+    }
+
+    #[test]
+    fn an_open_where_condition_stays_in_where() {
+        assert_eq!(context("FIND FIRST c WHERE c.x = |"), Some(Context::Where));
+        assert_eq!(
+            context("FIND FIRST c WHERE c.x = 1 AND |"),
+            Some(Context::Where)
+        );
+        assert_eq!(context("FIND FIRST c WHERE (c.x = 1 |"), None);
+        assert_eq!(context("FIND FIRST c WHERE f(c.x |"), None);
+        assert_eq!(context("FIND FIRST c WHERE c.x = 1 USE-INDEX |"), None);
+        assert_eq!(context("FOR EACH c WHERE c.x = 1 BY c.y |"), None);
+        assert_eq!(context("IF CAN-FIND(c WHERE c.x = 1) |"), None);
     }
 
     #[test]
