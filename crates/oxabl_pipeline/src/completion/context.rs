@@ -23,6 +23,31 @@ pub(crate) enum RecordsAfter {
     Record,
 }
 
+/// Where a type name stands, which decides the types and data types offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TypeSlot {
+    /// `AS` of a declaration or a parameter, and `RETURNS`: data types and
+    /// all types. `field` is true in a temp-table `FIELD`, where `BLOB` and
+    /// `CLOB` are valid.
+    Declared { field: bool },
+    /// The return type of a `METHOD` header: data types, `VOID` and all types.
+    MethodReturn,
+    /// `AS CLASS`, `CAST(x,` and `TYPE-OF(x,`: all types.
+    Any,
+    /// `CATCH e AS`: the classes and interfaces (`Progress.Lang.Error` is an
+    /// interface), not the enums.
+    Catch,
+    /// `NEW`: the classes that are not abstract.
+    New,
+    /// `INHERITS`: the classes of a class header, the interfaces of an
+    /// interface header.
+    Inherits { interface: bool },
+    /// `IMPLEMENTS`: the interfaces.
+    Implements,
+    /// `USING`: packages and types, written qualified.
+    Using,
+}
+
 /// What the cursor needs: one row of the context table of
 /// `docs/design/completion.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +76,8 @@ pub(crate) enum Context {
     PhraseOptions(Phrase),
     /// The target of `RUN`.
     Run,
-    Types,
+    /// A type name, and where it stands.
+    Types(TypeSlot),
     /// After `DEFINE` and the modifiers it holds.
     DefineKeywords {
         modifiers: Vec<Kind>,
@@ -78,7 +104,7 @@ impl Context {
     pub(crate) fn takes_trigger(&self, trigger: char) -> bool {
         match trigger {
             ':' => *self == Context::Members,
-            '.' => matches!(self, Context::Qualified { .. }),
+            '.' => matches!(self, Context::Qualified { .. } | Context::Types(_)),
             '{' => matches!(self, Context::IncludeFiles | Context::IncludeArguments),
             '&' => *self == Context::PreprocessorNames,
             '/' => matches!(self, Context::Run | Context::IncludeFiles),
@@ -209,8 +235,12 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
                 };
             }
             b'.' => {
-                return qualified(text, tokens, start)
-                    .map(|(context, window_start, reaches)| found(context, window_start, reaches));
+                let (context, window_start, reaches, word_from) = qualified(text, tokens, start)?;
+                let found = found(context, window_start, reaches);
+                return Some(Found {
+                    word_start: word_from.unwrap_or(found.word_start),
+                    ..found
+                });
             }
             _ => {}
         }
@@ -296,10 +326,15 @@ fn statement_window(text: &str, tokens: &TokenStream<'_>, before: usize) -> Opti
                 break;
             }
             kind if is_directive(kind) => {
-                // The window starts on the line after the directive.
-                let line_end = text[token.end as usize..]
-                    .find('\n')
-                    .map_or(text.len(), |at| token.end as usize + at + 1);
+                // The window starts on the line after the directive. The end of
+                // a `&SCOPED-DEFINE` line is a token of its own, which ends it.
+                let line_end = if kind == Kind::PreprocEnd {
+                    token.end as usize
+                } else {
+                    text[token.end as usize..]
+                        .find('\n')
+                        .map_or(text.len(), |at| token.end as usize + at + 1)
+                };
                 window.retain(|at| tokens[*at].start as usize >= line_end);
                 boundary = true;
                 break;
@@ -324,9 +359,15 @@ fn statement_window(text: &str, tokens: &TokenStream<'_>, before: usize) -> Opti
 }
 
 /// The context of a word after `name.`, whose word starts at `start`, the
-/// start of its statement window, and whether the window reaches the start of
-/// the text. `None` when the text before the `.` is not a name.
-fn qualified(text: &str, tokens: &TokenStream<'_>, start: usize) -> Option<(Context, u32, bool)> {
+/// start of its statement window, whether the window reaches the start of
+/// the text, and where the word starts when it is not after the `.`: a type
+/// name is the whole dotted name, a qualified name only what follows its last
+/// `.`. `None` when the text before the `.` is not a name.
+fn qualified(
+    text: &str,
+    tokens: &TokenStream<'_>,
+    start: usize,
+) -> Option<(Context, u32, bool, Option<u32>)> {
     let bytes = text.as_bytes();
     let dot = start - 1;
     let mut from = dot;
@@ -347,17 +388,29 @@ fn qualified(text: &str, tokens: &TokenStream<'_>, start: usize) -> Option<(Cont
         .tokens
         .first()
         .map_or(from as u32, |at| tokens[*at].start);
+    let reaches_start = !window.boundary && !window.tokens.is_empty();
+    let classified = classify(text, tokens, &window.tokens, from);
+    let from = from as u32;
+    if let Some(Context::Types(slot)) = classified {
+        return Some((
+            Context::Types(slot),
+            window_start,
+            reaches_start,
+            Some(from),
+        ));
+    }
     let after_record = matches!(
-        classify(text, tokens, &window.tokens, from),
+        classified,
         Some(Context::Records(after)) if after != RecordsAfter::Like
     );
     Some((
         Context::Qualified {
-            qualifier: (from as u32, dot as u32),
+            qualifier: (from, dot as u32),
             after_record,
         },
         window_start,
-        !window.boundary && !window.tokens.is_empty(),
+        reaches_start,
+        None,
     ))
 }
 
@@ -451,35 +504,12 @@ fn classify(
     }
 
     // Types.
-    let types = match last {
-        Kind::New
-        | Kind::KwAs
-        | Kind::Returns
-        | Kind::Inherits
-        | Kind::Implements
-        | Kind::Using => true,
-        Kind::Class => prev == Some(Kind::KwAs),
-        Kind::Comma => {
-            kinds.contains(&Kind::Implements)
-                && kinds[kinds.iter().rposition(|k| *k == Kind::Implements)?..]
-                    .iter()
-                    .all(|k| {
-                        matches!(
-                            k,
-                            Kind::Implements | Kind::Comma | Kind::Identifier | Kind::Period
-                        )
-                    })
-                || open_call(&kinds).is_some_and(|open| {
-                    open > 0 && matches!(kinds[open - 1], Kind::Cast | Kind::TypeOf)
-                })
-        }
-        _ => false,
+    let is_word = |at: usize| {
+        let part = tokens[window[at]].slice(text);
+        !part.is_empty() && part.bytes().all(is_word_byte)
     };
-    if types {
-        return Some(Context::Types);
-    }
-    if first == Kind::Method && kinds[1..].iter().all(|kind| is_method_modifier(*kind)) {
-        return Some(Context::Types);
+    if let Some(slot) = type_slot(&kinds, is_word) {
+        return Some(Context::Types(slot));
     }
 
     // An operator that needs a left operand and has none: the start of a
@@ -617,6 +647,74 @@ fn phrase_after_where(
     })
 }
 
+/// The type position that the window ends with, if it does. `is_word` says
+/// whether the token at an index of `kinds` is spelled as a word, whatever its
+/// kind: a package or class name can lex as a keyword.
+fn type_slot(kinds: &[Kind], is_word: impl Fn(usize) -> bool) -> Option<TypeSlot> {
+    let last = *kinds.last()?;
+    let prev = kinds.len().checked_sub(2).map(|at| kinds[at]);
+    let first = kinds[0];
+    let interface = first == Kind::Interface;
+    Some(match last {
+        // `NEW` after `IF`, `NOT`, `AND`, `OR`, `WHEN` or `WHERE` is the record
+        // function (`IF NEW customer`).
+        Kind::New
+            if !matches!(
+                prev,
+                Some(Kind::KwIf | Kind::Not | Kind::And | Kind::Or | Kind::When | Kind::KwWhere)
+            ) =>
+        {
+            TypeSlot::New
+        }
+        // The `USING` phrase of `FIND` and `BUFFER-COPY` is not a type slot.
+        Kind::Using if kinds.len() == 1 => TypeSlot::Using,
+        Kind::Inherits => TypeSlot::Inherits { interface },
+        Kind::Implements => TypeSlot::Implements,
+        Kind::Returns => TypeSlot::Declared { field: false },
+        Kind::KwAs => match first {
+            Kind::Catch => TypeSlot::Catch,
+            Kind::Define | Kind::Function | Kind::Procedure | Kind::Method | Kind::Constructor => {
+                TypeSlot::Declared {
+                    field: kinds.contains(&Kind::Field),
+                }
+            }
+            _ => TypeSlot::Any,
+        },
+        Kind::Class if matches!(prev, Some(Kind::KwAs | Kind::Returns)) => TypeSlot::Any,
+        Kind::Comma => return comma_slot(kinds, interface, is_word),
+        _ if first == Kind::Method && kinds[1..].iter().all(|kind| is_method_modifier(*kind)) => {
+            TypeSlot::MethodReturn
+        }
+        _ => return None,
+    })
+}
+
+/// A `,` in a list of types: after `IMPLEMENTS` or, in an interface header,
+/// after `INHERITS`; or in `CAST(x,` and `TYPE-OF(x,`.
+fn comma_slot(
+    kinds: &[Kind],
+    interface: bool,
+    is_word: impl Fn(usize) -> bool,
+) -> Option<TypeSlot> {
+    let head = kinds
+        .iter()
+        .rposition(|k| matches!(k, Kind::Implements | Kind::Inherits));
+    if let Some(at) = head {
+        let list = kinds[at];
+        let only_names = (at..kinds.len())
+            .all(|i| matches!(kinds[i], Kind::Comma | Kind::Period) || i == at || is_word(i));
+        if only_names && (list == Kind::Implements || interface) {
+            return Some(if list == Kind::Implements {
+                TypeSlot::Implements
+            } else {
+                TypeSlot::Inherits { interface: true }
+            });
+        }
+    }
+    let open = open_call(kinds)?;
+    (open > 0 && matches!(kinds[open - 1], Kind::Cast | Kind::TypeOf)).then_some(TypeSlot::Any)
+}
+
 /// The index of the innermost `(` of the window that is not closed.
 fn open_call(kinds: &[Kind]) -> Option<usize> {
     let mut depth = 0i32;
@@ -691,7 +789,7 @@ fn is_method_modifier(kind: Kind) -> bool {
     )
 }
 
-fn is_directive(kind: Kind) -> bool {
+pub(super) fn is_directive(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::PreprocIf
@@ -933,9 +1031,15 @@ mod tests {
         assert_eq!(context("RUN |"), Some(Run));
         assert_eq!(context("RUN util/he|"), Some(Run));
         assert_eq!(context("RUN x IN |"), None);
-        assert_eq!(context("DEFINE VARIABLE x AS |"), Some(Types));
-        assert_eq!(context("x = NEW |"), Some(Types));
-        assert_eq!(context("METHOD PUBLIC |"), Some(Types));
+        assert_eq!(
+            context("DEFINE VARIABLE x AS |"),
+            Some(Types(TypeSlot::Declared { field: false }))
+        );
+        assert_eq!(context("x = NEW |"), Some(Types(TypeSlot::New)));
+        assert_eq!(
+            context("METHOD PUBLIC |"),
+            Some(Types(TypeSlot::MethodReturn))
+        );
         assert_eq!(context("x = |"), Some(Values { target: Some(0) }));
         assert_eq!(context("x = y + |"), Some(Values { target: None }));
         assert_eq!(context("x = IF a THEN |"), Some(Values { target: None }));
@@ -944,6 +1048,151 @@ mod tests {
         assert_eq!(context("{1|"), Some(IncludeArguments));
         assert_eq!(context("{inc/|"), Some(IncludeFiles));
         assert_eq!(context("MESSAGE \"{&na|"), Some(PreprocessorNames));
+    }
+
+    fn slot(source: &str) -> Option<TypeSlot> {
+        match context(source) {
+            Some(Context::Types(slot)) => Some(slot),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_type_position_has_its_slot() {
+        use TypeSlot::*;
+        let declared = Declared { field: false };
+        assert_eq!(slot("DEFINE VARIABLE x AS |"), Some(declared));
+        assert_eq!(slot("DEFINE VARIABLE x AS CLASS |"), Some(Any));
+        assert_eq!(
+            slot("DEFINE TEMP-TABLE t FIELD f AS |"),
+            Some(Declared { field: true })
+        );
+        assert_eq!(
+            slot("PROCEDURE p:\n  DEFINE INPUT PARAMETER n AS |"),
+            Some(declared)
+        );
+        assert_eq!(slot("FUNCTION f RETURNS |"), Some(declared));
+        assert_eq!(slot("FUNCTION f RETURNS CLASS |"), Some(Any));
+        assert_eq!(slot("FUNCTION f (INPUT n AS |"), Some(declared));
+        assert_eq!(slot("METHOD PUBLIC VOID m(INPUT n AS |"), Some(declared));
+        assert_eq!(slot("METHOD PUBLIC STATIC |"), Some(MethodReturn));
+        assert_eq!(slot("METHOD PUBLIC VOID |"), None, "the name of the method");
+        assert_eq!(slot("CATCH e AS |"), Some(Catch));
+        assert_eq!(slot("x = CAST(y, |"), Some(Any));
+        assert_eq!(slot("IF TYPE-OF(y, |"), Some(Any));
+        assert_eq!(slot("x = NEW |"), Some(New));
+        assert_eq!(
+            slot("CLASS a.B INHERITS |"),
+            Some(Inherits { interface: false })
+        );
+        assert_eq!(
+            slot("INTERFACE a.B INHERITS |"),
+            Some(Inherits { interface: true })
+        );
+        assert_eq!(
+            slot("INTERFACE a.B INHERITS c.D, |"),
+            Some(Inherits { interface: true })
+        );
+        assert_eq!(slot("CLASS a.B INHERITS c.D, |"), None, "one parent class");
+        assert_eq!(slot("CLASS a.B IMPLEMENTS |"), Some(Implements));
+        assert_eq!(slot("CLASS a.B IMPLEMENTS c.D, |"), Some(Implements));
+        assert_eq!(
+            slot("CLASS a.B IMPLEMENTS app.query.D, |"),
+            Some(Implements),
+            "a package that lexes as a keyword"
+        );
+        assert_eq!(
+            slot("INTERFACE a.B INHERITS app.table.D, |"),
+            Some(Inherits { interface: true })
+        );
+        assert_eq!(slot("USING |"), Some(Using));
+        assert_eq!(slot("MESSAGE foo, |"), None);
+    }
+
+    #[test]
+    fn a_using_phrase_and_the_new_record_function_are_no_type_slots() {
+        // The `USING` phrase of `FIND` and `BUFFER-COPY` is followed by fields.
+        assert_eq!(slot("FIND FIRST customer USING |"), None);
+        assert_eq!(slot("BUFFER-COPY customer USING |"), None);
+        // `NEW` after a condition keyword is the record function.
+        for source in [
+            "IF NEW |",
+            "IF NOT NEW |",
+            "IF a AND NEW |",
+            "IF a OR NEW |",
+            "FIND FIRST c WHERE NEW |",
+        ] {
+            assert_eq!(slot(source), None, "{source}");
+        }
+        assert_eq!(slot("x = IF a THEN NEW |"), Some(TypeSlot::New));
+        assert_eq!(slot("RETURN NEW |"), Some(TypeSlot::New));
+        assert_eq!(slot("foo(NEW |"), Some(TypeSlot::New));
+    }
+
+    #[test]
+    fn a_qualified_field_after_the_using_phrase_is_a_qualified_name() {
+        let found = |source: &str| {
+            let at = source.find('|').expect("a cursor");
+            let text = source.replacen('|', "", 1);
+            let tokens = oxabl_lexer::tokenize(&text);
+            find(&text, &TokenStream::from_slice(&tokens), at as u32).map(|f| f.context)
+        };
+        for source in [
+            "FIND FIRST customer USING customer.|",
+            "BUFFER-COPY customer USING customer.| TO b.",
+        ] {
+            assert!(
+                matches!(found(source), Some(Context::Qualified { .. })),
+                "{source}: {:?}",
+                found(source)
+            );
+        }
+        assert_eq!(
+            found("USING app.|"),
+            Some(Context::Types(TypeSlot::Using)),
+            "a `USING` statement is a type slot"
+        );
+    }
+
+    #[test]
+    fn the_word_of_a_type_is_its_whole_dotted_name() {
+        let start = |source: &str| {
+            let at = source.find('|').expect("a cursor");
+            let text = source.replacen('|', "", 1);
+            let tokens = oxabl_lexer::tokenize(&text);
+            find(&text, &TokenStream::from_slice(&tokens), at as u32)
+                .map(|found| (found.context, found.word_start))
+        };
+        use Context::Types;
+        assert_eq!(start("x = NEW app.Ut|"), Some((Types(TypeSlot::New), 8)));
+        assert_eq!(start("x = NEW app.|"), Some((Types(TypeSlot::New), 8)));
+        assert_eq!(
+            start("USING app.shapes.|"),
+            Some((Types(TypeSlot::Using), 6))
+        );
+        // A qualified name is only what follows its last `.`.
+        assert_eq!(start("x = Customer.Na|").map(|(_, at)| at), Some(13));
+        assert_eq!(
+            start("DEFINE VARIABLE x AS CHARACTER.|").map(|(context, _)| context),
+            Some(Types(TypeSlot::Declared { field: false })),
+            "the collector gives null for a dotted word that holds no type"
+        );
+    }
+
+    #[test]
+    fn the_window_after_a_define_line_starts_on_the_next_line() {
+        assert_eq!(
+            slot("&SCOPED-DEFINE k 1\nDEFINE VARIABLE o AS |"),
+            Some(TypeSlot::Declared { field: false })
+        );
+        assert_eq!(
+            slot("&GLOBAL-DEFINE k 1\n&SCOPED-DEFINE j 2\nx = NEW |"),
+            Some(TypeSlot::New)
+        );
+        assert_eq!(
+            context("&SCOPED-DEFINE k 1\n|"),
+            Some(Context::StatementStart)
+        );
     }
 
     #[test]
@@ -969,6 +1218,9 @@ mod tests {
         assert!(Context::Run.takes_trigger('/'));
         assert!(!Context::StatementStart.takes_trigger('.'));
         assert!(Context::StatementStart.takes_trigger('a'));
+        assert!(Context::Types(TypeSlot::New).takes_trigger('.'));
+        assert!(!Context::Types(TypeSlot::New).takes_trigger(':'));
+        assert!(!Context::Types(TypeSlot::New).takes_trigger('/'));
     }
 
     #[test]

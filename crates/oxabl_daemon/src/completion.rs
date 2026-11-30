@@ -13,20 +13,23 @@
 //! open buffers) with the pipeline's own run index, and a request reads it
 //! with no snapshot either.
 
+mod listing;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use oxabl_pipeline::completion::{
-    CachedListing, CallArguments, ClassMemo, CompletionBase, CompletionList, CompletionRequest,
-    DeclaredCallees, DirListing, ListingCache, Prior, Token, complete, keyword_documentation, lex,
-    member_documentation, path_documentation, symbol_documentation, table_documentation,
-    wants_base,
+    CachedListing, CallArguments, ClassCatalog, ClassMemo, CompletionBase, CompletionList,
+    CompletionRequest, DeclaredCallees, DirListing, ListingCache, Prior, Token, complete,
+    keyword_documentation, lex, member_documentation, path_documentation, symbol_documentation,
+    table_documentation, wants_base,
 };
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
 use oxabl_workspace::FileSystem;
 
+use self::listing::{Catalog, ClassListings};
 use crate::db::{AnalysisConfig, OverlayFs, spelled_as_expanded};
 use crate::session::canonical_path;
 
@@ -110,6 +113,7 @@ struct Slot {
 pub struct Bases {
     slots: Mutex<HashMap<BaseKey, Slot>>,
     listings: ListingCache,
+    classes: ClassListings,
     /// Numbers the bases in the order their analysis started.
     sequence: AtomicU64,
     /// Counts the changes of files on disk, which make the answers about
@@ -142,11 +146,28 @@ impl Bases {
         self.listings.forget(paths);
     }
 
+    /// Drop the class listings that class files or folders at `paths`,
+    /// created or deleted, make wrong.
+    pub fn forget_classes(&self, paths: &[PathBuf]) {
+        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
+        self.classes.forget(paths);
+        self.classes.forget(&canonical);
+    }
+
+    /// Mark stale the class listings that a change of the class files at
+    /// `paths` may make wrong (the header of a file).
+    pub fn refresh_classes(&self, paths: &[PathBuf]) {
+        let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
+        self.classes.refresh(paths);
+        self.classes.refresh(&canonical);
+    }
+
     /// Drop every base and listing: the configuration or the schema changed.
     pub fn clear(&self) {
         self.class_epoch.fetch_add(1, Ordering::SeqCst);
         self.slots().clear();
         self.listings.clear();
+        self.classes.clear();
     }
 
     /// The newest base of `key` that was made under `generation`.
@@ -241,6 +262,9 @@ pub struct CompletionQuery {
     pub config: AnalysisConfig,
     /// The session's configuration generation and schema revision.
     pub generation: (u64, u32),
+    /// The folder whose file events the client reports, when it reports
+    /// them: the class listings under it are kept until an event drops them.
+    pub watched: Option<PathBuf>,
 }
 
 impl CompletionQuery {
@@ -257,43 +281,53 @@ pub struct CompletionAnswer {
     pub base: u64,
 }
 
+/// The engine's request for `query`, with the file `path` as the document.
+fn request<'q>(
+    query: &'q CompletionQuery,
+    path: &'q Path,
+    listing: &'q dyn DirListing,
+    classes: &'q dyn ClassCatalog,
+) -> CompletionRequest<'q> {
+    CompletionRequest {
+        text: &query.text,
+        offset: query.offset,
+        path,
+        keyword_case: query.config.pipeline.style.keyword_case,
+        snippets: query.snippets,
+        call_arguments: query.call_arguments,
+        trigger: query.trigger,
+        config: &query.config.pipeline,
+        listing,
+        classes: Some(classes),
+    }
+}
+
 /// Answer `query`. `Err` when the root of an include cannot be read.
 /// Unguarded: run it inside a panic guard.
 pub fn compute_completion(
     bases: &Arc<Bases>,
     query: &CompletionQuery,
 ) -> Result<CompletionAnswer, String> {
-    fn request<'q>(
-        query: &'q CompletionQuery,
-        path: &'q Path,
-        listing: &'q dyn DirListing,
-    ) -> CompletionRequest<'q> {
-        CompletionRequest {
-            text: &query.text,
-            offset: query.offset,
-            path,
-            keyword_case: query.config.pipeline.style.keyword_case,
-            snippets: query.snippets,
-            call_arguments: query.call_arguments,
-            trigger: query.trigger,
-            config: &query.config.pipeline,
-            listing,
-        }
-    }
     let listing = CachedListing {
         fs: &*query.config.fs,
         cache: &bases.listings,
     };
     let listing: &dyn DirListing = &listing;
+    let catalog = Catalog {
+        listings: &bases.classes,
+        fs: &query.config.fs,
+        watched: query.watched.as_deref(),
+    };
+    let classes: &dyn ClassCatalog = &catalog;
     // A position that reads no analysis needs no base: a `.` that ends a
     // statement must not start one.
     let newest = bases.newest(&query.key, query.generation);
     if !wants_base(
-        &request(query, &query.path, listing),
+        &request(query, &query.path, listing, classes),
         newest.as_deref().map(Base::prior),
     ) {
         return Ok(CompletionAnswer {
-            list: complete(&request(query, &query.path, listing), None),
+            list: complete(&request(query, &query.path, listing, classes), None),
             base: 0,
         });
     }
@@ -305,7 +339,7 @@ pub fn compute_completion(
         let list = match query.key.root {
             // The root no longer reads the include: no list.
             Some(_) => None,
-            None => complete(&request(query, &query.path, listing), None),
+            None => complete(&request(query, &query.path, listing, classes), None),
         };
         return Ok(CompletionAnswer { list, base: 0 });
     };
@@ -316,17 +350,20 @@ pub fn compute_completion(
     let list = with_base(&base, |navigation| {
         let fragment = query.key.root.is_none() && oxabl_workspace::is_include_fragment(&document);
         // Answers about classes that a file change made wrong are dropped.
-        let classes = base.classes.at(bases.class_epoch.load(Ordering::SeqCst));
+        let memo = base.classes.at(bases.class_epoch.load(Ordering::SeqCst));
         let completion = CompletionBase {
             navigation,
             text: &base.text,
             fragment,
             stale,
             tokens: Some(base.tokens()),
-            classes: Some(classes),
+            classes: Some(memo),
             callees: query.fills().then(|| base.callees(navigation)),
         };
-        complete(&request(query, &document, listing), Some(&completion))
+        complete(
+            &request(query, &document, listing, classes),
+            Some(&completion),
+        )
     })
     .flatten();
     Ok(CompletionAnswer {

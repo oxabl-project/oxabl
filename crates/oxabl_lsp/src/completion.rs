@@ -137,6 +137,9 @@ impl Server<'_> {
                 },
                 config: session.database().config().clone(),
                 generation: (session.config_generation(), session.schema_revision()),
+                watched: session
+                    .files_watched()
+                    .then(|| session.root().to_path_buf()),
             };
             Some((session.completion_bases(), query))
         }) else {
@@ -316,6 +319,7 @@ fn render(
         .items
         .into_iter()
         .map(|item| {
+            let command = item_command(item.kind, &item.insert, item.action, options);
             let edit = if options.insert_replace {
                 CompletionTextEdit::InsertAndReplace(InsertReplaceEdit {
                     new_text: item.insert,
@@ -345,8 +349,17 @@ fn render(
                     "kind": data.kind,
                     "member": data.name,
                 })),
+                // The answer moved it to `additional_edits`.
+                ItemData::Using(_) => None,
             };
-            let command = item_command(item.kind, item.action, options);
+            let additional = item
+                .additional_edits
+                .iter()
+                .map(|edit| {
+                    let at = position(edit.at);
+                    TextEdit::new(Range::new(at, at), edit.text.clone())
+                })
+                .collect::<Vec<_>>();
             CompletionItem {
                 filter_text: Some(item.label.clone()),
                 label: item.label,
@@ -355,6 +368,7 @@ fn render(
                 sort_text: Some(item.sort_text),
                 text_edit: Some(edit),
                 insert_text_format: item.snippet.then_some(InsertTextFormat::SNIPPET),
+                additional_text_edits: (!additional.is_empty()).then_some(additional),
                 data,
                 command,
                 ..Default::default()
@@ -397,7 +411,12 @@ fn invalid(id: RequestId, message: &str) -> Response {
     )
 }
 
-fn item_command(kind: ItemKind, action: ItemAction, options: Options) -> Option<Command> {
+fn item_command(
+    kind: ItemKind,
+    insert: &str,
+    action: ItemAction,
+    options: Options,
+) -> Option<Command> {
     let command = |title: &str, command: &str| {
         Some(Command {
             title: title.to_string(),
@@ -408,6 +427,10 @@ fn item_command(kind: ItemKind, action: ItemAction, options: Options) -> Option<
     match action {
         // A directory asks for the list of its entries.
         _ if kind == ItemKind::Folder => command("Suggest", "editor.action.triggerSuggest"),
+        // A package writes its name and a `.`: the next list is its members.
+        _ if kind == ItemKind::Module && insert.ends_with('.') => {
+            command("Suggest", "editor.action.triggerSuggest")
+        }
         ItemAction::ParameterHints => {
             command("Signature help", "editor.action.triggerParameterHints")
         }

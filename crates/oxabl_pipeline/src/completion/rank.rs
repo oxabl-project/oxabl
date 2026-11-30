@@ -89,6 +89,12 @@ fn is_part_start(label: &[u8], at: usize) -> bool {
 pub(crate) mod nearness {
     /// A name of the innermost scope; each outer scope adds one.
     pub const SCOPE: u8 = 0;
+    /// A type the file writes by its simple name.
+    pub const TYPE: u8 = 1;
+    /// A type of another package, which adds a `USING`.
+    pub const TYPE_ELSEWHERE: u8 = 2;
+    /// A package.
+    pub const PACKAGE: u8 = 3;
     /// A member the class inherits: after the names of every scope.
     pub const INHERITED: u8 = 31;
     /// A keyword, a built-in function or a snippet.

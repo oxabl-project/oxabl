@@ -2332,6 +2332,13 @@ impl<'c> Server<'c> {
             .with(|sessions| Some(sessions.get(&self.session_root)?.completion_bases()))
         {
             bases.forget_listings(&changed);
+            let (gone, changed) = class_file_events(&params);
+            if !gone.is_empty() {
+                bases.forget_classes(&gone);
+            }
+            if !changed.is_empty() {
+                bases.refresh_classes(&changed);
+            }
         }
         // A file on disk changed: no session generation says so.
         self.reference_cache.clear();
@@ -2819,6 +2826,37 @@ impl Drop for Server<'_> {
     fn drop(&mut self) {
         self.detach();
     }
+}
+
+/// What `params` says of class files for the type listing of completion: the
+/// paths created or deleted, which drop what they are under, and the class
+/// files changed, which make it stale. A path with no extension may be a
+/// folder, which a client reports alone when it moves or deletes the folder
+/// (or reports nothing for, with a `**/*.cls` glob), so it counts as one.
+fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut gone, mut changed) = (Vec::new(), Vec::new());
+    for event in &params.changes {
+        let Some(path) = uri_to_path(&event.uri) else {
+            continue;
+        };
+        let class = match path.extension() {
+            None => true,
+            Some(ext) => ext.eq_ignore_ascii_case("cls"),
+        };
+        if !class {
+            continue;
+        }
+        match event.typ {
+            lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED => {
+                gone.push(path);
+            }
+            lsp_types::FileChangeType::CHANGED if path.extension().is_some() => {
+                changed.push(path);
+            }
+            _ => {}
+        }
+    }
+    (gone, changed)
 }
 
 /// Best-effort conversion of a `file:` URI to a filesystem path. Returns `None`
