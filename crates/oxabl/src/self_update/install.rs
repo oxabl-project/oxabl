@@ -18,6 +18,11 @@ const ASIDE_PREFIX: &str = ".oxabl-old-";
 
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+/// How many times the start of the downloaded binary is tried while another
+/// process holds it open for writing.
+const BUSY_TRIES: u32 = 50;
+/// The wait between two tries; the longest total wait is about 1 s.
+const BUSY_BACKOFF: Duration = Duration::from_millis(20);
 
 /// A staged file, deleted unless it is renamed away.
 struct Staged(PathBuf);
@@ -49,15 +54,38 @@ fn expected_digest(text: &str, asset: &str) -> Result<String, String> {
     }
 }
 
+/// Starts `<binary> --version`. Another thread of this process that forks
+/// while we hold the file open for writing gives the child a copy of the
+/// descriptor until its own exec, and the kernel then refuses ours with
+/// ETXTBSY. Our file is closed by now, so the refusal passes: try again, a
+/// bounded number of times, for this error only.
+fn spawn_version(binary: &Path) -> std::io::Result<std::process::Child> {
+    let mut tries = 1;
+    loop {
+        let started = Command::new(binary)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match started {
+            Err(e) if is_text_file_busy(&e) && tries < BUSY_TRIES => {
+                tries += 1;
+                std::thread::sleep(BUSY_BACKOFF);
+            }
+            other => return other,
+        }
+    }
+}
+
+fn is_text_file_busy(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ExecutableFileBusy
+}
+
 /// Runs `<binary> --version` for at most 15 s.
 fn version_of(binary: &Path) -> Result<String, String> {
-    let mut child = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start the downloaded binary: {e}"))?;
+    let mut child =
+        spawn_version(binary).map_err(|e| format!("cannot start the downloaded binary: {e}"))?;
     let deadline = Instant::now() + VERSION_TIMEOUT;
     loop {
         match child.try_wait() {
@@ -326,6 +354,35 @@ mod zip_tests {
             assert_eq!(std::fs::read(setup.target()).unwrap(), body, "{method:?}");
             assert_eq!(setup.files(), ["oxabl.exe"], "{method:?}");
         }
+    }
+
+    /// Many threads write a script and start it at once, as parallel installs
+    /// do. A fork on one thread holds the write descriptor of another.
+    #[test]
+    #[cfg(unix)]
+    fn parallel_writes_and_starts_never_meet_a_busy_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let busy = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|scope| {
+            for thread in 0..16 {
+                let (dir, busy) = (dir.path(), &busy);
+                scope.spawn(move || {
+                    for round in 0..25 {
+                        let path = dir.join(format!("run-{thread}-{round}"));
+                        std::fs::write(&path, script("1.0.0")).unwrap();
+                        make_executable(&path).unwrap();
+                        match version_of(&path) {
+                            Ok(said) => assert_eq!(said, "oxabl 1.0.0"),
+                            Err(e) if e.contains("Text file busy") => {
+                                busy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(busy.into_inner(), 0, "starts refused as busy");
     }
 
     #[test]
