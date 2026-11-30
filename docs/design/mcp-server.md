@@ -29,7 +29,7 @@ Three threads serve the connection, so a call that waits never blocks the protoc
 - The protocol thread reads the queue. It answers `initialize` and `ping` at once, reads a cancellation, and passes `tools/list` and `tools/call` to the worker.
 - The worker runs the calls one at a time, because the server has one connection to the daemon. It looks at the cancellation of the running call every 100 ms while it waits.
 
-When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call.
+When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call. The language server does: it gives each `oxabl/tool` call a cancel flag that `$/cancelRequest` and the end of the client set, and a call of the workspace (`check` with no path, `effects`, `references`) reads it before each file (`vscode-extension.md`, "Language model tools").
 
 ## Reaching the daemon
 
@@ -64,7 +64,7 @@ A `path` is absolute, or relative to the workspace root, and the file it names (
 | `references` | `path`, `line`, `column`, `include_declaration?` | The uses of the name across the workspace, and one `incomplete:` line for each reason the list can miss one. |
 | `hover` | `path`, `line`, `column` | The Markdown of the hover, with the effects of a routine. |
 | `outline` | `path` | The declarations of the file, nested, with lines. |
-| `workspace_symbols` | `query`, `limit?` | The programs, classes, procedures, functions and tables whose name matches. `limit` is 50 by default and at most 200. |
+| `workspace_symbols` | `query`, `limit?`, `exact?` | The programs, classes, procedures, functions and tables whose name contains the query, or with `exact`, is the query (case is ignored; the limit then applies to the rows of that name only). `limit` is 50 by default and at most 200. |
 | `explain` | `path`, `line?` | The text of `oxabl explain`. |
 | `expand` | `path` | The compilation unit after preprocessing, as the parser reads it, with a `note:` line for each include that it could not read. |
 | `effects` | `table`, `limit?` | The routines of the workspace that read, write or lock the table: `file:line  routine: operations`, from each routine's own statements. `limit` is 50 by default and at most 200. The walk stops after 25 s, like `check`, and says how many files it analysed. |

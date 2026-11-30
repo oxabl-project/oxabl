@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::db::{
     AnalysisConfig, AnalysisDatabase, Buffer, IndexHandle, SchemaHandle, changed_on_disk,
@@ -32,6 +33,8 @@ pub(super) struct Unit<'h> {
     pub overlay: HashMap<PathBuf, Arc<str>>,
     /// What the resolution of the configuration said, in words.
     pub warnings: Arc<Vec<String>>,
+    /// Set when the client no longer wants the answer.
+    pub cancel: &'h AtomicBool,
 }
 
 /// One snapshot of the session's database, for one read.
@@ -49,7 +52,11 @@ impl<'h> Unit<'h> {
     /// installed one, or when the files of one that the tools installed changed.
     /// The index bumps each file that changed on disk since it was read, so an edit
     /// that no editor announced is still seen.
-    pub(super) fn open(host: &'h SessionHost, root: &Path) -> Result<Self, String> {
+    pub(super) fn open(
+        host: &'h SessionHost,
+        root: &Path,
+        cancel: &'h AtomicBool,
+    ) -> Result<Self, String> {
         prepare(host, root);
         let (config, overlay, warnings) = host.with(|sessions| {
             let session = sessions.for_root(root);
@@ -69,7 +76,13 @@ impl<'h> Unit<'h> {
             config,
             overlay,
             warnings,
+            cancel,
         })
+    }
+
+    /// Whether the client cancelled the call. A walk over files asks before each.
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 
     /// A snapshot of the session. The caller drops it before it asks the host for

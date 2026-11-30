@@ -2,17 +2,15 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_daemon_protocol::ToolResult;
 
 use super::text::{Lines, Report};
 use super::unit::Unit;
+use super::{CANCELLED, workspace_budget};
 use crate::db::{ExpansionInspection, compute_expansion_inspection};
-
-/// The longest a check of the workspace runs before it stops and says how far it got.
-const WORKSPACE_BUDGET: Duration = Duration::from_secs(25);
 
 /// More finding lines than any answer holds: a check of the workspace stops
 /// analysing once it has them.
@@ -95,13 +93,17 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     let extensions = &unit.config.pipeline.root_extensions;
     let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
     let started = Instant::now();
+    let budget = workspace_budget(&unit.root);
     let mut report = Report::new();
     let mut tally = Tally::default();
     let (mut checked, mut with_findings) = (0, 0);
     let mut unreadable: Vec<String> = Vec::new();
     let mut body = Vec::new();
     for file in &files {
-        if started.elapsed() > WORKSPACE_BUDGET {
+        if unit.cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        if started.elapsed() >= budget {
             break;
         }
         match inspect(unit, file) {
@@ -134,7 +136,7 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
         report.push(&format!(
             "Stopped after {checked} files (a limit of {} s or of the answer's size). Check a \
              subfolder's files one at a time for the rest.",
-            WORKSPACE_BUDGET.as_secs()
+            budget.as_secs()
         ));
         report.mark_limited();
     }

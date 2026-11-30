@@ -28,7 +28,13 @@ const MAIN: &str = "{defs.i}\n\
     RUN greet.\n";
 
 fn tree() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    tree_named("ws-")
+}
+
+/// A tree whose directory name starts with `prefix`, so that a marker in it
+/// reaches the server through the path of the root.
+fn tree_named(prefix: &str) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     let files = [
         ("oxabl.toml", CONFIG),
         ("shop.df", SCHEMA),
@@ -136,4 +142,92 @@ fn a_bad_call_is_an_error_response_and_an_unanswerable_one_a_tool_error() {
     );
     let missing = tool(&mut session, json!({"tool": "expand", "path": "gone.p"}));
     assert_eq!(missing["is_error"], true, "{missing}");
+}
+
+/// A call that holds for `ms` before it answers: the marker is read from the
+/// text of the call, in test builds only.
+fn held(ms: u32) -> Value {
+    json!({"tool": "workspace_symbols", "query": format!("OXABL-TEST-HOLD:daemon.tool@{ms}")})
+}
+
+fn send_call(session: &mut Session, call: Value) -> u64 {
+    let id = session.next_request_id();
+    session.send(json!({"jsonrpc": "2.0", "id": id, "method": "oxabl/tool", "params": call}));
+    id
+}
+
+fn cancel(session: &mut Session, id: u64) {
+    session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
+}
+
+#[test]
+fn a_cancelled_call_answers_request_cancelled_and_the_place_is_free_again() {
+    let dir = tree();
+    let mut session = Session::start(dir.path());
+    let id = send_call(&mut session, held(1500));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cancel(&mut session, id);
+    let answer = session.wait_for(|m| m["id"] == json!(id));
+    assert_eq!(answer["error"]["code"], -32800, "{answer}");
+
+    let again = tool(
+        &mut session,
+        json!({"tool": "workspace_symbols", "query": "greet"}),
+    );
+    assert_eq!(again["is_error"], false, "{again}");
+}
+
+#[test]
+fn a_call_over_the_limit_of_the_workspace_is_refused_until_one_ends() {
+    let dir = tree_named("ws-OXABL-TEST-BOUND:lsp.tool-calls@1-");
+    let mut session = Session::start(dir.path());
+    let first = send_call(&mut session, held(1500));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let second = send_call(&mut session, json!({"tool": "outline", "path": "main.p"}));
+    let refused = session.wait_for(|m| m["id"] == json!(second));
+    assert_eq!(refused["error"]["code"], -32803, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("at the same time"), "{refused}");
+
+    let done = session.wait_for(|m| m["id"] == json!(first));
+    assert!(
+        done.get("result").is_some(),
+        "the first call is not hurt: {done}"
+    );
+    let third = tool(&mut session, json!({"tool": "outline", "path": "main.p"}));
+    assert_eq!(third["is_error"], false, "the place is free again: {third}");
+}
+
+/// The extension finds the place of a name by reading these rows
+/// (`clients/vscode/src/lmToolsModel.ts`, `SYMBOL_ROW`): a change of their form
+/// fails here, and not only in an editor.
+#[test]
+fn workspace_symbol_rows_have_the_form_that_the_extension_reads() {
+    let dir = tree();
+    let mut session = Session::start(dir.path());
+    for exact in [false, true] {
+        let found = tool(
+            &mut session,
+            json!({"tool": "workspace_symbols", "query": "GREET", "exact": exact}),
+        );
+        assert_eq!(found["is_error"], false, "{found}");
+        let rows: Vec<&str> = found["text"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("greet"))
+            .collect();
+        assert_eq!(rows, ["procedure greet  main.p:2:11"], "exact: {exact}");
+    }
+    let table = tool(
+        &mut session,
+        json!({"tool": "workspace_symbols", "query": "Customer", "exact": true}),
+    );
+    assert!(
+        table["text"]
+            .as_str()
+            .unwrap()
+            .contains("table customer  (database table)"),
+        "{table}"
+    );
 }

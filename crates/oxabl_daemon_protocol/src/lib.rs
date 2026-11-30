@@ -623,8 +623,13 @@ pub enum ToolCall {
     },
     /// The declarations of one file, nested.
     Outline { path: String },
-    /// The workspace symbols whose name matches `query`.
-    WorkspaceSymbols { query: String, limit: Option<u32> },
+    /// The workspace symbols whose name matches `query`: contains it, or with
+    /// `exact` is it (case is ignored).
+    WorkspaceSymbols {
+        query: String,
+        limit: Option<u32>,
+        exact: Option<bool>,
+    },
     /// The database effects of one program, as `oxabl explain` gives them.
     Explain { path: String, line: Option<u32> },
     /// The compilation unit of one file after preprocessing, as the parser reads it.

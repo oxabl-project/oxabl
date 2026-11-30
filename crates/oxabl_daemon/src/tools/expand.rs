@@ -1,5 +1,7 @@
 //! The `expand` tool: a file's compilation unit after preprocessing.
 
+use std::collections::BTreeSet;
+
 use oxabl_daemon_protocol::ToolResult;
 
 use super::check::inspect;
@@ -15,22 +17,22 @@ pub(super) fn expand(unit: &Unit<'_>, path: &str) -> Result<ToolResult, String> 
             unit.display(&file)
         ));
     };
-    let mut notes = Vec::new();
+    // One note for each include, whichever list names it and in whatever order.
+    let mut notes = BTreeSet::new();
     for include in expanded
         .unresolved_includes()
         .iter()
         .chain(expanded.nested_unresolved_includes())
     {
-        notes.push(format!("include `{}` was not found", include.name));
+        notes.insert(format!("include `{}` was not found", include.name));
     }
     for include in expanded.unreadable_includes() {
-        notes.push(format!(
+        notes.insert(format!(
             "include `{}` could not be read ({})",
             include.name,
             unit.display(&include.path)
         ));
     }
-    notes.dedup();
     let mut report = Report::new();
     report.push(&format!(
         "Expanded compilation unit of {}: includes, `&IF` branches and `{{&name}}` references \

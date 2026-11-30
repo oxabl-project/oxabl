@@ -518,6 +518,49 @@ fn expand_and_effects_answer_from_the_same_analysis() {
     assert!(none.starts_with("No routine of the"), "got {none}");
 }
 
+/// The same question asked through `oxabl mcp` and through the language server
+/// (the route of an editor's language model tools), over one tree with no unsaved
+/// buffer, gets the same text and the same error state.
+#[test]
+fn mcp_and_the_language_server_give_the_same_answers() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let mut lsp = session::Session::start(&workspace.root);
+    let place = json!({"path": "main.p", "line": 12, "column": 5});
+    let calls = [
+        json!({"tool": "check", "path": "main.p"}),
+        json!({"tool": "check", "path": "broken.p"}),
+        json!({"tool": "expand", "path": "main.p"}),
+        json!({"tool": "expand", "path": "needs_inc.p"}),
+        json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "explain", "path": "main.p"}),
+        json!({"tool": "outline", "path": "main.p"}),
+        json!({"tool": "workspace_symbols", "query": "greet"}),
+        json!({"tool": "definition", "path": place["path"], "line": 12, "column": 5}),
+        json!({"tool": "references", "path": place["path"], "line": 12, "column": 5}),
+        json!({"tool": "hover", "path": place["path"], "line": 12, "column": 5}),
+        json!({"tool": "expand", "path": "gone.p"}),
+    ];
+    for call in calls {
+        let name = call["tool"].as_str().unwrap();
+        let mut arguments = call.clone();
+        arguments.as_object_mut().unwrap().remove("tool");
+        let through_mcp = mcp.call(name, arguments);
+        let answer = lsp.request("oxabl/tool", call.clone());
+        assert!(answer.get("error").is_none(), "{call}: {answer}");
+        let through_lsp = &answer["result"];
+        assert_eq!(
+            through_mcp["content"][0]["text"], through_lsp["text"],
+            "the text of {call} differs"
+        );
+        assert_eq!(
+            through_mcp["isError"], through_lsp["is_error"],
+            "the error state of {call} differs"
+        );
+    }
+}
+
 #[test]
 fn an_unknown_tool_and_bad_arguments_are_mcp_errors() {
     let workspace = Workspace::new();

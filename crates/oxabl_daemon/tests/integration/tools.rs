@@ -74,7 +74,13 @@ impl Daemon {
 }
 
 fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    workspace_named("ws-", files)
+}
+
+/// A workspace whose directory name starts with `prefix`, so a marker in it
+/// reaches the tools through the path of the root.
+fn workspace_named(prefix: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     for (name, text) in files {
         fs::write(dir.path().join(name), text).unwrap();
     }
@@ -270,6 +276,184 @@ fn effects_stops_at_its_limit_and_says_so() {
     assert!(!two.text.contains("procedure p3:"), "got {}", two.text);
     let empty = daemon.tool(json!({"tool": "effects", "table": "  "}));
     assert!(empty.is_error, "got {}", empty.text);
+}
+
+const CONFIG: &str = "[workspace]\nname = \"x\"\n[workspace.sources]\ninclude_paths = [\".\"]\n";
+
+/// Three programs that each read `Customer` in a routine of their own.
+fn three_programs() -> tempfile::TempDir {
+    let body = |n: u32| {
+        format!("PROCEDURE p{n}:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n")
+    };
+    workspace(&[("a.p", &body(1)), ("b.p", &body(2)), ("c.p", &body(3))])
+}
+
+#[test]
+fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
+    let dir = workspace_named(
+        "ws-OXABL-TEST-LIMIT:daemon.workspace-budget@0-",
+        &[
+            (
+                "a.p",
+                "PROCEDURE p1:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n",
+            ),
+            ("b.p", "MESSAGE 1.\n"),
+        ],
+    );
+    let mut daemon = Daemon::start(dir.path());
+    let effects = daemon.tool(json!({"tool": "effects", "table": "customer"}));
+    assert!(!effects.is_error, "got {}", effects.text);
+    assert!(
+        effects.text.contains("Stopped after 0 files"),
+        "got {}",
+        effects.text
+    );
+    assert!(
+        effects.text.contains("can miss routines"),
+        "got {}",
+        effects.text
+    );
+    assert!(effects.truncated, "a stopped walk is a cut answer");
+    let check = daemon.tool(json!({"tool": "check"}));
+    assert!(!check.is_error, "got {}", check.text);
+    assert!(
+        check.text.contains("Stopped after 0 files"),
+        "got {}",
+        check.text
+    );
+    assert!(check.truncated, "a stopped walk is a cut answer");
+}
+
+#[test]
+fn a_file_that_cannot_be_analysed_is_counted_and_says_the_list_can_miss_routines() {
+    let dir = workspace(&[(
+        "a.p",
+        "PROCEDURE p1:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n",
+    )]);
+    // Bytes that are no text: the file gives no unit.
+    fs::write(dir.path().join("broken.p"), [0xFF_u8, 0xFE, b'M', 0xC3]).unwrap();
+    let mut daemon = Daemon::start(dir.path());
+    let effects = daemon.tool(json!({"tool": "effects", "table": "customer"}));
+    assert!(!effects.is_error, "got {}", effects.text);
+    assert!(
+        effects.text.contains("1 file could not be analysed"),
+        "got {}",
+        effects.text
+    );
+    assert!(
+        effects.text.contains("a.p:1  procedure p1:"),
+        "got {}",
+        effects.text
+    );
+}
+
+#[test]
+fn a_cancelled_call_stops_at_its_next_file() {
+    let dir = three_programs();
+    let daemon = Daemon::start(dir.path());
+    let ask = |call: Value, cancelled: bool| {
+        let flag = AtomicBool::new(cancelled);
+        let answer = oxabl_daemon::tools::answer(&daemon.host, &daemon.root, call, &flag)
+            .unwrap_or_else(|error| panic!("the tool failed: {error}"));
+        serde_json::from_value::<ToolResult>(answer).unwrap()
+    };
+    for call in [
+        json!({"tool": "check"}),
+        json!({"tool": "effects", "table": "customer"}),
+    ] {
+        let running = ask(call.clone(), false);
+        assert!(!running.is_error, "{call}: got {}", running.text);
+        let stopped = ask(call.clone(), true);
+        assert!(stopped.is_error, "{call}: got {}", stopped.text);
+        assert_eq!(stopped.text, "the call was cancelled", "{call}");
+    }
+    let place = json!({"tool": "references", "path": "a.p", "line": 1, "column": 11});
+    let stopped = ask(place, true);
+    assert!(stopped.is_error, "got {}", stopped.text);
+    assert_eq!(stopped.text, "the call was cancelled");
+}
+
+#[test]
+fn qualified_unknown_table_names_match_and_an_include_routine_is_listed_once() {
+    let routine = "PROCEDURE inc:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n";
+    let dir = workspace(&[
+        ("oxabl.toml", CONFIG),
+        ("lib.i", routine),
+        ("a.p", "{lib.i}\nFIND FIRST shop.Order NO-LOCK NO-ERROR.\n"),
+        ("b.p", "{lib.i}\nMESSAGE 1.\n"),
+        ("c.p", "{lib.i}\nMESSAGE 2.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let order = daemon.tool(json!({"tool": "effects", "table": "order"}));
+    assert!(!order.is_error, "got {}", order.text);
+    assert!(
+        order.text.starts_with("1 routine in 1 file use `order`"),
+        "a qualified name of an unknown table matches: {}",
+        order.text
+    );
+    let customer = daemon.tool(json!({"tool": "effects", "table": "customer"}));
+    assert!(
+        customer
+            .text
+            .starts_with("1 routine in 1 file use `customer`"),
+        "three programs include the routine, and it is one routine: {}",
+        customer.text
+    );
+    assert!(
+        customer
+            .text
+            .contains("lib.i:1  procedure inc: read NO-LOCK"),
+        "the routine is shown in the include file: {}",
+        customer.text
+    );
+}
+
+#[test]
+fn expand_names_an_include_once_whichever_way_it_is_listed() {
+    let dir = workspace(&[
+        ("oxabl.toml", CONFIG),
+        ("a.p", "{x.i}\n{y.i}\n{x.i}\n{y.i}\nMESSAGE 1.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let reduced = daemon.tool(json!({"tool": "expand", "path": "a.p"}));
+    assert!(!reduced.is_error, "got {}", reduced.text);
+    for name in ["x.i", "y.i"] {
+        let note = format!("note: include `{name}` was not found");
+        assert_eq!(
+            reduced.text.matches(&note).count(),
+            1,
+            "got {}",
+            reduced.text
+        );
+    }
+}
+
+#[test]
+fn an_exact_symbol_query_is_not_cut_by_longer_names() {
+    let names: String = (0..60)
+        .map(|n| format!("PROCEDURE get{n:02}:\nEND PROCEDURE.\n"))
+        .collect();
+    let dir = workspace(&[
+        ("oxabl.toml", CONFIG),
+        ("a.p", &format!("{names}PROCEDURE get:\nEND PROCEDURE.\n")),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let all = daemon.tool(json!({"tool": "workspace_symbols", "query": "get", "limit": 1}));
+    assert!(
+        all.truncated,
+        "a one-row limit cuts the substring match: {}",
+        all.text
+    );
+    let exact = daemon
+        .tool(json!({"tool": "workspace_symbols", "query": "GET", "limit": 1, "exact": true}));
+    assert!(!exact.is_error, "got {}", exact.text);
+    assert!(!exact.truncated, "one name is one row: {}", exact.text);
+    assert!(
+        exact.text.contains("procedure get  a.p:"),
+        "got {}",
+        exact.text
+    );
+    assert!(!exact.text.contains("get01"), "got {}", exact.text);
 }
 
 #[test]

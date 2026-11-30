@@ -36,6 +36,9 @@ mod navigate;
 mod text;
 mod unit;
 
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
 use oxabl_daemon_protocol::{ToolCall, ToolResult, method};
 use serde_json::{Value, json};
 
@@ -55,20 +58,40 @@ fn call(
     params: Value,
 ) -> Result<Value, MethodError> {
     let root = context.workspace_root()?.to_path_buf();
-    answer(host, &root, params)
+    // A socket client sends one call at a time and has no way to cancel it.
+    answer(host, &root, params, &AtomicBool::new(false))
+}
+
+/// The most a call of the whole workspace (`check` with no path, `effects`) runs
+/// before it stops and says how far it got. A test moves it with
+/// `OXABL-TEST-LIMIT:daemon.workspace-budget@<ms>` in the path of the root.
+const WORKSPACE_BUDGET: Duration = Duration::from_secs(25);
+
+/// The text a call that `cancel` stopped answers with.
+const CANCELLED: &str = "the call was cancelled";
+
+/// [`WORKSPACE_BUDGET`], or the limit that a test build's root path asks for.
+fn workspace_budget(root: &std::path::Path) -> Duration {
+    oxabl_common::injected_limit_at("daemon.workspace-budget", &root.to_string_lossy())
+        .unwrap_or(WORKSPACE_BUDGET)
 }
 
 /// The answer to an `oxabl/tool` request for the workspace `root`: `params` is a
 /// [`ToolCall`], and the answer a [`ToolResult`] as JSON. The language server serves
 /// the same request to an editor's language model tools through this function.
+///
+/// `cancel` is set by a client that no longer wants the answer. A call that walks
+/// the workspace (`check`, `effects`, `references`) reads it before each file and
+/// ends with a tool error; the caller decides what the client sees.
 pub fn answer(
     host: &SessionHost,
     root: &std::path::Path,
     params: Value,
+    cancel: &AtomicBool,
 ) -> Result<Value, MethodError> {
     inject_for_tests(&params);
     let call: ToolCall = serde_json::from_value(params).map_err(MethodError::invalid_params)?;
-    let result = match run(host, root, call) {
+    let result = match run(host, root, call, cancel) {
         Ok(result) => result,
         Err(reason) => ToolResult {
             text: reason,
@@ -97,8 +120,13 @@ fn inject_for_tests(params: &Value) {
     oxabl_common::abort_if_injected(site, &text);
 }
 
-fn run(host: &SessionHost, root: &std::path::Path, call: ToolCall) -> Result<ToolResult, String> {
-    let unit = Unit::open(host, root)?;
+fn run(
+    host: &SessionHost,
+    root: &std::path::Path,
+    call: ToolCall,
+    cancel: &AtomicBool,
+) -> Result<ToolResult, String> {
+    let unit = Unit::open(host, root, cancel)?;
     match call {
         ToolCall::Check { path } => check::check(&unit, path.as_deref()),
         ToolCall::Definition { path, line, column } => {
@@ -118,9 +146,11 @@ fn run(host: &SessionHost, root: &std::path::Path, call: ToolCall) -> Result<Too
         ),
         ToolCall::Hover { path, line, column } => navigate::hover(&unit, &path, line, column),
         ToolCall::Outline { path } => browse::outline(&unit, &path),
-        ToolCall::WorkspaceSymbols { query, limit } => {
-            browse::workspace_symbols(&unit, &query, limit)
-        }
+        ToolCall::WorkspaceSymbols {
+            query,
+            limit,
+            exact,
+        } => browse::workspace_symbols(&unit, &query, limit, exact.unwrap_or(false)),
         ToolCall::Explain { path, line } => browse::explain(&unit, &path, line),
         ToolCall::Expand { path } => expand::expand(&unit, &path),
         ToolCall::Effects { table, limit } => effects::effects(&unit, &table, limit),
@@ -236,6 +266,10 @@ fn symbols_tool() -> Value {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Part of a name. Case is ignored."},
+                "exact": {
+                    "type": "boolean",
+                    "description": "Only the symbols whose whole name is the query. Default false."
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,

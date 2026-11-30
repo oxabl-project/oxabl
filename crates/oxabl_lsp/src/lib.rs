@@ -1533,6 +1533,8 @@ struct Server<'c> {
     outlines: document_symbol::OutlineCache,
     /// The compile views that run for this client.
     compile_views: compile_view::Views,
+    /// The tool calls that run for this client.
+    tool_calls: tools::Calls,
     /// The folding and selection facts of each open buffer, for its version.
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
@@ -1655,6 +1657,7 @@ impl<'c> Server<'c> {
             outline_settings: outline,
             outlines: document_symbol::OutlineCache::default(),
             compile_views: compile_view::Views::new(),
+            tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
             contexts: includer_context::Contexts::default(),
@@ -1795,7 +1798,7 @@ impl<'c> Server<'c> {
                                     req,
                                     self.host.clone(),
                                     self.session_root.clone(),
-                                    self.connection.sender.clone(),
+                                    (&self.tool_calls, self.connection.sender.clone()),
                                 );
                             } else if oxabl_common::INJECTION_ENABLED
                                 && req.method == TEST_LEX_PARSE_METHOD
@@ -2024,6 +2027,7 @@ impl<'c> Server<'c> {
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
                     self.compile_views.cancel(&id);
+                    self.tool_calls.cancel(&id);
                 }
             }
             DidOpenTextDocument::METHOD => {
@@ -2721,6 +2725,7 @@ impl<'c> Server<'c> {
             return;
         }
         self.compile_views.cancel_all();
+        self.tool_calls.cancel_all();
         let keys: Vec<String> = self
             .documents
             .uris()
