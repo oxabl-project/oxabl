@@ -1,8 +1,8 @@
 //! The routines of a text: where a declared name is visible.
 //!
-//! A variable, a parameter or a `CATCH` name that a routine declares hides a
-//! class of the same name only inside that routine. A declaration outside every
-//! routine is visible in the whole text.
+//! A variable, a parameter or a `CATCH` name that a routine or a trigger block
+//! declares hides a class of the same name only inside it. A declaration
+//! outside every routine is visible in the whole text.
 
 use oxabl_ast::StatementKind;
 use oxabl_parser::Program;
@@ -36,7 +36,8 @@ impl Scopes {
                 | StatementKind::Method { .. }
                 | StatementKind::Constructor { .. }
                 | StatementKind::Destructor { .. }
-                | StatementKind::Catch { .. } => ranges.push(span(stmt.span)),
+                | StatementKind::Catch { .. }
+                | StatementKind::On { .. } => ranges.push(span(stmt.span)),
                 StatementKind::Property(property) => {
                     ranges.extend(property.get_span.into_iter().map(span));
                     ranges.extend(property.set_span.into_iter().map(span));

@@ -314,16 +314,19 @@ fn dynamic_forms_keep_every_unused_using() {
 }
 
 #[test]
-fn dynamic_cast_with_a_computed_type_keeps_every_unused_using() {
+fn dynamic_cast_and_dynamic_property_keep_every_unused_using() {
     for form in [
         "o = DYNAMIC-CAST(x, cn).",
         "o = DYNAMIC-CAST(x, \"a\" + cn).",
+        "o = DYNAMIC-CAST(x, \"Unrelated\").",
+        "o = DYNAMIC-PROPERTY(\"Unrelated\", \"P\").",
     ] {
         let text = format!("USING app.util.Helper.\n\n{form}\n");
         let (after, out) = organized(&text);
         assert_eq!(after, text, "{form}");
         assert!(
-            out.stderr.contains("DYNAMIC-CAST has a type name"),
+            out.stderr.contains("DYNAMIC-CAST can name")
+                || out.stderr.contains("DYNAMIC-PROPERTY can read"),
             "{form}: {}",
             out.stderr
         );
@@ -528,6 +531,32 @@ fn a_wildcard_stays_while_a_type_name_may_come_from_an_unlisted_class() {
         assert_eq!(after, text, "{body}");
         assert!(out.stderr.contains("`third`"), "{body}: {}", out.stderr);
     }
+    // A run-time type name: no word of a `USING` shows it.
+    for body in [
+        "o = DYNAMIC-CAST(x, \"Third\").\n",
+        "o = DYNAMIC-CAST(x, cName).\n",
+        "o = DYNAMIC-PROPERTY(\"Third\", \"P\").\n",
+    ] {
+        let text = format!("USING lib.util.*.\n\n{body}");
+        let (after, out) = project.organize(&text);
+        assert_eq!(after, text, "{body}");
+        assert!(out.stderr.contains("DYNAMIC-"), "{body}: {}", out.stderr);
+    }
+}
+
+#[test]
+fn a_class_does_not_resolve_its_own_simple_name() {
+    // Measured: `AS Foo` in `CLASS app.y.Foo` is `lib.util.Foo` while the wildcard
+    // stands, so the wildcard stays although the listing has no `Foo` in it.
+    let project = Project::with_unlisted_classes();
+    let text = "USING lib.util.*.\n\nCLASS app.y.Foo:\n  DEFINE PRIVATE VARIABLE f AS Foo NO-UNDO.\nEND CLASS.\n";
+    let (after, out) = project.organize(text);
+    assert_eq!(after, text);
+    assert!(out.stderr.contains("`foo`"), "{}", out.stderr);
+    // The fully qualified own name resolves with no help of the wildcard.
+    let text = "USING lib.util.*.\n\nCLASS app.y.Foo:\n  DEFINE PRIVATE VARIABLE f AS app.y.Foo NO-UNDO.\nEND CLASS.\n";
+    let (after, _) = project.organize(text);
+    assert!(!after.contains("lib.util"), "{after}");
 }
 
 #[test]
@@ -700,6 +729,8 @@ fn a_declared_name_hides_a_class_only_where_it_is_visible() {
         format!("USING lib.util.*.\n\n{routine}END PROCEDURE.\n\nLogger:Info(\"x\").\n"),
         // Another routine.
         format!("USING lib.util.*.\n\n{routine}END.\nPROCEDURE q:\n  Logger:Info(\"x\").\nEND.\n"),
+        // The variable of a trigger block belongs to the trigger.
+        "USING lib.util.*.\n\nON CHOOSE OF b DO:\n  DEFINE VARIABLE Logger AS CHARACTER NO-UNDO.\nEND.\nLogger:Info(\"x\").\n".to_string(),
         // A `CATCH` name and a temp-table field.
         "USING lib.util.*.\n\nCATCH Logger AS Progress.Lang.Error:\nEND CATCH.\nLogger:Info(\"x\").\n".to_string(),
         "USING lib.util.*.\n\nDEFINE TEMP-TABLE tt FIELD Logger AS CHARACTER.\nLogger:Info(\"x\").\n".to_string(),
@@ -710,6 +741,8 @@ fn a_declared_name_hides_a_class_only_where_it_is_visible() {
     }
     // In its own routine, and at the top of the file, the variable hides it.
     for text in [
+        "USING lib.util.*.\n\nON CHOOSE OF b DO:\n  DEFINE VARIABLE Logger AS HANDLE NO-UNDO.\n  Logger:Info(\"x\").\nEND.\n"
+            .to_string(),
         format!("USING lib.util.*.\n\n{routine}  Logger:Info(\"x\").\nEND.\n"),
         "USING lib.util.*.\n\nDEFINE VARIABLE Logger AS HANDLE NO-UNDO.\nLogger:Info(\"x\").\n"
             .to_string(),

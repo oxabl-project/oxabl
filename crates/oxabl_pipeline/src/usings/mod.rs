@@ -307,10 +307,10 @@ impl Resolver {
     /// Whether `name` (lower case) is a class that the file reaches with no
     /// help of the wildcard whose statement is at `at`. The compiler gives an
     /// explicit import the name whatever the order, and a wildcard the name
-    /// before the unnamed package and `Progress.Lang`; it never looks in the
-    /// package of the file. So an undotted name resolves through an explicit
-    /// import, the class the file declares, or an earlier wildcard that lists
-    /// it (the first match wins).
+    /// before the unnamed package and `Progress.Lang`; it looks neither in the
+    /// package of the file nor at the simple name of the class the file
+    /// declares. So an undotted name resolves through an explicit import or an
+    /// earlier wildcard that lists it (the first match wins).
     fn resolves(&self, name: &str, at: usize) -> bool {
         if name.contains('.') {
             return self.listed.contains(name)
@@ -318,9 +318,6 @@ impl Resolver {
                 || self.own.as_deref() == Some(name);
         }
         self.explicit.contains(name)
-            || self.own.as_deref().is_some_and(|own| {
-                own == name || own.rsplit_once('.').is_some_and(|(_, last)| last == name)
-            })
             || self
                 .wildcards
                 .iter()
@@ -413,7 +410,7 @@ impl Judge<'_> {
         }
         if wildcard && let Some(name) = self.unresolved(chunk.stmt.0) {
             return Verdict::Keep(format!(
-                "`{name}` is written and no explicit import, earlier wildcard or class of the file gives it"
+                "`{name}` is written and no explicit import or earlier wildcard gives it"
             ));
         }
         if wildcard && self.untaken_define {

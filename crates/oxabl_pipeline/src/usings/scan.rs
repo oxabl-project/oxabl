@@ -117,8 +117,11 @@ fn dynamic_form(text: &str, tokens: &[Token], i: usize, out: &mut Scan) {
         Kind::DynamicInvoke => "DYNAMIC-INVOKE can call a class by its name",
         Kind::DynamicEnum => "DYNAMIC-ENUM can read an enum by its name",
         Kind::Cast if computed_cast(text, tokens, i) => "CAST has a type that is not a plain name",
-        _ if word.eq_ignore_ascii_case("DYNAMIC-CAST") && computed_dynamic_cast(tokens, i) => {
-            "DYNAMIC-CAST has a type name that is known at run time"
+        _ if word.eq_ignore_ascii_case("DYNAMIC-CAST") => {
+            "DYNAMIC-CAST can name a class by a type name"
+        }
+        _ if word.eq_ignore_ascii_case("DYNAMIC-PROPERTY") => {
+            "DYNAMIC-PROPERTY can read a static property by a type name"
         }
         _ if word.eq_ignore_ascii_case("GetClass") && on_class(text, tokens, i) => {
             "Progress.Lang.Class:GetClass finds a class by its name"
@@ -196,19 +199,6 @@ fn computed_cast(text: &str, tokens: &[Token], i: usize) -> bool {
     previous_end.is_none()
 }
 
-/// Whether the `DYNAMIC-CAST` at `i` has a second argument that is not one
-/// string literal. A literal is a string, so the string rule reads its words.
-fn computed_dynamic_cast(tokens: &[Token], i: usize) -> bool {
-    let Some(argument) = second_argument(tokens, i) else {
-        return true;
-    };
-    let mut parts = argument.iter().filter(|t| t.kind != Kind::Comment);
-    !matches!(
-        (parts.next(), parts.next()),
-        (Some(t), None) if t.kind == Kind::StringLiteral
-    )
-}
-
 /// Note a `{&name}` or `{1}` that is part of a word, or stands where a type name
 /// goes.
 fn glued_reference(text: &str, tokens: &[Token], i: usize, out: &mut Scan) {
@@ -273,7 +263,8 @@ mod tests {
         assert!(reason("o = CAST(x, a.b.Foo).").is_none());
         assert!(reason("o = CAST(x, Foo).").is_none());
         assert!(reason("o = DYNAMIC-CAST(x, n).").is_some());
-        assert!(reason("o = DYNAMIC-CAST(x, \"Foo\").").is_none());
+        assert!(reason("o = DYNAMIC-CAST(x, \"Foo\").").is_some());
+        assert!(reason("o = DYNAMIC-PROPERTY(\"Foo\", \"P\").").is_some());
         assert!(reason("c = Class:GetClass(n).").is_some());
         assert!(reason("c = x:GetClass():TypeName.").is_none());
         assert!(reason("c = Xclass:GetClass(n).").is_none());
