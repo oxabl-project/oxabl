@@ -58,4 +58,32 @@ nav.mkdir(parents=True, exist_ok=True)
     "\0" + df + "\0DEFINE VARIABLE fromInc AS INTEGER NO-UNDO.\nfromInc = 1.\n")
 (nav / "shape-broken-df").write_text(
     "FIND FIRST company.\nDISPLAY company.company.\n\0ADD TABLE \"company\nADD FIELD \"company\" OF\n\0")
+
+# reply: one control byte (code page in the low bit, piece size in the rest), then a stream of
+# NUL-terminated frames of the observed protocol, with strings that hold `;`, `~n` and a long
+# value that the AVM cuts with line feeds.
+reply = Path(sys.argv[1]) / "reply"
+reply.mkdir(parents=True, exist_ok=True)
+long_text = "a" * 399 + ";" + "b" * 600
+long_wire = "\n".join(long_text[i:i + 400] for i in range(0, len(long_text), 400))
+streams = {
+    "start": ["MSG_DISPLAY", "MSG_ENTER;",
+              "MSG_LISTING;/work/t.p;t.p (LOCAL);/work/t.p;44151;2;36;36;2;44;3",
+              "MSG_STATUS;\nStopped at 36 in t.p. (3061)\n"],
+    "stack": ["STACK-IDE;\nN;5;*LOCAL*;N;/w/wrap.p;/w/wrap.p;*NO_LABEL*;/w/wrap.p;5;\n"
+              "Y;45;*LOCAL*;N;/w/t.p;/w/t.p;*NO_LABEL*;/w/i.i;2;\n\n"],
+    "values": ["MSG_VARIABLES;\ncSemi;CHARACTER;?;V;0;RW;\x1211\"a;b~nc~rd\";\n"
+               f"cLong;CHARACTER;?;V;0;RW;\x121002\"{long_wire}\";\n"
+               "l;LONGCHAR;?;V;0;R;\x1215(9) \"long text\";\no;Progress.Lang.Object;C;V;0;R;"
+               "1003  (Class C);\n"],
+    "tables": ["MSG_BUFFERS;\nbFile;EXPLICIT (for _File);\n", "MSG_FIELDS;tt;\nn;INTEGER;RW;2;\n",
+               "MSG_ARRAY;a;\n1;W;\x126\"t;wo\";\n", "MSG_WATCHPOINTS;\n1;i;INTEGER;0;RW;2;\n",
+               "MSG_CLASSINFO;1;o;B;Y;P;P;N;CHARACTER;1;RW;\x125\"abc\";\n"],
+    "errors": ["MSG_ERROR;\nInvalid debugger command: x (2986)\n", "Command may not begin (3116)\n",
+               "MSG_FIELDS_ERR;n is an invalid buffer reference\n", "MSG_EXIT;"],
+}
+for name, texts in streams.items():
+    for control in (0x41, 0x04):
+        body = b"".join(t.encode("utf-8") + b"\0" for t in texts)
+        (reply / f"seed-{name}-{control:02x}").write_bytes(bytes([control]) + body)
 PY
