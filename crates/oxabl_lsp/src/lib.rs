@@ -1781,6 +1781,8 @@ impl<'c> Server<'c> {
                                 || req.method == compile_view::SYNTAX_METHOD
                             {
                                 self.handle_compile_view(req)?;
+                            } else if req.method == compile_view::COMMAND_METHOD {
+                                self.handle_compile_command(req)?;
                             } else if req.method == expanded_unit::METHOD {
                                 self.handle_expanded_unit(req)?;
                             } else if req.method == includer_context::LIST_METHOD {

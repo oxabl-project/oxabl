@@ -126,28 +126,6 @@ export function parsePrintConfig(stdout: string, root: string): RootConfig | und
   return { ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])) };
 }
 
-/** The worker command that `oxabl build --print-config --json` reports, or `undefined` when none is configured. */
-export function parseWorkerCommand(stdout: string): string[] | undefined {
-  try {
-    const command = ((JSON.parse(stdout) as { settings?: Record<string, { value?: unknown } | undefined> }).settings ?? {})[
-      "build.workers.command"
-    ]?.value;
-    return Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === "string") ? (command as string[]) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The worker command of `root`'s configuration, or `undefined` when none is configured or the binary cannot say. */
-export async function readWorkerCommand(binary: string, root: string, extraArgs: string[]): Promise<string[] | undefined> {
-  try {
-    const out = await runCli(binary, ["build", "--root", root, "--print-config", "--json", ...extraArgs], 30_000);
-    return parseWorkerCommand(out.stdout);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * `RootConfig` of `root`, or no `config` when it does not build. `error` is
  * set when the binary could not read the configuration, for example a binary

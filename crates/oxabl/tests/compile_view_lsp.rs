@@ -481,3 +481,58 @@ fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer()
         assert!(answer.get("error").is_none(), "{answer}");
     }
 }
+
+#[track_caller]
+fn compile_command(session: &mut Session) -> Value {
+    let answer = session.request("oxabl/compileCommand", json!({}));
+    assert!(answer.get("error").is_none(), "{answer}");
+    answer["result"]["command"].clone()
+}
+
+#[test]
+fn the_compile_command_is_the_one_the_next_compile_runs() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let fake = common::fake_avm().to_string_lossy().into_owned();
+
+    let command = compile_command(&mut session);
+
+    assert_eq!(command[0], json!(fake));
+    assert_eq!(command.as_array().unwrap().len(), 4, "{command}");
+}
+
+#[test]
+fn the_compile_command_has_no_parts_when_none_is_configured() {
+    let dir = tree(false);
+    let mut session = Session::start(dir.path());
+
+    assert_eq!(compile_command(&mut session), json!([]));
+}
+
+#[test]
+fn the_compile_command_is_the_one_of_the_overlay_that_the_server_runs_with() {
+    let dir = tree(true);
+    let overlay = dir.path().join("ci.toml");
+    std::fs::write(
+        &overlay,
+        "[build.workers]\ncommand = [\"/opt/other/_progres\", \"-b\"]\ncount = 1\n",
+    )
+    .unwrap();
+    let env = [("OXABL_BUILD_OVERLAY", overlay.to_str().unwrap())];
+    let (mut session, _) = Session::launch_with(
+        dir.path(),
+        json!({"capabilities": {}}),
+        session::Launch {
+            env: &env,
+            ..session::Launch::default()
+        },
+        |_| {},
+    )
+    .await_initialize();
+
+    assert_eq!(
+        compile_command(&mut session),
+        json!(["/opt/other/_progres", "-b"]),
+        "the command that the confirmation names is the one of the overlay, as the compile reads it"
+    );
+}

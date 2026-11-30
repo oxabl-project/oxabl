@@ -12,6 +12,7 @@ import {
   bound,
   buildFailure,
   codeSpan,
+  parseCompileCommand,
   findName,
   formatCompile,
   isToolAnswer,
@@ -362,7 +363,7 @@ describe("preparation", () => {
 
   it("says that no command is known when none is configured", () => {
     const ask = preparation("oxabl_build", { path: "src/a.p" }, { ...facts, command: undefined }).confirmation;
-    expect(ask?.message).toContain("not configured, or could not be read");
+    expect(ask?.message).toContain("not configured, or the server could not say");
   });
 
   it("asks nothing before a tool that only reads files", () => {
@@ -390,7 +391,7 @@ describe("preparation", () => {
     const ask = preparation("oxabl_build", { path: hostile }, { ...facts, file: `/work/shop/${hostile}` }).confirmation;
     const message = ask?.message ?? "";
     // The whole file name is one span: its fence is longer than any run of backticks in it.
-    expect(message).toContain(`Compile ${codeSpan(`/work/shop/${hostile}`)} in the folder`);
+    expect(message).toContain(`Compile ${codeSpan(`/work/shop/${hostile}`, "end")} in the folder`);
     expect(codeSpan(`/work/shop/${hostile}`).startsWith("``")).toBe(true);
     expect(codeSpan(`/work/shop/${hostile}`).endsWith("``")).toBe(true);
   });
@@ -410,5 +411,26 @@ describe("codeSpan", () => {
   it("makes one line of a text with line ends and cuts a long one", () => {
     expect(codeSpan("a\nb\r\nc")).toBe("`a b  c`");
     expect(codeSpan("x".repeat(500))).toBe(`\`${"x".repeat(200)}…\``);
+  });
+
+  it("keeps the end of a long path, where the file name is", () => {
+    const long = `/${"d/".repeat(200)}target.p`;
+    const span = codeSpan(long, "end");
+    expect(span.endsWith("target.p`")).toBe(true);
+    expect(span.startsWith("`…")).toBe(true);
+    const ask = preparation("oxabl_build", { path: long }, { given: long, file: long, folder: long, command: undefined, trusted: true }).confirmation;
+    expect(ask?.message).toContain("target.p`");
+  });
+});
+
+describe("parseCompileCommand", () => {
+  it("reads the command of the answer", () => {
+    expect(parseCompileCommand({ command: ["/opt/dlc/bin/_progres", "-b"] })).toEqual(["/opt/dlc/bin/_progres", "-b"]);
+  });
+
+  it("gives nothing for no command, an empty one, other values, or no object", () => {
+    for (const answer of [{}, { command: [] }, { command: ["a", 1] }, { command: "x" }, null, "x", undefined]) {
+      expect(parseCompileCommand(answer)).toBeUndefined();
+    }
   });
 });

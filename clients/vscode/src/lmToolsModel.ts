@@ -430,14 +430,25 @@ export function formatCompile(answer: CompileAnswer): { text: string; truncated:
   return bound(lines.join("\n"), "Fix the first messages and compile again.");
 }
 
-/** What the model-given `value` is in a Markdown line: one code span that no text of `value` can end. */
-export function codeSpan(value: string): string {
+/**
+ * What the model-given `value` is in a Markdown line: one code span that no text of `value` can end.
+ * A value over 200 characters is cut and keeps its start, or its end for a path (`keep: "end"`),
+ * whose last part, the file name, is what the person must check.
+ */
+export function codeSpan(value: string, keep: "start" | "end" = "start"): string {
   const flat = Array.from(value.replace(/[\p{Cc}\u2028\u2029]/gu, " "));
-  const shown = (flat.length > 200 ? `${flat.slice(0, 200).join("")}…` : flat.join("")).trim();
+  const cut = keep === "end" ? `…${flat.slice(-200).join("")}` : `${flat.slice(0, 200).join("")}…`;
+  const shown = (flat.length > 200 ? cut : flat.join("")).trim();
   const longest = Math.max(0, ...(shown.match(/`+/g) ?? []).map((run) => run.length));
   const fence = "`".repeat(longest + 1);
   const pad = shown.startsWith("`") || shown.endsWith("`") ? " " : "";
   return `${fence}${pad}${shown}${pad}${fence}`;
+}
+
+/** The `command` of an `oxabl/compileCommand` answer, or `undefined` when it is empty or not a list of texts. */
+export function parseCompileCommand(answer: unknown): string[] | undefined {
+  const command = (answer as { command?: unknown } | null)?.command;
+  return Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === "string") ? (command as string[]) : undefined;
 }
 
 /** What the extension knows about a compile before it asks the person. */
@@ -448,7 +459,7 @@ export interface BuildFacts {
   file: string | undefined;
   /** The workspace folder that the compile runs in. */
   folder: string | undefined;
-  /** The worker command of the folder's configuration; `undefined` when none is configured or it cannot be read. */
+  /** The worker command that the server of the folder reports for a compile; `undefined` when none is configured or it cannot say. */
   command: string[] | undefined;
   trusted: boolean;
 }
@@ -479,13 +490,13 @@ export function preparation(tool: ToolName, input: Input, facts: BuildFacts | un
   if (facts.file === undefined) {
     return { invocationMessage: `oxabl_build will not compile ${facts.given}: it is outside the workspace folder` };
   }
-  const command = facts.command ? codeSpan(facts.command.join(" ")) : "the worker command of `oxabl.toml` (it is not configured, or could not be read)";
+  const command = facts.command ? codeSpan(facts.command.join(" ")) : "the worker command of the language server (it is not configured, or the server could not say)";
   return {
     invocationMessage: `Compiling ${facts.file} with the OpenEdge compiler`,
     confirmation: {
       title: "Compile with OpenEdge?",
       message:
-        `Compile ${codeSpan(facts.file)} in the folder ${codeSpan(facts.folder ?? "")} with the OpenEdge compiler? ` +
+        `Compile ${codeSpan(facts.file, "end")} in the folder ${codeSpan(facts.folder ?? "", "end")} with the OpenEdge compiler? ` +
         `This runs ${command} (an OpenEdge AVM, which may take a license seat). It writes no r-code.`,
     },
   };

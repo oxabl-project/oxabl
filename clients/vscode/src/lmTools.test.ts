@@ -18,6 +18,10 @@ const state = vi.hoisted(() => ({
   tools: new Map<string, Tool>(),
   /** The documents that the extension asked VS Code to open. */
   opened: [] as string[],
+  /** The open documents of the editor. */
+  documents: [] as { uri: { scheme: string; fsPath: string }; getText(): string }[],
+  /** The answer of the server to `oxabl/compileCommand`. */
+  command: { command: ["/opt/dlc/bin/_progres", "-b"] } as unknown,
   /** The requests that the tools sent to the language server. */
   sent: [] as { method: string; params: Record<string, unknown> }[],
 }));
@@ -30,7 +34,9 @@ vi.mock("vscode", () => ({
     get isTrusted() {
       return state.trusted;
     },
-    textDocuments: [],
+    get textDocuments() {
+      return state.documents;
+    },
     openTextDocument: async (uri: { fsPath: string }) => {
       state.opened.push(uri.fsPath);
       throw new Error("a tool must not open a document");
@@ -70,6 +76,9 @@ const client = {
   isRunning: () => true,
   sendRequest: async (method: string, params: Record<string, unknown>) => {
     state.sent.push({ method, params });
+    if (method === "oxabl/compileCommand") {
+      return state.command;
+    }
     const text = params.tool === "workspace_symbols" ? "1 match:\nprocedure greet  b.p:2:11" : "answer";
     return { text, truncated: false, is_error: false };
   },
@@ -88,7 +97,6 @@ beforeAll(() => {
       toolRoot: () => root,
     },
     schemasOf(manifest),
-    { workerCommand: async () => ["/opt/dlc/bin/_progres", "-b"] },
   );
 });
 
@@ -118,6 +126,45 @@ describe("registerLmTools", () => {
     expect(message).toContain(`\`${path.join(root, "a.p")}\``);
     expect(message).toContain(`\`${root}\``);
     expect(message).toContain("`/opt/dlc/bin/_progres -b`");
+  });
+
+  it("names the command that the server reports, whatever the window's settings are", async () => {
+    state.trusted = true;
+    state.command = { command: ["/opt/ci/_progres", "-pf", "ci.pf"] };
+    try {
+      const message = (await prepare("oxabl_build", { path: "a.p" })).confirmationMessages?.message.value ?? "";
+      expect(message).toContain("`/opt/ci/_progres -pf ci.pf`");
+      expect(message).not.toContain("/opt/dlc/bin/_progres");
+    } finally {
+      state.command = { command: ["/opt/dlc/bin/_progres", "-b"] };
+    }
+  });
+
+  it("asks the server and runs nothing else: the question reads no configuration with the CLI", async () => {
+    state.trusted = true;
+    state.sent.length = 0;
+    await prepare("oxabl_build", { path: "a.p" });
+    expect(state.sent.map((request) => request.method)).toEqual(["oxabl/compileCommand"]);
+  });
+
+  it("says no command is known when the server does not answer with one", async () => {
+    state.trusted = true;
+    state.command = { command: [] };
+    try {
+      const message = (await prepare("oxabl_build", { path: "a.p" })).confirmationMessages?.message.value ?? "";
+      expect(message).toContain("the server could not say");
+    } finally {
+      state.command = { command: ["/opt/dlc/bin/_progres", "-b"] };
+    }
+  });
+
+  it("sends no request in an untrusted workspace, or for a file outside the folder", async () => {
+    state.sent.length = 0;
+    state.trusted = false;
+    await prepare("oxabl_build", { path: "a.p" });
+    state.trusted = true;
+    await prepare("oxabl_build", { path: outside });
+    expect(state.sent).toEqual([]);
   });
 
   it("asks nothing before any other tool", async () => {
@@ -159,6 +206,20 @@ describe("a tool that is given a name and a file", () => {
     expect(answer.content[0].value).toBe("answer\n");
     expect(state.opened).toEqual([]);
     expect(state.sent).toEqual([{ method: "oxabl/tool", params: { tool: "definition", path: "b.p", line: 2, column: 11 } }]);
+  });
+
+  it("reads the unsaved text of a buffer that VS Code opened through a link to the folder", async () => {
+    const linked = path.join(os.tmpdir(), `oxabl-lmtools-link-${process.pid}`);
+    fs.symlinkSync(root, linked);
+    state.documents.push({ uri: { scheme: "file", fsPath: path.join(linked, "b.p") }, getText: () => "\n\n\nPROCEDURE greet:\nEND PROCEDURE.\n" });
+    try {
+      state.sent.length = 0;
+      await invoke("oxabl_definition", { name: "greet", path: "b.p" });
+      expect(state.sent[0]?.params).toMatchObject({ tool: "definition", path: "b.p", line: 4, column: 11 });
+    } finally {
+      state.documents.length = 0;
+      fs.rmSync(linked, { force: true });
+    }
   });
 
   it("asks for the declarations of the name itself and not for the ones that contain it", async () => {

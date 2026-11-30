@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import * as vscode from "vscode";
 import { type LanguageClient, ResponseError, State } from "vscode-languageclient/node";
@@ -17,6 +18,7 @@ import {
   findName,
   formatCompile,
   isToolAnswer,
+  parseCompileCommand,
   parseSymbols,
   pickDeclaration,
   plan,
@@ -47,12 +49,6 @@ export interface ToolClients {
   toolRoot(folder: string | undefined, file: string | undefined): string | undefined | { error: string };
 }
 
-/** What the extension reads from the configuration of a folder. */
-export interface ToolConfig {
-  /** The worker command of the folder's `oxabl.toml`, or `undefined` when none is configured or it cannot be read. */
-  workerCommand(root: string): Promise<string[] | undefined>;
-}
-
 /**
  * The language model tools of the extension (`contributes.languageModelTools`,
  * `vscode.lm.registerTool`): an agent in the editor asks oxabl what the language
@@ -61,7 +57,7 @@ export interface ToolConfig {
  * sends `oxabl/checkSyntax`. The input schemas are the ones of `package.json`,
  * the answers are bounded text, and a failure is an error of the tool.
  */
-export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>, config: ToolConfig): vscode.Disposable[] {
+export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, Schema>): vscode.Disposable[] {
   // `engines.vscode` asks for 1.95, which has the API, so this cannot fail in VS Code itself. A fork that
   // installs the extension without the API has nothing to register with, and the extension still works.
   if (typeof vscode.lm?.registerTool !== "function") {
@@ -70,7 +66,7 @@ export function registerLmTools(clients: ToolClients, schemas: Record<ToolName, 
   return TOOLS.map((name) =>
     vscode.lm.registerTool<Record<string, unknown>>(name, {
       invoke: (options, token) => invoke(clients, schemas[name], name, options.input, token),
-      prepareInvocation: (options) => prepare(clients, config, name, options.input),
+      prepareInvocation: (options, token) => prepare(clients, name, options.input, token),
     }),
   );
 }
@@ -94,19 +90,21 @@ export function schemasOf(manifest: unknown): Record<ToolName, Schema> {
 /**
  * The message and the question before a tool runs. The input is the model's and
  * has not been checked yet, so nothing of it is trusted: a compile asks about the
- * file after its links are followed, in the folder and with the command that it
- * will really use.
+ * file after its links are followed, in the folder, and with the worker command
+ * that the language server, which will compile, reports. An untrusted workspace
+ * gets no question and no request.
  */
 async function prepare(
   clients: ToolClients,
-  config: ToolConfig,
   name: ToolName,
   input: Record<string, unknown>,
+  token: vscode.CancellationToken,
 ): Promise<vscode.PreparedToolInvocation> {
   let facts: BuildFacts | undefined;
   if (name === "oxabl_build") {
     const given = typeof input.path === "string" ? input.path : "";
     const folderName = typeof input[FOLDER] === "string" ? (input[FOLDER] as string) : undefined;
+    const trusted = vscode.workspace.isTrusted;
     const root = clients.toolRoot(folderName, given);
     const folder = typeof root === "string" ? root : undefined;
     const inside = given ? await resolveInside(folder, given) : { error: "no path" };
@@ -114,8 +112,8 @@ async function prepare(
       given,
       file: "path" in inside ? inside.path : undefined,
       folder,
-      command: folder && "path" in inside ? await config.workerCommand(folder) : undefined,
-      trusted: vscode.workspace.isTrusted,
+      command: trusted && folder && "path" in inside ? await compileCommand(clients, folderName, given, token) : undefined,
+      trusted,
     };
   }
   const prepared = preparation(name, input, facts);
@@ -125,6 +123,28 @@ async function prepare(
       ? { confirmationMessages: { title: prepared.confirmation.title, message: new vscode.MarkdownString(prepared.confirmation.message) } }
       : {}),
   };
+}
+
+/** The worker command that the server of the folder starts for a compile, or `undefined` when none is configured or it cannot say. */
+async function compileCommand(
+  clients: ToolClients,
+  folder: string | undefined,
+  file: string,
+  token: vscode.CancellationToken,
+): Promise<string[] | undefined> {
+  try {
+    const target = await clients.forTool(folder, file);
+    if ("error" in target) {
+      return undefined;
+    }
+    await started(target.client, token);
+    if (!target.client.isRunning()) {
+      return undefined;
+    }
+    return parseCompileCommand(await target.client.sendRequest("oxabl/compileCommand", {}, token));
+  } catch {
+    return undefined;
+  }
 }
 
 async function invoke(
@@ -249,7 +269,7 @@ async function readInside(root: string | undefined, file: string): Promise<strin
   if ("error" in inside) {
     throw new Error(inside.error);
   }
-  const open = vscode.workspace.textDocuments.find((document) => document.uri.scheme === "file" && document.uri.fsPath === inside.path);
+  const open = await openDocument(inside.path);
   if (open) {
     return open.getText();
   }
@@ -258,6 +278,31 @@ async function readInside(root: string | undefined, file: string): Promise<strin
   } catch {
     throw new Error(`cannot read ${file}`);
   }
+}
+
+/**
+ * The open document of the file `real` (a real path). A folder that is reached
+ * through a link opens its files under the linked path, so each candidate is
+ * compared by its real path too.
+ */
+async function openDocument(real: string): Promise<vscode.TextDocument | undefined> {
+  const name = path.basename(real);
+  for (const document of vscode.workspace.textDocuments) {
+    if (document.uri.scheme !== "file" || path.basename(document.uri.fsPath) !== name) {
+      continue;
+    }
+    if (document.uri.fsPath === real) {
+      return document;
+    }
+    try {
+      if ((await fs.promises.realpath(document.uri.fsPath)) === real) {
+        return document;
+      }
+    } catch {
+      // A document whose file is gone cannot be the one.
+    }
+  }
+  return undefined;
 }
 
 /** Compile one file for its messages. The compiler needs a trusted workspace: it runs the worker command of `oxabl.toml`. */
