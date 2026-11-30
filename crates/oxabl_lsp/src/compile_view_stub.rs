@@ -10,10 +10,14 @@ pub(crate) const VIEW_METHOD: &str = "oxabl/compileView";
 pub(crate) const SYNTAX_METHOD: &str = "oxabl/checkSyntax";
 
 /// No compile runs here, so there is nothing to cancel.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Views;
 
 impl Views {
+    pub(crate) fn new() -> Views {
+        Views
+    }
+
     pub(crate) fn cancel(&self, _id: &RequestId) {}
 
     pub(crate) fn cancel_all(&self) {}

@@ -6,7 +6,7 @@ use super::ViewKind;
 use super::links::{Link, text_links, xml_links};
 use super::messages::{Message, Naming, map};
 use super::place::{place_unit, worker_entries};
-use super::stream::Stream;
+use super::stream::{Decoded, Stream};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::output::{OutputLayout, Stage};
@@ -226,13 +226,12 @@ fn make(
         host_root: &settings.root.to_string_lossy(),
         worker_root: &spec.worker_root,
     };
-    let output =
-        read_output(&stage, request.kind, &placed.name, &prepared.stream).map(|text| match request
-            .kind
-        {
-            ViewKind::Listing => naming.listing(&text),
-            _ => naming.text(&text),
-        });
+    let read = read_output(&stage, request.kind, &placed.name, &prepared.stream);
+    let decode_note = read.as_ref().and_then(|read| read.note.clone());
+    let output = read.map(|read| match request.kind {
+        ViewKind::Listing => naming.listing(&read.text),
+        _ => naming.text(&read.text),
+    });
     let links = match (&output, request.kind) {
         (Some(text), ViewKind::Xref) => text_links(text, &naming),
         (Some(text), ViewKind::XrefXml) => xml_links(text, &naming),
@@ -245,7 +244,7 @@ fn make(
         output,
         messages: map(&done.messages, &naming),
         links,
-        notes: placed.note.into_iter().collect(),
+        notes: placed.note.into_iter().chain(decode_note).collect(),
     })
 }
 
@@ -303,7 +302,7 @@ fn write_shadow(file: &Path, text: &[u8]) -> Result<(), BuildError> {
 }
 
 /// The output file of the compile, as text.
-fn read_output(stage: &Stage, kind: ViewKind, name: &str, stream: &Stream) -> Option<String> {
+fn read_output(stage: &Stage, kind: ViewKind, name: &str, stream: &Stream) -> Option<Decoded> {
     if kind == ViewKind::CheckSyntax {
         return None;
     }

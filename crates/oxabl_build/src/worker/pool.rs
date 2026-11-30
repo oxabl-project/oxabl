@@ -585,7 +585,6 @@ impl Pool {
         digests
     }
 
-    /// Sends `QUIT` to every worker and stops what does not quit.
     /// Stops every worker at once, with no `QUIT` to wait for: a view that
     /// nobody waits for any more must not leave its AVM running.
     pub fn kill(self) {
@@ -597,6 +596,7 @@ impl Pool {
         });
     }
 
+    /// Sends `QUIT` to every worker and stops what does not quit.
     pub fn shutdown(self) {
         let Pool { mut workers, .. } = self;
         thread::scope(|scope| {

@@ -38,10 +38,14 @@ static RUNNING: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
 
 /// The compiles of one client that have not answered yet, by request id, so a
 /// cancel or the end of the client can stop them.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Views(Arc<Mutex<HashMap<RequestId, Cancel>>>);
 
 impl Views {
+    pub(crate) fn new() -> Views {
+        Views(Arc::default())
+    }
+
     /// Stops the compile of request `id`, if it runs.
     pub(crate) fn cancel(&self, id: &RequestId) {
         let found = self
@@ -226,13 +230,25 @@ enum Failure {
     Failed(String),
 }
 
-/// One compile, run on the thread that calls it.
+/// One compile, run on the thread that calls it. A panic anywhere in it is a
+/// failure, so the client always gets an answer.
 fn compile(
+    root: &Path,
+    file: &Path,
+    text: Option<&str>,
+    how: (ViewKind, Cancel),
+) -> Result<Answer, Failure> {
+    oxabl_common::catch_panic(|| compile_unguarded(root, file, text, how))
+        .map_err(|panic| Failure::Failed(format!("the compile failed: {panic}")))?
+}
+
+fn compile_unguarded(
     root: &Path,
     file: &Path,
     text: Option<&str>,
     (kind, cancel): (ViewKind, Cancel),
 ) -> Result<Answer, Failure> {
+    oxabl_common::panic_if_injected("lsp.compile-view", text.unwrap_or_default());
     let workspace = BuildWorkspace::open_with(Some(root), overlay().as_ref())
         .map_err(|error| Failure::Failed(error.to_string()))?;
     let request = view::Request {
@@ -241,12 +257,10 @@ fn compile(
         kind,
         cancel,
     };
-    let done = oxabl_common::catch_panic(|| view::compile_view(&workspace, &request))
-        .map_err(|panic| Failure::Failed(format!("the compile failed: {panic}")))?
-        .map_err(|error| match error {
-            BuildError::Cancelled => Failure::Cancelled,
-            other => Failure::Failed(other.to_string()),
-        })?;
+    let done = view::compile_view(&workspace, &request).map_err(|error| match error {
+        BuildError::Cancelled => Failure::Cancelled,
+        other => Failure::Failed(other.to_string()),
+    })?;
     Ok(answer(root, done))
 }
 
@@ -261,6 +275,18 @@ struct Asked {
     kind: ViewKind,
 }
 
+/// The session root is resolved, and the path the editor opened may go through
+/// a linked directory. Only the directory is resolved: a file that is itself a
+/// link keeps its place in the workspace.
+fn resolved_directory(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+            oxabl_daemon::canonical_path(parent).join(name)
+        }
+        _ => oxabl_daemon::canonical_path(path),
+    }
+}
+
 fn asked(req: &Request) -> Result<Asked, Response> {
     let invalid = |message: String| failed(req.id.clone(), ErrorCode::InvalidParams, message);
     let params: Params = serde_json::from_value(req.params.clone())
@@ -271,9 +297,7 @@ fn asked(req: &Request) -> Result<Asked, Response> {
             params.text_document.uri.as_str()
         ))
     })?;
-    // The session root is resolved; the path the editor opened may go through
-    // a link.
-    let file = oxabl_daemon::canonical_path(&opened);
+    let file = resolved_directory(&opened);
     let kind = match (req.method.as_str(), params.view.as_deref()) {
         (SYNTAX_METHOD, _) => ViewKind::CheckSyntax,
         (_, Some(name)) => ViewKind::parse(name)
@@ -320,9 +344,12 @@ impl Server<'_> {
             .spawn({
                 let (sender, id) = (sender.clone(), id.clone());
                 move || {
-                    let _running = running;
+                    let slot = running;
                     let outcome =
                         compile(&root, &asked.file, text.as_deref(), (asked.kind, cancel));
+                    // Free the place before the answer, so a client that sends
+                    // the next request on the answer is not refused.
+                    drop(slot);
                     let response = match outcome {
                         Ok(answer) => Response::new_ok(id, answer),
                         Err(Failure::Cancelled) => failed(
@@ -337,6 +364,10 @@ impl Server<'_> {
                     if sender.send(Message::Response(response)).is_err() {
                         eprintln!("oxabl-lsp: the client left before the compile ended");
                     }
+                    oxabl_common::hold_if_injected(
+                        "lsp.compile-view-answered",
+                        text.as_deref().unwrap_or_default(),
+                    );
                 }
             });
         if let Err(error) = spawned {

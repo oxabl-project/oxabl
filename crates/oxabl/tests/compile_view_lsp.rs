@@ -416,3 +416,68 @@ fn a_client_that_leaves_stops_its_compile_and_the_worker() {
     wait_until("a stopped worker", || !session::is_running(pid));
     session::stop_processes(&daemon.into_iter().collect::<Vec<_>>());
 }
+
+#[test]
+fn a_file_that_is_a_link_keeps_its_place_in_the_workspace() {
+    let dir = tree(true);
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("shared.p"), MAIN).unwrap();
+    let src = dir.path().join("src");
+    std::os::unix::fs::symlink(outside.path().join("shared.p"), src.join("out.p")).unwrap();
+    std::os::unix::fs::symlink(src.join("a.p"), src.join("in.p")).unwrap();
+    let mut session = Session::start(dir.path());
+
+    for name in ["out.p", "in.p"] {
+        let path = canonical(&src).join(name);
+        session.open(&path, "/* unsaved */\n");
+        let answer = view(&mut session, &path, "listing");
+        assert_eq!(answer["unit"], format!("src/{name}"), "{answer}");
+        assert!(
+            answer["text"].as_str().unwrap().contains("/* unsaved */"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn a_panic_in_a_compile_is_an_answer_and_frees_the_place() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "/* OXABL-TEST-PANIC:lsp.compile-view */\n");
+
+    for _ in 0..3 {
+        let answer = session.request(
+            "oxabl/checkSyntax",
+            json!({"textDocument": {"uri": file_uri(&a)}}),
+        );
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("the compile failed"), "{answer}");
+    }
+}
+
+#[test]
+fn the_next_request_on_an_answer_is_never_refused_for_the_place_of_that_answer() {
+    let dir = tree(true);
+    let mut session = Session::start(dir.path());
+    let a = canonical(&dir.path().join("src/a.p"));
+    session.open(&a, "/* FAKE-HANG */\n");
+    send_view(&mut session, &a);
+    wait_until("a worker at work", || worker_pids(dir.path()).len() == 1);
+    let slow = canonical(&dir.path().join("src/inc.i"));
+    session.open(
+        &slow,
+        "/* OXABL-TEST-HOLD:lsp.compile-view-answered@1500 */\n",
+    );
+    std::fs::write(dir.path().join("src/b.p"), "MESSAGE \"quick\".\n").unwrap();
+    let quick = canonical(&dir.path().join("src/b.p"));
+
+    // The answer of `slow` is sent; its thread then waits, as if it were late.
+    for path in [&slow, &quick] {
+        let answer = session.request(
+            "oxabl/checkSyntax",
+            json!({"textDocument": {"uri": file_uri(path)}}),
+        );
+        assert!(answer.get("error").is_none(), "{answer}");
+    }
+}

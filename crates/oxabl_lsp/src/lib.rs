@@ -1634,7 +1634,7 @@ impl<'c> Server<'c> {
             semantic,
             outline_settings: outline,
             outlines: document_symbol::OutlineCache::default(),
-            compile_views: compile_view::Views::default(),
+            compile_views: compile_view::Views::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
             contexts: includer_context::Contexts::default(),
