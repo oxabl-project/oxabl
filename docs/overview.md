@@ -354,7 +354,7 @@ Download the binary, check the SHA-256, and run it. This is an example for a Git
 
 The `sha256sum -c` step fails the job when the file is not the one that the release holds. Pin the version: do not download "latest" in a job that you cannot repeat.
 
-To build the same binary yourself, run `scripts/build-musl.sh <out dir>` (it needs Docker), then `scripts/check-musl.sh <out dir>/oxabl-x86_64-unknown-linux-musl`. CI runs both scripts on each pull request.
+To build the same binary yourself, run `scripts/build-musl.sh <out dir>` (it needs Docker), then `scripts/check-musl.sh <out dir>/oxabl-x86_64-unknown-linux-musl`. CI runs both scripts on each pull request. The check installs no package: it reads the ELF program headers with `scripts/elf-is-static.sh`.
 
 On Windows, a job can download `oxabl-x86_64-pc-windows-msvc.zip` and its `.sha256` the same way, check the digest (`Get-FileHash -Algorithm SHA256`) and unpack `oxabl.exe`. To build it yourself, run `pwsh -File scripts/build-windows.ps1 <out dir>`, then `pwsh -File scripts/check-windows.ps1 <out dir>/oxabl-x86_64-pc-windows-msvc.zip`. The CI job `windows-binary` runs both on each pull request that touches the release path or the platform code.
 
