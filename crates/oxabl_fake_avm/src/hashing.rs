@@ -47,6 +47,63 @@ pub fn hash(path: &str, dlc: &Path) -> Hashed {
     }
 }
 
+/// One regular file below a listed directory.
+pub struct TreeFile {
+    pub path: String,
+    pub size: u64,
+    pub modified: i64,
+}
+
+/// What a `HASHTREE` finds.
+pub enum Listed {
+    Files { files: Vec<TreeFile>, now: i64 },
+    None,
+    Limit,
+}
+
+fn seconds(time: std::time::SystemTime) -> i64 {
+    time.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+}
+
+/// Lists the regular files below the directory `path`, links followed, as the
+/// real worker does; a link loop runs into the limit.
+pub fn list_tree(path: &str, limit: usize, dlc: &Path) -> Listed {
+    let root = resolve(path, dlc);
+    if !root.is_dir() {
+        return Listed::None;
+    }
+    let mut files = Vec::new();
+    let mut pending = vec![(root, String::new())];
+    while let Some((directory, prefix)) = pending.pop() {
+        let Ok(read) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for item in read.flatten() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = std::fs::metadata(item.path()) else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push((item.path(), format!("{prefix}{name}/")));
+            } else if meta.is_file() {
+                if files.len() >= limit {
+                    return Listed::Limit;
+                }
+                files.push(TreeFile {
+                    path: format!("{prefix}{name}"),
+                    size: meta.len(),
+                    modified: meta.modified().map_or(0, seconds),
+                });
+            }
+        }
+    }
+    Listed::Files {
+        files,
+        now: seconds(std::time::SystemTime::now()),
+    }
+}
+
 /// The SHA-256 of the lines `<path> TAB <digest> LF` of a sorted path list.
 pub fn hash_set(paths: &[String], dlc: &Path) -> String {
     let mut text = String::new();

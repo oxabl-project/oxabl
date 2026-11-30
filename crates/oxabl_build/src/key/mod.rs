@@ -4,6 +4,7 @@ pub mod closure;
 pub mod compile_key;
 pub mod compute;
 pub mod digest;
+pub mod dlc_tree;
 pub mod encode;
 pub mod encrypted;
 pub mod environment;
@@ -19,7 +20,7 @@ pub mod resolution;
 pub mod schema_image;
 pub mod tree;
 
-pub use digest::FileDigest;
+pub use digest::{FileDigest, TreeAnswer, TreeFile};
 pub use environment::{Database, DatabaseInfo, Environment, Facts, Fingerprint, Library, Profile};
 pub use parameters::Parameter;
 pub use raw_digest::{RawDigest, RawPart, RawPiece};

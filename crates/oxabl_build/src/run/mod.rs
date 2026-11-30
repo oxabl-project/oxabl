@@ -39,6 +39,7 @@ use crate::error::BuildError;
 use crate::events::Event;
 use crate::graph::Scratch;
 use crate::key::compute::{Keyed, UnitKey};
+use crate::key::tree::ReadsKind;
 use crate::observe::{Observer, Places};
 use crate::output::{OutputLayout, in_place, prune, stage};
 use crate::paths::PathMap;
@@ -222,6 +223,16 @@ pub fn build(
             started_ns,
         },
     );
+    // A key made from declared reads leaves out every undeclared file, so a set
+    // under it is right for this machine and may be wrong for another.
+    let declared: Vec<CompileKey> = keys
+        .keyed
+        .units
+        .iter()
+        .filter(|unit| unit.reads == Some(ReadsKind::Declared))
+        .filter_map(|unit| unit.key.map(CompileKey))
+        .collect();
+    cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
     let ctx = Ctx {
         root,

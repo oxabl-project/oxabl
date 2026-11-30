@@ -19,7 +19,8 @@ use rustc_hash::FxHashMap;
 use super::compile_key::EntryDigest;
 use crate::output::ignore;
 use crate::paths::PathMap;
-use crate::refresh::{RACY_NS, is_build_output, now_ns, parallel};
+use crate::paths::propath::is_dlc;
+use crate::refresh::{RACY_NS, is_rcode_name, is_temp_name, now_ns, parallel};
 
 /// The file in the state directory.
 pub const FILE: &str = "tree-hashes.bin";
@@ -40,6 +41,11 @@ const SKIPPED_NAMES: [&str; 4] = [".git", ".hg", ".svn", ".oxabl"];
 
 /// The site of the test hook that lowers [`MAX_FILES`].
 const LIMIT_SITE: &str = "build.tree-files";
+
+/// The most files that one walk may find below `root`.
+pub fn file_limit(root: &Path) -> usize {
+    oxabl_common::injected_bound(LIMIT_SITE, &root.to_string_lossy()).unwrap_or(MAX_FILES)
+}
 
 /// What `stat` says about a file, as far as a hash depends on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +96,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn new(entry: &str, mut files: Vec<(String, [u8; 32])>) -> Entry {
+    pub(super) fn new(entry: &str, mut files: Vec<(String, [u8; 32])>) -> Entry {
         files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
         hasher.update(&u64::try_from(files.len()).unwrap_or(u64::MAX).to_le_bytes());
@@ -155,6 +161,10 @@ pub struct Places {
     pub dlc: Option<PathBuf>,
     /// Directories that the build writes: its state, store and outputs.
     pub skip: Vec<PathBuf>,
+    /// The r-code that the build writes (root-relative): beside the sources,
+    /// the r-code of each unit and what the manifest of installed files
+    /// holds. Any other `.r` is a file that a compile can bind.
+    pub owned: std::collections::BTreeSet<String>,
     pub cache: PathBuf,
 }
 
@@ -179,8 +189,7 @@ struct Found {
 impl Scanner {
     pub fn new(places: Places) -> Scanner {
         let loaded = load(&places.cache);
-        let limit = oxabl_common::injected_bound(LIMIT_SITE, &places.root.to_string_lossy())
-            .unwrap_or(MAX_FILES);
+        let limit = file_limit(&places.root);
         Scanner {
             places,
             limit,
@@ -208,6 +217,11 @@ impl Scanner {
 
     /// The files below the directory `entry`, each with its stat.
     fn walk(&self, entry: &str, paths: &PathMap) -> Result<Vec<Found>, String> {
+        let label = if entry == ROOT {
+            "the workspace"
+        } else {
+            entry
+        };
         let directory = paths.absolute(entry);
         let mut found = Vec::new();
         let walk = walkdir::WalkDir::new(&directory)
@@ -221,20 +235,21 @@ impl Scanner {
                 // is no file: an include of it fails, and a file that appears
                 // there changes the digest.
                 Err(error) if error.io_error().is_some_and(is_not_found) => continue,
-                Err(error) => return Err(format!("cannot list {entry}: {error}")),
+                Err(error) => return Err(format!("cannot list {label}: {error}")),
             };
-            if !item.file_type().is_file()
-                || is_build_output(item.file_name().as_bytes())
-                || is_written_ignore(&item)
-            {
+            let name = item.file_name().as_bytes();
+            if !item.file_type().is_file() || is_temp_name(name) || is_written_ignore(&item) {
                 continue;
             }
             if item.path().to_str().is_none() {
-                return Err(format!("a file name below {entry} is not UTF-8"));
+                return Err(format!("a file name below {label} is not UTF-8"));
             }
             let canonical = paths.canonical(item.path());
             if canonical.starts_with(['/', '$']) {
                 return Err(format!("{canonical} has no canonical path"));
+            }
+            if is_rcode_name(name) && self.places.owned.contains(&canonical) {
+                continue;
             }
             let metadata = item
                 .metadata()
@@ -245,7 +260,7 @@ impl Scanner {
                 stat: Stat::of(&metadata),
             });
             if found.len() > self.limit {
-                return Err(format!("{entry} holds more than {} files", self.limit));
+                return Err(format!("{label} holds more than {} files", self.limit));
             }
         }
         Ok(found)
@@ -327,6 +342,19 @@ impl Scanner {
         Ok(Arc::new(Entry::new("declared", files)))
     }
 
+    /// Starts the checks after a compile: the hashes of the cache file are
+    /// dropped, so that the first check reads the bytes of every file and a
+    /// damaged cache file cannot pass it.
+    fn start_checks(&mut self) {
+        self.loaded.clear();
+        self.seen.clear();
+    }
+
+    /// Keeps what the scans since the last call saw, for the next check.
+    fn keep_checked(&mut self) {
+        self.loaded = self.seen.clone();
+    }
+
     /// Writes the hashes that this scanner saw to the cache file, when they
     /// differ from the ones it loaded. A failure to write loses the cache only.
     pub fn save(&self) {
@@ -349,40 +377,50 @@ fn is_not_found(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound
 }
 
+/// The bytes of a cache file; none when it is absent or too big.
+pub(super) fn read_cache(path: &Path) -> Option<Vec<u8>> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > MAX_CACHE_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
 /// The rows of the cache file; none when it is absent, too big, damaged or of
 /// another format.
 fn load(path: &Path) -> FxHashMap<String, Row> {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return FxHashMap::default();
-    };
-    if metadata.len() > MAX_CACHE_BYTES {
-        return FxHashMap::default();
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return FxHashMap::default();
-    };
-    decode(&bytes).unwrap_or_default()
+    read_cache(path)
+        .and_then(|bytes| decode(&bytes))
+        .unwrap_or_default()
 }
 
 /// A reader over bytes that gives `None` at the first byte it lacks.
-struct Cursor<'a>(&'a [u8]);
+pub(super) struct Cursor<'a>(&'a [u8]);
 
 impl<'a> Cursor<'a> {
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+    pub(super) fn new(bytes: &'a [u8]) -> Self {
+        Cursor(bytes)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn take(&mut self, count: usize) -> Option<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(count)?;
         self.0 = rest;
         Some(head)
     }
 
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub(super) fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         self.take(N)?.try_into().ok()
     }
 
-    fn u64(&mut self) -> Option<u64> {
+    pub(super) fn u64(&mut self) -> Option<u64> {
         self.array().map(u64::from_le_bytes)
     }
 
-    fn i64(&mut self) -> Option<i64> {
+    pub(super) fn i64(&mut self) -> Option<i64> {
         self.array().map(i64::from_le_bytes)
     }
 }
@@ -392,7 +430,7 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
     if blake3::hash(body).as_bytes() != sum {
         return None;
     }
-    let mut cursor = Cursor(body);
+    let mut cursor = Cursor::new(body);
     if cursor.take(MAGIC.len())? != MAGIC {
         return None;
     }
@@ -419,7 +457,7 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
             },
         );
     }
-    cursor.0.is_empty().then_some(rows)
+    cursor.is_empty().then_some(rows)
 }
 
 fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
@@ -447,6 +485,12 @@ fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
 /// Replaces the cache file by a temporary file and a rename.
 fn write(path: &Path, rows: &FxHashMap<String, Row>) {
     let Some(bytes) = encode(rows) else { return };
+    write_bytes(path, bytes);
+}
+
+/// Replaces the file `path` by `bytes`, through a temporary file and a
+/// rename. A failure loses the cache only.
+pub(super) fn write_bytes(path: &Path, bytes: Vec<u8>) {
     let temp = path.with_extension(format!("tmp-{}", std::process::id()));
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
@@ -459,27 +503,33 @@ fn write(path: &Path, rows: &FxHashMap<String, Row>) {
     }
 }
 
-/// The workspace entries of a PROPATH that a scan walks, or why the PROPATH
-/// has an entry that the key cannot cover.
+/// The root of the workspace, the one directory that a scan walks.
+pub const ROOT: &str = ".";
+
+/// What the key of a unit that reaches encrypted source holds for a PROPATH:
+/// [`ROOT`] first, and each directory under `$DLC` that the workers hash.
 ///
-/// A directory under the root is walked. A library is covered by its
-/// SHA-256 in the key. An entry that does not exist has no files, and the
-/// key sees it appear. `$OUT` holds r-code, which no include name reaches. A
-/// directory under `$DLC`, and an entry outside the root, are not hashed.
+/// Every directory of the PROPATH under the root is inside the walk of the
+/// root, and so is every file that an include name with `..` reaches there. A
+/// library is covered by its SHA-256 in the key. An entry that does not exist
+/// has no files, and the key sees it appear. `$OUT` holds r-code, which no
+/// include name reaches. An entry that is a directory elsewhere has no hash,
+/// and an absolute entry is outside the workspace: both are errors.
 pub fn walked_entries(propath: &[(String, EntryDigest)]) -> Result<Vec<String>, String> {
-    let mut walked = Vec::new();
+    let mut walked = vec![ROOT.to_string()];
     for (entry, digest) in propath {
+        if entry.starts_with('/') {
+            return Err(format!("{entry} is outside the workspace"));
+        }
         match (entry.as_str(), digest) {
             ("$OUT", _) | (_, EntryDigest::Absent | EntryDigest::Library(_)) => {}
+            (entry, EntryDigest::Dir) if is_dlc(entry) => walked.push(entry.to_string()),
             (entry, EntryDigest::Dir) if entry.starts_with('$') => {
                 return Err(format!(
                     "{entry} is a directory that the build does not hash"
                 ));
             }
-            (entry, EntryDigest::Dir) if entry.starts_with('/') => {
-                return Err(format!("{entry} is outside the workspace"));
-            }
-            (entry, EntryDigest::Dir) => walked.push(entry.to_string()),
+            (_, EntryDigest::Dir) => {}
         }
     }
     Ok(walked)
@@ -493,6 +543,8 @@ type Checked = (Instant, Result<(), String>);
 #[derive(Debug)]
 pub struct Verifier {
     scanner: Mutex<Scanner>,
+    /// Whether the first check has not run.
+    first: std::sync::atomic::AtomicBool,
     seen: Mutex<FxHashMap<usize, Checked>>,
 }
 
@@ -500,6 +552,7 @@ impl Verifier {
     pub fn new(scanner: Scanner) -> Verifier {
         Verifier {
             scanner: Mutex::new(scanner),
+            first: std::sync::atomic::AtomicBool::new(true),
             seen: Mutex::new(FxHashMap::default()),
         }
     }
@@ -531,7 +584,21 @@ impl Verifier {
             .scanner
             .lock()
             .map_err(|_| "the scan of the PROPATH tree failed".to_string())?;
+        if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            scanner.start_checks();
+        }
+        let checked = Self::compare(&mut scanner, set);
+        scanner.keep_checked();
+        checked
+    }
+
+    fn compare(scanner: &mut Scanner, set: &ReadSet) -> Result<(), String> {
         for entry in &set.entries {
+            // The workers hashed a `$DLC` directory before the compile; the
+            // installation does not change during a build.
+            if entry.entry.starts_with('$') {
+                continue;
+            }
             let now = match set.kind {
                 ReadsKind::Tree => scanner.scan(&entry.entry)?,
                 ReadsKind::Declared => {
@@ -577,6 +644,7 @@ mod tests {
             root: root.to_path_buf(),
             dlc: None,
             skip: vec![root.join("build/xref"), root.join(".oxabl/build")],
+            owned: ["src/owned.r".to_string()].into(),
             cache: root.join(".oxabl/build").join(FILE),
         }
     }
@@ -593,11 +661,14 @@ mod tests {
 
     #[test]
     fn a_scan_holds_every_file_but_what_the_build_writes() {
+        // `src/vendor/Bar.r` is r-code that the build does not own: a compile
+        // binds it, so a change of it must change the digest.
         let dir = tempfile::tempdir().expect("a directory");
         let root = dir.path();
         put(root, "src/a.i", "a");
         put(root, "src/deep/b.txt", "b");
-        put(root, "src/a.r", "r-code");
+        put(root, "src/vendor/Bar.r", "vendor r-code");
+        put(root, "src/owned.r", "r-code the build wrote");
         put(root, "src/c.p.oxabl-tmp-1", "staged");
         put(root, "build/xref/a.xml", "xref");
         put(root, "build/keep.dat", "kept");
@@ -605,7 +676,15 @@ mod tests {
         put(root, ".git/HEAD", "ref");
         let mut scanner = Scanner::new(places(root));
         let all = scanner.entry(".").expect("a scan");
-        assert_eq!(names(&all), ["build/keep.dat", "src/a.i", "src/deep/b.txt"]);
+        assert_eq!(
+            names(&all),
+            [
+                "build/keep.dat",
+                "src/a.i",
+                "src/deep/b.txt",
+                "src/vendor/Bar.r"
+            ]
+        );
     }
 
     #[test]
@@ -674,6 +753,49 @@ mod tests {
     }
 
     #[test]
+    fn a_check_after_a_compile_reads_the_bytes_that_the_cache_file_vouched_for() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let root = dir.path();
+        put(root, "src/a.i", "a");
+        let cache = places(root).cache;
+        let mut first = Scanner::new(places(root));
+        first.entry("src").expect("a scan");
+        first.save();
+        let honest = decode(&std::fs::read(&cache).expect("the cache")).expect("rows");
+
+        // A row that holds, with a hash that the bytes do not give: the key
+        // is made from it, and only a read of the bytes can see it.
+        let mut rows = honest.clone();
+        let row = rows.get_mut("src/a.i").expect("a row");
+        row.observed_ns = row.stat.mtime_ns + 10 * RACY_NS;
+        row.hash = [7; 32];
+        write_rows(&cache, &rows);
+        let mut planned = Scanner::new(places(root));
+        let held = planned.entry("src").expect("a scan");
+        assert_eq!(held.files[0].1, [7; 32]);
+        let set = ReadSet {
+            kind: ReadsKind::Tree,
+            entries: vec![held],
+        };
+        let verifier = Verifier::new(planned);
+        let failure = verifier
+            .check(0, &set, Instant::now())
+            .expect_err("the bytes differ from the vouched hash");
+        assert_eq!(failure, "src/a.i");
+
+        // With rows that are right, the same check passes.
+        write_rows(&cache, &honest);
+        let mut planned = Scanner::new(places(root));
+        let held = planned.entry("src").expect("a scan");
+        let set = ReadSet {
+            kind: ReadsKind::Tree,
+            entries: vec![held],
+        };
+        let verifier = Verifier::new(planned);
+        assert_eq!(verifier.check(0, &set, Instant::now()), Ok(()));
+    }
+
+    #[test]
     fn a_walk_over_the_limit_fails() {
         let dir = tempfile::tempdir().expect("a directory");
         let root = dir.path();
@@ -687,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn the_entries_a_scan_walks_are_the_directories_under_the_root() {
+    fn the_entries_a_key_holds_are_the_root_and_the_directories_under_dlc() {
         let propath = vec![
             ("$OUT".to_string(), EntryDigest::Dir),
             ("src".to_string(), EntryDigest::Dir),
@@ -701,17 +823,37 @@ mod tests {
                 EntryDigest::Library("00".to_string()),
             ),
         ];
-        assert_eq!(walked_entries(&propath), Ok(vec!["src".to_string()]));
+        assert_eq!(walked_entries(&propath), Ok(vec![".".to_string()]));
         let mut with_dir = propath.clone();
         with_dir.push(("$DLC/tty".to_string(), EntryDigest::Dir));
+        with_dir.push(("$DLC".to_string(), EntryDigest::Dir));
         assert_eq!(
             walked_entries(&with_dir),
-            Err("$DLC/tty is a directory that the build does not hash".to_string())
+            Ok(vec![
+                ".".to_string(),
+                "$DLC/tty".to_string(),
+                "$DLC".to_string()
+            ])
         );
-        let outside = vec![("/abs".to_string(), EntryDigest::Dir)];
+        let other = vec![("$LIB:acme".to_string(), EntryDigest::Dir)];
         assert_eq!(
-            walked_entries(&outside),
-            Err("/abs is outside the workspace".to_string())
+            walked_entries(&other),
+            Err("$LIB:acme is a directory that the build does not hash".to_string())
         );
+    }
+
+    #[test]
+    fn an_absolute_entry_is_outside_the_workspace_whatever_its_digest() {
+        for digest in [
+            EntryDigest::Dir,
+            EntryDigest::Absent,
+            EntryDigest::Library("00".to_string()),
+        ] {
+            let outside = vec![("/abs".to_string(), digest)];
+            assert_eq!(
+                walked_entries(&outside),
+                Err("/abs is outside the workspace".to_string())
+            );
+        }
     }
 }

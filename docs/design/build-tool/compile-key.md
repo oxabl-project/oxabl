@@ -760,71 +760,103 @@ The key is the material of [the key](#the-key) with the section `propath-tree` i
 
 ```text
 section("propath-tree")  list(entry, closure files sorted by path bytes)     as for `closure`
-                         list(tree, workspace PROPATH entries in search order)
+                         list(tree, the root, then each $DLC directory of the PROPATH in search order)
                          tree = str(entry) u64(number of files) hash(digest)
 digest = derive_key("oxabl 2026-11 propath tree v1",
-                    u64(n) || for each file sorted by path bytes: str(path) hash(BLAKE3(bytes)))
+                    u64(n) || for each file sorted by path bytes: str(path) hash(hash of the bytes))
 ```
 
 The closure files are the files that oxabl read for the unit (the unit's analysis, its
-includes, the classes it names), as for a parsed closure. The **tree** of a PROPATH entry is each
-regular file below it, at any depth and with any name, because an include name can have any
-extension. The tree holds the paths, so a new file, a removed file and a renamed file change
-it. It never holds:
+includes, the classes it names), as for a parsed closure. There are two kinds of tree.
 
-- the r-code (`.r`) and the temporary files of an install, which the build writes itself; the
-  r-code of a procedure is no compile input ([measured](#measured-runtime-and-r-code-beside-the-source)),
-  and the r-code of a class is the class part below;
+**The root.** One tree holds each regular file below the **workspace root**, at any depth and
+with any name, because an include name can have any extension. It is not limited to the
+PROPATH entries: the compiler joins an entry and an include name, so `{../shared/x.i}` under
+the entry `src` opens `<root>/shared/x.i`, and no scan of the entry sees that file. The hash of a
+file is its BLAKE3. The tree holds the paths, so a new file, a removed file and a renamed file
+change it. It never holds:
+
+- r-code that the build writes: the r-code of each unit when `[build].rcode` is `beside-source`,
+  every path of the `<state>/installed` manifest, the output directories, and the temporary
+  files of an install. R-code that the build does not write is in the tree: a compile binds the
+  r-code of a class that has no source on the PROPATH (vendor r-code), and no analysis sees the
+  class name inside encrypted source, so a change of that `.r` file must change the key;
 - the `.gitignore` that the build writes, `.git`, `.hg`, `.svn` and `.oxabl` directories,
   and the state, store and output directories of the build;
 - a link to nothing. A link to a file counts by the bytes of its target.
 
-The entries that the tree covers are the entries below the workspace root. A `$LIB:` entry
-and a `.pl` library are covered by their SHA-256 in the key's PROPATH section, an entry that
-does not exist is `absent` there (a file that appears there changes the key), and `$OUT` holds
-r-code only. The key also holds what a parsed closure's key holds: the PROPATH with its
-digests, the environment (schema included), the compile options and the worker program, and
-the **class part** of the PROPATH as for an observed closure: every class source below the
-entries and every class unit, each judged by the rules of the key. A class that only has an
-include oxabl cannot read, or an unresolved include (what encrypted source causes), does not
-take the key away: the tree holds its bytes and every file it could include. Any other reason
-of a listed class does. An encrypted unit compiles after every class unit of the build, as a
-unit with an observed closure does.
+**A `$DLC` directory.** An installation puts directories under `$DLC` on the PROPATH of the
+worker (`$DLC/tty`, `$DLC/src`, `$DLC`, `$DLC/bin`), and the compile PROPATH keeps them. The
+workers hash them, in the [DLC hash phase](worker-protocol.md#hashing-worker-side-files): one
+tree for each `$DLC` directory entry of the PROPATH, over every regular file below it (any
+extension, with its path below `$DLC`), as the worker sees the files. A worker lists the
+directory with `HASHTREE`, and the workers hash with SHA-256 the files that the cache file
+does not know. `<state>/dlc-tree-hashes.bin` keeps the SHA-256 of each file with its size and
+modification time, and a file that was changed 2 s or more before the listing keeps its hash, so a
+build with no change lists the directory and reads no file. The first build reads every
+file once, and a real installation holds many (the `$DLC` entry itself holds the installation).
+`.pl` and `.apl` entries stay hashed as files. A change of any file under such a directory changes the key.
+V1 does not check these trees again: the installation does not change while a build runs.
 
-The tree comes from a scan of its own, not from the store: the store tracks only the files that
-an analysis read, and a row for every file of the PROPATH would grow it and mix with the graph.
-`<state>/tree-hashes.bin` keeps the BLAKE3 of each file with its `stat`. A
+The key also holds what a parsed closure's key holds: the PROPATH with its digests, the
+environment (schema included), the compile options and the worker program, and the **class part**
+of the PROPATH as for an observed closure: every class source below the entries and every class
+unit, each judged by the rules of the key. A class that only has an include oxabl cannot read,
+or an unresolved include that stays below the root (what encrypted source causes), does not take
+the key away: the tree holds its bytes and every file it could include. An unresolved include
+by an absolute name, a name with `..` or a name that starts at `$` or `~` does, because the
+file may be outside the root. Any other reason of a listed class does. An encrypted unit
+compiles after every class unit of the build, as a unit with an observed closure does.
+
+The root tree comes from a scan of its own, not from the store: the store tracks only the files
+that an analysis read, and a row for every file of the root would grow it and mix with the
+graph. `<state>/tree-hashes.bin` keeps the BLAKE3 of each file with its `stat`. A
 file whose `stat` is the same, and was last changed 2 s or more before the hash was taken, keeps
 its hash, so a no-change build reads no byte of a file and only `stat`s it. The file is a cache:
 a damaged or missing one gives a new scan and never another key. It is read as untrusted input
 (a checksum, bounds on every length).
 
+A tree that holds the whole root has a cost. Any file below the root that is not skipped
+compiles every encrypted unit again when it changes, and two machines whose roots differ by an
+untracked file get different keys, so a remote cache does not serve them. For a root with much
+noise, or for a unit that should not depend on its neighbours, declare what the encrypted file
+reads ([declared reads](#declared-reads)).
+
 **Fail closed.** The unit has no key, compiles at each build, and the plan says why, when:
 
 | Rule | Condition | Reason text |
 | --- | --- | --- |
-| K12 | A PROPATH entry is a directory that the build does not hash (a directory under `$DLC`), or is outside the root, or a directory of the tree cannot be listed, a file cannot be read, a file name is not UTF-8, or one entry holds more than 1,000,000 files. | `encrypted-propath: <why>`, `outside-workspace: <entry>` |
+| K12 | A PROPATH entry is an absolute path, or a directory outside `$DLC` and the root that the build does not hash. | `encrypted-propath: <why>`, `outside-workspace: <entry>` |
+| K12 | A directory of the tree cannot be listed, a file cannot be read, a file name is not UTF-8, or the root or one `$DLC` directory holds more than 1,000,000 files. | `encrypted-propath: <why>` |
+| K12 | A worker cannot list a `$DLC` directory, or a file of it changes while the build hashes it. | `encrypted-propath: <why>` |
 | K12 | A PROPATH entry is a library directory with no digest. | `unhashable-library: $LIB:<name>` (K6) |
 | K12 | A class that the compile could read has a reason that the tree does not cover. | `observed-class: <class>: <reason>` |
 
 A relative PROPATH entry has no working directory to depend on: the build sets the PROPATH of
 each worker, every entry is made from the root or from `$DLC`, and an `include_paths` entry that is
-neither is a usage error. The startup PROPATH of a worker is not on the compile PROPATH.
+neither is a usage error. The startup PROPATH of a worker is not on the compile PROPATH, apart
+from the directories under `$DLC` above. The working directory of a worker is the workspace
+root, so an include that only the working directory holds is below the root and in the tree; the
+opt-in OpenEdge test `an_include_that_only_the_worker_directory_holds_is_in_the_key` prints what
+the compiler does with such a name.
 
-**What this cannot see.** An include given by an absolute path outside the PROPATH, or through a
-link that leaves the tree, is not in the tree, and the key does not change when it does. The
-plan cannot say so for a unit, because oxabl cannot read the encrypted text. The way to key
-such a unit is to declare what it reads, below. Do this for every encrypted unit that includes a
-file by an absolute path.
+**What this cannot see.** A file that no walk of the root and no `$DLC` directory reaches: an
+include given by an absolute path outside the root, a name with `..` that climbs out of the
+root, and a link that leaves the root. The key does not change when such a file does. The plan
+cannot say so for a unit, because oxabl cannot read the encrypted text. The way to key such a
+unit is to declare what it reads, below. Do this for every encrypted unit that includes a file
+outside the root.
 
 **Why this is sound.** A compile is a function of the unit, the files it opens and the
 environment. An include name that the compiler searches opens a file below a PROPATH entry or
-a path that the name gives. The tree holds every file below the workspace entries; a library and
-the `$DLC` entries are in the key by their digests; so a name that resolves through the PROPATH
-reads a file that the key holds, and a name that resolves to nothing fails the compile, which
-no cache stores. The V1 check scans the tree again after the compile, and a file that was
-added, removed or changed while the unit compiled stops the cache write. The V3 check accepts
-a file that the compiler opened only when it is in the tree or in the closure.
+a path that the name gives. The tree holds every file below the root and below each `$DLC`
+directory of the PROPATH; a library is in the key by its digest; so a name that resolves through
+the PROPATH, also through `..` inside the root, reads a file that the key holds, and a name that
+resolves to nothing fails the compile, which no cache stores. The V1 check scans the root tree
+again after the compile, reading the bytes of every file the first time (the hashes of the cache
+file are not trusted for it), and a file that was added, removed or changed while the unit
+compiled stops the cache write. The V3 check accepts a file that the compiler opened only
+when it is in a tree or in the closure.
 
 ### Declared reads
 
@@ -840,7 +872,16 @@ The key is the key of a unit with the section `declared-reads`: the closure file
 declared files, each by path and BLAKE3, and no tree. A change to an undeclared file does
 not compile the unit; a change to a declared one does. An empty list says that the file reads
 nothing. A unit that reaches several encrypted files takes this key only when **every** one of
-them is declared, with the union of the lists; otherwise it takes the tree.
+them is declared, with the union of the lists; otherwise it takes the tree. A declared file that
+is itself encrypted needs a declaration of its own, down the chain (the key holds the union),
+for it reads files that only its own list names; one that has none gives the tree. The key also
+holds the class part of the PROPATH, as the tree does: a list cannot name the classes that
+encrypted source binds, and each class source below the entries is in the key.
+
+A set under a declared key stays in the local cache. It is never given to a remote cache and
+never fetched from one ([cache.md](cache.md)): the key leaves every undeclared file out, so a
+wrong or out-of-date list, or an uncommitted edit of an undeclared file, on one machine would
+put r-code in the cache that another machine takes as its own.
 
 This trusts the configuration: oxabl cannot check what an encrypted file reads, and a wrong list
 gives stale r-code. So it is never the default and an overlay cannot set it. The V3 check

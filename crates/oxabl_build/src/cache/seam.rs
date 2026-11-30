@@ -159,6 +159,11 @@ pub trait ArtifactCache: Send + Sync {
 
     fn uploader(&self) -> Box<dyn ArtifactUploader>;
 
+    /// Names the keys that must stay on this machine: a set under one of them
+    /// is never given to a remote tier and never fetched from one. The build
+    /// calls it before the first fetch.
+    fn keep_local(&self, _keys: &[CompileKey]) {}
+
     /// Ends a `fetch` that runs on another thread, at once: the keys it has
     /// not reported are misses.
     fn cancel_fetch(&self) {}

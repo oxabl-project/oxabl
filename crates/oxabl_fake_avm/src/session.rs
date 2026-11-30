@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::compile::Compiler;
 use crate::faults::Faults;
 use crate::frame::{self, Line, emit};
-use crate::hashing::{self, Hashed};
+use crate::hashing::{self, Hashed, Listed};
 use crate::log;
 use crate::model::Model;
 use crate::schema;
@@ -286,6 +286,35 @@ impl Session {
                     let id = Self::text(&line, 0);
                     let path = Self::text(&line, 1);
                     Self::hashed(out, &id, hashing::hash(&path, &self.dlc()))?;
+                }
+                "HASHTREE" if handshook => {
+                    let id = Self::text(&line, 0);
+                    let limit: usize = Self::text(&line, 2).parse().unwrap_or(0);
+                    let id = id.as_bytes();
+                    match hashing::list_tree(&Self::text(&line, 1), limit, &self.dlc()) {
+                        Listed::None => emit(out, "TREE", &[id, b"none", b"0", b"0"])?,
+                        Listed::Limit => emit(out, "TREE", &[id, b"limit", b"0", b"0"])?,
+                        Listed::Files { files, now } => {
+                            let count = files.len().to_string();
+                            emit(
+                                out,
+                                "TREE",
+                                &[id, b"tree", count.as_bytes(), now.to_string().as_bytes()],
+                            )?;
+                            for file in files {
+                                emit(
+                                    out,
+                                    "TREE-FILE",
+                                    &[
+                                        id,
+                                        file.path.as_bytes(),
+                                        file.size.to_string().as_bytes(),
+                                        file.modified.to_string().as_bytes(),
+                                    ],
+                                )?;
+                            }
+                        }
+                    }
                 }
                 "HASHSET" if handshook => {
                     let id = Self::text(&line, 0);

@@ -61,6 +61,19 @@ DEFINE TEMP-TABLE ttCut NO-UNDO
 
 DEFINE STREAM sIn.
 DEFINE STREAM sFile.
+DEFINE STREAM sDir.
+
+/* HASHTREE: the directories still to read, and the files found. */
+DEFINE TEMP-TABLE ttDir NO-UNDO
+    FIELD iSeq AS INTEGER
+    FIELD cRel AS CHARACTER CASE-SENSITIVE
+    INDEX ixSeq IS UNIQUE PRIMARY iSeq.
+DEFINE TEMP-TABLE ttTreeFile NO-UNDO
+    FIELD iSeq  AS INTEGER
+    FIELD cRel  AS CHARACTER CASE-SENSITIVE
+    FIELD iSize AS INT64
+    FIELD iMod  AS INT64
+    INDEX ixSeq IS UNIQUE PRIMARY iSeq.
 
 DEFINE TEMP-TABLE ttUnit NO-UNDO
     FIELD iSeq  AS INTEGER
@@ -1094,6 +1107,96 @@ PROCEDURE hashSet:
     RUN sendLine("HASHSET-DONE" + gcTab + toWire(pcId) + gcTab + cSha).
 END PROCEDURE.
 
+/* HASHTREE: lists the regular files below a worker-side directory, links
+   followed, with the size and the modification time (seconds, in the local
+   time of this session) of each. The answer is "TREE id tree count now" and
+   count lines "TREE-FILE id path size time"; "none" when the path is not a
+   directory; "limit" when there are more than piLimit files. The files are
+   hashed afterwards, with HASH, by the files that the caller does not know. */
+PROCEDURE hashTree:
+    DEFINE INPUT PARAMETER pcId    AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcPath  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER piLimit AS INT64     NO-UNDO.
+
+    DEFINE VARIABLE cDlc    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cRoot   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cDir    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cPrefix AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cName   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cFull   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cAttr   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iHead   AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iTail   AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iFiles  AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE lOver   AS LOGICAL   NO-UNDO INITIAL FALSE.
+    DEFINE VARIABLE iNow    AS INT64     NO-UNDO.
+
+    EMPTY TEMP-TABLE ttDir.
+    EMPTY TEMP-TABLE ttTreeFile.
+    iNow = INT64(TODAY - DATE(1, 1, 1970)) * 86400 + TIME.
+    cDlc = OS-GETENV("DLC").
+    IF cDlc = ? THEN cDlc = "".
+    cRoot = pcPath.
+    IF cRoot = "$DLC" THEN cRoot = cDlc.
+    ELSE IF cRoot BEGINS "$DLC/" THEN cRoot = RIGHT-TRIM(cDlc, "/") + "/" + SUBSTRING(cRoot, 6).
+    /* An absolute name, so that FILE-INFO does not search the PROPATH. */
+    IF NOT cRoot BEGINS "/" THEN cRoot = gcCwd + "/" + cRoot.
+    FILE-INFO:FILE-NAME = cRoot.
+    IF FILE-INFO:FULL-PATHNAME = ? OR INDEX(FILE-INFO:FILE-TYPE, "D") = 0 THEN DO:
+        RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "none" + gcTab + "0" + gcTab + intText(iNow)).
+        RETURN.
+    END.
+    cRoot = FILE-INFO:FULL-PATHNAME.
+
+    CREATE ttDir.
+    ASSIGN ttDir.iSeq = 1 ttDir.cRel = "".
+    ASSIGN iHead = 1 iTail = 1.
+    DO WHILE iHead <= iTail AND NOT lOver:
+        FIND ttDir WHERE ttDir.iSeq = iHead.
+        ASSIGN cPrefix = IF ttDir.cRel = "" THEN "" ELSE ttDir.cRel + "/"
+               cDir    = IF ttDir.cRel = "" THEN cRoot ELSE cRoot + "/" + ttDir.cRel
+               iHead   = iHead + 1.
+        INPUT STREAM sDir FROM OS-DIR(cDir).
+        REPEAT:
+            IMPORT STREAM sDir cName cFull cAttr.
+            IF cName = "." OR cName = ".." THEN NEXT.
+            FILE-INFO:FILE-NAME = cFull.
+            /* A link to nothing is no file. */
+            IF FILE-INFO:FULL-PATHNAME = ? THEN NEXT.
+            IF INDEX(FILE-INFO:FILE-TYPE, "D") > 0 THEN DO:
+                iTail = iTail + 1.
+                CREATE ttDir.
+                ASSIGN ttDir.iSeq = iTail ttDir.cRel = cPrefix + cName.
+                NEXT.
+            END.
+            IF INDEX(FILE-INFO:FILE-TYPE, "F") = 0 THEN NEXT.
+            iFiles = iFiles + 1.
+            IF iFiles > piLimit THEN DO:
+                lOver = TRUE.
+                LEAVE.
+            END.
+            CREATE ttTreeFile.
+            ASSIGN ttTreeFile.iSeq  = iFiles
+                   ttTreeFile.cRel  = cPrefix + cName
+                   ttTreeFile.iSize = FILE-INFO:FILE-SIZE
+                   ttTreeFile.iMod  = INT64(FILE-INFO:FILE-MOD-DATE - DATE(1, 1, 1970)) * 86400
+                                      + FILE-INFO:FILE-MOD-TIME.
+        END.
+        INPUT STREAM sDir CLOSE.
+    END.
+    IF lOver THEN DO:
+        RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "limit" + gcTab + "0" + gcTab + intText(iNow)).
+        RETURN.
+    END.
+    RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "tree" + gcTab + intText(iFiles) + gcTab + intText(iNow)).
+    FOR EACH ttTreeFile BY ttTreeFile.iSeq:
+        RUN sendLine("TREE-FILE" + gcTab + toWire(pcId) + gcTab + toWire(ttTreeFile.cRel) + gcTab
+                     + intText(ttTreeFile.iSize) + gcTab + intText(ttTreeFile.iMod)).
+    END.
+    EMPTY TEMP-TABLE ttDir.
+    EMPTY TEMP-TABLE ttTreeFile.
+END PROCEDURE.
+
 /* PROPATH id entry...: the compile part remembers a PROPATH under its id. */
 PROCEDURE onPropath:
     DEFINE INPUT PARAMETER pcLine AS CHARACTER NO-UNDO.
@@ -1326,6 +1429,7 @@ PROCEDURE dispatch:
         WHEN "FINGERPRINT" THEN RUN fingerprint(fromWire(ENTRY(3, pcLine, gcTab))).
         WHEN "HASH" THEN RUN hashOne(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab))).
         WHEN "HASHSET" THEN RUN hashSet(fromWire(ENTRY(3, pcLine, gcTab)), INTEGER(fromWire(ENTRY(4, pcLine, gcTab)))).
+        WHEN "HASHTREE" THEN RUN hashTree(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)), INT64(fromWire(ENTRY(5, pcLine, gcTab)))).
         WHEN "PROPATH" THEN RUN onPropath(pcLine).
         WHEN "OPTIONS" THEN RUN onOptions(pcLine).
         WHEN "COMPILE" THEN RUN compileRequest(pcLine).

@@ -17,7 +17,7 @@ use super::error::WorkerError;
 use super::frame::{Frame, Reply, Request};
 use super::kill;
 use super::reader::{self, Event};
-use crate::key::{FileDigest, Fingerprint};
+use crate::key::{FileDigest, Fingerprint, TreeAnswer, TreeFile};
 
 /// How long a `QUIT` waits for `BYE` and the exit.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
@@ -252,6 +252,63 @@ impl Session {
             )));
         }
         Ok(sha256)
+    }
+
+    /// Lists the regular files below the worker-side directory `path`, with
+    /// their sizes and modification times. At most `limit` files; more is
+    /// [`TreeAnswer::Limit`].
+    pub fn hash_tree(
+        &mut self,
+        path: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> Result<TreeAnswer, WorkerError> {
+        let id = self.id();
+        self.send(&Request::HashTree { id, path, limit })?;
+        let Reply::Tree {
+            id: got,
+            kind,
+            count,
+            now,
+        } = self.recv(deadline)?
+        else {
+            return Err(WorkerError::Protocol("expected TREE".into()));
+        };
+        let bad = |what: &str| WorkerError::Protocol(format!("bad TREE answer: {what}"));
+        if got != id.to_string() {
+            return Err(WorkerError::Protocol(format!(
+                "TREE for request {got}, expected {id}"
+            )));
+        }
+        let count: u64 = count.parse().map_err(|_| bad("count"))?;
+        match (kind.as_str(), count) {
+            ("none", 0) => return Ok(TreeAnswer::Absent),
+            ("limit", _) => return Ok(TreeAnswer::Limit),
+            ("tree", count) if count <= limit => {}
+            _ => return Err(bad(&kind)),
+        }
+        let now: i64 = now.parse().map_err(|_| bad("clock"))?;
+        let mut files = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        for _ in 0..count {
+            let Reply::TreeFile {
+                id: got,
+                path,
+                size,
+                modified,
+            } = self.recv(deadline)?
+            else {
+                return Err(WorkerError::Protocol("expected TREE-FILE".into()));
+            };
+            if got != id.to_string() {
+                return Err(bad("an entry of another request"));
+            }
+            files.push(TreeFile {
+                path: String::from_utf8(path).map_err(|_| bad("a name that is not UTF-8"))?,
+                size: size.parse().map_err(|_| bad("size"))?,
+                modified: modified.parse().map_err(|_| bad("time"))?,
+            });
+        }
+        Ok(TreeAnswer::Files { files, now })
     }
 
     /// Checks that the worker answers.

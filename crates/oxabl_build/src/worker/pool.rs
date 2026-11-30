@@ -21,6 +21,7 @@ use super::start::{Slot, SlotFailure, start_slot};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::key::FileDigest;
+use crate::key::TreeAnswer;
 use crate::key::digest::hash_set_digest;
 use crate::key::image_store::Binding;
 use crate::key::{Environment, Profile, RawDigest, SchemaImage};
@@ -478,6 +479,24 @@ impl Pool {
         let hashed = self.hash_shares(paths);
         self.dlc_hashing += started.elapsed();
         hashed
+    }
+
+    /// Lists the files below the directory `path` as the first live worker
+    /// sees them. The `$DLC` hash phase hashes the files.
+    pub fn list_dlc_tree(&mut self, path: &str, limit: u64) -> Result<TreeAnswer, PoolError> {
+        let started = Instant::now();
+        let timeout = self.unit_timeout;
+        let Some(worker) = self.workers.iter_mut().find(|worker| !worker.is_dead()) else {
+            return Err(PoolError::Infra("the pool has no worker".into()));
+        };
+        let answer = worker
+            .session
+            .hash_tree(path, limit, Instant::now() + timeout);
+        self.dlc_hashing += started.elapsed();
+        answer.map_err(|error| match error {
+            WorkerError::Cancelled => PoolError::Cancelled,
+            other => PoolError::Infra(other.to_string()),
+        })
     }
 
     fn hash_shares(&mut self, paths: &[String]) -> Result<Vec<(String, FileDigest)>, PoolError> {

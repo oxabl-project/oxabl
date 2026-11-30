@@ -113,6 +113,7 @@ Oxabl to the worker:
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
 | `HASH` | `id` `path` | Hash one worker-side file ([Hashing worker-side files](#hashing-worker-side-files)). |
+| `HASHTREE` | `id` `path` `limit` | List the files below one worker-side directory ([Hashing worker-side files](#hashing-worker-side-files)). |
 | `HASHSET` | `id` `count` | Hash a set of worker-side files and answer with one digest of the list. `count` `PATH` lines follow. |
 | `PATH` | `id` `path` | One path of a `HASHSET`, in sorted order. |
 | `PROPATH` | `id` `entry`... | Define a PROPATH. Entries are worker-side paths; a `$DLC/...` entry is sent as written and the worker expands it with `OS-GETENV("DLC")`. |
@@ -385,6 +386,22 @@ computed. **Nothing compiles before step 7**: every worker is idle during the ph
    `kubectl exec` through a service) must reach identical installations.
 3. A worker lost during the phase hands its remaining work to another worker; when no
    worker is left, every unit with a `$DLC` file in its closure is unkeyable (K6).
+
+**Directories under `$DLC`.** A unit that reaches encrypted source is keyed by every file that
+an include name can reach ([compile-key.md](compile-key.md#encrypted-source-the-propath-tree)),
+and the PROPATH of a worker holds directories under `$DLC`. For each such directory entry,
+oxabl sends `HASHTREE <id> <path> <limit>` to one worker. The worker lists every regular file
+below the directory, at any depth and with links followed, and answers
+`TREE <id> <kind> <count> <now>`: `kind` is `tree`, and then `count` lines
+`TREE-FILE <id> <path> <size> <time>` follow (the path below the directory, `/`-separated, the
+size in bytes, and the modification time in whole seconds in the local time of the session), or
+`none` (not a directory), or `limit` (more than `limit` files; no line follows). `now` is the
+clock of the worker in the frame of the times, so that oxabl can tell a file that changed in the
+last 2 s without comparing two clocks. Oxabl hashes the files that its cache file
+(`<state>/dlc-tree-hashes.bin`: SHA-256, size and time) does not know, or that changed in the
+last 2 s, with `HASH` and `HASHSET` in rounds of at most 2,000 paths, as for a closure file, and a
+digest of a size other than the listed one is an error. A file that the listing counts is hashed
+once, whatever the number of directories that hold it.
 
 The phase costs one round trip per distinct `$DLC` path divided by the number of workers,
 plus one round trip on each worker, in parallel. Each round trip through a slow transport

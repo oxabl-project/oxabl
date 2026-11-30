@@ -492,23 +492,32 @@ cannot parse (as an encrypted source looks to it) and that the fake compiles:
 
 `crates/oxabl/tests/build_encrypted.rs`, with synthetic bytes that start with the encrypted
 header (`oxabl_workspace::looks_encrypted`) and with the fake AVM. `key/tree.rs` has unit tests
-of the scan and of the hash cache.
+of the scan, of the hash cache and of the check after a compile (it reads the bytes that the cache
+file vouched for).
 
 - An encrypted unit has `closure: "propath-tree"`; the second build compiles nothing; with a
   cache, the compile is stored and a build with the r-code removed fetches it.
-- A change of a file on the PROPATH (an include, a file of any extension, a file in a new
-  directory, a deleted file) compiles the unit again; a change of a file off the PROPATH, or of
-  another unit, does not. The state, the output, `.gitignore` of the build and r-code beside the
-  source are not in the tree.
+- A change of any file below the root (an include, a file of any extension, a file in a new
+  directory, a deleted file, a file that `..` reaches beside the PROPATH entry, r-code that the
+  build does not write) compiles the unit again. The state, the output, `.gitignore` of the build
+  and the r-code that the build writes beside the source are not in the tree. The fake worker
+  keeps its log and state outside the root (`Built::aside`).
+- A `$DLC` directory on the worker PROPATH (a directory outside the root, listed by the fake
+  worker's `HASHTREE`): the unit has a key; a change, an addition and a removal of a file there
+  change it; a file changed in the same second is read again; a settled file with the same size
+  and time keeps its hash; a damaged cache file costs a read and not a wrong key; a directory
+  over the limit gives no key.
 - A unit that includes an encrypted file, and a user of a class that includes one, take the tree
   key. A listed class that has another reason takes it away.
-- No key and a reason for: a directory under `$DLC` on the PROPATH, an entry outside the root, a
-  library directory, a walk cut by `OXABL-TEST-BOUND:build.tree-files@<n>` in the root path, a
+- No key and a reason for: an entry outside the root, a library directory, a walk of the root or of
+  a `$DLC` directory cut by `OXABL-TEST-BOUND:build.tree-files@<n>` in the root path, a
   directory or file that cannot be read. A link to nothing does not.
 - A damaged hash cache gives the same key.
-- Declared reads: only declared files change the key; `[]` keys by the unit alone; a missing file
-  gives no key; an encrypted file that is not declared keeps the tree; an overlay and a path
-  outside the root are usage errors.
+- Declared reads: only declared files change the key (and the classes of the PROPATH); `[]` keys
+  by the unit alone; a missing file gives no key; an encrypted file that is not declared keeps the
+  tree; a declared file that is itself encrypted needs a declaration, down the chain; an overlay
+  and a path outside the root are usage errors. The set under a declared key is never offered to a
+  remote tier and never fetched from one (`build_cache_seam_api.rs`).
 - The cache write is blocked when a file appears on the PROPATH during the compile (V1), and when
   the compiler opens a file outside the tree or the declared files (V3).
 - An encrypted unit starts after every class unit.

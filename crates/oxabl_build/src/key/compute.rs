@@ -9,13 +9,14 @@ use super::compile_key::{
     Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, compile_key, components,
 };
 use super::digest::{FileDigest, sha256_bytes, sha256_hex};
+use super::dlc_tree;
 use super::encrypted;
 use super::environment::Environment;
 use super::keyability::{ExternalPackage, Resolved, Rules, Verdict};
 use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
-use super::tree::{ReadSet, ReadsKind, Verifier};
+use super::tree::{self, ReadSet, ReadsKind, Verifier};
 use crate::config::BuildWorkspace;
 use crate::graph::Scratch;
 use crate::observe::class_listing;
@@ -512,7 +513,13 @@ pub fn compute(
         .zip(&active)
         .map(|(route, at)| (route, layout.units[*at].propath))
         .collect();
-    let (read_sets, set_of) = encrypted::read_sets(workspace, &base.propaths, &routed);
+    let dlc_trees = dlc_trees(pool, workspace, &base, &routed)?;
+    let unit_paths: Vec<&str> = outcome.units.iter().map(|id| outcome.name(*id)).collect();
+    let (read_sets, set_of) = encrypted::read_sets(
+        workspace,
+        (&base.propaths, &unit_paths, &dlc_trees),
+        &routed,
+    );
     let reads = encrypted::Inputs {
         outcome,
         dlc_sha: &dlc_sha,
@@ -679,6 +686,33 @@ pub fn compute(
         read_sets: read_sets.sets,
         tree: read_sets.verifier,
     })
+}
+
+/// The trees of the `$DLC` directories that the PROPATHs of the units with a
+/// tree key hold, from the workers.
+fn dlc_trees(
+    pool: &mut Pool,
+    workspace: &BuildWorkspace,
+    base: &KeyBase,
+    routed: &[(Option<encrypted::Route>, Option<usize>)],
+) -> Result<dlc_tree::Trees, PoolError> {
+    let directories: BTreeSet<String> = routed
+        .iter()
+        .filter(|(route, _)| matches!(route, Some(encrypted::Route::Tree)))
+        .filter_map(|(_, propath)| *propath)
+        .flat_map(|propath| encrypted::dlc_directories(&base.propaths[propath]))
+        .collect();
+    if directories.is_empty() {
+        return Ok(dlc_tree::Trees::default());
+    }
+    let settings = &workspace.settings;
+    let directories: Vec<String> = directories.into_iter().collect();
+    dlc_tree::trees(
+        pool,
+        &settings.state_dir.join(dlc_tree::FILE),
+        &directories,
+        tree::file_limit(&settings.root),
+    )
 }
 
 /// Which kind of closure a key holds.

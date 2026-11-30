@@ -98,6 +98,12 @@ pub enum Request<'a> {
         id: u64,
         paths: &'a [String],
     },
+    /// Lists the files below a worker-side directory.
+    HashTree {
+        id: u64,
+        path: &'a str,
+        limit: u64,
+    },
     Ping {
         n: u64,
     },
@@ -175,6 +181,24 @@ fn view_lines(request: &ViewRequest<'_>, codec: &Codec) -> Result<Vec<Vec<u8>>, 
     )?])
 }
 
+/// `HASHSET` and its `PATH` lines.
+fn hash_set_lines(id: u64, paths: &[String], codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+    let mut lines = vec![line(
+        "HASHSET",
+        &[
+            id.to_string().into_bytes(),
+            paths.len().to_string().into_bytes(),
+        ],
+    )?];
+    for path in paths {
+        lines.push(line(
+            "PATH",
+            &[id.to_string().into_bytes(), codec.encode(path)?],
+        )?);
+    }
+    Ok(lines)
+}
+
 impl Request<'_> {
     /// The lines to write, each ending in `LF`.
     pub fn lines(&self, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
@@ -202,13 +226,11 @@ impl Request<'_> {
             )?]),
             Request::Fingerprint { ldb } => Ok(vec![line("FINGERPRINT", &[text(ldb)?])?]),
             Request::Hash { id, path } => Ok(vec![line("HASH", &[number(*id), text(path)?])?]),
-            Request::HashSet { id, paths } => {
-                let mut lines = vec![line("HASHSET", &[number(*id), number(paths.len() as u64)])?];
-                for path in *paths {
-                    lines.push(line("PATH", &[number(*id), text(path)?])?);
-                }
-                Ok(lines)
-            }
+            Request::HashSet { id, paths } => hash_set_lines(*id, paths, codec),
+            Request::HashTree { id, path, limit } => Ok(vec![line(
+                "HASHTREE",
+                &[number(*id), text(path)?, number(*limit)],
+            )?]),
             Request::Ping { n } => Ok(vec![line("PING", &[number(*n)])?]),
             Request::Propath { id, entries } => {
                 let mut fields = vec![number(*id)];
@@ -310,6 +332,21 @@ pub enum Reply {
     HashsetDone {
         id: String,
         sha256: String,
+    },
+    /// The head of a `HASHTREE` answer: `kind` is `tree` (then `count`
+    /// `TREE-FILE` lines follow), `none` or `limit`. `now` is the worker's
+    /// clock in the frame of the modification times of the lines.
+    Tree {
+        id: String,
+        kind: String,
+        count: String,
+        now: String,
+    },
+    TreeFile {
+        id: String,
+        path: Vec<u8>,
+        size: String,
+        modified: String,
     },
     Pong {
         n: String,
@@ -460,6 +497,24 @@ impl Reply {
                 Ok(Reply::HashsetDone {
                     id: ascii(&take(&mut fields))?,
                     sha256: ascii(&take(&mut fields))?,
+                })
+            }
+            "TREE" => {
+                expect(4, &fields)?;
+                Ok(Reply::Tree {
+                    id: ascii(&take(&mut fields))?,
+                    kind: ascii(&take(&mut fields))?,
+                    count: ascii(&take(&mut fields))?,
+                    now: ascii(&take(&mut fields))?,
+                })
+            }
+            "TREE-FILE" => {
+                expect(4, &fields)?;
+                Ok(Reply::TreeFile {
+                    id: ascii(&take(&mut fields))?,
+                    path: take(&mut fields),
+                    size: ascii(&take(&mut fields))?,
+                    modified: ascii(&take(&mut fields))?,
                 })
             }
             "PONG" => {

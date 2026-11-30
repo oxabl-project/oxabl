@@ -608,10 +608,10 @@ the reason names a setting that is missing, such as `[workspace.sources].dlc`,
 or when a tenth of the workspace has no key, one warning names the count and
 the reason. It shows once for each project and reason, not at every start of
 VS Code: the setup of the project is not complete. A unit of
-encrypted source has a key from every file on its PROPATH, so a change of any
-file there compiles it again. A few encrypted units with no key (for example
-when a PROPATH entry is a directory under `$DLC`) show only in the tooltip and
-the build log. The variables
+encrypted source has a key from every file below the workspace root and below
+the `$DLC` directories of its PROPATH, so a change of any file there compiles
+it again. A few encrypted units with no key (for example when a directory cannot
+be listed) show only in the tooltip and the build log. The variables
 of a login profile reach the build only through VS Code: after you change
 `OXABL_DLC_SOURCES`, start VS Code again from a session that has it.
 

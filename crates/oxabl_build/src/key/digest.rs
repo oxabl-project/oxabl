@@ -21,6 +21,30 @@ impl FileDigest {
     }
 }
 
+/// One regular file below a directory that a worker listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeFile {
+    /// The path below the listed directory, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    /// The modification time in seconds, in the worker's own frame.
+    pub modified: i64,
+}
+
+/// The answer to one `HASHTREE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeAnswer {
+    Files {
+        files: Vec<TreeFile>,
+        /// The worker's clock, in the frame of `modified`.
+        now: i64,
+    },
+    /// The path is not a directory.
+    Absent,
+    /// The directory holds more files than the limit of the request.
+    Limit,
+}
+
 /// The digest a worker answers to a `HASHSET` of `entries`, which must be
 /// sorted by path bytes: SHA-256 of the lines `<path> TAB <word> LF`.
 pub fn hash_set_digest(entries: &[(String, FileDigest)]) -> String {
