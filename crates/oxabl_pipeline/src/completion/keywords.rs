@@ -277,8 +277,6 @@ pub(crate) enum PhraseHead {
     OpenQuery,
     Preselect,
     CanFind,
-    /// `DO FOR` and `REPEAT FOR`.
-    Block,
 }
 
 /// What a record phrase holds when its `WHERE` condition ends.
@@ -337,7 +335,7 @@ pub(crate) fn phrase_options(phrase: &Phrase) -> Vec<Keyword> {
         phrase.head,
         PhraseHead::For | PhraseHead::OpenQuery | PhraseHead::Preselect
     );
-    if joins && !phrase.first_record {
+    if phrase.head == PhraseHead::OpenQuery && !phrase.first_record {
         push_unless(&mut words, phrase.outer_join, "OUTER-JOIN");
     }
     if phrase.head == PhraseHead::Find {

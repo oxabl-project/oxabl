@@ -551,7 +551,6 @@ fn phrase_head(kinds: &[Kind], at: usize) -> Option<(PhraseHead, usize)> {
                 Kind::Find => PhraseHead::Find,
                 Kind::KwFor => PhraseHead::For,
                 Kind::Open => PhraseHead::OpenQuery,
-                Kind::Do | Kind::Repeat => PhraseHead::Block,
                 _ => return None,
             };
             Some((head, 0))
@@ -861,6 +860,12 @@ mod tests {
         let kept = phrase("FIND c WHERE c.x = 1 NO-ERROR |");
         assert!(kept.no_error);
         assert!(phrase("FIND c EXCLUSIVE-LOCK WHERE c.x = 1 |").lock);
+    }
+
+    #[test]
+    fn do_for_and_repeat_for_take_no_where() {
+        assert_eq!(context("DO FOR c WHERE c.x = 1 |"), None);
+        assert_eq!(context("REPEAT FOR c WHERE c.x = 1 |"), None);
     }
 
     #[test]

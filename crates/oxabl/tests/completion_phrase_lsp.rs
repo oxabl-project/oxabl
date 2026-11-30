@@ -70,10 +70,15 @@ fn for_each_after_a_condition_offers_the_query_and_block_options() {
 }
 
 #[test]
-fn a_later_record_may_be_an_outer_join_and_an_open_query_takes_its_own_words() {
+fn only_an_open_query_offers_an_outer_join_and_it_takes_its_own_words() {
     let list = list_of("FOR EACH Customer NO-LOCK, EACH Order WHERE Order.CustNum = 1 |");
+    list.contains(KEYWORD, &["NO-LOCK"]);
+    list.lacks(&["OUTER-JOIN"]);
+    let list =
+        list_of("OPEN QUERY q FOR EACH Customer NO-LOCK, EACH Order WHERE Order.CustNum = 1 |");
     list.contains(KEYWORD, &["OUTER-JOIN", "NO-LOCK"]);
     let list = list_of("OPEN QUERY q FOR EACH Customer WHERE Customer.CustNum = 1 |");
+    list.lacks(&["OUTER-JOIN"]);
     list.contains(KEYWORD, &["BY", "INDEXED-REPOSITION", "MAX-ROWS"]);
     list.lacks(&["NO-ERROR", "BREAK BY"]);
 }
@@ -95,4 +100,9 @@ fn an_open_condition_still_offers_fields() {
     list.lacks(&["NO-LOCK", "NO-ERROR"]);
     let list = list_of("FIND FIRST Customer WHERE Customer.CustNum = 1 AND |");
     list.contains(FIELD, &["CustNum", "Name"]);
+}
+
+#[test]
+fn do_for_takes_no_where_so_it_offers_no_options() {
+    ask("DO FOR Customer WHERE Customer.CustNum = 1 |").assert_null();
 }
