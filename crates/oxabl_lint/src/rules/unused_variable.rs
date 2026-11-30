@@ -18,6 +18,18 @@
 //!   argument to a `RUN` — the callee writes into them, so they are used even
 //!   when the call site never reads the result back.
 //!
+//! # Fix
+//!
+//! A variable gets the fix ``Remove unused variable `name` ``, which deletes the
+//! lines of its declaration. It is offered only when the declaration is a
+//! statement of its own (`DEFINE VARIABLE`, or a `VAR` statement with one name
+//! and no initial value), alone on its lines, and nothing else can read the
+//! variable: it is local or `PRIVATE` (a `PUBLIC`, `PROTECTED` or package member
+//! can be read by another class), it is outside any `&IF` branch, no branch that
+//! was not taken names it, and the expansion lost no text. A parameter, a
+//! `VAR` with several names, and a statement that shares a line with a comment
+//! or another statement get none.
+//!
 //! # Unmodelled statements
 //!
 //! Statement forms the parser recognizes but does not model — `PUT`, `EXPORT`,
@@ -45,24 +57,25 @@
 //!   exempting the parameter, which keeps the true positive: a table parameter
 //!   whose table is genuinely never touched still warns.
 
-use oxabl_common::Diagnostic;
+use oxabl_ast::{AccessModifier, Span, Statement, StatementKind, StmtList};
+use oxabl_common::{Diagnostic, Edit, Fix, FixCondition};
+use oxabl_lexer::Kind;
 use oxabl_semantic::{
     AnalysisContext, NamespaceId, ScopeId, ScopeTree, Semantic, SymbolId, SymbolKind,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::LINT0002;
+use super::syntactic::{Visitor, file_span, leading_tokens, walk_block};
 use super::unused_symbol_shared::{
     declaration_span, display_name, is_candidate, is_skipped, is_table_like_param,
 };
 
 /// Entry point.
-pub fn run(
-    _program: oxabl_ast::StmtList,
-    sem: &Semantic,
-    ctx: &AnalysisContext,
-) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    // The declaring statements, found on the first finding that may have a fix.
+    let mut declarations: Option<Declarations> = None;
     // Built on first use and reused across candidates: answering the redirect
     // needs every `Buffers` binding of a name, and rescanning the symbol table
     // once per table-shaped parameter would be quadratic on a file that passes
@@ -130,13 +143,135 @@ pub fn run(
             SymbolKind::Parameter => "parameter",
             _ => "symbol",
         };
-        diags.push(Diagnostic::warning(
-            LINT0002,
-            format!("unused {label} `{name}`"),
-            span,
-        ));
+        let mut diagnostic =
+            Diagnostic::warning(LINT0002, format!("unused {label} `{name}`"), span);
+        if sym.kind == SymbolKind::Variable {
+            let found = declarations.get_or_insert_with(|| Declarations::find(program, ctx));
+            if let Some(fix) = found.removal(ctx, sym.name_span.start, &name) {
+                diagnostic = diagnostic.with_fix(fix);
+            }
+        }
+        diags.push(diagnostic);
     }
     diags
+}
+
+/// The declarations of the file that can be removed whole, by the start of the
+/// declared name.
+struct Declarations {
+    removable: FxHashMap<u32, Span>,
+}
+
+impl Declarations {
+    fn find(program: StmtList, ctx: &AnalysisContext) -> Self {
+        let mut finder = Finder {
+            ctx,
+            removable: FxHashMap::default(),
+            listed: FxHashSet::default(),
+        };
+        walk_block(&mut finder, ctx.pools, program);
+        Declarations {
+            removable: finder.removable,
+        }
+    }
+
+    /// The fix for the variable whose name starts at `name_start`, when its
+    /// declaration is removable and sits alone on its lines.
+    fn removal(&self, ctx: &AnalysisContext, name_start: u32, name: &str) -> Option<Fix> {
+        let statement = *self.removable.get(&name_start)?;
+        let (start, end) = whole_lines(ctx.source, statement)?;
+        let range = Span {
+            start: start as u32,
+            end: end as u32,
+        };
+        Some(
+            Fix::new(
+                format!("Remove unused variable `{name}`"),
+                Edit {
+                    span: file_span(ctx, range),
+                    new_text: String::new(),
+                    statement: file_span(ctx, statement),
+                },
+                true,
+            )
+            .with_condition(FixCondition::OutsideConditionalBranch)
+            .with_condition(FixCondition::NotInSkippedText(name.to_string()))
+            .with_condition(FixCondition::WholeExpansion),
+        )
+    }
+}
+
+/// Collects the variable declarations that nothing but the file can read and
+/// that are one statement for one name.
+struct Finder<'a> {
+    ctx: &'a AnalysisContext<'a>,
+    removable: FxHashMap<u32, Span>,
+    /// The start of each declaration inside a `VAR` statement with a list of
+    /// names: removing one would leave the others without their type.
+    listed: FxHashSet<u32>,
+}
+
+impl Visitor for Finder<'_> {
+    fn statement(&mut self, stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::VariableDeclarationList(list) => {
+                for child in self.ctx.pools.stmt_iter(*list) {
+                    self.listed.insert(child.span.start);
+                }
+            }
+            StatementKind::VariableDeclaration {
+                name,
+                initial_value,
+                access,
+                is_new_shared,
+                is_shared,
+                is_new_global_shared,
+                ..
+            } if !self.listed.contains(&stmt.span.start)
+                && matches!(access, None | Some(AccessModifier::Private))
+                && !(*is_new_shared || *is_shared || *is_new_global_shared) =>
+            {
+                // `DEFINE VARIABLE` takes constants only. A `VAR` initial value
+                // can be a call, which the removal would drop.
+                let defined = leading_tokens(self.ctx.source, stmt.span, 1)
+                    .first()
+                    .is_some_and(|(token, _)| token.kind == Kind::Define);
+                if defined || initial_value.is_none() {
+                    self.removable.insert(name.span.start, stmt.span);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+/// The byte range of the lines that hold `statement`, with the line break at
+/// their end, or `None` when anything else stands on them: text before the
+/// statement on its first line, or after its period on its last.
+fn whole_lines(source: &str, statement: Span) -> Option<(usize, usize)> {
+    let (start, end) = (statement.start as usize, statement.end as usize);
+    let blank = |bytes: &[u8]| bytes.iter().all(|b| matches!(b, b' ' | b'\t'));
+    let line_start = source.get(..start)?.rfind('\n').map_or(0, |at| at + 1);
+    if !blank(source.get(line_start..start)?.as_bytes()) {
+        return None;
+    }
+    let rest = source.get(end..)?;
+    let blanks = rest
+        .bytes()
+        .take_while(|b| matches!(b, b' ' | b'\t'))
+        .count();
+    let after = &rest[blanks..];
+    let line_end = if after.is_empty() {
+        source.len()
+    } else if after.starts_with("\r\n") {
+        end + blanks + 2
+    } else if after.starts_with('\n') {
+        end + blanks + 1
+    } else {
+        return None;
+    };
+    Some((line_start, line_end))
 }
 
 /// Total reads credited to the table a table-shaped parameter names.

@@ -27,7 +27,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | Code | Name | Default | Reports |
 |---|---|---|---|
 | LINT0001 | `undefined-symbol` | error | A name that resolves to nothing in scope. |
-| LINT0002 | `unused-variable` | warning | A variable or parameter that nothing references. |
+| LINT0002 | `unused-variable` | warning | A variable or parameter that nothing references. Has a fix for a variable: it deletes the declaration when that is a statement of its own on its own lines, a `PRIVATE` or local variable, and nothing in an `&IF` branch can read it. `--fix` applies it, so `oxabl check --fix` removes code: limit it with `--fix-only`. |
 | LINT0003 | `unknown-table-or-field` | warning | A field or sequence the loaded schema does not declare. Needs a schema. |
 | LINT0004 | `type-mismatch-assignment` | warning | An assignment whose value type does not fit the target. |
 | LINT0005 | `block-var-used-outside` | info | A block-defined variable read outside its block before it is set. |
