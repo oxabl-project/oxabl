@@ -79,7 +79,7 @@ The tables are `&'static` data. Nothing reads them on the lex, parse or analysis
 
 The WASM payload that a browser downloads grows by about 13%. The compile time of `oxabl_semantic` and `oxabl_pipeline` does not grow (the tables are `&'static` literals). The size is a product decision; the data cannot be made smaller without leaving out documentation text (the summaries and the syntax of the handle pages, and the members of the built-in classes).
 
-The tables are laid out to keep the part that is not text small. The members of all built-in types are one string (about 0.77 MB, one line for each member), and a type holds the byte range of its own lines, so the table has no pointer and no relocation for each of the 12,000 lines; this took 1.17 MB off the native binary that the first layout (one `&str` for each line, 32,496,784 B) gave. The URL of a page is built from its file name when the documentation is resolved, and is not stored for each of the 2,900 pages.
+The tables are laid out to keep the part that is not text small. The members of all built-in types are one string (about 0.77 MB, one line for each member), and a type holds the byte range of its own lines, so the table has no pointer and no relocation for each of the 12,000 lines; this took 1.17 MB off the native binary that the first layout (one `&str` for each line, 32,496,784 B) gave. The URL of a page is built from its file name when the documentation is resolved, and is not stored for each of the 2,300 pages.
 
 The generated Rust source is 0.45 MB for the handles (about 1,000 attribute and method pages) and 1.34 MB for the built-in classes (0.37 MB before the members).
 
