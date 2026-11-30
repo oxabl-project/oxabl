@@ -94,21 +94,58 @@ export async function neverShows(page, texts, ms) {
   return null;
 }
 
-/** Runs a command by its title from the Command Palette. */
-export async function runCommand(page, title, timeout = 15_000) {
-  await page.keyboard.press("F1");
-  await page.locator(".quick-input-widget input").first().waitFor({ state: "visible", timeout });
-  await page.keyboard.type(title);
-  // Enter runs the focused row, so wait until the filter has put the command there.
-  await waitFor(
-    `"${title}" focused in the Command Palette`,
-    async () => {
-      const rows = await page.locator(".quick-input-list .monaco-list-row.focused").allTextContents();
-      return rows.some((t) => t.includes(title));
-    },
-    { timeout, interval: 150 },
-  );
+/** What the Command Palette shows, for the message of a failed attempt. */
+async function paletteState(page) {
+  const input = page.locator(".quick-input-widget input").first();
+  const visible = await input.isVisible().catch(() => false);
+  const value = visible ? await input.inputValue().catch(() => "?") : "";
+  const rows = await page.locator(".quick-input-list .monaco-list-row").allTextContents().catch(() => []);
+  const focused = await page.locator(".quick-input-list .monaco-list-row.focused").allTextContents().catch(() => []);
+  return `visible=${visible} input=${JSON.stringify(value)} rows=${rows.length} focused=${JSON.stringify(focused)} first=${JSON.stringify(rows.slice(0, 3))}`;
+}
+
+/** One try: open the palette, type the title, wait until its row is focused. Returns the state on failure. */
+async function tryCommand(page, title, timeout) {
+  const input = page.locator(".quick-input-widget input").first();
+  try {
+    await page.keyboard.press("F1");
+    await input.waitFor({ state: "visible", timeout });
+    // The palette fills its list after it opens; text typed before that can be lost when the list
+    // is replaced, so wait for rows first.
+    await page.locator(".quick-input-list .monaco-list-row").first().waitFor({ state: "visible", timeout });
+    await input.focus();
+    await page.keyboard.type(title);
+    // Enter runs the focused row, so wait until the filter has put the command there.
+    await waitFor(
+      `"${title}" focused in the Command Palette`,
+      async () => {
+        const rows = await page.locator(".quick-input-list .monaco-list-row.focused").allTextContents();
+        return rows.some((t) => t.includes(title));
+      },
+      { timeout, interval: 150 },
+    );
+  } catch {
+    return await paletteState(page);
+  }
   await page.keyboard.press("Enter");
+  return null;
+}
+
+/**
+ * Runs a command by its title from the Command Palette. A try whose palette did not settle on the
+ * command (closed, emptied or filtered under load) is closed and made again; the error names what
+ * each try saw.
+ */
+export async function runCommand(page, title, timeout = 15_000, tries = 3) {
+  const seen = [];
+  for (let n = 1; n <= tries; n++) {
+    const failure = await tryCommand(page, title, timeout / tries);
+    if (failure === null) return;
+    seen.push(`try ${n}: ${failure}`);
+    await page.keyboard.press("Escape");
+    await sleep(300);
+  }
+  throw new Error(`"${title}" never focused in the Command Palette (${seen.join("; ")})`);
 }
 
 /** Clicks the button of a notification by its label. */
