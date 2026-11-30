@@ -791,14 +791,22 @@ workers hash them, in the [DLC hash phase](worker-protocol.md#hashing-worker-sid
 tree for each `$DLC` directory entry of the PROPATH, over every regular file below it (any
 extension, with its path below `$DLC`), as the worker sees the files. A worker lists the
 directory with `HASHTREE`, and the workers hash with SHA-256 the files that the cache file
-does not know. The directory is read once for each full path name, so a link back to a directory
-that was read adds nothing. The cache file is one for each installation, not for each workspace:
+does not know. The worker's `FULL-PATHNAME` does not resolve a symbolic link, so a link back to a
+directory above (`a/loop -> ..`) has a new path name at each level and the worker cannot see that
+it read the directory before. The walk is bounded instead: a directory more than 32 levels below
+the entry fails the listing (`$DLC/tty has a directory more than 32 levels down (a link loop?)`),
+and so does a count of directories and files over the file limit. Either way the units that use
+the directory get no key (K12). The cache file is one for each installation, not for each workspace:
 `<user cache directory>/oxabl/dlc/dlc-<hash>.bin` (`OXABL_DLC_CACHE_DIR` names another
-directory, and a test build uses none without it; in a mode other than `developer` the default
-directory is not used). Its header holds the real `$DLC` path that the worker reports and the
-version, and a file of another installation, or a damaged one (it has a checksum and bounds on
+directory). In a mode other than `developer` (`ci`, `read-only`), and in a test build with no
+`OXABL_DLC_CACHE_DIR`, the file is in the state directory instead, as the hashes of the root are,
+so a CI job that keeps its state directory keeps the hashes; a job that does not keep it can set
+`OXABL_DLC_CACHE_DIR` to a directory that its cache restores, or it reads the whole installation at
+each plan and build. Its header holds the real path of `$DLC` (the worker's `FILE-INFO:FULL-PATHNAME`
+of `$DLC`, which resolves a link: two installations behind one `/usr/dlc` have two files) and the
+version (the first line of `$DLC/version`), and a file of another installation, or a damaged one (it has a checksum and bounds on
 every length), gives an empty cache and never another key. It keeps the SHA-256 of each file with
-its size and modification time (UTC), and a file that was changed 2 s or more before the listing
+its size and modification time (local time less the offset of today, see below), and a file that was changed 2 s or more before the listing
 keeps its hash, so a build with no change lists the directory and reads no file. A plan that
 lists some `$DLC` directories replaces only the rows of those directories. The first build on an
 installation reads every file once, and a real installation holds many (the `$DLC` entry itself
@@ -811,9 +819,12 @@ nothing to do.
 `.pl` and `.apl` entries stay hashed as files. A change of any file under such a directory changes
 the key. The rows are keyed by size and by the modification time in whole seconds; the file
 system gives no better in ABL, and the time is the local time of the file less the offset that
-the session has now, so a change of the time zone of the worker is not a change of a file, and
-two instants that a change of daylight saving time repeats have one value (a same-size rewrite of
-an installed file in that hour passes as the old file; no build writes there). V1 does not check
+the session has today. It is not UTC: `FILE-MOD-TIME` is local time with the daylight-saving state
+of the file's own date, and ABL gives no offset for a past date. So when the offset of the session
+changes (a daylight-saving change, or a new time zone), each row misses and the worker's files are
+read again once; the key stays correct. Two instants that a change of daylight saving time repeats
+have one value (a same-size rewrite of an installed file in that hour passes as the old file; no
+build writes there). V1 does not check
 these trees again: the installation does not change while a build runs. A file that the worker
 cannot read, or that changes while it is hashed, gives no key for the units that use that
 directory, with the reason (`<path>: the worker cannot read it`), and so does a name that the

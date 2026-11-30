@@ -147,7 +147,7 @@ fn from_worker(digest: &FileDigest) -> EntryDigest {
     match digest {
         FileDigest::File { sha256, .. } => EntryDigest::Library(sha256.clone()),
         FileDigest::Dir => EntryDigest::Dir,
-        // An unreadable file never gets here: `hash_with_workers` refuses it.
+        // The callers turn `Unreadable` into `Unhashable` before they get here.
         FileDigest::Absent | FileDigest::Unreadable => EntryDigest::Absent,
     }
 }
@@ -194,10 +194,11 @@ fn hash_with_workers(
     let libraries = &workspace.config.build.libraries;
     let mut resolved: FxHashMap<String, Resolved> = FxHashMap::default();
     for library in &environment.libraries {
-        resolved.insert(
-            library.entry.clone(),
-            Resolved::Known(from_worker(&library.digest)),
-        );
+        let digest = match &library.digest {
+            FileDigest::Unreadable => Resolved::Unhashable,
+            other => Resolved::Known(from_worker(other)),
+        };
+        resolved.insert(library.entry.clone(), digest);
     }
     let mut asks: Vec<(String, String)> = Vec::new();
     for entry in entries
@@ -720,15 +721,22 @@ fn dlc_trees(
     }
     let settings = &workspace.settings;
     let directories: Vec<String> = directories.into_iter().collect();
+    // The real path tells two installations behind one `$DLC` apart.
+    let real = environment.facts.get("dlc_real");
     let installation = dlc_tree::Installation {
-        dlc: environment.facts.get("dlc").to_string(),
+        dlc: if real.is_empty() {
+            environment.facts.get("dlc")
+        } else {
+            real
+        }
+        .to_string(),
         version: format!(
             "{} {}",
             environment.facts.get("dlc_version").trim_end(),
             environment.facts.get("proversion")
         ),
     };
-    let cache = dlc_tree::cache_file(&installation);
+    let cache = dlc_tree::cache_file(&installation, &settings.state_dir);
     dlc_tree::trees(
         pool,
         cache.as_deref().map(|path| (path, &installation)),

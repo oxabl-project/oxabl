@@ -256,17 +256,24 @@ impl Session {
     }
 
     /// Lists the regular files below the worker-side directory `path`, with
-    /// their sizes and modification times. At most `limit` files; more is
-    /// [`TreeAnswer::Limit`]. A name that the worker's code page cannot give
+    /// their sizes and modification times. At most `limit` files and
+    /// directories, and `depth` levels of directories; more is
+    /// [`TreeAnswer::Limit`] or [`TreeAnswer::Deep`]. A name that the worker's code page cannot give
     /// is [`TreeAnswer::Failed`].
     pub fn hash_tree(
         &mut self,
         path: &str,
         limit: u64,
+        depth: u64,
         deadline: Instant,
     ) -> Result<TreeAnswer, WorkerError> {
         let id = self.id();
-        self.send(&Request::HashTree { id, path, limit })?;
+        self.send(&Request::HashTree {
+            id,
+            path,
+            limit,
+            depth,
+        })?;
         let Reply::Tree {
             id: got,
             kind,
@@ -286,6 +293,7 @@ impl Session {
         match (kind.as_str(), count) {
             ("none", 0) => return Ok(TreeAnswer::Absent),
             ("limit", _) => return Ok(TreeAnswer::Limit),
+            ("deep", _) => return Ok(TreeAnswer::Deep),
             ("tree", count) if count <= limit => {}
             _ => return Err(bad(&kind)),
         }

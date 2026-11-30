@@ -119,7 +119,7 @@ fn an_encrypted_program_is_compiled_again_when_its_include_changes() {
         "every compiled unit passes the read checks and is stored, the encrypted one too: {report}"
     );
     assert!(
-        !report["notes"].to_string().contains("outside the closure"),
+        !report["notes"].to_string().contains("not in the closure"),
         "the compiler opened a file that the key does not hold: {}",
         report["notes"]
     );
@@ -190,7 +190,7 @@ fn an_include_that_only_the_worker_directory_holds_is_in_the_key() {
         output.status.code()
     );
     assert!(
-        !output.status.success() && said.contains("293"),
+        !output.status.success() && said.contains("(293)"),
         "the compiler must not find an include that only the working directory holds (error 293): {said}"
     );
 }

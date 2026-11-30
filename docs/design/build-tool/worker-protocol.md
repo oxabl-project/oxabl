@@ -113,7 +113,7 @@ Oxabl to the worker:
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
 | `HASH` | `id` `path` | Hash one worker-side file ([Hashing worker-side files](#hashing-worker-side-files)). |
-| `HASHTREE` | `id` `path` `limit` | List the files below one worker-side directory ([Hashing worker-side files](#hashing-worker-side-files)). |
+| `HASHTREE` | `id` `path` `limit` `depth` | List the files below one worker-side directory ([Hashing worker-side files](#hashing-worker-side-files)). |
 | `HASHSET` | `id` `count` | Hash a set of worker-side files and answer with one digest of the list. `count` `PATH` lines follow. |
 | `PATH` | `id` `path` | One path of a `HASHSET`, in sorted order. |
 | `PROPATH` | `id` `entry`... | Define a PROPATH. Entries are worker-side paths; a `$DLC/...` entry is sent as written and the worker expands it with `OS-GETENV("DLC")`. |
@@ -188,6 +188,7 @@ The whole handshake must end within `[build.workers].start_timeout` (default 60 
 | `program` | The program's own version constant (`1`). |
 | `dlc` | `OS-GETENV("DLC")` |
 | `dlc_version` | The first line of `$DLC/version` |
+| `dlc_real` | `FILE-INFO:FULL-PATHNAME` of `$DLC` (a link resolved); empty when `$DLC` is not an absolute path or does not exist. It names the installation of the `$DLC` hash cache and is not part of the environment identity. |
 | `proversion` | `PROVERSION` |
 | `opsys` | `OPSYS` |
 | `window_system` | `SESSION:WINDOW-SYSTEM` |
@@ -390,14 +391,17 @@ computed. **Nothing compiles before step 7**: every worker is idle during the ph
 **Directories under `$DLC`.** A unit that reaches encrypted source is keyed by every file that
 an include name can reach ([compile-key.md](compile-key.md#encrypted-source-the-propath-tree)),
 and the PROPATH of a worker holds directories under `$DLC`. For each such directory entry,
-oxabl sends `HASHTREE <id> <path> <limit>` to one worker. The worker lists every regular file
+oxabl sends `HASHTREE <id> <path> <limit> <depth>` to one worker. The worker lists every regular file
 below the directory, at any depth and with links followed, and answers
 `TREE <id> <kind> <count> <now>`: `kind` is `tree`, and then `count` lines
 `TREE-FILE <id> <path> <size> <time>` follow (the path below the directory, `/`-separated, the
-size in bytes, and the modification time in whole seconds since 1970 in UTC: the local time of the
-file less the offset of the session), or `none` (not a directory), or `limit` (more than `limit`
-files or directories; no line follows). A directory is read once for each `FULL-PATHNAME`, so a
-link back to one that was read adds nothing. The path is in the code page of the worker, and oxabl
+size in bytes, and the modification time in whole seconds since 1970: the local time of the
+file less the offset of the session today, which is UTC only for a file of the same daylight-saving
+period), or `none` (not a directory), or `limit` (more than `limit` files or directories; no line
+follows), or `deep` (a directory more than `depth` levels below the path; no line follows). The
+worker's `FULL-PATHNAME` does not resolve a symbolic link, so it cannot tell that a link leads back
+to a directory it read: `depth` (oxabl sends 32, less than the 40 links that one path may cross)
+and `limit` bound a link loop, and both fail the listing. The path is in the code page of the worker, and oxabl
 decodes it with that code page: a name that the code page cannot give spoils the listing of that
 directory (the units that use it get no key), not the build. `now` is the clock of the worker in
 the frame of the times, so that oxabl can tell a file that changed in the last 2 s without

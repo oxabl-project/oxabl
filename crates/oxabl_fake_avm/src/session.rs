@@ -23,6 +23,7 @@ const ENV_FIELDS: &[&str] = &[
     "program",
     "dlc",
     "dlc_version",
+    "dlc_real",
     "proversion",
     "opsys",
     "window_system",
@@ -291,10 +292,12 @@ impl Session {
                 "HASHTREE" if handshook => {
                     let id = Self::text(&line, 0);
                     let limit: usize = Self::text(&line, 2).parse().unwrap_or(0);
+                    let depth: usize = Self::text(&line, 3).parse().unwrap_or(0);
                     let id = id.as_bytes();
-                    match hashing::list_tree(&Self::text(&line, 1), limit, &self.dlc()) {
+                    match hashing::list_tree(&Self::text(&line, 1), limit, depth, &self.dlc()) {
                         Listed::None => emit(out, "TREE", &[id, b"none", b"0", b"0"])?,
                         Listed::Limit => emit(out, "TREE", &[id, b"limit", b"0", b"0"])?,
+                        Listed::Deep => emit(out, "TREE", &[id, b"deep", b"0", b"0"])?,
                         Listed::Files { files, now } => {
                             let count = files.len().to_string();
                             emit(

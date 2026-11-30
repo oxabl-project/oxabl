@@ -103,6 +103,7 @@ pub enum Request<'a> {
         id: u64,
         path: &'a str,
         limit: u64,
+        depth: u64,
     },
     Ping {
         n: u64,
@@ -227,9 +228,14 @@ impl Request<'_> {
             Request::Fingerprint { ldb } => Ok(vec![line("FINGERPRINT", &[text(ldb)?])?]),
             Request::Hash { id, path } => Ok(vec![line("HASH", &[number(*id), text(path)?])?]),
             Request::HashSet { id, paths } => hash_set_lines(*id, paths, codec),
-            Request::HashTree { id, path, limit } => Ok(vec![line(
+            Request::HashTree {
+                id,
+                path,
+                limit,
+                depth,
+            } => Ok(vec![line(
                 "HASHTREE",
-                &[number(*id), text(path)?, number(*limit)],
+                &[number(*id), text(path)?, number(*limit), number(*depth)],
             )?]),
             Request::Ping { n } => Ok(vec![line("PING", &[number(*n)])?]),
             Request::Propath { id, entries } => {
@@ -334,7 +340,7 @@ pub enum Reply {
         sha256: String,
     },
     /// The head of a `HASHTREE` answer: `kind` is `tree` (then `count`
-    /// `TREE-FILE` lines follow), `none` or `limit`. `now` is the worker's
+    /// `TREE-FILE` lines follow), `none`, `limit` or `deep`. `now` is the worker's
     /// clock in the frame of the modification times of the lines.
     Tree {
         id: String,

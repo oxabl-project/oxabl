@@ -64,9 +64,14 @@ pub struct TreeFile {
 
 /// What a `HASHTREE` finds.
 pub enum Listed {
-    Files { files: Vec<TreeFile>, now: i64 },
+    Files {
+        files: Vec<TreeFile>,
+        now: i64,
+    },
     None,
     Limit,
+    /// A directory lies deeper than the depth limit of the request.
+    Deep,
 }
 
 fn seconds(time: std::time::SystemTime) -> i64 {
@@ -75,19 +80,19 @@ fn seconds(time: std::time::SystemTime) -> i64 {
 }
 
 /// Lists the regular files below the directory `path`, links followed, as the
-/// real worker does; a directory that was read is not read again.
-pub fn list_tree(path: &str, limit: usize, dlc: &Path) -> Listed {
+/// real worker does. The worker's `FULL-PATHNAME` does not resolve a link, so
+/// it cannot tell that a link leads back to a directory it read: `depth`
+/// levels and `limit` directories and files bound the walk, as in the driver.
+pub fn list_tree(path: &str, limit: usize, depth: usize, dlc: &Path) -> Listed {
     let root = resolve(path, dlc);
     if !root.is_dir() {
         return Listed::None;
     }
     let mut files = Vec::new();
-    // A directory is read once, by its real path, as the worker does by its
-    // full path name.
-    let mut seen = std::collections::HashSet::new();
-    seen.insert(std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone()));
-    let mut pending = vec![(root, Vec::new())];
-    while let Some((directory, prefix)) = pending.pop() {
+    let mut directories = 1;
+    // Breadth first, as the driver reads its queue of directories.
+    let mut pending = std::collections::VecDeque::from([(root, Vec::new(), 0)]);
+    while let Some((directory, prefix, level)) = pending.pop_front() {
         let Ok(read) = std::fs::read_dir(&directory) else {
             continue;
         };
@@ -98,15 +103,15 @@ pub fn list_tree(path: &str, limit: usize, dlc: &Path) -> Listed {
                 continue;
             };
             if meta.is_dir() {
-                let real = std::fs::canonicalize(item.path()).unwrap_or_else(|_| item.path());
-                if !seen.insert(real) {
-                    continue;
+                if level + 1 > depth {
+                    return Listed::Deep;
                 }
-                if seen.len() > limit {
+                directories += 1;
+                if directories > limit {
                     return Listed::Limit;
                 }
                 name.push(b'/');
-                pending.push((item.path(), name));
+                pending.push_back((item.path(), name, level + 1));
             } else if meta.is_file() {
                 if files.len() >= limit {
                     return Listed::Limit;

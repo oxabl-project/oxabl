@@ -507,10 +507,13 @@ file vouched for).
   change it; a file changed in the same second is read again; a settled file with the same size
   and time keeps its hash; a damaged cache file costs a read and not a wrong key; the cache file
   of an installation is shared by workspaces with new state directories and never by another
-  installation (`OXABL_DLC_CACHE_DIR` names its directory in a test; a test build uses none
-  without it); a plan of other directories keeps the rows of the first; a file that the worker
+  installation (`OXABL_DLC_CACHE_DIR` names its directory in a test; with none, a test build and a mode
+  other than `developer` use the state directory; two installations behind one `$DLC` value are
+  told apart by `dlc_real`); a plan of other directories keeps the rows of the first; a file that the worker
   cannot read, and a name that the code page cannot give, give no key for the units that use the
-  directory and never an error of the build; a directory over the limit gives no key.
+  directory and never an error of the build; a directory over the limit gives no key; a link loop (`a/loop -> ..`, and two links that
+  branch back) gives no key, bounded by the depth and by the count (the fake follows the ABL rule,
+  which does not resolve links); a startup library that the worker cannot read gives no key.
 - A unit that includes an encrypted file, and a user of a class that includes one, take the tree
   key. A listed class that has another reason takes it away.
 - No key and a reason for: an entry outside the root, an entry inside a directory that the walk

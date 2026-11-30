@@ -478,6 +478,41 @@ fn the_hashes_of_an_installation_are_shared_by_workspaces_and_never_by_two_insta
 }
 
 #[test]
+fn two_installations_behind_one_dlc_value_do_not_share_hashes() {
+    let (first, dlc) = with_dlc();
+    let readme = dlc.path().join("tty/readme");
+    let before = key_of(&first.plan(), "src/enc.p");
+    std::fs::write(&readme, "A FILE\n").unwrap();
+    settle(&readme);
+
+    // The same `$DLC` value and size and time, behind another real path.
+    first.set_environment(&serde_json::json!({
+        "dlc_dir": dlc.path().to_string_lossy(),
+        "env": { "dlc": "/usr/dlc", "dlc_real": "/opt/oe-b", "propath": "/usr/dlc/tty" },
+    }));
+    assert_ne!(
+        key_of(&plan_in_copy(&first), "src/enc.p"),
+        before,
+        "the rows belong to the real path of the installation"
+    );
+}
+
+#[test]
+fn outside_developer_mode_the_dlc_hashes_stay_in_the_state_directory() {
+    let (workspace, dlc) = with_dlc();
+    workspace.env("OXABL_DLC_CACHE_DIR", None);
+    workspace.env("OXABL_CACHE_MODE", Some("ci"));
+    workspace.plan();
+    let state = workspace.path(".oxabl/build");
+    let kept = std::fs::read_dir(&state)
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().starts_with("dlc-"));
+    assert!(kept, "no dlc-*.bin in {}", state.display());
+    assert!(dlc_cache(dlc.path()).is_none());
+}
+
+#[test]
 fn a_plan_that_lists_other_directories_keeps_the_rows_of_the_first() {
     let (workspace, dlc) = with_dlc();
     let first_plan = workspace.plan();
@@ -519,6 +554,36 @@ fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_w
 }
 
 #[test]
+fn a_startup_library_that_the_worker_cannot_read_gives_no_key_and_is_not_an_absent_entry() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: the superuser reads any file");
+        return;
+    }
+    let workspace = workspace();
+    let dlc = TempDir::new().unwrap();
+    let library = dlc.path().join("tty/Lib.pl");
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, "library bytes").unwrap();
+    std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o000)).unwrap();
+    workspace.set_environment(&serde_json::json!({
+        "dlc_dir": dlc.path().to_string_lossy(),
+        "env": { "dlc": "/usr/dlc", "propath": "/usr/dlc/tty/Lib.pl" },
+    }));
+    let plan = workspace.plan();
+    std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for path in ["src/other.p", "src/enc.p"] {
+        let planned = unit(&plan, path);
+        assert_eq!(planned["key"], Value::Null, "{plan}");
+        assert!(
+            strings(&planned["unkeyable"])
+                .iter()
+                .any(|reason| reason.contains("$DLC/tty/Lib.pl")),
+            "{plan}"
+        );
+    }
+}
+
+#[test]
 fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and_not_the_build() {
     use std::os::unix::ffi::OsStrExt;
     let (workspace, dlc) = with_dlc();
@@ -548,6 +613,48 @@ fn a_dlc_directory_with_more_files_than_the_limit_gives_no_key_and_says_why() {
     for at in 0..60 {
         std::fs::create_dir_all(dlc.path().join("tty")).unwrap();
         std::fs::write(dlc.path().join(format!("tty/f{at}.i")), "x").unwrap();
+    }
+    workspace.set_environment(&serde_json::json!({
+        "dlc_dir": dlc.path().to_string_lossy(),
+        "env": { "dlc": "/usr/dlc", "propath": "/usr/dlc/tty" },
+    }));
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .iter()
+            .any(|reason| reason == "encrypted-propath: $DLC/tty holds more than 50 files"),
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_link_loop_under_a_dlc_directory_is_bounded_by_depth_and_gives_no_key() {
+    let (workspace, dlc) = with_dlc();
+    std::os::unix::fs::symlink("..", dlc.path().join("tty/deep/loop")).unwrap();
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"]).iter().any(|reason| reason
+            == "encrypted-propath: $DLC/tty has a directory more than 32 levels down (a link loop?)"),
+        "{plan}"
+    );
+    assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
+}
+
+#[test]
+fn links_that_branch_back_under_a_dlc_directory_are_bounded_by_the_count() {
+    let parent = TempDir::new().unwrap();
+    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@50");
+    std::fs::create_dir_all(&marked).unwrap();
+    let workspace = quiet(Built::new_in(&marked));
+    workspace.write("src/enc.p", &encrypted("inc/seen.i"));
+    let dlc = TempDir::new().unwrap();
+    std::fs::create_dir_all(dlc.path().join("tty/a")).unwrap();
+    for name in ["x", "y"] {
+        std::os::unix::fs::symlink("..", dlc.path().join("tty/a").join(name)).unwrap();
     }
     workspace.set_environment(&serde_json::json!({
         "dlc_dir": dlc.path().to_string_lossy(),

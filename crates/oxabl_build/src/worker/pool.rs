@@ -483,7 +483,12 @@ impl Pool {
 
     /// Lists the files below the directory `path` as the first live worker
     /// sees them. The `$DLC` hash phase hashes the files.
-    pub fn list_dlc_tree(&mut self, path: &str, limit: u64) -> Result<TreeAnswer, PoolError> {
+    pub fn list_dlc_tree(
+        &mut self,
+        path: &str,
+        limit: u64,
+        depth: u64,
+    ) -> Result<TreeAnswer, PoolError> {
         let started = Instant::now();
         let timeout = self.unit_timeout;
         let Some(worker) = self.workers.iter_mut().find(|worker| !worker.is_dead()) else {
@@ -491,7 +496,7 @@ impl Pool {
         };
         let answer = worker
             .session
-            .hash_tree(path, limit, Instant::now() + timeout);
+            .hash_tree(path, limit, depth, Instant::now() + timeout);
         self.dlc_hashing += started.elapsed();
         answer.map_err(|error| match error {
             WorkerError::Cancelled => PoolError::Cancelled,

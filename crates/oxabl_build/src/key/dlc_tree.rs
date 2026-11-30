@@ -1,7 +1,8 @@
 //! The directories under `$DLC` on a PROPATH: what an include name can reach
 //! there, as the workers see it.
 //!
-//! A worker lists each directory with sizes and modification times (UTC). The
+//! A worker lists each directory with sizes and modification times (local
+//! time less today's offset, so a daylight-saving change misses each row). The
 //! workers of the `$DLC` hash phase hash each file that the cache file does
 //! not know under the same size and time, with SHA-256. The cache file is
 //! one for each installation, in the user cache directory, so that every
@@ -47,33 +48,49 @@ impl Installation {
 
 /// The cache file of `installation`, or `None` when no cache is used. The
 /// directory is [`DIRECTORY_VARIABLE`], or the user cache directory when the
-/// mode is `developer` (the file is trusted as the local build cache is). A
-/// test build uses no directory but the one the variable names.
-pub fn cache_file(installation: &Installation) -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+/// mode is `developer` (the file is trusted as the local build cache is).
+/// Otherwise (`ci`, `read-only`, a test build, or no home directory) it is
+/// `state_dir`, so a job that keeps its state directory keeps the hashes.
+pub fn cache_file(installation: &Installation, state_dir: &Path) -> Option<PathBuf> {
     let directory = match var(DIRECTORY_VARIABLE) {
         Some(directory) => PathBuf::from(directory),
-        None if oxabl_common::schema_files_parsed().is_some() => return None,
-        None => {
-            let developer = match var("OXABL_CACHE_MODE") {
-                Some(mode) => mode == "developer",
-                None => var("CI").is_none(),
-            };
-            if !developer {
-                return None;
-            }
-            if cfg!(target_os = "macos") {
-                PathBuf::from(var("HOME")?).join("Library/Caches/oxabl/dlc")
-            } else {
-                match var("XDG_CACHE_HOME") {
-                    Some(cache) => PathBuf::from(cache).join("oxabl/dlc"),
-                    None => PathBuf::from(var("HOME")?).join(".cache/oxabl/dlc"),
-                }
-            }
-        }
+        None => user_directory().unwrap_or_else(|| state_dir.to_path_buf()),
     };
     Some(directory.join(installation.file_name()))
 }
+
+fn var(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// The user cache directory for the `$DLC` hashes, in `developer` mode only.
+fn user_directory() -> Option<PathBuf> {
+    if oxabl_common::schema_files_parsed().is_some() {
+        return None;
+    }
+    let developer = match var("OXABL_CACHE_MODE") {
+        Some(mode) => mode == "developer",
+        None => var("CI").is_none(),
+    };
+    if !developer {
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        Some(PathBuf::from(var("HOME")?).join("Library/Caches/oxabl/dlc"))
+    } else {
+        match var("XDG_CACHE_HOME") {
+            Some(cache) => Some(PathBuf::from(cache).join("oxabl/dlc")),
+            None => Some(PathBuf::from(var("HOME")?).join(".cache/oxabl/dlc")),
+        }
+    }
+}
+
+/// The levels of directories that a worker reads below a `$DLC` entry. A link
+/// back to a directory has a new path name at each level (the worker's
+/// `FULL-PATHNAME` does not resolve links), so the depth bounds a loop. It is
+/// below the 40 links that one path may cross, so a loop ends here and not
+/// in a silent error of the file system.
+pub const DEPTH_LIMIT: u64 = 32;
 
 /// A file this young, in the worker's own clock, may change again in the
 /// same tick and is hashed at each build.
@@ -114,9 +131,13 @@ fn list_all<'a>(
 ) -> Result<Listings<'a>, PoolError> {
     let mut listings: Listings<'a> = Vec::new();
     for entry in entries {
-        let listing = match pool.list_dlc_tree(entry, u64::try_from(limit).unwrap_or(u64::MAX))? {
+        let asked = u64::try_from(limit).unwrap_or(u64::MAX);
+        let listing = match pool.list_dlc_tree(entry, asked, DEPTH_LIMIT)? {
             TreeAnswer::Absent => Err(format!("{entry} is not a directory")),
             TreeAnswer::Limit => Err(format!("{entry} holds more than {limit} files")),
+            TreeAnswer::Deep => Err(format!(
+                "{entry} has a directory more than {DEPTH_LIMIT} levels down (a link loop?)"
+            )),
             TreeAnswer::Failed(why) => Err(format!("{entry}: {why}")),
             TreeAnswer::Files { files, now } => Ok(files
                 .into_iter()

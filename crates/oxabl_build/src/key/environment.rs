@@ -8,10 +8,11 @@ use super::parameters::Parameter;
 use super::schema_image::SchemaImage;
 
 /// The `ENV` field names, in the order of the protocol document.
-pub const FIELD_NAMES: [&str; 19] = [
+pub const FIELD_NAMES: [&str; 20] = [
     "program",
     "dlc",
     "dlc_version",
+    "dlc_real",
     "proversion",
     "opsys",
     "window_system",
@@ -153,7 +154,13 @@ impl Profile {
         for (name, value) in self.facts.fields() {
             let relevant = !matches!(
                 name,
-                "program" | "dlc" | "dlc_version" | "startup_parameters" | "propath" | "cwd"
+                "program"
+                    | "dlc"
+                    | "dlc_version"
+                    | "dlc_real"
+                    | "startup_parameters"
+                    | "propath"
+                    | "cwd"
             );
             if relevant {
                 pairs.push((name.into(), value.into()));

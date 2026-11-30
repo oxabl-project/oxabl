@@ -34,7 +34,10 @@ pub struct TreeFile {
     /// The path below the listed directory, `/`-separated.
     pub path: String,
     pub size: u64,
-    /// The modification time in seconds since 1970, in UTC.
+    /// The modification time in seconds since 1970: the local time of the
+    /// file less the worker's offset today, which is UTC only in the
+    /// daylight-saving period of today. It keys a cache row with the size, so
+    /// a change of that offset reads each file again and never keys wrongly.
     pub modified: i64,
 }
 
@@ -50,6 +53,9 @@ pub enum TreeAnswer {
     Absent,
     /// The directory holds more files than the limit of the request.
     Limit,
+    /// A directory lies deeper than the depth limit of the request: a link
+    /// loop, or a tree no installation has.
+    Deep,
     /// The listing cannot be used: a name the worker's code page cannot give.
     Failed(String),
 }
