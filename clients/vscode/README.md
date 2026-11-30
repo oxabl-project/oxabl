@@ -278,6 +278,7 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   that follows code on a line keep their indentation, unless the selection
   includes the block around it. Format on type is not
   offered.
+- **Quick fixes.** A finding that has a fix shows a light bulb. **Quick Fix...** (Ctrl+.) offers it: **Add NO-UNDO** on a definition that lacks it. The fix is a few tokens next to the finding, written in the `keyword_case` of the project. It is never offered in an include file, in a file with a parse error, for text that an include or a preprocessor name writes, or in a program that another program includes (the server knows this after a workspace pass). The fix is for the text that the finding came from: when you type, the light bulb waits for the new findings. `diagnostics = false` turns it off. `oxabl check --fix` writes the same fixes to files.
 - **Source actions.** Run **Source Action...** in the editor menu, with the
   whole file or a selection: **Fix keyword case** writes the keywords in the
   `keyword_case` of `[workspace.style]` (nothing to do under `Preserve`, the

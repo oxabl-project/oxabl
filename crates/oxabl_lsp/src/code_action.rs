@@ -5,9 +5,8 @@
 //! provider whose kinds the client wants. A provider only turns the edits of
 //! [`oxabl_pipeline`] into [`CodeAction`]s. It decides nothing about the text.
 //!
-//! The providers today are the source actions of [`SourceProvider`]. A provider
-//! of quick fixes joins the list [`PROVIDERS`] and its kinds join the server
-//! capability; the handler does not change.
+//! The providers are the source actions of [`SourceProvider`] and the quick
+//! fixes of [`QuickFixProvider`](crate::quick_fix::QuickFixProvider).
 //!
 //! # When the handler computes
 //!
@@ -15,8 +14,8 @@
 //! bulb. A source action rewrites a whole file, so the server computes it only
 //! when the client names its kind (`context.only`, which a save action and the
 //! source action menu of VS Code set) or when a person asked for the list
-//! (`triggerKind` is `Invoked`, or absent). The answer to an automatic request
-//! with no `only` holds none.
+//! (`triggerKind` is `Invoked`, or absent). A quick fix is the diagnostics that
+//! the server already published, so it answers every request.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,17 +27,29 @@ use lsp_types::{
     TextEdit, Uri, WorkspaceEdit,
 };
 use oxabl_pipeline::{FormatPipeline, KeywordFixFailure, RawUnit, SourceAction};
+use oxabl_workspace::FeaturesConfig;
 
 use crate::Server;
 use crate::document::Document;
 use crate::position::{byte_to_position, position_to_byte};
+use crate::quick_fix::{self, KeptFixes};
 
 /// Everything a provider may read of one request.
 pub(crate) struct ActionContext<'a> {
     pub uri: &'a Uri,
     pub doc: &'a Document,
-    /// The raw unit of the buffer: its text, tokens and tree.
-    pub unit: &'a RawUnit,
+    /// The raw unit of the buffer: its text, tokens and tree. Made only when a
+    /// provider that [`needs_unit`](ActionProvider::needs_unit) will run.
+    pub unit: Option<&'a RawUnit>,
+    /// Whether the request asks for the actions that cost a whole-file
+    /// analysis: the client named a kind, or a person invoked the list.
+    pub explicit: bool,
+    pub features: FeaturesConfig,
+    /// The fixes of the findings that the server published for the current
+    /// text of the buffer, when it did.
+    pub kept: Option<&'a KeptFixes>,
+    /// The client takes `documentChanges` in a workspace edit.
+    pub document_changes: bool,
     /// The requested range as bytes of the buffer.
     pub range: Range<usize>,
     /// The kinds the client wants, or `None` for any kind.
@@ -51,21 +62,15 @@ impl ActionContext<'_> {
     /// Whether the request is for the whole file: an empty range, which is a
     /// cursor, or a range from the first byte to the last.
     pub fn whole_file(&self) -> bool {
-        self.range.is_empty() || (self.range.start == 0 && self.range.end >= self.unit.text().len())
+        self.range.is_empty()
+            || (self.range.start == 0 && self.range.end >= self.doc.rope.len_bytes())
     }
 
     /// Whether the client wants `kind`. A requested kind matches itself and its
     /// children, as the protocol says: `source` matches `source.fixAll.oxabl`.
     pub fn wants(&self, kind: &str) -> bool {
-        self.only.is_none_or(|only| {
-            only.iter().any(|want| {
-                let want = want.as_str();
-                kind == want
-                    || kind
-                        .strip_prefix(want)
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-        })
+        self.only
+            .is_none_or(|only| only.iter().any(|want| kind_matches(kind, want.as_str())))
     }
 
     /// `edits` of this buffer as one workspace edit.
@@ -75,6 +80,16 @@ impl ActionContext<'_> {
             ..WorkspaceEdit::default()
         }
     }
+}
+
+/// Whether a requested kind `want` matches `kind`: itself, and its children, as
+/// the protocol says. `source` matches `source.fixAll.oxabl`; `source.fix` does
+/// not.
+pub(crate) fn kind_matches(kind: &str, want: &str) -> bool {
+    kind == want
+        || kind
+            .strip_prefix(want)
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// What the providers gave back for one request.
@@ -98,12 +113,18 @@ pub(crate) trait ActionProvider: Sync {
     /// capability, and skips the provider when the client wants none of them.
     fn kinds(&self) -> Vec<CodeActionKind>;
 
+    /// Whether the provider reads the raw unit of the buffer.
+    fn needs_unit(&self) -> bool {
+        false
+    }
+
     /// Add the actions for the request to `out`.
     fn provide(&self, ctx: &ActionContext<'_>, out: &mut Offered);
 }
 
 /// The providers, in the order their actions are listed.
-pub(crate) const PROVIDERS: [&dyn ActionProvider; 1] = [&SourceProvider];
+pub(crate) const PROVIDERS: [&dyn ActionProvider; 2] =
+    [&quick_fix::QuickFixProvider, &SourceProvider];
 
 /// The `codeActionProvider` value: every kind of every provider.
 pub fn capability() -> CodeActionProviderCapability {
@@ -126,17 +147,22 @@ impl ActionProvider for SourceProvider {
             .collect()
     }
 
+    fn needs_unit(&self) -> bool {
+        true
+    }
+
     fn provide(&self, ctx: &ActionContext<'_>, out: &mut Offered) {
+        // With `format` off, or for an automatic request, the answer holds none.
+        let Some(unit) = ctx.unit.filter(|_| ctx.features.format && ctx.explicit) else {
+            return;
+        };
         let selection = std::slice::from_ref(&ctx.range);
         for action in SourceAction::ALL {
             if !ctx.wants(action.kind()) || !ctx.formatter.source_action_configured(action) {
                 continue;
             }
             let selected = (!ctx.whole_file()).then_some(selection);
-            match ctx
-                .formatter
-                .source_action_edits(action, ctx.unit, selected)
-            {
+            match ctx.formatter.source_action_edits(action, unit, selected) {
                 Ok(edits) if edits.is_empty() => {}
                 Ok(edits) => out.actions.push(CodeAction {
                     title: action.title(selected.is_some()).to_string(),
@@ -179,10 +205,11 @@ fn worth_computing(context: &CodeActionContext) -> bool {
 }
 
 impl Server<'_> {
-    /// `textDocument/codeAction`. With `format` off in `[workspace.features]`, or
-    /// for a buffer that is not open, the answer is `[]`, as for formatting. It is
-    /// also `[]` for a client with no `codeActionLiteralSupport`: the protocol
-    /// asks for a `Command` then, and the server has none to give.
+    /// `textDocument/codeAction`. For a buffer that is not open the answer is
+    /// `[]`. It is also `[]` for a client with no `codeActionLiteralSupport`: the
+    /// protocol asks for a `Command` then, and the server has none to give. The
+    /// source actions follow `format` in `[workspace.features]` as formatting
+    /// does, and the quick fixes follow `diagnostics`.
     pub(crate) fn handle_code_action(&self, req: Request) -> anyhow::Result<()> {
         let params = match serde_json::from_value::<CodeActionParams>(req.params) {
             Ok(params) => params,
@@ -211,37 +238,60 @@ impl Server<'_> {
 
     fn code_actions(&self, params: &CodeActionParams) -> Offered {
         let uri = &params.text_document.uri;
-        let Some(doc) = self.documents.get(uri).filter(|_| {
-            self.features.format && self.code_action_literals && worth_computing(&params.context)
-        }) else {
+        let Some(doc) = self
+            .documents
+            .get(uri)
+            .filter(|_| self.code_action_literals)
+        else {
             return Offered::default();
         };
-        let text = doc.rope.to_string();
-        let unit = match self.raw_units().of(uri, &text) {
-            Some(unit) => unit,
-            None => match RawUnit::try_parse(text.as_str()) {
-                Ok(unit) => std::sync::Arc::new(unit),
-                Err(_) => return Offered::default(),
-            },
+        let only = params.context.only.as_deref();
+        let wants = |provider: &&dyn ActionProvider| {
+            provider.kinds().iter().any(|kind| {
+                only.is_none_or(|only| {
+                    only.iter()
+                        .any(|want| kind_matches(kind.as_str(), want.as_str()))
+                })
+            })
         };
+        let wanted: Vec<&dyn ActionProvider> = PROVIDERS.into_iter().filter(wants).collect();
+        let explicit = worth_computing(&params.context);
+        let unit = (self.features.format
+            && explicit
+            && wanted.iter().any(|provider| provider.needs_unit()))
+        .then(|| self.raw_unit_of(uri, doc))
+        .flatten();
         let to_byte = |position| position_to_byte(&doc.rope, position, &self.encoding);
         let (start, end) = (to_byte(params.range.start), to_byte(params.range.end));
+        let kept = self.kept_fixes(uri, doc.version);
         let ctx = ActionContext {
             uri,
             doc,
-            unit: &unit,
+            unit: unit.as_deref(),
+            explicit,
+            features: self.features,
+            kept,
+            document_changes: self.document_changes,
             range: start.min(end)..start.max(end),
-            only: params.context.only.as_deref(),
+            only,
             formatter: &self.formatter,
             encoding: &self.encoding,
         };
         let mut offered = Offered::default();
-        for provider in PROVIDERS {
-            let wanted = provider.kinds().iter().any(|kind| ctx.wants(kind.as_str()));
-            if wanted {
-                provider.provide(&ctx, &mut offered);
-            }
+        for provider in wanted {
+            provider.provide(&ctx, &mut offered);
         }
         offered
+    }
+
+    /// The raw unit of an open buffer: the daemon's, or one parsed here.
+    fn raw_unit_of(&self, uri: &Uri, doc: &Document) -> Option<std::sync::Arc<RawUnit>> {
+        let text = doc.rope.to_string();
+        match self.raw_units().of(uri, &text) {
+            Some(unit) => Some(unit),
+            None => RawUnit::try_parse(text.as_str())
+                .ok()
+                .map(std::sync::Arc::new),
+        }
     }
 }

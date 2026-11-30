@@ -369,10 +369,12 @@ and answers `textDocument/codeAction`:
 
 1. When `context.only` is given and holds neither `quickfix` nor a prefix of
    it, the answer is `[]`.
-2. The server takes the diagnostics of the document's current text: the same
-   memoized query that publishes them (`compute_diagnostics`). A request on a
-   text that the server has not analysed yet runs the analysis, as a published
-   diagnostic would.
+2. The server takes the fixes that it kept when it published the diagnostics
+   of the document (`oxabl_lsp/src/quick_fix.rs`). They are for one version of
+   the text. A request for another version, because the text changed and the
+   new findings are not published yet, gets `[]`: it never waits for an
+   analysis, and never offers an edit for text that is gone. The client asks
+   again when the new diagnostics arrive.
 3. For each finding whose range touches the request range (an empty request
    range at the start or the end of a finding touches it), each fix becomes a
    code action:
