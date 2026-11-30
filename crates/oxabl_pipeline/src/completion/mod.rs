@@ -382,6 +382,16 @@ fn collector(context: &Context) -> Option<Collector> {
         },
         Context::Values { .. } => |engine, _| engine.names(Wanted::Values),
         Context::Where => |engine, _| engine.where_names(),
+        Context::PhraseOptions(_) => |engine, context| match context {
+            Context::PhraseOptions(phrase) => Some((
+                keywords::phrase_options(phrase)
+                    .iter()
+                    .map(|keyword| Candidate::keyword(keyword, engine.case))
+                    .collect(),
+                false,
+            )),
+            _ => None,
+        },
         Context::Records(_) => |engine, context| match context {
             Context::Records(after) => engine.names(Wanted::Records(*after)),
             _ => None,
