@@ -463,8 +463,11 @@ installed. When you open an ABL file there, the extension says "oxabl does
 not run on Windows. Open this file in a window connected to WSL for ABL
 language features." It offers **Reopen Folder in WSL** (with the WSL extension; else
 **Open Docs**) and **Don't Ask Again**, and does not download a Windows
-binary. Highlighting still works in the Windows window. On macOS and on other
-CPUs, run `cargo install oxabl`.
+binary. Highlighting still works in the Windows window. The release has a
+Windows binary of the command line (`scripts/install.ps1`): `oxabl check` and
+`oxabl format` run natively in a terminal, but the extension does not use it
+until the daemon has a named-pipe transport. On macOS and on other CPUs, run
+`cargo install oxabl`.
 
 ## Build on open and on save
 

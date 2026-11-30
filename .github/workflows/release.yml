@@ -110,6 +110,36 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
 
+  windows-binary:
+    name: Windows binary
+    needs: release-please
+    # On workflow_dispatch only for an explicit oxabl tag, built from that tag.
+    if: >-
+      ${{ (github.event_name == 'push' && needs.release-please.outputs.oxabl_released == 'true')
+      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl-v')) }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - run: ./scripts/build-windows.ps1 dist
+      - run: ./scripts/check-windows.ps1 dist/oxabl-x86_64-pc-windows-msvc.zip
+      - name: Upload to the release
+        shell: bash
+        run: |
+          gh release upload "$TAG" \
+            dist/oxabl-x86_64-pc-windows-msvc.zip \
+            dist/oxabl-x86_64-pc-windows-msvc.zip.sha256 \
+            --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
+
   vsix:
     name: VS Code extension
     needs: release-please

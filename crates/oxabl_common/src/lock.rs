@@ -16,7 +16,7 @@ impl Drop for WorkspaceLock {
     /// execs, so closing the descriptor alone leaves the lock taken for that
     /// long, and a build that starts at once finds it busy.
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        drop(self.file.unlock());
     }
 }
 
@@ -85,12 +85,14 @@ fn try_acquire_as(directory: &Path, name: &str, yielding: bool) -> LockOutcome {
     };
     match file.try_lock() {
         Ok(()) => {
-            let _ = file.set_len(0);
-            let _ = if yielding {
+            // The pid is for messages and for the yield mark only: the lock
+            // itself is held, so a failed write does not undo it.
+            drop(file.set_len(0));
+            drop(if yielding {
                 write!(file, "{} yield", std::process::id())
             } else {
                 write!(file, "{}", std::process::id())
-            };
+            });
             LockOutcome::Held(WorkspaceLock { file })
         }
         Err(TryLockError::WouldBlock) => LockOutcome::Busy(

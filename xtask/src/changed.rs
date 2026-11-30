@@ -19,7 +19,7 @@ use std::process::Command;
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
 /// The jobs that a local run leaves to CI.
-pub const HEAVY_JOBS: [&str; 2] = ["musl-binary", "vscode-e2e"];
+pub const HEAVY_JOBS: [&str; 3] = ["musl-binary", "windows-binary", "vscode-e2e"];
 
 const UMBRELLA: &str = "oxabl";
 const TESTS_DIRECTORY: &str = "crates/oxabl/tests";
@@ -33,6 +33,24 @@ const NODE_JOBS: [(&str, &str); 3] = [
     ("oxabl_build_remote", "remote-cache"),
     (FUZZ_CRATE, "fuzz-targets"),
 ];
+
+/// Crates with code that differs by platform, or that the Windows binary needs a `cfg` for:
+/// a change builds the Windows binary. The umbrella crate selects it through the release area.
+const WINDOWS_CRATES: [&str; 9] = [
+    "oxabl_common",
+    "oxabl_build",
+    "oxabl_build_remote",
+    "oxabl_daemon",
+    "oxabl_daemon_protocol",
+    "oxabl_lsp",
+    "oxabl_pipeline",
+    "oxabl_preprocessor",
+    "oxabl_workspace",
+];
+
+/// Tests of other areas that the Windows job also runs: a file has one area, so
+/// the selection names them here.
+const WINDOWS_TESTS: [&str; 1] = ["check_cli"];
 
 /// Crates that derive the schema of `oxabl.toml`, and the crates that feed its rule list.
 const SCHEMA_CRATES: [&str; 5] = [
@@ -104,8 +122,13 @@ pub const AREAS: [Area; 4] = [
     },
     Area {
         name: "release",
-        patterns: &["self_update*", "install_script"],
-        jobs: &["self-update", "install-script"],
+        patterns: &[
+            "self_update*",
+            "install_script",
+            "install_ps1",
+            "windows_paths",
+        ],
+        jobs: &["self-update", "install-script", "windows-binary"],
     },
 ];
 
@@ -606,6 +629,9 @@ impl Accumulator {
         if SCHEMA_CRATES.contains(&name) {
             self.job("schema-drift");
         }
+        if WINDOWS_CRATES.contains(&name) {
+            self.job("windows-binary");
+        }
         if name == GRAMMAR_CRATE {
             self.job("grammar-drift");
         }
@@ -614,6 +640,9 @@ impl Accumulator {
     /// A test of the umbrella crate, or a file it reads, changed.
     fn umbrella_test(&mut self, tests: &UmbrellaTests, entry: &str) {
         self.rust = true;
+        if WINDOWS_TESTS.contains(&entry) {
+            self.job("windows-binary");
+        }
         let homes = homes_of(entry);
         if homes.is_empty() {
             self.every_job = true;
@@ -694,6 +723,11 @@ impl Accumulator {
         }
         match name {
             "install.sh" => self.job("install-script"),
+            "install.ps1" => {
+                self.job("install-script");
+                self.job("windows-binary");
+            }
+            "build-windows.ps1" | "check-windows.ps1" => self.job("windows-binary"),
             "remote-cache-binaries.sh" => self.job("remote-cache"),
             "plan-parity.sh" => self.umbrella_test(tests, "build_plan_parity"),
             "build-wasm.sh" => self.job("wasm"),
@@ -910,9 +944,10 @@ mod tests {
     fn a_daemon_change_selects_the_daemon_its_dependents_and_the_lsp_tests() {
         let (_, tests) = setup();
         let selection = select_paths(&["crates/oxabl_daemon/src/lib.rs"]);
+        // The daemon has code of its own for Windows, so the Windows binary builds too.
         assert_eq!(
             selected(&selection),
-            sorted(&["check", "clippy", "fmt", "test"])
+            sorted(&["check", "clippy", "fmt", "test", "windows-binary"])
         );
         assert_eq!(packages(&selection), ["oxabl_daemon", "oxabl_lsp"]);
         assert_eq!(umbrella_targets(&selection), files_of("lsp", &tests));
@@ -1086,6 +1121,38 @@ mod tests {
                 .jobs
                 .contains("remote-cache")
         );
+    }
+
+    #[test]
+    fn the_windows_binary_builds_for_the_release_path_and_the_platform_code() {
+        for path in [
+            "scripts/install.ps1",
+            "scripts/build-windows.ps1",
+            "scripts/check-windows.ps1",
+            "crates/oxabl/src/self_update/install.rs",
+            "crates/oxabl/tests/install_ps1.rs",
+            "crates/oxabl/tests/windows_paths.rs",
+            "crates/oxabl_daemon/src/registry.rs",
+            "crates/oxabl_common/src/lock.rs",
+            "crates/oxabl_build/src/lib.rs",
+            "crates/oxabl/tests/check_cli.rs",
+            "crates/oxabl_preprocessor/src/lib.rs",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("windows-binary"),
+                "{path}"
+            );
+        }
+        for path in [
+            "crates/oxabl_lexer/src/lib.rs",
+            "scripts/install.sh",
+            "docs/overview.md",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("windows-binary"),
+                "{path}"
+            );
+        }
     }
 
     #[test]

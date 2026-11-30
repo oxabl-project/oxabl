@@ -11,6 +11,12 @@
 //! of each unit with the rules that withhold it; [`paths`] holds the canonical
 //! paths, the unit PROPATH and the compile name.
 
+#[cfg(not(unix))]
+compile_error!(
+    "oxabl_build needs a Unix system: it uses file identities, process groups and syncfs. \
+     On Windows, run `oxabl build` in WSL."
+);
+
 pub mod cache;
 pub mod config;
 pub mod encode;
@@ -19,7 +25,7 @@ pub mod events;
 pub mod graph;
 pub mod key;
 pub mod kinds;
-pub mod lock;
+pub use oxabl_common::lock;
 pub mod observe;
 pub mod output;
 pub mod paths;

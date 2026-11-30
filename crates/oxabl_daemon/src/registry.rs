@@ -1425,7 +1425,7 @@ pub fn stop_daemon(registration: &Registration, force: bool) -> io::Result<()> {
 pub fn stop_daemon(_registration: &Registration, _force: bool) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "the oxabl daemon currently requires Unix sockets",
+        "the oxabl daemon needs Unix sockets and is not available on Windows yet",
     ))
 }
 

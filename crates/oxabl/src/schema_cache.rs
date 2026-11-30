@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use oxabl_build::cache::Mode;
 use oxabl_schema::{SchemaCache, SchemaSource};
 
 /// Entries kept in the directory. The oldest go first.
@@ -56,11 +55,10 @@ impl DiskCache {
         if var("OXABL_SCHEMA_CACHE").is_some_and(|value| value == "off") {
             return None;
         }
-        let mode = Mode::resolve(
+        if !developer_mode(
             std::env::var_os("OXABL_CACHE_MODE").as_deref(),
             std::env::var_os("CI").as_deref(),
-        );
-        if mode.ok() != Some(Mode::Developer) {
+        ) {
             return None;
         }
         let directory = match var("OXABL_SCHEMA_CACHE_DIR") {
@@ -188,6 +186,16 @@ fn write_through(
         let _ = fs::remove_file(temporary);
     }
     written
+}
+
+/// Whether the cache mode is `developer`: `OXABL_CACHE_MODE` is exactly that,
+/// or it is unset and `CI` is unset too. This is the rule of
+/// `oxabl_build::cache::Mode::resolve`, which a Windows binary does not link.
+fn developer_mode(mode: Option<&OsStr>, ci: Option<&OsStr>) -> bool {
+    match mode {
+        Some(value) => value == "developer",
+        None => ci.is_none(),
+    }
 }
 
 /// `$XDG_CACHE_HOME/oxabl/schema`, or `~/.cache/oxabl/schema`
@@ -414,6 +422,31 @@ mod tests {
     use super::*;
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// The Windows rule and the build tool's rule must agree.
+    #[cfg(unix)]
+    #[test]
+    fn the_developer_rule_is_the_one_of_the_build_cache_mode() {
+        use oxabl_build::cache::Mode;
+        let values = [
+            None,
+            Some("developer"),
+            Some("ci"),
+            Some("read-only"),
+            Some(""),
+            Some("Developer"),
+        ];
+        for mode in values {
+            for ci in [None, Some("1")] {
+                let (mode, ci) = (mode.map(OsStr::new), ci.map(OsStr::new));
+                assert_eq!(
+                    developer_mode(mode, ci),
+                    Mode::resolve(mode, ci).ok() == Some(Mode::Developer),
+                    "{mode:?} {ci:?}"
+                );
+            }
+        }
+    }
 
     /// The random part of a temporary name: the pid and the number are the same
     /// in two processes with the same pid in two PID namespaces.

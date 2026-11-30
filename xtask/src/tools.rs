@@ -1,6 +1,5 @@
 //! What a step needs from the machine. A missing need fails the step: it never skips it.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -38,11 +37,23 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|directory| directory.join(name))
-        .find(|candidate| {
-            std::fs::metadata(candidate)
-                .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
-        })
+        .find(|candidate| is_executable(candidate))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+/// Windows has no execute bit: a file of that name counts, and so does one with `.exe` added.
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    let mut with_extension = path.as_os_str().to_owned();
+    with_extension.push(".exe");
+    path.is_file() || Path::new(&with_extension).is_file()
 }
 
 fn check_rust_target(name: &str) -> Result<(), String> {

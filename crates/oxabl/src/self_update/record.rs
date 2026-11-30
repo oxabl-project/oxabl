@@ -27,6 +27,18 @@ pub fn read() -> Option<Record> {
     (record.format == 1).then_some(record)
 }
 
+/// `path` without the `\\?\` prefix that Windows puts on a canonical path, so
+/// the record names the binary as the installer script does. Another path is
+/// returned as it is.
+pub fn plain(path: &Path) -> &Path {
+    let text = path.as_os_str().to_str().unwrap_or_default();
+    match text.strip_prefix(r"\\?\") {
+        // `\\?\UNC\server\share` and device paths keep their prefix.
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => Path::new(rest),
+        _ => path,
+    }
+}
+
 /// A binary is managed when the record names its canonical path.
 pub fn managed(record: Option<&Record>, binary: &Path) -> bool {
     record.is_some_and(|record| {
@@ -51,4 +63,25 @@ pub fn write(record: &Record) -> Result<(), String> {
         let _ = std::fs::remove_file(&temporary);
         format!("cannot write {}: {e}", file.display())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_verbatim_prefix_goes_only_before_a_drive_letter() {
+        let cases = [
+            (r"\\?\C:\Users\a\oxabl.exe", r"C:\Users\a\oxabl.exe"),
+            (
+                r"\\?\UNC\server\share\oxabl.exe",
+                r"\\?\UNC\server\share\oxabl.exe",
+            ),
+            (r"C:\Users\a\oxabl.exe", r"C:\Users\a\oxabl.exe"),
+            ("/usr/bin/oxabl", "/usr/bin/oxabl"),
+        ];
+        for (given, wanted) in cases {
+            assert_eq!(plain(Path::new(given)), Path::new(wanted), "{given}");
+        }
+    }
 }
