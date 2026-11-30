@@ -104,7 +104,7 @@ Only update a baseline when the person asks; it hides findings.
 
 ## More
 
-- `references/check.md`: check JSON fields, include files, baselines, format.
+- `references/check.md`: check JSON fields, include files, baselines, format, fix.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
 - `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback.

@@ -291,7 +291,7 @@ MESSAGE AUDIT-CONTROL:appl-context-id RCODE-INFO:file-name ERROR-STATUS:error.
 }
 
 #[test]
-fn built_in_members_after_a_colon_are_recased() {
+fn members_after_a_colon_keep_their_spelling() {
     let src = "\
 Define Variable hq As Handle No-Undo.
 Define Variable hb As Handle No-Undo.
@@ -301,23 +301,23 @@ hb:Screen-Value = String(hq:Handle).
     let upper = "\
 DEFINE VARIABLE hq AS HANDLE NO-UNDO.
 DEFINE VARIABLE hb AS HANDLE NO-UNDO.
-hq:Num-Results = hb:LABEL + hb:TITLE + hb:NUM-ENTRIES.
-hb:Screen-Value = String(hq:HANDLE).
+hq:Num-Results = hb:Label + hb:Title + hb:Num-Entries.
+hb:Screen-Value = String(hq:Handle).
 ";
     assert_eq!(fmt(src, KeywordCase::Uppercase), upper);
 }
 
 #[test]
-fn keywords_are_recased_even_when_a_field_has_their_spelling() {
+fn a_field_with_a_keyword_spelling_keeps_it_at_every_use() {
     let src = "\
 Define Temp-Table tt No-Undo Field name As Character Field label As Character.
 Display tt.name Label \"Name\".
 Message label.
 ";
     let upper = "\
-DEFINE TEMP-TABLE tt NO-UNDO FIELD name AS CHARACTER FIELD LABEL AS CHARACTER.
-DISPLAY tt.name LABEL \"Name\".
-MESSAGE LABEL.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD name AS CHARACTER FIELD label AS CHARACTER.
+DISPLAY tt.name Label \"Name\".
+MESSAGE label.
 ";
     assert_eq!(fmt(src, KeywordCase::Uppercase), upper);
 }
@@ -373,4 +373,188 @@ Col = row + bgcolor.
 display row Col printer.
 ";
     assert_formats(src, upper, lower);
+}
+
+/// The format pass with a keyword case and full keywords, for the names that the
+/// compiler reads as text.
+fn fmt_full(src: &str) -> String {
+    let tokens = tokenize(src);
+    let program = Parser::new(&tokens, src).parse_program();
+    assert!(program.is_ok(), "{src}: {:?}", program.errors);
+    let mut style = StyleGuide::default_base();
+    style.keyword_case = KeywordCase::Uppercase;
+    style.keyword_abbreviation = oxabl_style::KeywordAbbreviation::AbbreviateNothing;
+    format(src, &program, &style).unwrap_or_else(|e| panic!("unexpected bail: {e}"))
+}
+
+/// `run src/init.p` must not run `src/INITIAL.p`: the compiler finds a file by
+/// its spelling.
+#[test]
+fn the_words_of_an_unquoted_file_name_are_not_respelled() {
+    for (src, expected) in [
+        ("run src/init.p.\n", "RUN src/init.p.\n"),
+        (
+            "run lib/init.p persistent set h.\n",
+            "RUN lib/init.p PERSISTENT SET h.\n",
+        ),
+        ("run app/var/load.p.\n", "RUN app/var/load.p.\n"),
+        ("run sys/disp.r.\n", "RUN sys/disp.r.\n"),
+        ("run util/def.p.\n", "RUN util/def.p.\n"),
+        (
+            "run input/load.p (input \"x\").\n",
+            "RUN input/load.p (INPUT \"x\").\n",
+        ),
+        ("run init.p.\n", "RUN init.p.\n"),
+        (
+            "input from data/input.txt.\n",
+            "INPUT FROM data/input.txt.\n",
+        ),
+        ("input from input.txt.\n", "INPUT FROM input.txt.\n"),
+        (
+            "output to report/output.txt.\n",
+            "OUTPUT TO report/output.txt.\n",
+        ),
+        ("output to output.txt.\n", "OUTPUT TO output.txt.\n"),
+        ("input through ls def/x.\n", "INPUT THROUGH ls def/x.\n"),
+        ("compile util/def.p save.\n", "COMPILE util/def.p SAVE.\n"),
+        (
+            "input stream s from init.txt.\n",
+            "INPUT STREAM s FROM init.txt.\n",
+        ),
+        (
+            "output stream s to var.txt append.\n",
+            "OUTPUT STREAM s TO var.txt APPEND.\n",
+        ),
+        ("input from init.\n", "INPUT FROM init.\n"),
+        ("output to terminal.\n", "OUTPUT TO TERMINAL.\n"),
+        ("os-copy init.txt var.txt.\n", "OS-COPY init.txt var.txt.\n"),
+        ("os-rename a.txt def.txt.\n", "OS-RENAME a.txt def.txt.\n"),
+        // A slash between operands divides.
+        ("x = a/int(a).\n", "x = a/INTEGER(a).\n"),
+    ] {
+        assert_eq!(fmt_full(src), expected, "{src}");
+    }
+}
+
+/// `AS Variable` and `NEW Log()` are classes, found by their file names.
+#[test]
+fn class_names_keep_their_spelling_in_the_format_pass() {
+    let src = "\
+using acme.* from propath.
+o = cast(p, Variable).
+if type-of(o, Session) then x = 1.
+o = Format:Instance.
+o = new Log().
+def var a as Log no-undo.
+def var b as Int no-undo.
+def var c as int no-undo.
+o:init().
+";
+    assert_eq!(
+        fmt_full(src),
+        "\
+USING acme.* FROM PROPATH.
+o = CAST(p, Variable).
+IF TYPE-OF(o, Session) THEN x = 1.
+o = Format:Instance.
+o = NEW Log().
+DEFINE VARIABLE a AS Log NO-UNDO.
+DEFINE VARIABLE b AS Int NO-UNDO.
+DEFINE VARIABLE c AS INTEGER NO-UNDO.
+o:init().
+"
+    );
+}
+
+/// The format pass keeps the spelling of a declared name, at its declaration and
+/// at every use, and of a member after `:`.
+#[test]
+fn declared_names_and_members_keep_their_spelling_in_the_format_pass() {
+    let src = "\
+Def var Procedure as charact format \"x(76)\" Label \"L\".
+def temp-table tt no-undo field Init as int field Term as char.
+procedure Input:
+  def input param Image as char no-undo.
+  message Image.
+end.
+Update Procedure.
+if Procedure matches \"*.p\" then message tt.Init tt.Term.
+o:Add(\"a\", 1).
+";
+    assert_eq!(
+        fmt_full(src),
+        "\
+DEFINE VARIABLE Procedure AS CHARACTER FORMAT \"x(76)\" LABEL \"L\".
+DEFINE TEMP-TABLE tt NO-UNDO FIELD Init AS INTEGER FIELD Term AS CHARACTER.
+procedure Input:
+    DEFINE input PARAMETER Image AS CHARACTER NO-UNDO.
+    MESSAGE Image.
+END.
+UPDATE Procedure.
+IF Procedure MATCHES \"*.p\" THEN MESSAGE tt.Init tt.Term.
+o:Add(\"a\", 1).
+"
+    );
+}
+
+/// The format pass never expands the `VAR` statement either.
+#[test]
+fn the_var_statement_is_never_expanded_in_the_format_pass() {
+    let tidy = |src: &str| fmt_full(src).replace("    ", "  ");
+    assert_eq!(
+        tidy(
+            "\
+var logical a, b.
+var char c.
+var int n = 5, m.
+var char[3] arr = \"x\".
+procedure p1:
+  var logical a1, b1.
+  var char c1 = \"x\".
+end.
+def var x1 as int.
+define new shared var y1 as int.
+"
+        ),
+        "\
+VAR LOGICAL a, b.
+VAR CHARACTER c.
+VAR INTEGER n = 5, m.
+VAR CHARACTER[3] arr = \"x\".
+PROCEDURE p1:
+  VAR LOGICAL a1, b1.
+  VAR CHARACTER c1 = \"x\".
+END.
+DEFINE VARIABLE x1 AS INTEGER.
+DEFINE NEW SHARED VARIABLE y1 AS INTEGER.
+"
+    );
+    assert_eq!(
+        tidy(
+            "\
+class acme.Foo:
+  var private char pc.
+  var public static int sn = 3.
+  var protected int[3] arr.
+  method public void M():
+    var logical a, b.
+    var char c = \"x\".
+    def var d as int.
+  end method.
+end class.
+"
+        ),
+        "\
+CLASS acme.Foo:
+  VAR PRIVATE CHARACTER pc.
+  VAR PUBLIC STATIC INTEGER sn = 3.
+  VAR PROTECTED INTEGER[3] arr.
+  METHOD PUBLIC VOID M():
+    VAR LOGICAL a, b.
+    VAR CHARACTER c = \"x\".
+    DEFINE VARIABLE d AS INTEGER.
+  END METHOD.
+END CLASS.
+"
+    );
 }

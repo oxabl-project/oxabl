@@ -1,4 +1,4 @@
-# oxabl check and oxabl format
+# oxabl check, oxabl format and oxabl fix
 
 Read this when you parse `oxabl check --json`, adopt oxabl on legacy code with a baseline, check include files, or pick a format style.
 
@@ -73,5 +73,20 @@ oxabl format src/orders/post.p --style oestandards
 - A file it cannot format faithfully (parse errors, or a change beyond layout) is left byte-for-byte unchanged with a message, and the exit code stays 0, also with `--check`.
 - Style: `--style oestandards|consultingwerk|<file.toml>` beats `[workspace.style]` in `oxabl.toml`, which beats the safe default. Use the project's style; do not pass `--style` unless asked.
 - It does not wrap long lines, rename, reorder or rewrite comments.
+
+## fix
+
+```sh
+oxabl fix src/orders/post.p --keyword-case
+oxabl fix src/orders/post.p --expand-abbreviations --check
+oxabl fix src/orders/post.p --keyword-case --expand-abbreviations --stdout
+```
+
+- It changes only the spelling of keywords, so a diff holds no layout change. `--keyword-case` writes them in the `keyword_case` of the style; `--expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. At least one flag is required. The language server offers the same edits as the source actions `source.fixKeywordCase.oxabl` and `source.expandAbbreviations.oxabl`.
+- It never changes an identifier, a string, a comment, the text of a preprocessor line or an include, a word of a file name (`RUN src/init.p` stays), or a class name (`NEW Log()`, `CAST(x, Variable)`, `AS Int` in a file with `USING`). A member after `:` and a word that the file declares as a name (a variable `procedure`, at every use) keep their spelling. An abbreviation that the file also uses as a name (a variable `term`, a call `LOG(x)`) stays as written.
+- With `keyword_case = "Preserve"` (the default), `--keyword-case` has nothing to apply and exits 2. `--expand-abbreviations` then keeps the letter case of each word it replaces.
+- Paths, `--stdout`, `--style` and the `[workspace.features]` switch are those of `format`. A file is replaced through a temporary file and a rename: a file that is not writable is refused, and the new file belongs to the user who runs the command. A file that does not parse is left unchanged with a message, and the exit code stays 0.
+- `--check` writes nothing. It exits 1 when a file would change, and 3 when a file could not be checked: a tripped guard or an internal panic, or a file that does not parse. `--allow-unparsed` lets the parse case pass; a defect never passes.
+- Run it on a file only when the task asks for keyword spelling to change.
 
 Docs: https://docs.oxabl.org/toolchain/commands/check/, https://docs.oxabl.org/toolchain/commands/format/

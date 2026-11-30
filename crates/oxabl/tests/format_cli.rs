@@ -44,6 +44,37 @@ fn write_mode_reformats_then_is_idempotent() {
     assert_eq!(fs::read_to_string(&file).unwrap(), FORMATTED_4);
 }
 
+/// The file is replaced through a temporary file, so another name for the old
+/// inode keeps the old text: the write is not a truncate and a refill.
+#[test]
+fn write_mode_replaces_the_file_through_a_temporary_file() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    write(&file, MIS_INDENTED);
+    let other_name = tmp.path().join("link.p");
+    fs::hard_link(&file, &other_name).unwrap();
+
+    let out = oxabl().arg("format").arg(&file).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), FORMATTED_4);
+    assert_eq!(fs::read_to_string(&other_name).unwrap(), MIS_INDENTED);
+}
+
+/// A read-only file is refused, as a write in place would refuse it.
+#[cfg(unix)]
+#[test]
+fn write_mode_refuses_a_read_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    write(&file, MIS_INDENTED);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let out = oxabl().arg("format").arg(&file).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), MIS_INDENTED);
+}
+
 #[test]
 fn check_nonconforming_exits_1_and_does_not_modify() {
     let tmp = TempDir::new().unwrap();

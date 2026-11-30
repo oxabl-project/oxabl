@@ -21,6 +21,7 @@ mod build_probe;
 mod build_run;
 mod display_path;
 mod explain;
+mod fix_cmd;
 mod mcp;
 mod paths;
 mod schema_cache;
@@ -372,6 +373,72 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
+    /// Fix the spelling of keywords in place: write them in the style's letter
+    /// case, or expand abbreviations such as `DEF VAR` to `DEFINE VARIABLE`.
+    ///
+    /// The same edits as the `source.fixKeywordCase.oxabl` and
+    /// `source.expandAbbreviations.oxabl` code actions of the language server, for
+    /// a CI job or a bulk change. Nothing else moves: no layout, no identifier, no
+    /// string, no comment, and no text that an include or a macro makes. The
+    /// letter case is the `keyword_case` of the resolved style; with `Preserve`,
+    /// `--keyword-case` has nothing to apply and exits 2. An abbreviation that the
+    /// file also uses as a name (a variable `term`, a call `LOG(x)`) is left as
+    /// written, and so is a word that names something in the file (a variable
+    /// `procedure`), a member after `:`, a file name and a class name. A file that
+    /// does not parse is left unchanged, and the reason is reported. A file is
+    /// replaced through a temporary file and a rename: the new file belongs to the
+    /// user who runs the command (owner, group and ACLs are not copied), a hard
+    /// link keeps the old text, and a file that is not writable is refused.
+    ///
+    /// Style resolution and the `[workspace.features]` switch are those of
+    /// `oxabl format`. The exit codes are 0, 1 (`--check` and a file would
+    /// change, or an I/O error), 2 (usage) and 3 (`--check` and a file could not
+    /// be checked).
+    #[command(group(
+        clap::ArgGroup::new("fixes")
+            .required(true)
+            .multiple(true)
+            .args(["keyword_case", "expand_abbreviations"])
+    ))]
+    Fix {
+        /// Path to a single ABL file or a directory to fix
+        /// (`.p`/`.w`/`.cls`/`.v` under a directory).
+        path: PathBuf,
+
+        /// Write keywords in the letter case of `keyword_case`.
+        #[arg(long)]
+        keyword_case: bool,
+
+        /// Write abbreviated keywords in full.
+        #[arg(long)]
+        expand_abbreviations: bool,
+
+        /// CI mode: write nothing. Exit 1 if any file would change, and exit 3
+        /// if a file could not be checked: a file that does not parse (unless
+        /// `--allow-unparsed`), a tripped guard or an internal panic.
+        #[arg(long, conflicts_with = "stdout")]
+        check: bool,
+
+        /// With `--check`, do not fail the run for a file that does not parse.
+        /// A tripped guard or an internal panic still fails it.
+        #[arg(long, requires = "check")]
+        allow_unparsed: bool,
+
+        /// Print the fixed result to stdout; leave the file on disk unchanged.
+        /// Single file only.
+        #[arg(long)]
+        stdout: bool,
+
+        /// Style to take `keyword_case` from: a named preset (`oestandards`,
+        /// `consultingwerk`) or a path to a `.toml` style file. Overrides any
+        /// discovered `oxabl.toml [workspace.style]` wholesale.
+        #[arg(long)]
+        style: Option<String>,
+
+        /// Number of files fixed at once. Defaults to the available cores.
+        #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        jobs: Option<u32>,
+    },
     /// Run the language server over stdio (LSP), publishing live diagnostics.
     Lsp,
     /// Run a Model Context Protocol server over stdio, so a coding agent can ask
@@ -710,7 +777,7 @@ fn main() -> ExitCode {
     // soon schedules its check after it has done its work.
     let after = matches!(
         cli,
-        Cli::Check { .. } | Cli::Format { .. } | Cli::Build { .. }
+        Cli::Check { .. } | Cli::Format { .. } | Cli::Fix { .. } | Cli::Build { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -861,6 +928,27 @@ fn dispatch(cli: Cli) -> ExitCode {
             style,
             jobs,
         } => run_format(&path, check, stdout, style.as_deref(), job_count(jobs)),
+        Cli::Fix {
+            path,
+            keyword_case,
+            expand_abbreviations,
+            check,
+            allow_unparsed,
+            stdout,
+            style,
+            jobs,
+        } => fix_cmd::run(&fix_cmd::Options {
+            path: &path,
+            fixes: oxabl_pipeline::KeywordFixes {
+                case: keyword_case,
+                abbreviations: expand_abbreviations,
+            },
+            check,
+            allow_unparsed,
+            stdout,
+            style: style.as_deref(),
+            jobs: job_count(jobs),
+        }),
         Cli::Lsp => run_lsp(),
         Cli::Mcp { root } => mcp::run(root.as_deref()),
         Cli::SelfUpdate {
@@ -1152,6 +1240,97 @@ fn note_disabled_features(features: FeaturesConfig) {
     }
 }
 
+/// What `format` and `fix` read before they touch a file: the resolved
+/// configuration and the files to work on. `done` finishes the sentence "nothing
+/// was ..." when `[workspace.features]` turns formatting off.
+///
+/// An error is the exit code of the run, with the message already printed.
+fn style_run_inputs(
+    path: &Path,
+    style: Option<&str>,
+    stdout: bool,
+    done: &str,
+) -> Result<(PipelineConfig, Vec<PathBuf>), ExitCode> {
+    // Resolve the style once, up front (KTD1/KTD2). An unresolvable --style is a
+    // usage error (exit 2) before any file is touched.
+    let cli_style = match style {
+        Some(s) => match resolve_style_arg(s) {
+            Ok(guide) => Some(guide),
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return Err(ExitCode::from(2));
+            }
+        },
+        None => None,
+    };
+
+    // Style is the *only* surface this command has (D2), so the resolution is the
+    // schema-free one: a `.df` that would not load is a problem `format` cannot
+    // act on, and printing a `warning: schema:` line about it — on the command
+    // most likely to be wired to save-on-write — is noise, not information.
+    //
+    // `--style` names a whole guide, so it leaves nothing in `oxabl.toml` for the
+    // run to need: it short-circuits discovery entirely rather than resolving a
+    // config only to override it. That is what makes `--style` work in a tree
+    // whose `oxabl.toml` cannot be parsed. Without it, a config the run cannot use
+    // is a config error (exit 2), as for `check`: `--check` answers a pass/fail
+    // question, and a write would reformat the tree in a style nobody chose.
+    //
+    // The source encoding is the exception: `--style` still has to read the files
+    // the way the tree is stored, so it takes the encoding from the config and
+    // stays silent about a config it otherwise ignores.
+    let (config, warnings) = match cli_style {
+        Some(style) => (
+            PipelineConfig {
+                style,
+                decoding: PipelineConfig::resolve_style_only(path, &ConfigOverrides::default())
+                    .0
+                    .decoding,
+                ..PipelineConfig::default()
+            },
+            Vec::new(),
+        ),
+        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::default()),
+    };
+    if let Some(msg) = config_error(&warnings) {
+        eprintln!("error: {msg}");
+        return Err(ExitCode::from(2));
+    }
+    // `--style` skips `oxabl.toml`, so the switch it holds does not apply.
+    if !config.features.format {
+        eprintln!(
+            "error: formatting is off in oxabl.toml ([workspace.features] format = false); \
+             nothing was {done}"
+        );
+        return Err(ExitCode::from(2));
+    }
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+
+    // Discovery through the shared walker (exit 2 on path-not-found / no ABL
+    // files, matching `check`).
+    let files = match discover_path_in(path, &config.root_extensions) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    if files.is_empty() {
+        eprintln!("error: no ABL files found in {}", path.display());
+        return Err(ExitCode::from(2));
+    }
+
+    // --stdout is single-file only; a directory + --stdout is a usage error.
+    if stdout && path.is_dir() {
+        eprintln!("error: --stdout requires a single file, not a directory");
+        return Err(ExitCode::from(2));
+    }
+
+    Ok((config, files))
+}
+
 /// `oxabl format`: resolve configuration once, then render the shared
 /// [`FormatPipeline`]'s decision for each discovered file per the selected mode.
 ///
@@ -1189,82 +1368,10 @@ fn run_format(
     style: Option<&str>,
     jobs: usize,
 ) -> ExitCode {
-    // Resolve the style once, up front (KTD1/KTD2). An unresolvable --style is a
-    // usage error (exit 2) before any file is touched.
-    let cli_style = match style {
-        Some(s) => match resolve_style_arg(s) {
-            Ok(guide) => Some(guide),
-            Err(msg) => {
-                eprintln!("error: {msg}");
-                return ExitCode::from(2);
-            }
-        },
-        None => None,
+    let (config, files) = match style_run_inputs(path, style, stdout, "formatted") {
+        Ok(inputs) => inputs,
+        Err(code) => return code,
     };
-
-    // Style is the *only* surface this command has (D2), so the resolution is the
-    // schema-free one: a `.df` that would not load is a problem `format` cannot
-    // act on, and printing a `warning: schema:` line about it — on the command
-    // most likely to be wired to save-on-write — is noise, not information.
-    //
-    // `--style` names a whole guide, so it leaves nothing in `oxabl.toml` for the
-    // run to need: it short-circuits discovery entirely rather than resolving a
-    // config only to override it. That is what makes `--style` work in a tree
-    // whose `oxabl.toml` cannot be parsed. Without it, a config the run cannot use
-    // is a config error (exit 2), as for `check`: `--check` answers a pass/fail
-    // question, and a write would reformat the tree in a style nobody chose.
-    //
-    // The source encoding is the exception: `--style` still has to read the files
-    // the way the tree is stored, so it takes the encoding from the config and
-    // stays silent about a config it otherwise ignores.
-    let (config, warnings) = match cli_style {
-        Some(style) => (
-            PipelineConfig {
-                style,
-                decoding: PipelineConfig::resolve_style_only(path, &ConfigOverrides::default())
-                    .0
-                    .decoding,
-                ..PipelineConfig::default()
-            },
-            Vec::new(),
-        ),
-        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::default()),
-    };
-    if let Some(msg) = config_error(&warnings) {
-        eprintln!("error: {msg}");
-        return ExitCode::from(2);
-    }
-    // `--style` skips `oxabl.toml`, so the switch it holds does not apply.
-    if !config.features.format {
-        eprintln!(
-            "error: formatting is off in oxabl.toml ([workspace.features] format = false); \
-             nothing was formatted"
-        );
-        return ExitCode::from(2);
-    }
-    for warning in &warnings {
-        eprintln!("warning: {warning}");
-    }
-
-    // Discovery through the shared walker (exit 2 on path-not-found / no ABL
-    // files, matching `check`).
-    let files = match discover_path_in(path, &config.root_extensions) {
-        Ok(files) => files,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    if files.is_empty() {
-        eprintln!("error: no ABL files found in {}", path.display());
-        return ExitCode::from(2);
-    }
-
-    // --stdout is single-file only; a directory + --stdout is a usage error.
-    if stdout && path.is_dir() {
-        eprintln!("error: --stdout requires a single file, not a directory");
-        return ExitCode::from(2);
-    }
 
     // Built from the resolved style and nothing else, so it cannot see expanded
     // macro text however this run is configured (R4/KTD4) — the formatter's spans
@@ -1367,7 +1474,7 @@ fn format_one<'a>(
             result.stdout = Some(encoded(formatted));
         } else if let Err(e) = stored
             .encode(formatted)
-            .and_then(|bytes| std::fs::write(file, bytes))
+            .and_then(|bytes| write_atomic(file, &bytes))
         {
             let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
             result.io_error = true;
@@ -3150,6 +3257,41 @@ fn write_stored(
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     out.write_all(&stored.encode(text)?)
+}
+
+/// Replace the file at `path` with `bytes` through a temporary file next to it
+/// and a rename, so a crash or a full disk leaves the old file whole. A symlink
+/// stays a link and its target is replaced; the mode is kept. The file must be
+/// writable, as for a write in place: a rename does not look at the write bit of
+/// the file it replaces. The new file belongs to the user who runs the command
+/// (owner, group and ACLs of the old file are not copied), and a hard link to the
+/// old file keeps the old text.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let real = std::fs::canonicalize(path)?;
+    // Opens with no truncation: only the permission check matters.
+    drop(std::fs::OpenOptions::new().write(true).open(&real)?);
+    let mode = std::fs::metadata(&real)?.permissions();
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned());
+    let tmp = real.with_file_name(format!(
+        ".{}.oxabl-{}.tmp",
+        name.unwrap_or_default(),
+        std::process::id()
+    ));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.set_permissions(mode)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &real)
+    })();
+    if written.is_err() {
+        drop(std::fs::remove_file(&tmp));
+    }
+    written
 }
 
 /// The text of the source file at `path`, decoded as `decoding`.

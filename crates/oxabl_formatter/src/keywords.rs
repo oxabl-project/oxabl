@@ -12,9 +12,13 @@
 //! their interior text is never mistaken for keywords.
 
 use oxabl_lexer::{Kind, Token};
+use oxabl_parser::Program;
 use oxabl_style::{KeywordAbbreviation, KeywordCase, StyleGuide};
 
+use crate::declared::Declared;
 use crate::keyword_spelling::canonical_keyword;
+pub(crate) use crate::name_rules::var_statements;
+use crate::name_rules::{member_words, operand_names};
 
 /// Whether the resolved style asks for any keyword transform at all. When
 /// false, the printer skips the whole-source tokenization.
@@ -84,7 +88,7 @@ fn introduces_class(kind: Kind) -> bool {
 
 /// Keywords that can follow a name-introducing keyword and are still keywords:
 /// built-in types, modifiers and the table/buffer/dataset forms.
-fn is_structural(kind: Kind) -> bool {
+pub(crate) fn is_structural(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Buffer
@@ -240,9 +244,11 @@ fn is_keyword_position(toks: &[Token], sig: &[usize], p: usize) -> bool {
 /// - a word that lexed as an identifier before it became an unreserved keyword
 ///   (`image`, `server`, ...) stays as written unless it is a keyword use, see
 ///   [`is_keyword_position`];
+/// - a member after `:` or `::`, and a word spelled like a name that the file
+///   declares (`DEFINE VARIABLE procedure`), at its declaration and every use;
 /// - a class name after `CLASS`, `NEW`, `INHERITS`, `IMPLEMENTS` (every entry) or
 ///   `USING`, and a dotted path after one of these, `RUN` or `AS`, names a file.
-pub(crate) fn name_uses(source: &str, toks: &[Token]) -> Vec<bool> {
+pub(crate) fn name_uses(source: &str, toks: &[Token], program: &Program) -> Vec<bool> {
     let sig: Vec<usize> = (0..toks.len())
         .filter(|&i| !matches!(toks[i].kind, Kind::Comment | Kind::Eof))
         .collect();
@@ -296,6 +302,16 @@ pub(crate) fn name_uses(source: &str, toks: &[Token]) -> Vec<bool> {
                 && !is_structural(toks[i].kind)
                 && !is_operator_word(toks[i].kind)
         };
+    }
+    let operands = operand_names(source, toks, &sig);
+    let members = member_words(source, toks);
+    let declared = Declared::new(source, toks, program);
+    for (i, name) in is_name.iter_mut().enumerate() {
+        *name |= operands[i]
+            || members[i]
+            || (is_transformable(toks[i].kind)
+                && word_like(i)
+                && declared.contains(toks[i].slice(source)));
     }
     is_name
 }
@@ -356,12 +372,19 @@ pub(crate) fn case_like(word: &str, reference: &str) -> String {
 /// Abbreviation expansion (`AbbreviateNothing`) replaces the token with its
 /// canonical single-word full form when one exists, in the letter case of the
 /// token it replaces; a token already in full form is left as written. Recasing
-/// then applies. Any symbolic operator (no letters) is unaffected.
+/// then applies, unless the token is not `expandable` (the `VAR` statement).
+/// Any symbolic operator (no letters) is unaffected.
 /// `AbbreviateEverything` is not shortened in v1 (treated as
 /// `KeepAbbreviations`).
-pub(crate) fn transform_token(raw: &str, kind: Kind, style: &StyleGuide) -> String {
+pub(crate) fn transform_token(
+    raw: &str,
+    kind: Kind,
+    expandable: bool,
+    style: &StyleGuide,
+) -> String {
     let mut s = raw.to_string();
     if style.keyword_abbreviation == KeywordAbbreviation::AbbreviateNothing
+        && expandable
         && let Some(full) = canonical_keyword(kind)
         && !raw.eq_ignore_ascii_case(full)
     {
