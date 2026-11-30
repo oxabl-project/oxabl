@@ -7,6 +7,7 @@ mod changed;
 mod checks;
 mod jobs;
 mod lost_content;
+mod mutants;
 mod runner;
 mod tigerstyle;
 mod tools;
@@ -15,7 +16,7 @@ use changed::{HEAVY_JOBS, Tests};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask tigerstyle [--update]";
+const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask mutants [--diff [--base <ref>]] [cargo-mutants args...]\n       cargo xtask tigerstyle [--update]";
 const DEFAULT_BASE: &str = "origin/master";
 
 /// What every job and step needs to know about the run.
@@ -33,6 +34,7 @@ fn main() -> ExitCode {
     match arguments.split_first() {
         Some((command, rest)) if command == "ci" => ci(rest),
         Some((command, rest)) if command == "lost-content" => lost_content::run(rest),
+        Some((command, rest)) if command == "mutants" => mutants::run(rest),
         Some((command, rest)) if command == "tigerstyle" => tigerstyle::run(rest),
         _ => {
             eprintln!("{USAGE}");

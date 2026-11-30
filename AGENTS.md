@@ -137,6 +137,24 @@ See `crates/oxabl_schema/METASCHEMA.md`.
 - `scripts/soak/` drives `oxabl lsp` and `oxabl daemon` and counts memory, threads and processes; see `scripts/soak/README.md`.
 - `clients/vscode/test/grammar/fuzz.test.ts` fuzzes the TextMate grammar for slow lines and deep rule stacks (`pnpm test`; a longer run with `OXABL_FUZZ_SECONDS`).
 
+## Mutation testing
+
+`cargo-mutants` tests whether unit and integration tests fail when small logic changes are injected into source code. Install it once with `cargo install --locked cargo-mutants`.
+
+- Configuration lives in `.cargo/mutants.toml`. It skips doctests, benchmarks, examples, generated `oxabl_codegen` tables, test harnesses (`xtask`, `oxabl_bench`, `oxabl_codegen`, `oxabl_fake_avm`), `Display`/`Debug` implementations, and logging or CLI printing helpers.
+- Run diff-scoped mutation testing against `origin/master` before a pull request:
+  ```bash
+  cargo xtask mutants --diff
+  cargo xtask mutants --diff --base <ref> --list
+  ```
+- Run a single crate or file (append `-- <test-filter>` to run only its unit tests):
+  ```bash
+  cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs -- watch_scope
+  cargo xtask mutants -p oxabl_preprocessor -f crates/oxabl_preprocessor/src/scan.rs -- scan
+  cargo xtask mutants -p oxabl_schema
+  ```
+- `.github/workflows/mutants.yml` runs `oxabl_schema` and `oxabl_preprocessor` in 4 shards each night (and on `workflow_dispatch`) to track surviving mutants over time, writing counts to the job summary and uploading `mutants.out` as an artifact. It never runs on pull requests.
+
 ## Architecture
 
 ### Workspace Structure

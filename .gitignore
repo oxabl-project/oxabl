@@ -4,3 +4,6 @@ target/
 # once the work lands; durable decisions live in docs/solutions/ and STRATEGY.md).
 docs/brainstorms/
 docs/plans/
+
+# Mutation testing outputs from cargo-mutants.
+mutants.out*/
