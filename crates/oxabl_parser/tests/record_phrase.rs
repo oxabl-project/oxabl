@@ -158,6 +158,8 @@ fn one_lock_for_each_table_of_a_join_parses() {
         "OPEN QUERY qo FOR EACH Order NO-LOCK, EACH Line NO-LOCK WHERE Line.OrderNum = Order.OrderNum.",
         "OPEN QUERY qo FOR EACH Order WHERE CAN-FIND(FIRST Line NO-LOCK WHERE Line.OrderNum = Order.OrderNum) NO-LOCK.",
         "REPEAT PRESELECT EACH Order NO-LOCK, EACH Line NO-LOCK: LEAVE. END.",
+        "DO PRESELECT EACH Order NO-LOCK, EACH Line NO-LOCK: END.",
+        "OPEN QUERY qo FOR EACH Order NO-LOCK, EACH Line EXCLUSIVE-LOCK WHERE Line.OrderNum = Order.OrderNum.",
         "FIND FIRST Order WHERE CAN-FIND(FIRST Line NO-LOCK) NO-LOCK.",
     ] {
         assert_clean(source);
@@ -173,6 +175,7 @@ fn get_takes_its_own_options_only() {
         "GET LAST qo EXCLUSIVE-LOCK.",
         "GET CURRENT qo EXCLUSIVE-LOCK NO-WAIT.",
         "GET CURRENT qo NO-WAIT.",
+        "GET FIRST qo NO-WAIT NO-LOCK.",
         "GET FIRST qo NO-LOCK",
         "GET FIRST hQuery NO-LOCK.",
     ] {
@@ -187,6 +190,7 @@ fn get_refuses_what_its_syntax_does_not_hold() {
         "GET NEXT qo NO-LOCK NO-PREFETCH.",
         "GET FIRST qo GARBAGE WORDS HERE.",
         "GET FIRST qo NO-LOCK GARBAGE.",
+        "GET FIRST qo NO-LOCK NO-ERROR.",
         "GET FIRST qo WHERE x = 1.",
         "GET FIRST qo USE-INDEX i.",
         "GET CURRENT qo EXCLUSIVE-LOCK NO-WAIT NO-WAIT.",
