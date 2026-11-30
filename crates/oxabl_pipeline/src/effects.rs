@@ -37,6 +37,9 @@ pub struct EffectFile {
     /// Each unit's span mapped to root coordinates, if possible.
     pub root_units: Vec<Option<oxabl_ast::Span>>,
     root_headers: Vec<Option<u32>>,
+    /// Per unit: the include file that declares it and the offset of its start in
+    /// that file's own bytes. `None` for a unit that the root file declares.
+    unit_includes: Vec<Option<(PathBuf, u32)>>,
     unknown_calls: Vec<usize>,
     callees: HashMap<u32, u32>,
     solved: Arc<Vec<Summary>>,
@@ -146,6 +149,79 @@ impl EffectFile {
     }
 }
 
+/// What one routine does to one table by its own statements, not through a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableUse {
+    /// The unit kind and its name: `main`, `procedure Recalc`, `method Run`.
+    pub routine: String,
+    /// Where the routine starts, in the bytes of the root file. `None` for a
+    /// routine that an include declares.
+    pub at: Option<u32>,
+    /// The include file that declares the routine and where it starts in that
+    /// file's own bytes. Every root that includes the file has the same routine.
+    pub include: Option<(PathBuf, u32)>,
+    /// Each operation once, in summary order: `read NO-LOCK`, `update`.
+    pub operations: Vec<String>,
+}
+
+impl EffectFile {
+    /// The routines of the file that touch `table` themselves. A name that
+    /// starts with `?` in the summary (a table the schema does not have) is
+    /// matched as written without the `?`, cut at its last `.` as `table` is by
+    /// the caller. Case is ignored.
+    pub fn table_uses(&self, table: &str) -> Vec<TableUse> {
+        let units = self.effects.units();
+        assert_eq!(
+            self.summaries().len(),
+            units.len(),
+            "one summary for each unit"
+        );
+        assert_eq!(self.unit_includes.len(), units.len());
+        assert_eq!(self.root_units.len(), units.len());
+        let mut uses = Vec::new();
+        for (index, unit) in units.iter().enumerate() {
+            let mut operations: Vec<String> = Vec::new();
+            for effect in self.summaries()[index].effects.iter() {
+                if effect.via.is_some() || !names_table(&effect.table, table) {
+                    continue;
+                }
+                let text = op_text(effect);
+                if !operations.contains(&text) {
+                    operations.push(text);
+                }
+            }
+            if operations.is_empty() {
+                continue;
+            }
+            let routine = match &unit.name {
+                Some(name) => format!("{} {name}", unit.kind.as_str()),
+                None => unit.kind.as_str().to_string(),
+            };
+            let include = self.unit_includes[index].clone();
+            let at = match include {
+                Some(_) => None,
+                None => self.root_units[index].map(|span| span.start),
+            };
+            uses.push(TableUse {
+                routine,
+                at,
+                include,
+                operations,
+            });
+        }
+        uses
+    }
+}
+
+/// Whether the summary's table name `summary` is `table`: a `?` in front of it
+/// (a table the schema does not have) and a `db.` qualifier are not part of the
+/// name, and case is ignored. `table` is already cut at its last `.`.
+fn names_table(summary: &str, table: &str) -> bool {
+    let name = summary.strip_prefix('?').unwrap_or(summary);
+    let name = name.rsplit('.').next().unwrap_or(name);
+    name.eq_ignore_ascii_case(table)
+}
+
 impl CalleeSummaries for EffectFile {
     fn callee_summary(&self, at: u32) -> Option<&Summary> {
         self.solved.get(*self.callees.get(&at)? as usize)
@@ -173,6 +249,7 @@ struct Direct {
     lines: Vec<u32>,
     root_units: Vec<Option<oxabl_ast::Span>>,
     root_headers: Vec<Option<u32>>,
+    unit_includes: Vec<Option<(PathBuf, u32)>>,
     incomplete: Vec<oxabl_effects::EffectUnknown>,
     includes: Vec<PathBuf>,
     fingerprint: u64,
@@ -254,6 +331,19 @@ fn direct(
                 .map(|s| s.start)
         })
         .collect();
+    let unit_includes = effects
+        .units()
+        .iter()
+        .map(|u| {
+            let first = oxabl_ast::Span {
+                start: u.span.start,
+                end: u.span.start.saturating_add(1),
+            };
+            expanded
+                .resolve_include_span(first)
+                .map(|(path, span, _)| (path.to_path_buf(), span.start))
+        })
+        .collect();
     let mut incomplete = Vec::new();
     if !program.errors.is_empty() {
         incomplete.push(oxabl_effects::EffectUnknown::RecoveredParse);
@@ -269,6 +359,7 @@ fn direct(
         effects,
         root_units,
         root_headers,
+        unit_includes,
         lines: std::iter::once(0)
             .chain(text.match_indices('\n').map(|(i, _)| (i + 1) as u32))
             .collect(),
@@ -520,6 +611,7 @@ impl LintPipeline<'_> {
                     lines: f.lines,
                     root_units: f.root_units,
                     root_headers: f.root_headers,
+                    unit_includes: f.unit_includes,
                     unknown_calls: nodes[base..end]
                         .iter()
                         .map(|n| {
@@ -869,5 +961,20 @@ fn partial_text(partial: summary::Partial) -> &'static str {
             UnknownCall::NoRoutine => "a procedure its program does not declare",
         },
         summary::Partial::Bound => "the call graph or the summary reached a size limit",
+    }
+}
+
+#[cfg(test)]
+mod table_name_tests {
+    use super::names_table;
+
+    #[test]
+    fn a_summary_name_matches_with_or_without_its_marks() {
+        assert!(names_table("Customer", "customer"));
+        assert!(names_table("?Customer", "customer"));
+        assert!(names_table("?shop.Customer", "customer"));
+        assert!(names_table("shop.Customer", "CUSTOMER"));
+        assert!(!names_table("?shop.Customers", "customer"));
+        assert!(!names_table("?shop.Customer", "shop"));
     }
 }

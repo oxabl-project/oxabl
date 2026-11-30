@@ -42,6 +42,7 @@ import { folding } from "./scenarios/folding.mjs";
 import { compileViews } from "./scenarios/compile-views.mjs";
 import { expandedUnit } from "./scenarios/expanded-unit.mjs";
 import { includeContext } from "./scenarios/include-context.mjs";
+import { lmTools } from "./scenarios/lm-tools.mjs";
 import { inlayHints } from "./scenarios/inlay-hints.mjs";
 import { semanticTokens } from "./scenarios/semantic-tokens.mjs";
 import { inactiveRegions } from "./scenarios/inactive-regions.mjs";
@@ -88,6 +89,7 @@ const SCENARIOS = [
   ["snippets", snippets],
   ["completion", completion],
   ["call-fill", callFill],
+  ["lm-tools", lmTools],
   ["update-auto", updateAuto],
   ["update-checksum", updateChecksum],
   ["update-notify", updateNotify],

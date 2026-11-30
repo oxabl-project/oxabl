@@ -19,7 +19,7 @@ import {
   referenceLensSettings,
   semanticTokenSettings,
 } from "./config";
-import { type Mode, modeOf, ownerOf, owningFolders } from "./folders";
+import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
 import { isInside } from "./roots";
 
 /** A workspace folder, with the fields the rules and the logs read. */
@@ -159,6 +159,49 @@ export class Clients implements vscode.Disposable {
     }
     const owner = ownerOf(uri.fsPath, this.owning());
     return owner ? this.entries.get(owner.key)?.client : undefined;
+  }
+
+  /**
+   * The root of the workspace that a language model tool asks, or why there is
+   * none: the folder of a window with one, else the one the tool names or the one
+   * that holds its absolute `file`. It starts no client.
+   */
+  toolRoot(folderName: string | undefined, file: string | undefined): string | undefined | { error: string } {
+    if (this.currentMode === "single") {
+      return this.folders()[0]?.fsPath;
+    }
+    const chosen = toolFolder(this.owning(), folderName, file);
+    return "error" in chosen ? chosen : chosen.folder.fsPath;
+  }
+
+  /**
+   * The client that a language model tool asks, and the root of its workspace
+   * (the folder, in a window with several), or why there is none. A window with
+   * one folder has one client. With several, the tool names the folder or gives
+   * an absolute path in one, and the client of that folder starts when it has
+   * not (a tool may ask before a file of the folder opens).
+   */
+  async forTool(
+    folderName: string | undefined,
+    file: string | undefined,
+  ): Promise<{ client: LanguageClient; root: string | undefined } | { error: string }> {
+    if (!enabled()) {
+      return { error: "oxabl is disabled (`oxabl.enable` is false), so no language server runs" };
+    }
+    if (this.currentMode === "single") {
+      const client = this.entries.get("")?.client;
+      return client
+        ? { client, root: this.folders()[0]?.fsPath }
+        : { error: "the oxabl language server is not running; see the `oxabl` output channel" };
+    }
+    const chosen = toolFolder(this.owning(), folderName, file);
+    if ("error" in chosen) {
+      return chosen;
+    }
+    const client = await this.startFolder(chosen.folder);
+    return client
+      ? { client, root: chosen.folder.fsPath }
+      : { error: `the oxabl language server of ${chosen.folder.name} is not running; see the \`oxabl\` output channel` };
   }
 
   forFolder(folder: FolderInfo): LanguageClient | undefined {

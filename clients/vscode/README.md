@@ -37,6 +37,8 @@ WSL window is open. See [Windows and WSL](#windows-and-wsl).
 
 After this, the extension updates itself.
 
+The extension needs VS Code 1.95 or newer.
+
 ## Several folders in one window
 
 A window with two or more workspace folders starts one language server for
@@ -496,6 +498,24 @@ Only Linux x86_64 binaries are released.
 ## Coding agents
 
 The command **oxabl: Install agent skill** runs `oxabl skill install` with the oxabl binary that the extension uses. It installs the skill for your user, not for a project: one copy in `${XDG_DATA_HOME:-~/.local/share}/oxabl/skills/oxabl/`, linked from `~/.agents/skills/oxabl` and `~/.claude/skills/oxabl`, so coding agents know how to run `oxabl check`, `format`, `build` and the other commands in every project. A message shows the path and state of the store and of each link, or the error. The extension never installs the skill by itself and asks no question. An entry that oxabl did not install is not replaced; run `oxabl skill install --force` in a terminal to move it to `~/.local/share/oxabl/skill-backups/` (outside the skills folders) and install. The command needs an oxabl with `oxabl skill` (6.1.0 or newer).
+
+### Language model tools
+
+The extension gives agents in the editor (Copilot agent mode and others) seven tools that ask oxabl. They need VS Code 1.95 or newer and the oxabl language server. Pick them in the tools list of the chat, or write `#oxablCheck` and the like in a prompt. They answer from the same analysis as the editor, over your unsaved text, and give the answers of `oxabl mcp`.
+
+| Tool | Reference | What it gives the agent |
+| --- | --- | --- |
+| `oxabl_check` | `#oxablCheck` | The findings (parse errors, semantic errors, lint) of a file, or of every program of the workspace when no `path` is given. |
+| `oxabl_explain` | `#oxablExplain` | The database effects of a program: the tables each routine reads, writes and locks, and what it calls. `line` selects one routine. |
+| `oxabl_effects` | `#oxablEffects` | The routines of the workspace that read, write or lock a table. |
+| `oxabl_expand` | `#oxablExpand` | The file after preprocessing: includes, `&IF` branches and `{&name}` references resolved. |
+| `oxabl_references` | `#oxablReferences` | Where a name is used. Give `path`, `line` and `column`, or the `name` (with `path`, its first appearance in that file; without, its declaration in the workspace). |
+| `oxabl_definition` | `#oxablDefinition` | Where a name is declared. Same inputs as `oxabl_references`. |
+| `oxabl_build` | `#oxablBuild` | The messages of the OpenEdge compiler for one file. It writes no r-code. |
+
+`oxabl_build` runs the worker command of `[build.workers]` in `oxabl.toml`, so it asks you to confirm each call. The question names the file, the folder and the command. It does not run in an untrusted workspace, and it does not compile a file outside the workspace folder (a link to one counts as outside). When no worker command is configured, its answer says so and points to `oxabl_check`, which needs no OpenEdge. The other tools work in an untrusted workspace and in a folder with no `oxabl.toml` (they use the defaults).
+
+A `path` is absolute or relative to the workspace folder. When a tool reads the file itself (a `name` with a `path`), the file must be below the folder. A window with several folders needs an absolute `path`, or the `folder` input with the name of the folder. An answer holds at most 32 KiB, with at most 300 characters in a line, and says when it is cut. An input that does not fit the tool (a missing `path`, a `line` below 1) gives an error that names the input.
 
 ## Windows and WSL
 

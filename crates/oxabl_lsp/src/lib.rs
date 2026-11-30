@@ -14,7 +14,8 @@
 //! database inlay hints (`docs/design/inlay-hints.md`). An open include can be analysed in a
 //! root that expands it (`oxabl/includerContexts`, `oxabl/selectIncluderContext`), and
 //! `oxabl/expandedUnit` shows the source parsed for a file after preprocessing; see
-//! `docs/design/include-context.md`. `oxabl/schema` and `oxabl/schemaTable`
+//! `docs/design/include-context.md`. `oxabl/tools` and `oxabl/tool` serve an editor's language model tools
+//! from the daemon's tools (`docs/design/vscode-extension.md`). `oxabl/schema` and `oxabl/schemaTable`
 //! answer the configured `.df` files as a tree for a schema browser; see
 //! `docs/design/schema-browser.md`. With each diagnostics publish the server sends
 //! `textDocument/inactiveRegions`, the `&IF` branches that are not compiled, to a
@@ -64,6 +65,7 @@ mod references;
 mod schema;
 mod semantic_tokens;
 mod signature_help;
+mod tools;
 mod watch_scope;
 mod work_progress;
 mod workspace_symbol;
@@ -1531,6 +1533,8 @@ struct Server<'c> {
     outlines: document_symbol::OutlineCache,
     /// The compile views that run for this client.
     compile_views: compile_view::Views,
+    /// The tool calls that run for this client.
+    tool_calls: tools::Calls,
     /// The folding and selection facts of each open buffer, for its version.
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
@@ -1653,6 +1657,7 @@ impl<'c> Server<'c> {
             outline_settings: outline,
             outlines: document_symbol::OutlineCache::default(),
             compile_views: compile_view::Views::new(),
+            tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
             contexts: includer_context::Contexts::default(),
@@ -1776,6 +1781,8 @@ impl<'c> Server<'c> {
                                 || req.method == compile_view::SYNTAX_METHOD
                             {
                                 self.handle_compile_view(req)?;
+                            } else if req.method == compile_view::COMMAND_METHOD {
+                                self.handle_compile_command(req)?;
                             } else if req.method == expanded_unit::METHOD {
                                 self.handle_expanded_unit(req)?;
                             } else if req.method == includer_context::LIST_METHOD {
@@ -1786,6 +1793,15 @@ impl<'c> Server<'c> {
                                 self.handle_schema(req)?;
                             } else if req.method == schema::TABLE_METHOD {
                                 self.handle_schema_table(req)?;
+                            } else if req.method == tools::LIST_METHOD {
+                                self.respond(tools::list(req.id))?;
+                            } else if req.method == tools::CALL_METHOD {
+                                tools::spawn(
+                                    req,
+                                    self.host.clone(),
+                                    self.session_root.clone(),
+                                    (&self.tool_calls, self.connection.sender.clone()),
+                                );
                             } else if oxabl_common::INJECTION_ENABLED
                                 && req.method == TEST_LEX_PARSE_METHOD
                             {
@@ -2013,6 +2029,7 @@ impl<'c> Server<'c> {
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
                     self.compile_views.cancel(&id);
+                    self.tool_calls.cancel(&id);
                 }
             }
             DidOpenTextDocument::METHOD => {
@@ -2710,6 +2727,7 @@ impl<'c> Server<'c> {
             return;
         }
         self.compile_views.cancel_all();
+        self.tool_calls.cancel_all();
         let keys: Vec<String> = self
             .documents
             .uris()

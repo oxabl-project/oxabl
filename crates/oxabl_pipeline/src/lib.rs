@@ -91,7 +91,7 @@ mod builtin_signatures;
 mod effects;
 mod explain;
 pub mod fix;
-pub use effects::{EffectFile, Elsewhere, Routine, WorkspaceEffects};
+pub use effects::{EffectFile, Elsewhere, Routine, TableUse, WorkspaceEffects};
 pub mod completion;
 mod config;
 mod format;

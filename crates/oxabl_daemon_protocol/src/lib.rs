@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 7;
+pub const CONTRACT_VERSION: u32 = 8;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -623,10 +623,19 @@ pub enum ToolCall {
     },
     /// The declarations of one file, nested.
     Outline { path: String },
-    /// The workspace symbols whose name matches `query`.
-    WorkspaceSymbols { query: String, limit: Option<u32> },
+    /// The workspace symbols whose name matches `query`: contains it, or with
+    /// `exact` is it (case is ignored).
+    WorkspaceSymbols {
+        query: String,
+        limit: Option<u32>,
+        exact: Option<bool>,
+    },
     /// The database effects of one program, as `oxabl explain` gives them.
     Explain { path: String, line: Option<u32> },
+    /// The compilation unit of one file after preprocessing, as the parser reads it.
+    Expand { path: String },
+    /// The routines of the workspace that read, write or lock a database table.
+    Effects { table: String, limit: Option<u32> },
 }
 
 /// The answer to an `oxabl/tool` request.

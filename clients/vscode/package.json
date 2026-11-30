@@ -10,7 +10,7 @@
     "url": "https://github.com/oxabl-project/oxabl"
   },
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.95.0"
   },
   "categories": [
     "Programming Languages",
@@ -51,7 +51,14 @@
     "onCommand:oxabl.schema.refresh",
     "onCommand:oxabl.schema.filter",
     "onCommand:oxabl.cancelBuild",
-    "onCommand:oxabl.showBuildLog"
+    "onCommand:oxabl.showBuildLog",
+    "onLanguageModelTool:oxabl_check",
+    "onLanguageModelTool:oxabl_explain",
+    "onLanguageModelTool:oxabl_effects",
+    "onLanguageModelTool:oxabl_expand",
+    "onLanguageModelTool:oxabl_references",
+    "onLanguageModelTool:oxabl_definition",
+    "onLanguageModelTool:oxabl_build"
   ],
   "contributes": {
     "commands": [
@@ -442,7 +449,279 @@
           "when": "oxabl.schema.filtered"
         }
       ]
-    }
+    },
+    "languageModelTools": [
+      {
+        "name": "oxabl_check",
+        "toolReferenceName": "oxablCheck",
+        "displayName": "Check ABL",
+        "userDescription": "Diagnostics of one ABL file, or of the whole workspace, from oxabl.",
+        "modelDescription": "Diagnostics (parse errors, semantic errors, lint findings) of one ABL file, or of every program in the workspace when `path` is absent, as text. Reads the unsaved text of open editors. Needs no OpenEdge.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_explain",
+        "toolReferenceName": "oxablExplain",
+        "displayName": "Explain ABL Program",
+        "userDescription": "The database effects of an ABL program: tables read, written and locked, and its calls.",
+        "modelDescription": "The database effects of one ABL program, as `oxabl explain` gives them: for each routine, the tables it reads, writes and locks, and what it calls. With `line`, only the routine that contains that line.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Only the routine that contains this 1-based line."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_effects",
+        "toolReferenceName": "oxablEffects",
+        "displayName": "Effects on a Table",
+        "userDescription": "Which routines of the workspace read, write or lock a database table.",
+        "modelDescription": "The routines of the workspace that read, write or lock a database table, with the operations and locks of each. The answer says when the list can miss routines.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name. Case is ignored."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Most routines to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_expand",
+        "toolReferenceName": "oxablExpand",
+        "displayName": "Expand ABL File",
+        "userDescription": "The compilation unit of an ABL file after preprocessing.",
+        "modelDescription": "The compilation unit of one ABL file after preprocessing: includes, `&IF` branches and `{&name}` references resolved as the compiler reads them. Says which includes it could not read.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_references",
+        "toolReferenceName": "oxablReferences",
+        "displayName": "Find ABL References",
+        "userDescription": "Where an ABL name is used across the workspace.",
+        "modelDescription": "Where an ABL name is used, across the workspace, with a line for each reason the list can be incomplete. Name the symbol by a position (`path`, `line`, `column`) or by `name`.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder. With `line` and `column`, the file of the position."
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based line."
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based column, counted in characters."
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The name of the symbol, when there is no position. With `path`, its first appearance in that file. Without, its declaration in the workspace."
+            },
+            "include_declaration": {
+              "type": "boolean",
+              "description": "Also list the declaration. Default true."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_definition",
+        "toolReferenceName": "oxablDefinition",
+        "displayName": "Find ABL Definition",
+        "userDescription": "Where an ABL name is declared.",
+        "modelDescription": "Where an ABL name is declared: variable, procedure, function, class member, include file, table or field. Name the symbol by a position (`path`, `line`, `column`) or by `name`.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder. With `line` and `column`, the file of the position."
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based line."
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based column, counted in characters."
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The name of the symbol, when there is no position. With `path`, its first appearance in that file. Without, its declaration in the workspace."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_build",
+        "toolReferenceName": "oxablBuild",
+        "displayName": "Compile ABL File",
+        "userDescription": "Compile one ABL file with OpenEdge and return the compiler messages.",
+        "modelDescription": "Compile one ABL file with the OpenEdge compiler and return its messages, for the code that oxabl cannot judge by itself. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, and writes no r-code. When no worker command is configured the answer says so: use oxabl_check then.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",
@@ -459,7 +738,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "@types/vscode": "^1.85.0",
+    "@types/vscode": "^1.95.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^3.2.1",
     "esbuild": "^0.24.0",

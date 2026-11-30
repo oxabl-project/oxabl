@@ -119,6 +119,7 @@ pub const AREAS: [Area; 4] = [
             "unjudged_symbols_reporting",
             "include_path_config",
             "vscode_snippets",
+            "vscode_lm_tools",
         ],
         jobs: &[],
     },
@@ -715,6 +716,7 @@ impl Accumulator {
         }
         if rest == "package.json" {
             self.umbrella_test(tests, "semantic_tokens_lsp");
+            self.umbrella_test(tests, "vscode_lm_tools");
         }
     }
 
@@ -989,6 +991,18 @@ mod tests {
         assert_eq!(
             umbrella_targets(&selection),
             BTreeSet::from(["vscode_snippets".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_manifest_change_selects_the_tests_that_read_the_manifest() {
+        let selection = select_paths(&["clients/vscode/package.json"]);
+        assert_eq!(
+            umbrella_targets(&selection),
+            BTreeSet::from([
+                "semantic_tokens_lsp".to_owned(),
+                "vscode_lm_tools".to_owned()
+            ])
         );
     }
 

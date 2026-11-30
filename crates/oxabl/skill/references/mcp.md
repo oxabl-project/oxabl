@@ -28,10 +28,12 @@ A `path` is absolute or relative to the workspace root, and it names a file belo
 - `references` (`path`, `line`, `column`, `include_declaration`): where the name is used, across the workspace. Lines that start with `incomplete:` say why the list can miss a use. Do not read the list as complete then.
 - `hover` (`path`, `line`, `column`): what the name or keyword is, as Markdown. The effects of a routine are included.
 - `outline` (`path`): the declarations of one file, nested, with lines.
-- `workspace_symbols` (`query`, `limit`): programs, classes, procedures, functions and tables whose name contains `query`. The first call can take as long as a workspace pass.
+- `workspace_symbols` (`query`, `limit`, `exact`): programs, classes, procedures, functions and tables whose name contains `query`, or with `exact: true`, is `query`. The first call can take as long as a workspace pass.
 - `explain` (`path`, `line`): the database effects of a program, as `oxabl explain` gives them. The `line` selects the routine at that line of the file.
+- `expand` (`path`): the file after preprocessing: its includes, `&IF` branches and `{&name}` references resolved as the compiler reads them. A `note:` line names each include that could not be read.
+- `effects` (`table`, `limit`): the routines of the workspace that read, write or lock the table, as `file:line  routine: operations`. It analyses every program, so it takes about as long as `check` of the workspace, and it says when it stopped early.
 
-These tools have no answer yet: `build`, the effects of a table (use `oxabl explain` on the programs), and the expanded text of a file.
+`build` has no tool here: compiling needs OpenEdge workers.
 
 ## Answers and errors
 

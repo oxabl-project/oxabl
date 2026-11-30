@@ -227,7 +227,7 @@ pub fn search_symbols_located(
     query: &str,
     limit: usize,
 ) -> Result<LocatedSymbols, MethodError> {
-    search_located(host, root, query, limit, Refresh::IfMoved)
+    search_located(host, root, (query, false), limit, Refresh::IfMoved)
 }
 
 /// [`search_symbols_located`] for a client that sends no file events: the pass
@@ -237,19 +237,34 @@ pub(crate) fn search_symbols_current(
     root: &Path,
     query: &str,
     limit: usize,
+    exact: bool,
 ) -> Result<LocatedSymbols, MethodError> {
-    search_located(host, root, query, limit, Refresh::Again)
+    search_located(host, root, (query, exact), limit, Refresh::Again)
 }
 
+/// `query` is the text to look for, and whether a name must be equal to it
+/// (ignoring case) and not only contain it.
 fn search_located(
     host: &SessionHost,
     root: &Path,
-    query: &str,
+    (query, exact): (&str, bool),
     limit: usize,
     refresh: Refresh,
 ) -> Result<LocatedSymbols, MethodError> {
     let workspace = ensure_workspace(host, root, refresh)?;
-    let (rows, total_matches) = select_symbols(&workspace.symbols, query, limit);
+    let (rows, total_matches) = if exact {
+        // The bound applies to the rows of this name, never to the rows that
+        // merely contain it.
+        let named: Vec<Arc<SymbolRow>> = workspace
+            .symbols
+            .iter()
+            .filter(|row| row.name.eq_ignore_ascii_case(query))
+            .cloned()
+            .collect();
+        select_symbols(&named, query, limit)
+    } else {
+        select_symbols(&workspace.symbols, query, limit)
+    };
     let fs = OverlayFileSystem {
         overlay: host.with(|sessions| sessions.for_root(root).buffer_overlay()),
         disk: workspace.config.file_system(),

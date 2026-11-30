@@ -1,0 +1,15 @@
+{
+  "name": "oxabl-e2e-driver",
+  "displayName": "oxabl e2e driver",
+  "description": "Test only. Lists and invokes language model tools for the e2e scenarios, through files in a directory.",
+  "version": "0.0.0",
+  "publisher": "oxabl-e2e",
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ]
+}
