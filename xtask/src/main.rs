@@ -91,7 +91,7 @@ fn ci(arguments: &[String]) -> ExitCode {
         }
     };
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let root = root.canonicalize().unwrap_or(root);
+    let root = plain_path(root.canonicalize().unwrap_or(root));
     let context = Context {
         log_dir: root.join("target/xtask-ci/logs"),
         root,
@@ -138,6 +138,15 @@ fn ci(arguments: &[String]) -> ExitCode {
     }
 }
 
+/// `canonicalize` gives `\\?\C:\...` on Windows, and a path of that form does not take `/` in a
+/// joined part. Any other path stays as it is.
+fn plain_path(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 /// The paths of the branch, and the selection they make.
 fn select(context: &Context, request: &Request<'_>) -> Result<changed::Selection, String> {
     let workspace = changed::Workspace::load(&context.root)?;
@@ -180,4 +189,27 @@ fn jobs_to_run(request: &Request<'_>, selection: Option<&changed::Selection>) ->
         names.push(name);
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_verbatim_prefix_goes_only_before_a_drive_letter() {
+        let cases = [
+            (r"\\?\C:\work\oxabl", r"C:\work\oxabl"),
+            (r"\\?\UNC\host\share", r"\\?\UNC\host\share"),
+            (r"C:\work", r"C:\work"),
+            ("/home/work", "/home/work"),
+        ];
+        for (given, wanted) in cases {
+            assert_eq!(
+                plain_path(PathBuf::from(given)),
+                PathBuf::from(wanted),
+                "{given}"
+            );
+        }
+    }
 }

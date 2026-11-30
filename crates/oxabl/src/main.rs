@@ -8,13 +8,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-#[cfg(not(any(target_env = "msvc", target_arch = "wasm32", oxabl_system_allocator)))]
+#[cfg(not(any(windows, target_arch = "wasm32", oxabl_system_allocator)))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod baseline;
+#[cfg(unix)]
 mod build_cmd;
+#[cfg(unix)]
 mod build_probe;
+#[cfg(unix)]
 mod build_run;
 mod display_path;
 mod explain;
@@ -876,6 +879,9 @@ fn dispatch(cli: Cli) -> ExitCode {
         } => run_daemon(&workspace_root, idle_timeout.as_deref(), quiet_if_locked),
         Cli::Schema => run_schema(),
         Cli::Skill { command } => skill::run(command),
+        #[cfg(not(unix))]
+        Cli::Build { .. } => needs_unix("build"),
+        #[cfg(unix)]
         Cli::Build {
             plan,
             probe,
@@ -914,6 +920,13 @@ fn dispatch(cli: Cli) -> ExitCode {
             yield_to_newer,
         }),
     }
+}
+
+/// What a command that needs a Unix system says on Windows.
+#[cfg(not(unix))]
+fn needs_unix(command: &str) -> ExitCode {
+    eprintln!("oxabl {command}: not available on Windows yet; run oxabl in WSL");
+    ExitCode::from(2)
 }
 
 /// The `-j` value, or the available cores when it is absent.
@@ -1073,8 +1086,7 @@ fn run_daemon(
     _idle_timeout: Option<&str>,
     _quiet_if_locked: bool,
 ) -> ExitCode {
-    eprintln!("oxabl daemon: Unix domain sockets are not supported on this platform");
-    ExitCode::FAILURE
+    needs_unix("daemon")
 }
 
 /// Resolve a `--style` value to a [`StyleGuide`] (KTD2): a known preset name

@@ -179,6 +179,21 @@ jobs:
         env:
           OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
 
+  windows-binary:
+    name: Windows binary
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'windows-binary'))
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      # The release workflow publishes the archive that this job builds. The steps
+      # are in xtask/src/jobs.rs.
+      - run: cargo xtask ci windows-binary
+
   fmt:
     name: Format
     needs: changes
@@ -338,7 +353,7 @@ jobs:
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test, remote-cache, self-update, install-script, musl-binary, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e]
+    needs: [changes, check, test, remote-cache, self-update, install-script, musl-binary, windows-binary, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

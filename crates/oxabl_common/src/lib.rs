@@ -3,6 +3,7 @@ mod diagnostic;
 mod file_id;
 mod file_span;
 mod lint_severity;
+pub mod lock;
 mod panic_guard;
 mod path_order;
 mod source_map;

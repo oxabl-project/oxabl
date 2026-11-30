@@ -12,6 +12,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 pub const ASSET: &str = "oxabl-x86_64-unknown-linux-musl";
+pub const WINDOWS_ASSET: &str = "oxabl-x86_64-pc-windows-msvc.zip";
 pub const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 
 pub enum Reply {
@@ -66,17 +67,22 @@ impl Server {
     /// A complete release `version` whose binary is `body`; `digest` replaces
     /// the true SHA-256 when it is given.
     pub fn release(&self, version: &str, body: &[u8], digest: Option<&str>) {
+        self.release_asset(ASSET, version, body, digest);
+    }
+
+    /// Like [`Server::release`], for the asset of another target.
+    pub fn release_asset(&self, asset: &str, version: &str, body: &[u8], digest: Option<&str>) {
         self.tags(&[
             &format!("refs/tags/oxabl-v{INSTALLED}"),
             &format!("refs/tags/oxabl-v{version}"),
         ]);
         let digest = digest.map_or_else(|| hex(body), str::to_string);
-        self.route(&format!("/dl/{ASSET}"), Reply::Ok(body.to_vec()));
+        self.route(&format!("/dl/{asset}"), Reply::Ok(body.to_vec()));
         self.route(
-            &format!("/dl/{ASSET}.sha256"),
-            Reply::Ok(format!("{digest}  {ASSET}\n").into_bytes()),
+            &format!("/dl/{asset}.sha256"),
+            Reply::Ok(format!("{digest}  {asset}\n").into_bytes()),
         );
-        self.release_json(version, false, false, &[ASSET, &format!("{ASSET}.sha256")]);
+        self.release_json(version, false, false, &[asset, &format!("{asset}.sha256")]);
     }
 
     pub fn tags(&self, refs: &[&str]) {

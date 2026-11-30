@@ -138,6 +138,10 @@ const BASH: Need = Need::Tool {
     name: "bash",
     hint: "Install bash.",
 };
+const PWSH: Need = Need::Tool {
+    name: "pwsh",
+    hint: "Install PowerShell 7 (`apt install powershell`, or from github.com/PowerShell/PowerShell).",
+};
 const CLIPPY: Need = Need::Tool {
     name: "cargo-clippy",
     hint: "Run `rustup component add clippy`.",
@@ -152,13 +156,14 @@ const GIT: Need = Need::Tool {
 };
 
 /// The names of the jobs, in the order of `ci.yml`.
-pub const JOB_NAMES: [&str; 14] = [
+pub const JOB_NAMES: [&str; 15] = [
     "check",
     "test",
     "remote-cache",
     "self-update",
     "install-script",
     "musl-binary",
+    "windows-binary",
     "fmt",
     "clippy",
     "fuzz-targets",
@@ -178,6 +183,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
         self_update(),
         install_script(),
         musl_binary(context),
+        windows_binary(context),
         job(
             "fmt",
             vec![
@@ -374,6 +380,22 @@ fn self_update() -> Job {
                     "self_update",
                 ]),
             ),
+            // The unit tests of the install procedure, the zip reader and the record.
+            step(
+                "test the self-update units",
+                Command::cargo(&[
+                    "test",
+                    "-p",
+                    "oxabl",
+                    "--features",
+                    "self-update",
+                    "--locked",
+                    "--bin",
+                    "oxabl",
+                    "--",
+                    "self_update::",
+                ]),
+            ),
             step(
                 "clippy oxabl with both features",
                 Command::cargo(&[
@@ -422,6 +444,92 @@ fn install_script() -> Job {
             // dash is /bin/sh on Ubuntu, so this runs the script as a plain POSIX shell.
             step("run the script with dash", test(&shell_path("dash"))).needing(DASH),
             step("run the script with bash", test(&shell_path("bash"))).needing(BASH),
+            // The PowerShell installer of Windows, run in PowerShell 7 here and in both
+            // PowerShells on Windows (`windows-binary`). The tests are ignored in a plain
+            // `cargo test`, which a machine with no PowerShell runs.
+            step(
+                "run the PowerShell script with pwsh",
+                Command::cargo(&[
+                    "test",
+                    "-p",
+                    "oxabl",
+                    "--locked",
+                    "--test",
+                    "install_ps1",
+                    "--",
+                    "--ignored",
+                ]),
+            )
+            .needing(PWSH),
+        ],
+    )
+}
+
+fn windows_binary(context: &Context) -> Job {
+    let dist = context
+        .root
+        .join("target")
+        .join("xtask-ci")
+        .join("dist-windows");
+    let package = dist
+        .join("oxabl-x86_64-pc-windows-msvc.zip")
+        .display()
+        .to_string();
+    let dist = dist.display().to_string();
+    let test = |what: &[&str]| {
+        let mut args = vec![
+            "test",
+            "-p",
+            "oxabl",
+            "--release",
+            "--features",
+            "self-update",
+            "--locked",
+        ];
+        args.extend_from_slice(what);
+        Command::cargo(&args)
+    };
+    job(
+        "windows-binary",
+        vec![
+            // The release workflow publishes this archive. A change that breaks the Windows
+            // build fails here, before a release.
+            step(
+                "build the Windows binary and pack it",
+                Command::new(
+                    "pwsh",
+                    &["-NoProfile", "-File", "scripts/build-windows.ps1", &dist],
+                ),
+            )
+            .needing(PWSH),
+            // The packed binary must start, link no Visual C++ runtime and check files by
+            // Windows paths.
+            step(
+                "start the packed binary",
+                Command::new(
+                    "pwsh",
+                    &["-NoProfile", "-File", "scripts/check-windows.ps1", &package],
+                ),
+            )
+            .needing(PWSH),
+            step(
+                "test the Windows paths, the self-update and the units",
+                test(&[
+                    "--bin",
+                    "oxabl",
+                    "--test",
+                    "windows_paths",
+                    "--test",
+                    "self_update_windows",
+                    "--test",
+                    "check_cli",
+                ]),
+            ),
+            step(
+                "run install.ps1 in every PowerShell",
+                test(&["--test", "install_ps1", "--", "--ignored"]),
+            )
+            .needing(PWSH),
         ],
     )
 }

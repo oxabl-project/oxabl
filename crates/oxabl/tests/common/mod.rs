@@ -5,6 +5,7 @@
 
 pub mod built;
 pub mod cache;
+pub mod fake_exe;
 pub mod fake_github;
 pub mod fake_runtime;
 pub mod key_spec;
@@ -14,6 +15,7 @@ pub mod openedge;
 pub mod remote;
 pub mod remote_double;
 pub mod runtime_cases;
+pub mod zip_writer;
 
 use std::fs;
 use std::path::{Path, PathBuf};

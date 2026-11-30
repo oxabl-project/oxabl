@@ -851,7 +851,7 @@ mod daemon {
 
     impl Daemon {
         pub(super) fn new(_root: PathBuf) -> Result<Self, String> {
-            Err("the oxabl daemon needs Unix sockets, which this platform has not".to_string())
+            Err("the oxabl daemon needs Unix sockets and is not available on Windows yet; run oxabl in WSL".to_string())
         }
     }
 

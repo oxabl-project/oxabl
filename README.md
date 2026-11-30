@@ -6,13 +6,21 @@ oxabl is high-performance tooling for ABL. Build, check, format and edit with no
 
 ## Install
 
-> Currently, oxabl only targets Linux x86_64. On Windows it runs through WSL only, not natively. It has not been tested on Mac or any ARM hardware.
+> Currently, oxabl targets Linux x86_64 and Windows x86_64. On Windows, `check`, `format` and `explain` run natively. `build`, the language server and the MCP server need WSL for now. It has not been tested on Mac or any ARM hardware.
 
 On Linux x86_64, this installs the release binary in `~/.local/bin`. It updates itself later (oxabl self-update):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/oxabl-project/oxabl/master/scripts/install.sh | sh
 ```
+
+On Windows x86_64, this installs it in `%LOCALAPPDATA%\oxabl\bin` (PowerShell 5.1 or 7). It updates itself the same way:
+
+```powershell
+irm https://raw.githubusercontent.com/oxabl-project/oxabl/master/scripts/install.ps1 | iex
+```
+
+Add that folder to your `PATH`; the script prints the command when it is missing.
 
 
 Or to build from source (this build doesn't update itself or use the remote cache unless you add `--features remote-cache,self-update`):

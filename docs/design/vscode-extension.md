@@ -617,7 +617,10 @@ reopen the folder in WSL (the WSL extension's `remote-wsl.reopenInWSL`, else a
 link to the README); any other platform or CPU gets a message to run
 `cargo install oxabl`. These messages show with or without an `oxabl.toml`,
 like the install prompt. The extension never
-downloads a Windows binary: the language server needs Unix sockets.
+downloads a Windows binary: the language server needs Unix sockets. The release has one
+(`oxabl-x86_64-pc-windows-msvc.zip`, for `scripts/install.ps1` and `oxabl self-update`), and the
+extension ignores it. The install record names the same asset contract on every platform; the
+extension finds and writes the record at `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`.
 
 `capabilities.untrustedWorkspaces` is `limited`. A build runs the worker
 command of `oxabl.toml`, which is code from the folder. So the build loop
