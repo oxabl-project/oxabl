@@ -149,10 +149,11 @@ Each file holds one responsibility. Target: no file over about 400 lines.
 | `cache` | `seam.rs`, `local.rs`, `layered.rs` | The `ArtifactCache` trait, the local cache, the local-then-remote chain. |
 | `lock.rs`, `events.rs`, `run.rs` | | The workspace lock, the event stream, the build orchestration. |
 
-The worker program is two files, `crates/oxabl_build/resources/oxabl_worker_compile.p` and
-`oxabl_worker_driver.p`, embedded with `include_str!` and joined (see
-[worker-protocol.md](build-tool/worker-protocol.md#two-parts)). The compile key hashes only
-the compile part.
+The worker program is three files, `crates/oxabl_build/resources/oxabl_worker_compile.p`,
+`oxabl_worker_view.p` and `oxabl_worker_driver.p`, embedded with `include_str!` and joined (see
+[worker-protocol.md](build-tool/worker-protocol.md#three-parts)). The compile key hashes only
+the compile part. The view part serves the compile views of
+[compile-views.md](compile-views.md).
 
 ### Why not the daemon
 

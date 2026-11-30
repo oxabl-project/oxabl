@@ -1046,10 +1046,11 @@ a separate private compile instead.
 
 ## Worker program
 
-The worker program has two parts ([worker-protocol.md](worker-protocol.md#two-parts)). Only
+The worker program has three parts ([worker-protocol.md](worker-protocol.md#three-parts)). Only
 the **compile part** decides how a unit compiles, so the worker section is
 `hash(BLAKE3(bytes of the compile part))`. A change to the compile part changes every key.
-A change to the driver part (the protocol, the schema image, the messages) changes none.
+A change to the driver part (the protocol, the schema image, the messages) or to the view part
+(the compile of a view, which is never cached) changes none.
 
 **The alias.** Before the split, the section held the BLAKE3 hash of the whole program of
 release 5.3.2. The compile part of the split is, statement for statement, what compiled in
@@ -1062,7 +1063,7 @@ compile should.
 
 **The guards.** The golden digest of the compile part and the lint of the driver part
 (`crates/oxabl_build/tests/worker_program.rs`) are described in
-[worker-protocol.md](worker-protocol.md#two-parts). The golden vectors pin the digest that
+[worker-protocol.md](worker-protocol.md#three-parts). The golden vectors pin the digest that
 release 5.3.2 put in the keys, so a worker program that moves a key fails them.
 
 The stored schema images stay bound to the hash of the whole program, because the driver part

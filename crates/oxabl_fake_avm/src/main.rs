@@ -27,8 +27,9 @@
 //! A compile reads the unit, its includes and the classes it uses on the
 //! request's PROPATH, and writes a text r-code file that lists what it read
 //! with a hash of each, and a time. Text in a source asks for a fault:
-//! `FAKE-FAIL` (an error at that line), `FAKE-FAIL-ONCE` (the first compile
-//! only), `FAKE-FAIL-TWICE` (the first two compiles), `FAKE-FAIL-SILENT` (a
+//! `FAKE-FAIL` (an error at that line),
+//! `FAKE-FAIL-NAMED` (an error whose text quotes the file name as the compiler
+//! sees it), `FAKE-FAIL-ONCE` (the first compile only), `FAKE-FAIL-TWICE` (the first two compiles), `FAKE-FAIL-SILENT` (a
 //! failure with no message), `FAKE-WARN`,
 //! `FAKE-WARN-NOPOS` (a warning with a number and no file, row or column),
 //! `FAKE-CRASH` (exit 1), `FAKE-CRASH-ONCE`, `FAKE-HANG`, `FAKE-SLOW` (two
@@ -46,6 +47,16 @@
 //! ends the text XREF with that text, where `\n` is a line break and `\xHH`
 //! the byte HH.
 //!
+//! A `VIEW` request (a compile for a listing, a debug list, an XREF, the
+//! preprocessed text or only messages) compiles the unit as `COMPILE` does,
+//! writes no r-code, and writes `<stage>/out/<kind>/<unit>.out` when the unit
+//! compiles. The text has the shape of a real OpenEdge 12.8.9 compile
+//! (`compile/render.rs`, whose tests hold the real text): the listing with
+//! its page headers and block table, the debug list, the preprocessed text,
+//! the text XREF with its code page rows, and the XML XREF with its default
+//! namespace, `Source-guid`, and `File-num` and `Line-num` as child elements.
+//! The faults of a source apply as for `COMPILE`.
+//!
 //! Environment variables: `FAKE_AVM_STATE` is a directory for the markers of
 //! the `-ONCE` faults; `FAKE_AVM_LOG` receives one line for each compiled
 //! unit; `FAKE_AVM_REQUEST_LOG` receives the time and type of each request,
@@ -55,7 +66,8 @@
 //! `FAKE_AVM_SCHEMA_DELAY_MS` delays each schema answer;
 //! `FAKE_AVM_SCHEMA_ERROR_AFTER=<n>` gives a wrong count after `n` compiles;
 //! `FAKE_AVM_NO_PRIVATE_XREF=1` writes no private XREF;
-//! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request;
+//! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request,
+//! and `view <unit> <kind> <first PROPATH entry>` for each view;
 //! `FAKE_AVM_COMPILE_MS=<n>` makes each compile take `n` milliseconds;
 //! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts.
 //!

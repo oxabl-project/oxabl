@@ -35,6 +35,17 @@ impl Stage {
         }
     }
 
+    /// The stage of one view: `<state>/view/<id>`. A build removes
+    /// `<state>/stage` when it starts, so a view keeps its files elsewhere.
+    pub fn for_view(state_dir: &Path, root: &Path, id: &str) -> Stage {
+        let relative = state_dir.strip_prefix(root).unwrap_or(state_dir);
+        let prefix = if relative.is_absolute() { "" } else { "./" };
+        Stage {
+            host: state_dir.join("view").join(id),
+            worker: format!("{prefix}{}/view/{id}", relative.to_string_lossy()),
+        }
+    }
+
     /// The directory on the host.
     pub fn host(&self) -> &Path {
         &self.host

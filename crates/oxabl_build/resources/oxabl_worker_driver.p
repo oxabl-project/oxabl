@@ -1140,9 +1140,45 @@ PROCEDURE sendMsg:
     giMsgs = giMsgs + 1.
 END PROCEDURE.
 
-/* Compiles one unit into the stage and answers with its messages and DONE.
-   A failure before the compile counts as a failed unit with a message of
-   number 0. DONE carries the number of MSG lines sent for the unit. */
+/* Sends the MSG lines of the last compile and the DONE of the unit. A failure
+   before the compile counts as a failed unit with a message of number 0. DONE
+   carries the number of MSG lines sent for the unit; the elapsed time starts
+   at the last ETIME(TRUE). */
+PROCEDURE reportCompile:
+    DEFINE INPUT PARAMETER pcReq       AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcName      AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER plRunFailed AS LOGICAL   NO-UNDO.
+    DEFINE INPUT PARAMETER pcRunText   AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcCompErr   AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE lOk   AS LOGICAL   NO-UNDO INITIAL TRUE.
+    DEFINE VARIABLE iMsg  AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iMs   AS INT64     NO-UNDO.
+    DEFINE VARIABLE cType AS CHARACTER NO-UNDO.
+
+    IF plRunFailed THEN DO:
+        lOk = FALSE.
+        RUN sendMsg(pcReq, pcName, "error", 0, pcName, 0, 0, pcRunText).
+    END.
+    ELSE DO:
+        IF COMPILER:ERROR THEN lOk = FALSE.
+        IF pcCompErr <> "" THEN DO:
+            lOk = FALSE.
+            RUN sendMsg(pcReq, pcName, "error", 0, pcName, 0, 0, pcCompErr).
+        END.
+        DO iMsg = 1 TO COMPILER:NUM-MESSAGES:
+            cType = IF COMPILER:GET-MESSAGE-TYPE(iMsg) = 1 THEN "error" ELSE "warning".
+            RUN sendMsg(pcReq, pcName, cType, COMPILER:GET-NUMBER(iMsg),
+                        COMPILER:GET-FILE-NAME(iMsg), COMPILER:GET-ROW(iMsg),
+                        COMPILER:GET-COLUMN(iMsg), COMPILER:GET-MESSAGE(iMsg)).
+        END.
+    END.
+    iMs = ETIME.
+    RUN sendLine("DONE" + gcTab + toWire(pcReq) + gcTab + toWire(pcName) + gcTab
+                 + (IF lOk THEN "ok" ELSE "fail") + gcTab + intText(iMs) + gcTab + intText(giMsgs)).
+END PROCEDURE.
+
+/* Compiles one unit into the stage and answers with its messages and DONE. */
 PROCEDURE compileUnit:
     DEFINE INPUT PARAMETER pcReq   AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcName  AS CHARACTER NO-UNDO.
@@ -1156,10 +1192,6 @@ PROCEDURE compileUnit:
     DEFINE VARIABLE cRunText  AS CHARACTER NO-UNDO.
     DEFINE VARIABLE lKnown    AS LOGICAL   NO-UNDO.
     DEFINE VARIABLE lRunFail  AS LOGICAL   NO-UNDO.
-    DEFINE VARIABLE lOk       AS LOGICAL   NO-UNDO INITIAL TRUE.
-    DEFINE VARIABLE iMsg      AS INTEGER   NO-UNDO.
-    DEFINE VARIABLE iMs       AS INT64     NO-UNDO.
-    DEFINE VARIABLE cType     AS CHARACTER NO-UNDO.
 
     ETIME(TRUE).
     giMsgs = 0.
@@ -1169,26 +1201,7 @@ PROCEDURE compileUnit:
         RUN failWith("unknown OPTIONS " + pcOpt).
         RETURN.
     END.
-    IF lRunFail THEN DO:
-        lOk = FALSE.
-        RUN sendMsg(pcReq, pcName, "error", 0, pcName, 0, 0, cRunText).
-    END.
-    ELSE DO:
-        IF COMPILER:ERROR THEN lOk = FALSE.
-        IF cCompErr <> "" THEN DO:
-            lOk = FALSE.
-            RUN sendMsg(pcReq, pcName, "error", 0, pcName, 0, 0, cCompErr).
-        END.
-        DO iMsg = 1 TO COMPILER:NUM-MESSAGES:
-            cType = IF COMPILER:GET-MESSAGE-TYPE(iMsg) = 1 THEN "error" ELSE "warning".
-            RUN sendMsg(pcReq, pcName, cType, COMPILER:GET-NUMBER(iMsg),
-                        COMPILER:GET-FILE-NAME(iMsg), COMPILER:GET-ROW(iMsg),
-                        COMPILER:GET-COLUMN(iMsg), COMPILER:GET-MESSAGE(iMsg)).
-        END.
-    END.
-    iMs = ETIME.
-    RUN sendLine("DONE" + gcTab + toWire(pcReq) + gcTab + toWire(pcName) + gcTab
-                 + (IF lOk THEN "ok" ELSE "fail") + gcTab + intText(iMs) + gcTab + intText(giMsgs)).
+    RUN reportCompile(pcReq, pcName, lRunFail, cRunText, cCompErr).
 END PROCEDURE.
 
 /* COMPILE req propath options stage xref debug-list listing count, then count
@@ -1241,6 +1254,48 @@ PROCEDURE compileRequest:
     RUN sendLine("END" + gcTab + toWire(cReq)).
 END PROCEDURE.
 
+/* VIEW req propath options stage kind unit: one compile whose output is a
+   view (a listing, a debug list, an XREF, the preprocessed text) or only its
+   messages (kind syntax). The view part of the program makes no r-code. The
+   answer is the MSG lines, one DONE and END. */
+PROCEDURE viewRequest:
+    DEFINE INPUT PARAMETER pcLine AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE cReq      AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cProp     AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cOpt      AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cStage    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cKind     AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cName     AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE lFound    AS LOGICAL   NO-UNDO.
+    DEFINE VARIABLE lKnown    AS LOGICAL   NO-UNDO.
+    DEFINE VARIABLE lRunFail  AS LOGICAL   NO-UNDO.
+    DEFINE VARIABLE cRunText  AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cCompErr  AS CHARACTER NO-UNDO.
+
+    cReq = fromWire(ENTRY(3, pcLine, gcTab)).
+    cProp = fromWire(ENTRY(4, pcLine, gcTab)).
+    cOpt = fromWire(ENTRY(5, pcLine, gcTab)).
+    cStage = fromWire(ENTRY(6, pcLine, gcTab)).
+    cKind = fromWire(ENTRY(7, pcLine, gcTab)).
+    cName = fromWire(ENTRY(8, pcLine, gcTab)).
+    RUN usePropath(cProp, OUTPUT lFound).
+    IF NOT lFound THEN DO:
+        RUN failWith("unknown PROPATH " + cProp).
+        RETURN.
+    END.
+    ETIME(TRUE).
+    giMsgs = 0.
+    RUN viewOne(cName, cStage, cOpt, cKind,
+                OUTPUT lKnown, OUTPUT lRunFail, OUTPUT cRunText, OUTPUT cCompErr).
+    IF NOT lKnown THEN DO:
+        RUN failWith("unknown OPTIONS " + cOpt).
+        RETURN.
+    END.
+    RUN reportCompile(cReq, cName, lRunFail, cRunText, cCompErr).
+    RUN sendLine("END" + gcTab + toWire(cReq)).
+END PROCEDURE.
+
 /* Handles one request line. */
 PROCEDURE dispatch:
     DEFINE INPUT PARAMETER pcLine AS CHARACTER NO-UNDO.
@@ -1274,6 +1329,7 @@ PROCEDURE dispatch:
         WHEN "PROPATH" THEN RUN onPropath(pcLine).
         WHEN "OPTIONS" THEN RUN onOptions(pcLine).
         WHEN "COMPILE" THEN RUN compileRequest(pcLine).
+        WHEN "VIEW" THEN RUN viewRequest(pcLine).
         WHEN "PING" THEN RUN sendLine("PONG" + gcTab + toWire(fromWire(ENTRY(3, pcLine, gcTab)))).
         WHEN "QUIT" THEN DO:
             RUN sendLine("BYE").

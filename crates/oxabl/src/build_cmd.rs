@@ -12,7 +12,7 @@ use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
 use oxabl_build::verify::policy::Policy;
 
-use crate::{build_probe, build_run};
+use crate::{build_probe, build_run, build_view};
 
 fn fail(error: &BuildError) -> ExitCode {
     if !matches!(error, BuildError::Cancelled) {
@@ -75,6 +75,10 @@ pub struct Options<'a> {
     pub no_remote_cache: bool,
     pub wait_lock: Option<u64>,
     pub yield_to_newer: bool,
+    /// The view to compile, or `syntax` for check syntax.
+    pub view: Option<&'a str>,
+    pub stdin: bool,
+    pub file: Option<&'a Path>,
 }
 
 pub fn run(options: Options<'_>) -> ExitCode {
@@ -96,6 +100,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
         no_remote_cache,
         wait_lock,
         yield_to_newer,
+        view,
+        stdin,
+        file,
     } = options;
     let overlay = overlay_file(config_overlay);
     let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {
@@ -128,6 +135,20 @@ pub fn run(options: Options<'_>) -> ExitCode {
             render(&workspace.settings.root, &workspace.layers, &entries)
         );
         return ExitCode::SUCCESS;
+    }
+    if let (Some(view), Some(file)) = (view, file) {
+        let Some(kind) = oxabl_build::view::ViewKind::parse(view) else {
+            return fail(&BuildError::Usage(format!("unknown view `{view}`")));
+        };
+        return build_view::run(
+            &workspace,
+            build_view::Options {
+                kind,
+                file,
+                stdin,
+                json,
+            },
+        );
     }
     if probe && !plan_only {
         return build_probe::run(&workspace, json, workers);

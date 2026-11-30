@@ -4,6 +4,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Fail,
+    FailNamed,
     FailOnce,
     FailTwice,
     Warn,
@@ -38,9 +39,10 @@ pub struct Scan {
     pub xref_raw: Vec<Vec<u8>>,
 }
 
-const FAULTS: [(&str, Fault); 11] = [
+const FAULTS: [(&str, Fault); 12] = [
     ("FAKE-CRASH-ONCE", Fault::CrashOnce),
     ("FAKE-FAIL-SILENT", Fault::FailSilent),
+    ("FAKE-FAIL-NAMED", Fault::FailNamed),
     ("FAKE-FAIL-ONCE", Fault::FailOnce),
     ("FAKE-FAIL-TWICE", Fault::FailTwice),
     ("FAKE-CRASH", Fault::Crash),

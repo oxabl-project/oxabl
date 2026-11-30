@@ -1,7 +1,8 @@
 //! The worker program that ships inside oxabl.
 //!
-//! It has two parts. The compile part holds what decides how a unit compiles
-//! and is the only part the compile key hashes. The driver part holds the
+//! It has three parts. The compile part holds what decides how a unit compiles
+//! and is the only part the compile key hashes. The view part compiles a unit
+//! to show a view of it and makes no r-code. The driver part holds the
 //! protocol, the schema image, the hashing and the reports. A test lexes the
 //! driver part and refuses the statements that can change a compile.
 
@@ -14,6 +15,10 @@ const HEADER: &str = "/* oxabl-worker protocol 1 */\n";
 
 /// The compile part of the program.
 pub const COMPILE_PART: &str = include_str!("../../resources/oxabl_worker_compile.p");
+
+/// The view part of the program: the compiles that make a listing, an XREF or
+/// the messages of the compiler and no r-code. The compile key leaves it out.
+pub const VIEW_PART: &str = include_str!("../../resources/oxabl_worker_view.p");
 
 /// The driver part of the program.
 pub const DRIVER_PART: &str = include_str!("../../resources/oxabl_worker_driver.p");
@@ -28,11 +33,11 @@ const SPLIT_COMPILE_DIGEST: &str =
 const RELEASED_PROGRAM_DIGEST: &str =
     "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
 
-/// The ABL source of the worker program: the header, the compile part and the
-/// driver part.
+/// The ABL source of the worker program: the header, the compile part, the
+/// view part and the driver part.
 pub fn source() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
-    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{DRIVER_PART}"))
+    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{VIEW_PART}{DRIVER_PART}"))
 }
 
 /// The BLAKE3 hash of the program's bytes. It names the program's directory
@@ -81,9 +86,17 @@ pub fn materialize(state_dir: &Path, root: &Path, worker_root: &str) -> io::Resu
         return Ok(program(state_dir, root, worker_root, &hex, host_path));
     }
     std::fs::create_dir_all(&directory)?;
-    let temp = directory.join(format!("oxabl_worker.p.tmp-{}", std::process::id()));
+    let temp = directory.join(temp_name());
     write_then_rename(&temp, &host_path)?;
     Ok(program(state_dir, root, worker_root, &hex, host_path))
+}
+
+/// A name no other call of this process and no other process uses: views run
+/// in parallel threads of one daemon and write the program at the same time.
+fn temp_name() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("oxabl_worker.p.tmp-{}-{call}", std::process::id())
 }
 
 fn write_then_rename(temp: &Path, target: &Path) -> io::Result<()> {
@@ -106,5 +119,40 @@ fn program(
             worker_root.trim_end_matches('/'),
             relative.to_string_lossy()
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Views of one daemon run in threads of one process and each one writes
+    /// the program on the first use of a new binary: no write may use the
+    /// temporary file of another.
+    #[test]
+    fn parallel_writes_of_the_program_do_not_share_a_temporary_file() {
+        let names: std::collections::HashSet<String> = (0..64).map(|_| temp_name()).collect();
+        assert_eq!(names.len(), 64);
+
+        let state = tempfile::tempdir().unwrap();
+        let root = state.path().join("root");
+        let barrier = std::sync::Barrier::new(8);
+        let failures: Vec<String> = std::thread::scope(|scope| {
+            let started: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        materialize(state.path(), &root, ".")
+                            .err()
+                            .map(|e| e.to_string())
+                    })
+                })
+                .collect();
+            started
+                .into_iter()
+                .filter_map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        assert!(failures.is_empty(), "{failures:?}");
     }
 }

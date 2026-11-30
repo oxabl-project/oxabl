@@ -12,6 +12,8 @@ import {
   readSemanticTokens,
 } from "./clients";
 import { shouldRestartForConfigChange } from "./config";
+import { CompileViews } from "./compileViews";
+import { VIEWS, type ViewName } from "./compileViewModel";
 import { ExpandedUnits } from "./expandedUnit";
 import { InactiveRegions } from "./inactiveRegions";
 import { IncluderContexts } from "./includerContext";
@@ -30,6 +32,7 @@ let builds: BuildController;
 let cli: CliManager;
 let includerContexts: IncluderContexts;
 let expandedUnits: ExpandedUnits;
+let compileViews: CompileViews;
 let inactiveRegions: InactiveRegions;
 let schema: SchemaBrowser;
 /** `path@version` of binaries known to support `--yield`. */
@@ -70,6 +73,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     loadedFolders: () => schema.loadedFolders(),
   });
   expandedUnits = new ExpandedUnits((uri) => clients.forUri(uri));
+  compileViews = new CompileViews((uri) => clients.forUri(uri));
   inactiveRegions = new InactiveRegions();
   includerContexts = new IncluderContexts(
     (uri) => clients.forUri(uri),
@@ -80,10 +84,15 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     log,
     clients,
     expandedUnits,
+    compileViews,
     inactiveRegions,
     schema,
     includerContexts,
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
+    ...(Object.keys(VIEWS) as ViewName[]).map((view) =>
+      vscode.commands.registerCommand(VIEWS[view].command, () => compileViews.show(view)),
+    ),
+    vscode.commands.registerCommand("oxabl.checkSyntax", () => compileViews.checkSyntax()),
     vscode.commands.registerCommand("oxabl.selectIncluderContext", () => includerContexts.select()),
     vscode.commands.registerCommand("oxabl.goToSuperMethod", () => goToSuperMethod((uri) => clients.forUri(uri))),
     vscode.commands.registerCommand(FILL_CALL, () => fillCall((uri) => clients.forUri(uri))),
