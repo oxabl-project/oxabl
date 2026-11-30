@@ -131,6 +131,8 @@ Settings through the environment:
 - `OXABL_E2E_VSIX=<file>` tests that VSIX. Without it, the run packages the
   tree with `scripts/package-vsix.sh`.
 
+`runCommand` (`lib/editor.mjs`) runs a command from the Command Palette. It waits for the list of the palette before it types. A try in which the row of the command never gets the focus is closed and made again (three tries), and the error names the input, the rows and the focused row of each try.
+
 Output goes to git-ignored folders: `screenshots/` (one PNG per scenario) and
 `.work/` (the VSIX files and one profile per scenario). The run prints the
 screenshot folder at the end.
