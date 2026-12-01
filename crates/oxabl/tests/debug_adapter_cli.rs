@@ -376,11 +376,20 @@ impl Behind {
     }
 
     fn launch_arguments(&self, project: &Project, program: &str) -> Value {
+        self.with_script(
+            project,
+            program,
+            "exec 3<&0; \"$0\" \"$@\" <&3 3<&- & echo $! > \"$PIDFILE\"; wait",
+        )
+    }
+
+    // The same, with another shell script around the AVM.
+    fn with_script(&self, project: &Project, program: &str, script: &str) -> Value {
         let mut arguments = project.launch_arguments(program);
         arguments["command"] = json!([
             "sh",
             "-c",
-            "exec 3<&0; \"$0\" \"$@\" <&3 3<&- & echo $! > \"$PIDFILE\"; wait",
+            script,
             fake_avm().to_string_lossy(),
             "-p",
             "{wrapper}"
@@ -559,6 +568,243 @@ fn terminate_during_the_start_fails_the_launch_and_reports_the_end() {
         "the process still runs"
     );
     dap.disconnect();
+}
+
+/// A process that the adapter must never kill. It ends with the test.
+struct Bystander(std::process::Child);
+
+impl Bystander {
+    fn start() -> Bystander {
+        Bystander(
+            Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("sleep starts"),
+        )
+    }
+
+    fn runs(&mut self) -> bool {
+        self.0.try_wait().expect("try_wait").is_none()
+    }
+}
+
+impl Drop for Bystander {
+    fn drop(&mut self) {
+        if self.0.kill().is_err() {
+            // Exited already.
+        }
+        if self.0.wait().is_err() {
+            // Nothing more to do.
+        }
+    }
+}
+
+// The wrapper writes the process id of the AVM as its first line. The same text later in the
+// output is the program's own: it is shown, and it never names the process that is killed.
+#[test]
+fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill() {
+    let project = Project::new();
+    let mut bystander = Bystander::start();
+    fs::write(
+        project.path("spoof.p"),
+        format!(
+            "MESSAGE \"oxabl-debug-pid:{}\".\nMESSAGE \"spoof sent\".\nFAKE-BLOCK 8.\n",
+            bystander.0.id()
+        ),
+    )
+    .expect("the program is written");
+    let behind = Behind::new(&project);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let mut arguments = behind.launch_arguments(&project, "spoof.p");
+    arguments["terminateCommand"] = json!(["kill", "-KILL", "{pid}"]);
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let avm = behind.avm();
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "spoof sent");
+
+    dap.ok("terminate", Value::Null);
+    dap.event("terminated");
+    assert!(
+        avm.ends_within(Duration::from_secs(5)),
+        "the AVM still runs"
+    );
+    assert!(
+        bystander.runs(),
+        "the adapter killed the process of the marker line"
+    );
+    let output = dap.output("stdout");
+    assert!(
+        output.contains(&format!("oxabl-debug-pid:{}", bystander.0.id())),
+        "the marker line of the program is output: {output}"
+    );
+    dap.disconnect();
+}
+
+// The terminate command is for an AVM that runs. After the program has ended, its process id may
+// be another process: the command does not run, and the process that was started is stopped.
+#[test]
+fn no_terminate_command_runs_after_the_program_has_ended() {
+    let project = Project::new();
+    fs::write(
+        project.path("short.p"),
+        "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nMESSAGE \"short done\".\ni = 1.\n",
+    )
+    .expect("the program");
+    let marker = project.path("terminate-ran");
+    let behind = Behind::new(&project);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    // The shell outlives the AVM, as a `docker exec` client can do for a moment.
+    let mut arguments = behind.with_script(
+        &project,
+        "short.p",
+        "exec 3<&0; \"$0\" \"$@\" <&3 3<&- & echo $! > \"$PIDFILE\"; wait; exec sleep 30",
+    );
+    arguments["terminateCommand"] = json!(["touch", marker]);
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let _avm = behind.avm();
+    dap.ok("configurationDone", Value::Null);
+    // The editor is told that the program ended when the process has not exited in time.
+    dap.wait_for_output("stdout", "short done");
+    dap.event("terminated");
+
+    let response = dap.request("disconnect", Value::Null);
+    assert_eq!(response["success"], true, "{response}");
+    assert!(dap.wait_exit().success());
+    assert!(
+        !Path::new(&marker).exists(),
+        "the terminate command ran for an AVM that had ended"
+    );
+}
+
+// A terminate command that runs but does not end the AVM is reported as that.
+#[test]
+fn a_terminate_command_that_runs_and_does_not_end_the_avm_is_reported_as_that() {
+    let project = Project::new();
+    let behind = Behind::new(&project);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let mut arguments = behind.launch_arguments(&project, "blocked.p");
+    arguments["terminateCommand"] = json!(["true"]);
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let avm = behind.avm();
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "blocked started");
+
+    let response = dap.request("terminate", Value::Null);
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("terminateCommand ran, but"), "{message}");
+    assert!(!message.contains("did not run"), "{message}");
+    assert!(avm.runs(), "the AVM was to run on");
+    dap.event("terminated");
+    dap.disconnect();
+}
+
+// The id that the wrapper writes is in the namespace of the AVM; the id of the process that was
+// started is in ours. When a command carries the kill to the AVM, equal numbers prove nothing.
+#[test]
+fn equal_process_ids_do_not_confirm_an_end_when_a_terminate_command_is_set() {
+    let project = Project::new();
+    let behind = Behind::new(&project);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    // The shell writes its own id as the first line, and runs the AVM behind it.
+    let mut arguments = behind.with_script(
+        &project,
+        "blocked.p",
+        "echo oxabl-debug-pid:$$; exec 3<&0; \"$0\" \"$@\" <&3 3<&- & echo $! > \"$PIDFILE\"; wait",
+    );
+    arguments["terminateCommand"] = json!(["true"]);
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let avm = behind.avm();
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "blocked started");
+
+    let response = dap.request("terminate", Value::Null);
+    assert_eq!(response["success"], false, "{response}");
+    assert!(avm.runs(), "the AVM was to run on");
+    dap.event("terminated");
+    dap.disconnect();
+}
+
+// An attach that has not started has no AVM to stop: the editor is told so.
+#[test]
+fn disconnect_that_ends_an_attach_that_has_not_started_says_it_stopped_nothing() {
+    let port = free_port();
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    dap.send("attach", json!({"port": port, "startTimeoutSeconds": 20}));
+    let response = dap.request("disconnect", json!({"terminateDebuggee": true}));
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("did not start"), "{message}");
+    assert!(
+        dap.output("important").contains("did not start"),
+        "{}",
+        dap.output("important")
+    );
+    assert!(dap.wait_exit().success());
+}
+
+// The message names the step that failed: a program in a long statement does not stop at the
+// interrupt, so the stop command was never sent.
+#[test]
+fn the_message_of_an_attach_that_cannot_be_stopped_names_the_failed_step() {
+    use std::io::{BufRead, BufReader};
+
+    let project = Project::new();
+    let port = free_port();
+    let mut avm = Command::new(fake_avm())
+        .args([
+            "-p",
+            &project.path("wrap.p"),
+            "-debugReady",
+            &port.to_string(),
+            "-param",
+        ])
+        .arg(project.path("blocked.p"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the fake AVM starts");
+    {
+        use std::io::Write;
+        let stdin = avm.stdin.as_mut().expect("stdin");
+        stdin.write_all(b"\r").expect("the key");
+        stdin.flush().expect("flush");
+    }
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    dap.ok("attach", json!({"port": port, "startTimeoutSeconds": 20}));
+    dap.event("initialized");
+    dap.ok("configurationDone", Value::Null);
+    let stdout = avm.stdout.take().expect("stdout");
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        let line = lines.next().expect("the AVM prints").expect("a line");
+        if line.contains("blocked started") {
+            break;
+        }
+    }
+
+    let response = dap.request("disconnect", json!({"terminateDebuggee": true}));
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("after the interrupt command"), "{message}");
+    assert!(!message.contains("stop command"), "{message}");
+    assert!(dap.wait_exit().success());
+    if avm.kill().is_err() {
+        // Ended already.
+    }
+    if avm.wait().is_err() {
+        // Nothing more to do.
+    }
 }
 
 #[test]

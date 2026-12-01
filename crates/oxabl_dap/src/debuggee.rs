@@ -417,8 +417,14 @@ impl Debuggee {
         self.wait_exit(EXIT_WAIT).is_some()
     }
 
-    pub fn set_avm_pid(&mut self, pid: u32) {
-        self.avm_pid = Some(pid);
+    /// Reads a line of the standard output as the wrapper's line with the process id of the AVM.
+    /// The first such line counts; `false` when the line is not one, or an id is known already.
+    pub fn take_pid_line(&mut self, line: &str) -> bool {
+        if self.avm_pid.is_some() {
+            return false;
+        }
+        self.avm_pid = process_id_of(line);
+        self.avm_pid.is_some()
     }
 
     /// Ends the AVM when the debug connection cannot: the terminate command with the process id
@@ -434,13 +440,19 @@ impl Debuggee {
     /// Stops the process that was started, with no terminate command: the AVM has ended, and
     /// its process id may be taken by another process. Removes the wrapper.
     pub fn discard(&mut self) {
+        self.reap();
+        self.remove_wrapper();
+    }
+
+    // Kills the process that was started and waits a bounded time for it to be gone: a process
+    // that a kill does not end (it waits in the kernel) must not stop the adapter.
+    fn reap(&mut self) {
         if self.child.kill().is_err() {
             // The process has ended already.
         }
-        if self.child.wait().is_err() {
-            // The state of the process is not known; there is no more to do.
+        if self.wait_exit(EXIT_WAIT).is_none() {
+            // It is not gone after a kill; there is no more to do.
         }
-        self.remove_wrapper();
     }
 
     fn kill_steps(&mut self) -> Ended {
@@ -448,24 +460,28 @@ impl Debuggee {
             return Ended::Confirmed;
         }
         let mut failure = None;
+        let mut ran = false;
         if let Some(command) = self.kill_command() {
             failure = run_bounded(&command).err();
+            ran = failure.is_none();
             if self.wait_for_end() {
                 return Ended::Confirmed;
             }
         }
         let local_pid = self.child.id();
-        if self.child.kill().is_err() {
-            // The process has ended already.
-        }
-        if self.child.wait().is_err() {
-            // The state of the process is not known; there is no more to do.
-        }
-        if self.avm_pid == Some(local_pid) {
+        self.reap();
+        // The process id of the AVM is in the namespace of the AVM, and the id of the process
+        // that was started is in ours: they are the same process only when no command carries
+        // the kill to another place.
+        if self.terminate_command.is_none() && self.avm_pid == Some(local_pid) {
             return Ended::Confirmed;
         }
         Ended::Unconfirmed(match failure {
             Some(failure) => format!("terminateCommand failed: {failure}"),
+            None if ran => format!(
+                "terminateCommand ran, but the process did not exit in {} s",
+                EXIT_WAIT.as_secs()
+            ),
             None if self.terminate_command.is_some() => {
                 "the process id of the AVM is not known, so terminateCommand did not run"
                     .to_string()
@@ -569,8 +585,7 @@ fn forward_output<R: Read + Send + 'static>(
 }
 
 // Sends each whole line of `pending`, and a piece of up to `LINE_BYTES_MAX` of a line that is too
-// long. The first line of the wrapper that names the process id is not output. `false` when the
-// adapter has ended.
+// long. `false` when the adapter has ended.
 fn send_lines(
     pending: &mut Vec<u8>,
     category: &'static str,
@@ -580,11 +595,7 @@ fn send_lines(
     while let Some(end) = piece_end(pending, encoding) {
         let line: Vec<u8> = pending.drain(..end).collect();
         let text = decode(&line, encoding);
-        let item = match process_id_of(&text).filter(|_| category == "stdout") {
-            Some(pid) => Inbound::AvmPid(pid),
-            None => Inbound::Output { category, text },
-        };
-        if sender.send(item).is_err() {
+        if sender.send(Inbound::Output { category, text }).is_err() {
             return false;
         }
     }

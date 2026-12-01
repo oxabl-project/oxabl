@@ -70,6 +70,8 @@ pub struct Over {
     /// The editor asked for `terminate` during the start: it gets `terminated` after the failed
     /// launch.
     pub notify_terminated: bool,
+    /// The AVM told that its program ended (`MSG_EXIT`). A lost connection does not show it.
+    pub program_ended: bool,
 }
 
 pub struct Adapter<W: Write> {
@@ -149,15 +151,28 @@ impl<W: Write> Adapter<W> {
                 }
                 self.done = true;
             }
-            Inbound::Output { category, text } => self.out.output(category, &text),
+            Inbound::Output { category, text } => self.on_output(category, &text),
             Inbound::OutputClosed => self.output_closed(),
-            Inbound::AvmPid(pid) => {
-                if let Some(process) = self.debuggee_mut() {
-                    process.set_avm_pid(pid);
-                }
-            }
             Inbound::Started(result) => self.on_started(*result),
         }
+    }
+
+    // The wrapper writes its line with the process id of the AVM before the program runs, and
+    // the program is held at its first stop until the start is over. So only the output of the
+    // start can name the AVM, and only once: the same text from the program is output.
+    fn on_output(&mut self, category: &'static str, text: &str) {
+        if category == "stdout" {
+            if let Phase::Starting(starting) = &mut self.phase {
+                let taken = starting
+                    .debuggee
+                    .as_mut()
+                    .is_some_and(|process| process.take_pid_line(text));
+                if taken {
+                    return;
+                }
+            }
+        }
+        self.out.output(category, text);
     }
 
     fn output_closed(&mut self) {
@@ -358,6 +373,7 @@ impl<W: Write> Adapter<W> {
             reported: false,
             failure: Some((starting.request, text)),
             notify_terminated: false,
+            program_ended: false,
         }));
     }
 
@@ -404,7 +420,9 @@ impl<W: Write> Adapter<W> {
         self.cancel_start();
         let result = self.end_launch();
         match &self.phase {
-            Phase::Debugging(_) => self.end_program(Some("the program was terminated")),
+            Phase::Debugging(_) => {
+                self.end_program(Some("the program was terminated"), result.is_ok());
+            }
             Phase::Starting(_) => self.end_start_by_terminate(),
             Phase::Over(_) | Phase::Idle => {}
         }
@@ -470,51 +488,65 @@ impl<W: Write> Adapter<W> {
 
     // `None` when the AVM has ended; else why the adapter cannot say so. The debug protocol
     // comes first: its `stop` ends the program with no further statement. When the program is in
-    // a statement that does not read the connection, the process is ended from outside.
+    // a statement that does not read the connection, the process is ended from outside, unless
+    // the program is known to have ended: its process id may be taken by another process then.
     fn end_avm(&mut self) -> Option<String> {
-        let stopped = self.stop_by_protocol();
+        let protocol = self.stop_by_protocol();
+        let ended = matches!(&self.phase, Phase::Over(over) if over.program_ended);
+        let unstarted_attach = matches!(&self.phase, Phase::Starting(s) if s.debuggee.is_none());
         let attached = matches!(&self.phase, Phase::Debugging(session) if !session.is_launch());
-        match self.debuggee_mut() {
-            Some(process) if stopped => {
+        let Some(process) = self.debuggee_mut() else {
+            return match protocol {
+                Err(step) if attached => Some(step.to_string()),
+                Err(_) if unstarted_attach => {
+                    Some("the session did not start, so the AVM was not stopped".to_string())
+                }
+                _ => None,
+            };
+        };
+        match protocol {
+            Err(step) if !ended => match process.kill() {
+                Ended::Confirmed => None,
+                Ended::Unconfirmed(why) => Some(format!("{step}; {why}")),
+            },
+            _ => {
                 process.wait_for_end();
                 process.discard();
                 None
             }
-            Some(process) => match process.kill() {
-                Ended::Confirmed => None,
-                Ended::Unconfirmed(why) => Some(why),
-            },
-            None if attached && !stopped => {
-                Some("the AVM did not answer the stop command".to_string())
-            }
-            None => None,
         }
     }
 
-    // `true` when the AVM sent `MSG_EXIT`: the program has ended. A running program is asked to
-    // stop first (`interrupt`), because the AVM drops a `stop` that comes while it runs.
-    fn stop_by_protocol(&mut self) -> bool {
+    // `Ok` when the AVM sent `MSG_EXIT`: the program has ended. A running program is asked to
+    // stop first (`interrupt`), because the AVM drops a `stop` that comes while it runs. The
+    // error names the step that failed.
+    fn stop_by_protocol(&mut self) -> Result<(), &'static str> {
         let Phase::Debugging(session) = &mut self.phase else {
-            return false;
+            return Err("there is no connection to the AVM");
         };
         let client = &mut session.client;
         if client.state() == State::Running {
-            if client.interrupt().is_err() {
-                return false;
-            }
+            client
+                .interrupt()
+                .map_err(|_| "the interrupt command could not be sent")?;
             match client.wait_stop(INTERRUPT_WAIT) {
                 Ok(Event::Stopped(_)) => {}
-                Ok(Event::Exited) => return true,
-                _ => return false,
+                Ok(Event::Exited) => return Ok(()),
+                _ => return Err("the program did not stop after the interrupt command"),
             }
         }
         match client.state() {
-            State::Exited => true,
+            State::Exited => Ok(()),
             State::Stopped => {
-                client.stop_program().is_ok()
-                    && matches!(client.wait_stop(STOP_WAIT), Ok(Event::Exited))
+                client
+                    .stop_program()
+                    .map_err(|_| "the stop command could not be sent")?;
+                match client.wait_stop(STOP_WAIT) {
+                    Ok(Event::Exited) => Ok(()),
+                    _ => Err("the AVM did not answer the stop command"),
+                }
             }
-            _ => false,
+            _ => Err("the connection to the AVM is lost"),
         }
     }
 

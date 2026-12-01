@@ -129,14 +129,15 @@ impl<W: Write> Adapter<W> {
             SessionError::Exited => "the program ended".to_string(),
             other => other.to_string(),
         };
-        let ended = match &self.phase {
-            Phase::Debugging(session) => {
-                matches!(session.client.state(), State::Closed | State::Exited)
-            }
-            _ => false,
+        let (gone, exited) = match &self.phase {
+            Phase::Debugging(session) => (
+                matches!(session.client.state(), State::Closed | State::Exited),
+                session.client.state() == State::Exited,
+            ),
+            _ => (false, false),
         };
-        if ended {
-            self.end_program(Some(&text));
+        if gone {
+            self.end_program(Some(&text), exited);
         }
         text
     }
@@ -144,7 +145,7 @@ impl<W: Write> Adapter<W> {
     pub fn on_event(&mut self, event: Event) {
         match event {
             Event::Stopped(stop) => self.on_stop(&stop),
-            Event::Exited => self.end_program(None),
+            Event::Exited => self.end_program(None, true),
             Event::BreakpointsChanged => self.report_breakpoint_changes(),
         }
     }
@@ -191,8 +192,9 @@ impl<W: Write> Adapter<W> {
     }
 
     /// The program has ended, or the AVM is gone. The adapter tells the editor once its process
-    /// and its output are done (`check_over`).
-    pub fn end_program(&mut self, note: Option<&str>) {
+    /// and its output are done (`check_over`). `exited` is true when the AVM said that the
+    /// program ended; a connection that is lost does not say it.
+    pub fn end_program(&mut self, note: Option<&str>, exited: bool) {
         let Phase::Debugging(_) = &self.phase else {
             return;
         };
@@ -211,6 +213,7 @@ impl<W: Write> Adapter<W> {
             reported: false,
             failure: None,
             notify_terminated: false,
+            program_ended: exited,
         }));
     }
 }

@@ -26,8 +26,6 @@ pub enum Inbound {
     },
     /// A stream of the AVM process ended.
     OutputClosed,
-    /// The wrapper wrote the process id of the AVM, as the AVM sees it.
-    AvmPid(u32),
     /// The start of the session is over.
     Started(Box<Result<Started, String>>),
 }
