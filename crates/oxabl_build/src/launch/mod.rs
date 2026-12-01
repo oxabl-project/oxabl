@@ -238,7 +238,8 @@ fn startup_and_mode(
 /// The argument list, and where the program name is in it: `[run].command`
 /// with its placeholders, or the worker command made into a session. In
 /// `[run].command` the name is hidden only where a word is exactly
-/// `{program}`, and never in the program word or in the text of a shell.
+/// `{program}` and the word before it is exactly `-p`: anywhere else the
+/// word may be a file that a shell or an `env` runs, so it stays in the key.
 fn command(
     workspace: &BuildWorkspace,
     request: &Request<'_>,
@@ -261,9 +262,7 @@ fn command(
         let words = expand_values(&run.command, &values)
             .map_err(|error| BuildError::Usage(format!("[run].command: {error}")))?;
         let at = (1..run.command.len())
-            .filter(|&index| {
-                run.command[index] == "{program}" && !is_shell_text_flag(&run.command[index - 1])
-            })
+            .filter(|&index| run.command[index] == "{program}" && run.command[index - 1] == "-p")
             .collect();
         return Ok((words, at));
     }
@@ -280,11 +279,4 @@ fn command(
     session
         .command_from(&base)
         .map_err(|error| BuildError::Usage(format!("[build.workers].command: {error}")))
-}
-
-/// Whether a word is the option of a shell that takes a command text (`-c`,
-/// `-lc`, `-ec`): the next word is run as shell code.
-fn is_shell_text_flag(word: &str) -> bool {
-    word.strip_prefix('-')
-        .is_some_and(|rest| rest.ends_with('c') && rest.chars().all(|c| c.is_ascii_alphabetic()))
 }

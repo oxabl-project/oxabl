@@ -48,6 +48,8 @@ export interface BuildDeps {
   storageDir: string;
   /** What the workspace remembers between two windows. */
   memory: Memory;
+  /** How long a run waits for the build of its root; a test sets it short. */
+  runWaitMs?: number;
 }
 
 /** How an `oxabl build` process ended, when it ran. */
@@ -177,6 +179,7 @@ export class BuildController implements vscode.Disposable {
     if (root.scheduler.isIdle()) {
       return true;
     }
+    const waitMs = this.deps.runWaitMs ?? RUN_WAIT_MS;
     return vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: "oxabl: waiting for the build before the run", cancellable: true },
       async (_progress, token) => {
@@ -184,13 +187,15 @@ export class BuildController implements vscode.Disposable {
         let listener: vscode.Disposable | undefined;
         const outcome = await Promise.race([
           root.scheduler.whenIdle().then(() => "ready"),
-          new Promise<string>((resolve) => (timer = setTimeout(() => resolve("timeout"), RUN_WAIT_MS))),
+          new Promise<string>((resolve) => (timer = setTimeout(() => resolve("timeout"), waitMs))),
           new Promise<string>((resolve) => (listener = token.onCancellationRequested(() => resolve("cancelled")))),
         ]);
         clearTimeout(timer);
         listener?.dispose();
         if (outcome === "timeout") {
-          this.deps.log.warn(`run: the build of ${dir} did not end in ${RUN_WAIT_MS / 1000} s; starting the run`);
+          const text = `the build of ${dir} did not end in ${waitMs / 1000} s; the run starts with the r-code that is there, which may be old.`;
+          this.deps.log.warn(`run: ${text}`);
+          void vscode.window.showWarningMessage(`oxabl: ${text}`);
         }
         return outcome !== "cancelled";
       },

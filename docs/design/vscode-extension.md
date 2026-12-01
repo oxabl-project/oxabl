@@ -650,7 +650,7 @@ the file on disk.
 starts with the r-code directory, so a run can start the r-code of an earlier build. Before
 `oxabl run` is asked, the extension waits for the build loop of the root to have no build
 running or wanted (`BuildController.settled`: it first waits for the file events of a save,
-shows a progress notification that the person can cancel, and gives up after 60 s). The CLI
+shows a progress notification that the person can cancel, and gives up after 60 s with a warning message: the run then starts with the r-code that is there). The CLI
 then looks for the `.r` that the PROPATH reaches first, and when it is older than the source
 it reports a warning. The extension shows each warning once for a run, with both files. A run
 with the build loop off (`oxabl.build.enable`) does not wait. Include files are not compared.
@@ -658,12 +658,14 @@ with the build loop off (`oxabl.build.enable`) does not wait. Include files are 
 **Approval.** The first run of a command asks, in a modal dialog that shows the command, the
 variables it adds and the directory (`approvalText`). The answer is kept in the workspace
 state for the root; **oxabl: Forget Approved Run Commands** (`oxabl.clearRunApprovals`)
-removes them all. The dialog writes out control and direction characters (`$'\n'`,
-`$'\u202e'`), so a variable cannot hide the real command. The key (`approvalKey`) holds the
+removes them all. The dialog writes out the characters that a person cannot see (the Unicode categories Cc, Cf, Zl
+and Zp, and the variation selectors: `$'\n'`, `$'\u202e'`; the shared table
+`clients/vscode/test/hidden-characters.json` keeps the extension and `oxabl run` in step), so a variable cannot hide the real command. The key (`approvalKey`) holds the
 command, the variables, the directory and a hash of the content of each `-pf` file (the CLI
 reports them in `parameter_files`). It hides the name of the program only at the places that
 `oxabl run` reports in `program_at`, so the same command runs a second program with no
-question, a `{program}` in the first word or in the text of a shell is part of the key, and a
+question, any other `{program}` of `[run].command` (the first word, a shell's text, `sh -e
+{program}`) is part of the key, and a
 change of the command, of a variable (an `LD_PRELOAD`, say), of the directory or of a `.pf`
 asks again. The key does not cover: the program that starts and the r-code the PROPATH finds
 for it, a `.pf` that another `.pf` names, the PROPATH, what a bare program word finds on the

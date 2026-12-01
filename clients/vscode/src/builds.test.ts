@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  warnings: [] as string[],
   spawned: [] as { args: string[]; child: unknown }[],
   /** The setup of every root that `readRootConfig` finds; none removes the root. */
   config: undefined as unknown,
@@ -66,7 +67,10 @@ vi.mock("vscode", () => ({
     createStatusBarItem: item,
     showErrorMessage: () => Promise.resolve(undefined),
     showInformationMessage: () => Promise.resolve(undefined),
-    showWarningMessage: () => Promise.resolve(undefined),
+    showWarningMessage: (text: string) => {
+      state.warnings.push(text);
+      return Promise.resolve(undefined);
+    },
     withProgress: (_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
       task({}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) }),
   },
@@ -148,6 +152,7 @@ beforeEach(() => {
   state.folder = path.join(storage, "project");
   fs.mkdirSync(state.folder);
   state.spawned = [];
+  state.warnings = [];
   state.config = config;
 });
 
@@ -287,5 +292,22 @@ describe("a run that waits for the build of the loop", () => {
     expect(await settled).toBe(true);
     expect(await controller.settled(state.folder)).toBe(true);
     expect(await controller.settled("/no/such/root")).toBe(true);
+    expect(state.warnings).toEqual([]);
+  });
+
+  it("gives up after its limit, starts, and says so in a warning", async () => {
+    controller = new BuildController({
+      log: { info() {}, warn() {} } as never,
+      prepare: async () => "/bin/oxabl",
+      binary: () => "/bin/oxabl",
+      storageDir: storage,
+      memory: { keys: () => [], get: () => undefined, update: async () => undefined },
+      runWaitMs: 50,
+    });
+    await controller.start();
+    await vi.waitFor(() => expect(loopBuild()).toBeDefined());
+    expect(await controller.settled(state.folder)).toBe(true);
+    expect(state.warnings).toHaveLength(1);
+    expect(state.warnings[0]).toContain("did not end");
   });
 });

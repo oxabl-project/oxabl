@@ -60,8 +60,11 @@ export function parseLaunch(stdout: string): Launch | undefined {
   };
 }
 
-/** A character that a person cannot see as what it is: a control character, a zero-width or direction mark. */
-const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+/**
+ * A character that a person cannot see as what it is: the Unicode categories Cc, Cf, Zl and Zp, and the variation
+ * selectors. `test/hidden-characters.json` keeps this in step with `is_hidden` in `crates/oxabl/src/run_cmd.rs`.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Variation_Selector}]/u;
 
 /** `text` with each hidden character written out as a `$'...'` string writes it. */
 function escapeHidden(text: string): string {
@@ -82,8 +85,10 @@ function escapeHidden(text: string): string {
       out += char;
     } else if (code < 0x80) {
       out += `\\x${code.toString(16).padStart(2, "0")}`;
-    } else {
+    } else if (code <= 0xffff) {
       out += `\\u${code.toString(16).padStart(4, "0")}`;
+    } else {
+      out += `\\U${code.toString(16).padStart(8, "0")}`;
     }
   }
   return out;

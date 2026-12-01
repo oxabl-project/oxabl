@@ -17,6 +17,7 @@ import {
   runArgs,
   terminalOptions,
   type Launch,
+  visible,
 } from "./runModel";
 
 /** The JSON of `oxabl run --print-command --json` for a launch. */
@@ -99,6 +100,18 @@ describe("approvalKey", () => {
     expect(approvalKey({ ...same, command: ["_progres", "-p", "a.p", "b.p"] })).not.toBe(approvalKey(same));
   });
 
+  it("keeps a program that an interpreter or a wrapper runs in the key", () => {
+    // `sh -e {program}` and `sh -c 'exec "$0"' {program}`: oxabl run reports no place, so another program is another command.
+    for (const command of [
+      ["sh", "-e", "a.p"],
+      ["sh", "-c", 'exec "$0"', "a.p"],
+    ]) {
+      const wrapped = { ...launch, command, program: "a.p", programAt: [] };
+      const other = { ...wrapped, command: [...command.slice(0, -1), "b.p"], program: "b.p" };
+      expect(approvalKey(other)).not.toBe(approvalKey(wrapped));
+    }
+  });
+
   it("never hides the program word", () => {
     const first = { ...launch, command: ["a.p", "-x"], program: "a.p", programAt: [0] };
     expect(approvalKey({ ...first, command: ["b.p", "-x"], program: "b.p" })).not.toBe(approvalKey(first));
@@ -147,6 +160,32 @@ describe("control and direction characters", () => {
 
   it("leave ordinary text, also non-ASCII, as it was", () => {
     expect(commandLine({ ...launch, env: {}, command: ["x", "café ü"] })).toBe("x 'café ü'");
+  });
+});
+
+interface HiddenCase {
+  code: string;
+  hidden: boolean;
+  escaped?: string;
+}
+
+// The Rust side reads the same file (`build_run_cli.rs`), so `HIDDEN` and `is_hidden` cannot drift apart.
+const hiddenTable = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "test", "hidden-characters.json"), "utf8")) as { cases: HiddenCase[] };
+
+describe("the shared table of hidden characters", () => {
+  it("is written out as the table says, and nothing else is", () => {
+    expect(hiddenTable.cases.length).toBeGreaterThan(40);
+    for (const { code, hidden, escaped } of hiddenTable.cases) {
+      const char = String.fromCodePoint(parseInt(code, 16));
+      const line = commandLine({ ...launch, command: ["x"], env: { C: `x${char}x` } });
+      if (hidden) {
+        expect(line, `U+${code}`).toBe(`C=$'x${escaped}x' x`);
+      } else {
+        expect(line, `U+${code}`).not.toContain("$'");
+        expect(line, `U+${code}`).toContain(char);
+      }
+      expect(visible(char) !== char, `U+${code}`).toBe(hidden);
+    }
   });
 });
 

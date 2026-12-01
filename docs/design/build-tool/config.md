@@ -217,10 +217,11 @@ nothing and prints the variables that it adds and the command, as one shell line
 `--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath", "program_at",
 "parameter_files", "warnings"}`. `program_at` lists the places in `command` where the program
 name is, as `oxabl run` put it there: the word after the `-p` that it adds, or a word of
-`[run].command` that is exactly `{program}` and is neither the first word nor the word after a
-shell's `-c`. `parameter_files` lists the files that `-pf` names, as paths on this host. In text
-a character that a person cannot see (a control or direction character) is written out as a
-`$'...'` string. A `[run].command` with a placeholder that is not `{root}`, `{propath}` or
+`[run].command` that is exactly `{program}` and comes right after a word that is exactly `-p`.
+Any other `{program}` (`sh -e {program}`, `sh -c 'exec "$0"' {program}`) may be a file that a
+shell or a wrapper runs, so it is not listed. `parameter_files` lists the files that `-pf` names,
+as paths on this host. In text a character that a person cannot see (the Unicode categories Cc,
+Cf, Zl and Zp, and the variation selectors) is written out as a `$'...'` string. A `[run].command` with a placeholder that is not `{root}`, `{propath}` or
 `{program}` is a configuration error when the configuration loads. The VS Code
 extension reads that document and starts the command in its own terminal
 ([vscode-extension.md](../vscode-extension.md#run-and-the-openedge-tools)).

@@ -470,12 +470,27 @@ fn a_program_that_no_path_entry_holds_is_named_for_the_session_root_too() {
 #[test]
 fn only_the_word_that_the_command_put_there_is_the_program() {
     let fake = fake_avm().to_string_lossy().into_owned();
-    let cases: [(&str, &str, &[u64]); 4] = [
+    let cases: [(&str, &str, &[u64]); 7] = [
         ("[\"fake\", \"-p\", \"{program}\"]", "", &[3]),
         (
             "[\"fake\"]",
+            "command = [\"fake\", \"-p\", \"{program}\", \"-x\"]",
+            &[2],
+        ),
+        (
+            "[\"fake\"]",
             "command = [\"fake\", \"{program}\", \"-x\"]",
-            &[1],
+            &[],
+        ),
+        (
+            "[\"fake\"]",
+            "command = [\"sh\", \"-e\", \"{program}\"]",
+            &[],
+        ),
+        (
+            "[\"fake\"]",
+            "command = [\"sh\", \"-c\", \"exec \\\"$0\\\"\", \"{program}\"]",
+            &[],
         ),
         ("[\"fake\"]", "command = [\"{program}\", \"-x\"]", &[]),
         (
@@ -551,6 +566,62 @@ fn control_and_direction_characters_are_written_out_in_the_printed_command() {
     assert_eq!(text.lines().count(), 1, "{text:?}");
     assert!(text.contains("NOTE=$'a\\nb\\x1b[2Jc\\u202ed'"), "{text:?}");
     assert!(!text.contains('\u{202e}') && !text.contains('\u{1b}'));
+}
+
+#[derive(serde::Deserialize)]
+struct HiddenCase {
+    code: String,
+    hidden: bool,
+    escaped: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct HiddenTable {
+    cases: Vec<HiddenCase>,
+}
+
+/// `clients/vscode/test/hidden-characters.json` is read by the extension's
+/// vitest too: the dialog and the printed command write out the same
+/// characters in the same way.
+#[test]
+fn the_printed_command_agrees_with_the_shared_table_of_hidden_characters() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../clients/vscode/test/hidden-characters.json");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let table: HiddenTable = serde_json::from_str(&text).expect("the table is JSON");
+    assert!(table.cases.len() > 40, "the table lost its cases");
+    let mut env = String::new();
+    for (index, case) in table.cases.iter().enumerate() {
+        let code = u32::from_str_radix(&case.code, 16).unwrap();
+        env.push_str(&format!(", C{index} = \"x\\U{code:08X}x\""));
+    }
+    let workspace = project("");
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace(
+            "env = { TERM = \"dumb\" }",
+            &format!("env = {{ TERM = \"dumb\"{env} }}"),
+        ),
+    );
+    let output = run(oxabl(&workspace, &["--print-command", "src/a.p"]));
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    for (index, case) in table.cases.iter().enumerate() {
+        let c = char::from_u32(u32::from_str_radix(&case.code, 16).unwrap()).unwrap();
+        let (plain, quoted) = (format!("C{index}=x{c}x "), format!("C{index}='x{c}x' "));
+        if case.hidden {
+            let escaped = case.escaped.as_deref().unwrap();
+            let expected = format!("C{index}=$'x{escaped}x' ");
+            assert!(text.contains(&expected), "U+{}: {text:?}", case.code);
+        } else {
+            assert!(
+                text.contains(&plain) || text.contains(&quoted),
+                "U+{}: {text:?}",
+                case.code
+            );
+        }
+    }
 }
 
 #[test]
