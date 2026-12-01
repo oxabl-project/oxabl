@@ -8,5 +8,6 @@ mod context_canonical;
 mod incremental_graph;
 mod methods;
 mod parity_daemon;
+mod rename_index;
 mod threading;
 mod tools;

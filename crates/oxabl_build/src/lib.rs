@@ -25,6 +25,7 @@ pub mod events;
 pub mod graph;
 pub mod key;
 pub mod kinds;
+pub mod launch;
 pub use oxabl_common::lock;
 pub mod observe;
 pub mod output;

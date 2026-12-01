@@ -33,7 +33,7 @@ use crate::{GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, S
 /// file or undeclared procedure the name at the cursor refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Referent {
-    keys: Vec<Key>,
+    pub(crate) keys: Vec<Key>,
     /// The name as declared, or the file name of a program.
     pub name: String,
     /// Where other files can name it. Empty when only the analysed unit can.
@@ -75,6 +75,8 @@ enum FoldKind {
     Unmodelled(String),
     Unresolved(String),
     Unplaced(String),
+    /// A reason of a rename that each unit gives, with the same words.
+    InUnit(String),
 }
 
 impl Gap {
@@ -96,6 +98,12 @@ impl Gap {
         }
     }
 
+    /// A reason that the unit `path` gives for a rename: units that give the
+    /// same words are one reason that counts them.
+    pub fn in_unit(reason: String, path: PathBuf) -> Gap {
+        Gap::of_file(FoldKind::InUnit(reason), path, 1)
+    }
+
     /// A gap of one file. `count` is how many names or places the file has.
     fn of_file(kind: FoldKind, path: PathBuf, count: usize) -> Gap {
         let fold = Fold {
@@ -105,7 +113,7 @@ impl Gap {
             count,
         };
         Gap {
-            reason: fold.reason(1),
+            reason: fold.reason(std::slice::from_ref(&fold.path)),
             standing: false,
             fold: Some(fold),
         }
@@ -113,10 +121,18 @@ impl Gap {
 }
 
 impl Fold {
-    /// The text for this gap when it covers `files` files; the file is one
+    /// The text for this gap when it covers `paths`; the first file is the
     /// example.
-    fn reason(&self, files: usize) -> String {
+    fn reason(&self, paths: &[PathBuf]) -> String {
         let (file, count) = (&self.file, self.count);
+        let files = paths.len();
+        if let FoldKind::InUnit(reason) = &self.kind {
+            if files == 1 {
+                return format!("{reason} (in {file})");
+            }
+            let first: Vec<String> = paths.iter().take(3).map(|p| file_name(p)).collect();
+            return format!("{reason} (in {files} units, such as {})", first.join(", "));
+        }
         match (&self.kind, files) {
             (FoldKind::ParseErrors, 1) => {
                 format!("{file} has parse errors: uses in the damaged statements can be missed")
@@ -147,6 +163,7 @@ impl Fold {
                 "{count} place(s) in {files} file(s), such as {file}, that name `{name}` \
                  come from text no file writes"
             ),
+            (FoldKind::InUnit(_), _) => String::new(),
         }
     }
 }
@@ -180,7 +197,7 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
     }
     for (at, fold, files) in folded {
         out[at] = Gap {
-            reason: fold.reason(files.len()),
+            reason: fold.reason(&files),
             standing: false,
             fold: None,
         };
@@ -192,6 +209,12 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
 /// referent. Any procedure or function can be run by a call that no search
 /// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
 /// callback), so each of them always shows the first.
+/// The standing gap of every routine: calls through a handle that a file gets
+/// from elsewhere are not followed. A rename does not refuse on it, because it
+/// refuses on the named calls of that kind that the index records
+/// ([`oxabl_index::calls::DynamicCalls::unfollowed_names`]).
+pub const HANDLE_GAP: &str = "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared variable, SESSION) is not followed";
+
 const HANDLE_SHORT: &str = "calls through a handle are not followed";
 const RUN_VALUE_SHORT: &str = "a RUN VALUE can run it";
 const DYNAMIC_NEW_SHORT: &str = "a DYNAMIC-NEW can create it";
@@ -229,7 +252,7 @@ pub struct Occurrence {
     pub place: Target,
     /// Whether this is a declaration of the referent rather than a use.
     pub declaration: bool,
-    expanded: VirtualSpan,
+    pub(crate) expanded: VirtualSpan,
 }
 
 /// The references one unit holds.
@@ -242,6 +265,21 @@ pub struct UnitReferences {
     /// super procedure or an object whose class is not known. Any of them can
     /// call the referent.
     pub unresolved_calls: usize,
+    /// For a rename: the places of this unit that spell the name and that the
+    /// unit binds to another declaration. An include that two units share can
+    /// be one of them in a unit that declares its own name.
+    pub elsewhere: Vec<OtherBinding>,
+    /// For a rename: the places of this unit that it binds to the referent.
+    pub bound_here: Vec<OtherBinding>,
+}
+
+/// A place that is written like the referent and that its unit binds to
+/// another declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherBinding {
+    pub place: Target,
+    /// The file of the unit.
+    pub unit: PathBuf,
 }
 
 /// What an item of the call hierarchy is.
@@ -339,6 +377,10 @@ pub struct Search {
     /// while this is not empty. Find references does not show them: it lists
     /// the places and does not claim a number.
     pub counts: Vec<String>,
+    /// What can reach the referent and that no search follows, as a rename
+    /// must count it: a rename that left such a place unchanged would break
+    /// it. Wider than [`counts`](Self::counts) for a routine.
+    pub hidden: Vec<String>,
 }
 
 impl Referent {
@@ -401,6 +443,12 @@ impl Referent {
                 counts.push(short.to_string());
             }
         };
+        let mut hidden: Vec<String> = Vec::new();
+        let mut hide = |short: &str| {
+            if !hidden.iter().any(|known| known == short) {
+                hidden.push(short.to_string());
+            }
+        };
         let mut queue: VecDeque<Reach> = self.reach.iter().cloned().collect();
         let mut done: Vec<Reach> = Vec::new();
         while let Some(reach) = queue.pop_front() {
@@ -436,6 +484,42 @@ impl Referent {
                 Reach::Routine { program } => {
                     handles = true;
                     note(HANDLE_SHORT);
+                    if dynamic.run_value {
+                        hide(RUN_VALUE_SHORT);
+                    }
+                    if dynamic.dynamic_function {
+                        hide("a DYNAMIC-FUNCTION can call it");
+                    }
+                    if dynamic.unfollowed_names(&self.name) {
+                        hide(
+                            "a call through a handle that oxabl cannot follow, or a super procedure, can call it",
+                        );
+                    }
+                    if dynamic.supplied_by_super(&self.name) {
+                        hide(
+                            "a program runs `RUN` of this name with no declaration and the workspace \
+                             adds a super procedure, which can supply the routine",
+                        );
+                    }
+                    if dynamic.event_computed {
+                        hide(
+                            "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
+                             computed name can run any routine",
+                        );
+                    }
+                    // A string that is the name: a callback, an event statement
+                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`) or a computed
+                    // `RUN` reads it as a routine name.
+                    if dynamic.string_names(&self.name) || dynamic.names_event_string(&self.name) {
+                        hide(&format!(
+                            "a string of the workspace is the name `{}`: a callback, an event \
+                             or a `RUN VALUE` can run the routine by it",
+                            self.name
+                        ));
+                    }
+                    if unknown_calls {
+                        hide(UNKNOWN_FILE_SHORT);
+                    }
                     add(
                         &Subject::file(&program),
                         &[EdgeKind::ProgramReference],
@@ -565,11 +649,7 @@ impl Referent {
             )));
         }
         if handles {
-            gaps.push(Gap::standing(
-                "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared \
-                 variable, SESSION) is not followed"
-                    .to_string(),
-            ));
+            gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
         let unanalysed = graph.unanalysed().len();
         if unanalysed > 0 {
@@ -583,12 +663,41 @@ impl Referent {
                 "{degraded} file(s) of the workspace have an incomplete dependency set"
             )));
         }
+        // What a count notes for a member is what a rename must refuse.
+        if self.is_member() {
+            for short in &counts {
+                if short != HANDLE_SHORT {
+                    hide(short);
+                }
+            }
+        }
         Search {
             units: ordered,
             gaps,
             counts,
+            hidden,
         }
     }
+}
+
+/// The root files that include `include`, at any depth, by the graph of the
+/// workspace pass.
+pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
+    let subject = Subject::file(include);
+    let mut found: Vec<PathBuf> = graph
+        .file_edges(&subject)
+        .iter()
+        .filter(|edge| {
+            matches!(
+                edge.kind,
+                EdgeKind::DirectInclude | EdgeKind::TransitiveInclude
+            )
+        })
+        .map(|edge| graph.file_path(edge.file).to_path_buf())
+        .collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// What a unit resolves for [`Navigation::references_with`], kept for the
@@ -600,6 +709,10 @@ pub struct ReferenceMemo {
     site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
+    /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
+    /// finds written like the referent and bound to another declaration.
+    pub(crate) track_elsewhere: bool,
+    elsewhere: Vec<Target>,
 }
 
 /// What makes two call items one: the file, the name's bytes, the folded name
@@ -925,8 +1038,26 @@ impl Navigation<'_, '_> {
     /// [`references`](Self::references), with what the unit resolves kept in
     /// `memo` for the next referent of the same unit. The answer is the same.
     pub fn references_with(&self, referent: &Referent, memo: &mut ReferenceMemo) -> UnitReferences {
+        self.references_counting(referent, memo, false)
+    }
+
+    /// [`references_with`](Self::references_with). With `resolved_elsewhere`, a
+    /// call of the referent's name that go to definition resolves to another
+    /// declaration is not counted as one that can call the referent: a rename
+    /// of a member with its overrides adds the references of each of them.
+    pub(crate) fn references_counting(
+        &self,
+        referent: &Referent,
+        memo: &mut ReferenceMemo,
+        resolved_elsewhere: bool,
+    ) -> UnitReferences {
         let (occurrences, unplaced, unresolved_names) = self.occurrences(referent, memo);
-        let unresolved_calls = self.unresolved_calls(referent, &occurrences);
+        let elsewhere = if resolved_elsewhere {
+            self.resolved_spans(referent, memo)
+        } else {
+            Vec::new()
+        };
+        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere);
         let mut gaps = Vec::new();
         let root = self.root_path().unwrap_or_default();
         if unplaced > 0 {
@@ -965,10 +1096,28 @@ impl Navigation<'_, '_> {
                 oxabl_index::calls::MAX_SITES
             )));
         }
+        let in_unit = |place: Target| OtherBinding {
+            place,
+            unit: root.clone(),
+        };
+        let elsewhere = std::mem::take(&mut memo.elsewhere)
+            .into_iter()
+            .map(in_unit)
+            .collect();
+        let bound_here = if memo.track_elsewhere {
+            occurrences
+                .iter()
+                .map(|occurrence| in_unit(occurrence.place.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         UnitReferences {
             occurrences,
             gaps,
             unresolved_calls,
+            elsewhere,
+            bound_here,
         }
     }
 
@@ -1070,6 +1219,10 @@ impl Navigation<'_, '_> {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
+                if memo.track_elsewhere && self.spells(site.span, &referent.name) {
+                    let span = self.narrow(site.span, &referent.name);
+                    memo.elsewhere.extend(self.place_or_site(span));
+                }
                 continue;
             }
             let span = if referent
@@ -1126,6 +1279,27 @@ impl Navigation<'_, '_> {
         (found, unplaced, unresolved)
     }
 
+    /// The places in this unit that spell the referent's name and that go to
+    /// definition resolves to something, in the form of an occurrence.
+    fn resolved_spans(&self, referent: &Referent, memo: &mut ReferenceMemo) -> Vec<(u32, u32)> {
+        let symbols = &self.model.semantic.symbols;
+        let mut spans = Vec::new();
+        for (at, site) in symbols.sites().iter().enumerate() {
+            if !self.spells(site.span, &referent.name) {
+                continue;
+            }
+            let named = memo
+                .site_keys
+                .get_mut(at)
+                .map(|slot| slot.get_or_insert_with(|| self.site_keys(&site.target, site.span)));
+            if named.is_some_and(|keys| keys.as_ref().is_some_and(|keys| !keys.is_empty())) {
+                let span = self.narrow(site.span, &referent.name);
+                spans.push((span.start, span.end));
+            }
+        }
+        spans
+    }
+
     /// Whether the text at `span` is `name`, or a qualified name that ends in
     /// it (`x.name`, `x:name`), ignoring case.
     fn spells(&self, span: VirtualSpan, name: &str) -> bool {
@@ -1146,7 +1320,7 @@ impl Navigation<'_, '_> {
     /// A span of the expanded text in the file that wrote it, or for text a
     /// `{&name}` substitution spliced in, the reference in the root that brought
     /// it in.
-    fn place_or_site(&self, span: VirtualSpan) -> Option<Target> {
+    pub(crate) fn place_or_site(&self, span: VirtualSpan) -> Option<Target> {
         if let Some(place) = self.place(span) {
             return Some(place);
         }
@@ -1205,7 +1379,12 @@ impl Navigation<'_, '_> {
 
     /// The calls in this unit of a routine named like `referent` whose target
     /// is not known and that no occurrence covers.
-    fn unresolved_calls(&self, referent: &Referent, occurrences: &[Occurrence]) -> usize {
+    fn unresolved_calls(
+        &self,
+        referent: &Referent,
+        occurrences: &[Occurrence],
+        elsewhere: &[(u32, u32)],
+    ) -> usize {
         let reasons: &[UnknownCall] = if referent.reach.iter().any(|reach| {
             matches!(reach, Reach::Member { .. })
                 || matches!(reach, Reach::Included { kind, .. } if is_member_kind(*kind))
@@ -1219,6 +1398,7 @@ impl Navigation<'_, '_> {
         let mut covered: Vec<(u32, u32)> = occurrences
             .iter()
             .map(|occurrence| (occurrence.expanded.start, occurrence.expanded.end))
+            .chain(elsewhere.iter().copied())
             .collect();
         covered.sort_unstable();
         self.calls()
@@ -1982,7 +2162,7 @@ pub(crate) fn is_class_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cls"))
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()

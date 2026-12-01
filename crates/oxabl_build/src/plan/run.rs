@@ -125,11 +125,10 @@ pub fn plan(workspace: &BuildWorkspace, request: &PlanRequest) -> Result<PlanRep
     let environment = keyed
         .as_ref()
         .and_then(|keyed| keyed.environment_record.clone());
-    // After a build the plan judges every unit by its result, and a skipped
-    // unit has none; before one it lists only what changed.
-    let skips = match (&keyed, results.built) {
-        (None, true) => crate::key::layout::skips(workspace, &outcome),
-        _ => None,
+    // The plan judges every unit by its result, and a skipped unit has none.
+    let skips = match &keyed {
+        None => crate::key::layout::skips(workspace, &outcome),
+        Some(_) => None,
     };
     let mut plan = decide(
         &outcome,
@@ -141,7 +140,6 @@ pub fn plan(workspace: &BuildWorkspace, request: &PlanRequest) -> Result<PlanRep
             results: &results,
             layout: layout.as_ref(),
             environment: environment.as_deref(),
-            judge_all: false,
         }),
     );
     if since.is_some() {

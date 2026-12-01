@@ -53,7 +53,7 @@ oxabl build --view xref --json src/orders/post.p
 ```
 
 - `--print-config`: the effective settings, each with where it came from (flag, environment, overlay, `oxabl.toml`, default). Run it first when a setting looks wrong.
-- `--plan`: list the units a change reaches, and why. Compiles nothing, starts no worker. A plain `--plan` lists what changed since the last refresh, so a second run can be empty: name the change with `--files PATH...` or `--since REV` (needs git; committed, staged, unstaged and untracked files). `--all` adds the up-to-date units.
+- `--plan`: list the units a change reaches, and why. Compiles nothing, starts no worker. A plan lists each unit that no build compiled as `new` and, after a build, what changed since. Name a change with `--files PATH...` or `--since REV` (needs git; committed, staged, unstaged and untracked files): each unit that the change reaches has a `named` reason, also while it is `new`. `--all` adds the up-to-date units.
 - `--probe`: start the workers and print the environment and database schema identity. Use it to test a new `[build.workers].command`.
 - `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--files`, `--since` and `--all` work only with `--plan`. Failed units are retried once.
 - `--check-syntax FILE` asks the real compiler for the messages of one file and makes no r-code, so it is safe in any state of the workspace. `--view listing|debug-list|xref|xref-xml|preprocess FILE` prints one output of that compile. A message in an include names the include file. `--stdin` compiles the text on standard input as the text of FILE. Both need `[build.workers].command`; exit `1` when the compile had an error.
@@ -94,3 +94,27 @@ Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `o
 The graph and state go to `[build].state` (default `.oxabl/build`), also on `--plan`. Keep it out of commits. `.oxabl/cache.toml`, if present, is the project's remote-cache setting and belongs in the repository.
 
 Docs: https://docs.oxabl.org/toolchain/commands/build/
+
+## Run a program
+
+`oxabl run` starts an OpenEdge session with the settings of the project, for a person: the command of `[build.workers]` (its `.pf` connects the databases, its `env` is added), and a PROPATH of the r-code directory and `include_paths`. A `[run]` table holds what differs. It needs OpenEdge; without it the command exits 3 with one line. Do not start a session for a person unless asked, because it may use a license seat and the databases.
+
+```toml
+[workspace]
+name = "acme"
+
+[run]
+mode = "batch"
+startup = "main.p"
+parameters = ["-param", "demo"]
+```
+
+```sh
+oxabl run --print-command --json src/orders/post.p
+oxabl run --print-command --tool dictionary
+oxabl run --mode character src/orders/post.p
+```
+
+- `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool`, `propath`, `program_at`, `parameter_files` and `warnings`. Use it to see what a run would do. A warning says that the r-code which the PROPATH reaches first is older than its source: run `oxabl build` first.
+- `--tool dictionary|editor|proenv` opens an OpenEdge tool. The graphical client (`gui` mode) and the AppBuilder are not available.
+- `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).
