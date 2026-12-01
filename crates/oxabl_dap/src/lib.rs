@@ -20,6 +20,7 @@ pub mod message;
 mod requests;
 pub mod session;
 pub mod stops;
+pub mod vars;
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::sync_channel;

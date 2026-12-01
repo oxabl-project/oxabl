@@ -17,6 +17,7 @@ pub mod openedge;
 pub mod remote;
 pub mod remote_double;
 pub mod runtime_cases;
+pub mod variable_cases;
 pub mod zip_writer;
 
 use std::fs;

@@ -42,18 +42,63 @@ pub fn is_wrapper(path: &str, wrapper: Option<&str>) -> bool {
     wrapper.is_some_and(|name| file_name(path) == name)
 }
 
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    let name = file_name(path).to_ascii_lowercase();
+    extensions.iter().any(|extension| name.ends_with(extension))
+}
+
+// A frame is a procedure only when it is known to be one: the program is a `.p`, `.w` or `.r`
+// file, and neither the compile unit nor the source file is a class. The source file is the
+// include inside an include, so it says nothing about the unit. Every other frame counts as a
+// method: the AVM lists its object with the frame and runs each getter, so a doubt must never
+// make a list.
+fn is_procedure(frame: &StackFrame) -> bool {
+    has_extension(&frame.program, &[".p", ".w", ".r"])
+        && !has_extension(&frame.unit, &[".cls"])
+        && !has_extension(&frame.source_file, &[".cls"])
+}
+
+fn is_member_of_class(frame: &StackFrame) -> bool {
+    !is_procedure(frame)
+}
+
 // The name of a frame: the procedure or method, with its class for a class, and the program for
 // a main block.
 fn frame_name(frame: &StackFrame) -> String {
     let program = file_name(&frame.program);
-    match (
-        frame.procedure.as_str(),
-        frame.source_file.ends_with(".cls"),
-    ) {
+    match (frame.procedure.as_str(), is_member_of_class(frame)) {
         ("*NO_LABEL*", _) => program.to_string(),
         (procedure, true) => format!("{program}:{procedure}"),
         (procedure, false) => procedure.to_string(),
     }
+}
+
+// The rows that the editor sees, each with its AVM index: the position from the newest, which is
+// what the AVM's `up` and `down` count. A row of the wrapper is left out wherever it is, and the
+// indexes of the others keep the place that they have in the whole stack.
+fn visible<'a>(
+    rows: &'a [StackFrame],
+    wrapper: Option<&'a str>,
+) -> impl Iterator<Item = (usize, &'a StackFrame)> {
+    rows.iter().rev().enumerate().filter(move |(_, row)| {
+        !is_wrapper(&row.source_file, wrapper) && !is_wrapper(&row.unit, wrapper)
+    })
+}
+
+/// The AVM indexes (newest is 0) of the frames that `frames` shows, in its order: the frame with
+/// id `n` is the AVM frame at position `n - 1` of this list.
+#[must_use]
+pub fn visible_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> {
+    visible(rows, wrapper).map(|(index, _)| index).collect()
+}
+
+/// The AVM indexes of the visible frames that are members of a class.
+#[must_use]
+pub fn method_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> {
+    visible(rows, wrapper)
+        .filter(|(_, row)| is_member_of_class(row))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The frames of a `stackTrace` response, the current one first, with the wrapper left out. The
@@ -61,15 +106,11 @@ fn frame_name(frame: &StackFrame) -> String {
 /// the line of the expanded listing.
 #[must_use]
 pub fn frames(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<Value> {
-    let visible = rows
-        .iter()
-        .rev()
-        .filter(|row| !is_wrapper(&row.source_file, wrapper) && !is_wrapper(&row.unit, wrapper));
-    visible
+    visible(rows, wrapper)
         .enumerate()
-        .map(|(index, row)| {
+        .map(|(position, (_, row))| {
             let mut frame = json!({
-                "id": index + 1,
+                "id": position + 1,
                 "name": frame_name(row),
                 // The AVM says line 0 before the first statement.
                 "line": row.source_line.max(1),
@@ -156,6 +197,75 @@ mod tests {
         assert_eq!(frames[0]["id"], 1);
         assert_eq!(frames[1]["name"], "a.p");
         assert_eq!(frames[1]["source"]["path"], "/w/a.p");
+    }
+
+    #[test]
+    fn a_frame_id_maps_to_its_avm_index_whatever_the_place_of_the_wrapper() {
+        let wrapper = Some("oxabl_debug_wrapper.p");
+        let wrapper_row = |current| {
+            row(
+                current,
+                "/w/oxabl_debug_wrapper.p",
+                "/w/oxabl_debug_wrapper.p",
+                "*NO_LABEL*",
+                5,
+            )
+        };
+        // The wrapper as the oldest row: the ids 1 and 2 are the AVM frames 0 and 1.
+        let oldest = vec![
+            wrapper_row(false),
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            row(true, "/w/Kid.cls", "Kid", "Greet", 14),
+        ];
+        assert_eq!(visible_indexes(&oldest, wrapper), [0, 1]);
+        // The wrapper between two frames: the id 2 is the AVM frame 2, not 1.
+        let between = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            wrapper_row(false),
+            row(true, "/w/Kid.cls", "Kid", "Greet", 14),
+        ];
+        assert_eq!(visible_indexes(&between, wrapper), [0, 2]);
+        assert_eq!(frames(&between, wrapper).len(), 2);
+    }
+
+    #[test]
+    fn the_frames_of_a_class_are_the_methods() {
+        let rows = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            row(false, "/w/Kid.cls", "Kid", "Greet", 14),
+            row(true, "/w/b.p", "/w/b.p", "sub1", 3),
+        ];
+        // The AVM counts from the newest: `sub1` is 0, `Greet` 1 and the main block 2.
+        assert_eq!(method_indexes(&rows, None), [1]);
+        assert_eq!(visible_indexes(&rows, None), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_frame_is_a_procedure_only_when_it_is_known_to_be_one() {
+        let procedure = |file: &str, program: &str, unit: &str| {
+            let mut frame = row(true, file, program, "sub1", 3);
+            frame.unit = unit.into();
+            frame
+        };
+        // A stop in an include of a method: the file is the include, the program the class.
+        let in_include = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            procedure("/w/body.i", "Kid", "/w/Kid.cls"),
+        ];
+        assert_eq!(method_indexes(&in_include, None), [0]);
+        // A unit that is not named, with a program that is no file: still a method.
+        let unknown = vec![procedure("/w/body.i", "Kid", "")];
+        assert_eq!(method_indexes(&unknown, None), [0]);
+        // A procedure in an include of a `.p`, a `.w` and r-code: known procedures.
+        for program in ["/w/a.p", "/w/b.W", "/w/c.r"] {
+            let rows = vec![procedure("/w/body.i", program, program)];
+            assert!(method_indexes(&rows, None).is_empty(), "{program}");
+        }
+        // A class file as the unit or the source of a frame whose program looks like a file.
+        let class_unit = vec![procedure("/w/body.i", "/w/a.p", "/w/Kid.cls")];
+        assert_eq!(method_indexes(&class_unit, None), [0]);
+        let class_source = vec![procedure("/w/Kid.cls", "/w/a.p", "/w/a.p")];
+        assert_eq!(method_indexes(&class_source, None), [0]);
     }
 
     #[test]

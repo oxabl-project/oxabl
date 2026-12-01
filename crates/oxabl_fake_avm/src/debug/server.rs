@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::thread;
 use std::time::Duration;
 
+use super::inspect;
 use super::machine::Machine;
 use super::wire::{self, Breakpoint};
 
@@ -54,6 +55,22 @@ struct Avm {
     next_id: u32,
     wrapper: String,
     interrupt: bool,
+    // The frame that the questions are about, counted from the newest. `up` and `down` move it,
+    // and every stop starts at 0.
+    selected: usize,
+    // The moves that `up` and `down` were asked for, and the moves that the program's text says
+    // to refuse: `FAKE-REFUSE-MOVE:<n>` refuses the n-th move only, `FAKE-REFUSE-MOVES-FROM:<n>`
+    // the n-th and every one after it. A refused move answers as a move past the end does.
+    moves: u32,
+    refuse_move: Option<u32>,
+    refuse_moves_from: Option<u32>,
+}
+
+// The number after a marker in the text of the program.
+fn marker_number(text: &str, marker: &str) -> Option<u32> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 pub fn serve(config: Config) -> Result<(), String> {
@@ -67,6 +84,7 @@ pub fn serve(config: Config) -> Result<(), String> {
     let (wire, _) = listener.accept().map_err(|e| e.to_string())?;
     let (commands, _) = listener.accept().map_err(|e| e.to_string())?;
     let machine = Machine::start(&program_to_run(&config), config.propath.clone())?;
+    let text = std::fs::read_to_string(&config.target).unwrap_or_default();
     let (sender, inputs) = sync_channel(INPUT_QUEUE);
     spawn_key_reader(sender.clone());
     spawn_command_reader(commands, sender);
@@ -78,6 +96,10 @@ pub fn serve(config: Config) -> Result<(), String> {
         next_id: 1,
         wrapper: config.wrapper,
         interrupt: false,
+        selected: 0,
+        moves: 0,
+        refuse_move: marker_number(&text, "FAKE-REFUSE-MOVE:"),
+        refuse_moves_from: marker_number(&text, "FAKE-REFUSE-MOVES-FROM:"),
     };
     let result = avm.run();
     // The sockets are shut down, not only dropped: the peer sees the end at once.
@@ -133,6 +155,24 @@ fn spawn_key_reader(sender: SyncSender<Input>) {
     });
 }
 
+// With `OXABL_FAKE_AVM_COMMAND_LOG` set, every command that arrives is appended to that file, so
+// a test can see what a client sent.
+fn log_command(text: &str) {
+    let Some(path) = std::env::var_os("OXABL_FAKE_AVM_COMMAND_LOG") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    if writeln!(file, "{text}").is_err() {
+        // A log that cannot be written is not an error of the AVM.
+    }
+}
+
 fn spawn_command_reader(mut commands: TcpStream, sender: SyncSender<Input>) {
     thread::spawn(move || {
         let mut pending: Vec<u8> = Vec::new();
@@ -145,6 +185,7 @@ fn spawn_command_reader(mut commands: TcpStream, sender: SyncSender<Input>) {
             while let Some(end) = pending.iter().position(|&byte| byte == 0) {
                 let frame: Vec<u8> = pending.drain(..=end).collect();
                 let text = String::from_utf8_lossy(&frame[..end]).into_owned();
+                log_command(&text);
                 if sender.send(Input::Command(text)).is_err() {
                     return;
                 }
@@ -297,16 +338,108 @@ impl Avm {
                 Ok(None)
             }
             "show" if command.to_ascii_lowercase().contains("stack-ide") => {
-                let stack = wire::stack(&self.machine, &self.wrapper);
+                let stack = wire::stack(&self.machine, &self.wrapper, self.selected);
                 self.send(&stack)?;
                 Ok(None)
             }
-            _ => {
-                let text = format!("Invalid debugger command: {command}");
-                self.send(&wire::error(&text, 2986))?;
+            word => {
+                if !self.question(word, command)? {
+                    let text = format!("Invalid debugger command: {command}");
+                    self.send(&wire::error(&text, 2986))?;
+                }
                 Ok(None)
             }
         }
+    }
+
+    // The index in the stack of the machine of the selected frame; `None` for the wrapper, which
+    // has no data.
+    fn ctx(&self) -> Option<usize> {
+        let depth = self.machine.stack.len();
+        (self.selected < depth).then(|| depth - 1 - self.selected)
+    }
+
+    // A question about the data of the stopped program. `false` for a command that is not one.
+    fn question(&mut self, word: &str, command: &str) -> Result<bool, String> {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let ctx = self.ctx();
+        let machine = &self.machine;
+        let answer = match (word, words.as_slice()) {
+            ("list", [_, what]) => list(machine, ctx, what),
+            ("list", [_]) => wire::error(
+                "List what? Please specify PARAMETERS, BUFFERS, or VARIABLES.",
+                3078,
+            ),
+            ("list", _) => wire::error("Invalid syntax for the LIST command.", 3079),
+            ("get-fields", [_, buffer]) => inspect::get_fields(machine, ctx, buffer),
+            ("get-fields", _) => {
+                "MSG_ERROR;\nInvalid syntax for the ASSIGN command. (4354)\n\0".to_string()
+            }
+            ("get-array", [_, name]) => inspect::get_array(machine, ctx, name),
+            ("get-class-info", [_, expression]) => {
+                inspect::get_class_info(machine, ctx, expression, 0)
+            }
+            ("get-class-info", [_, expression, depth_word, depth])
+                if depth_word.eq_ignore_ascii_case("DEPTH") =>
+            {
+                let depth = depth.parse().unwrap_or(0);
+                inspect::get_class_info(machine, ctx, expression, depth)
+            }
+            ("watch", [_, ..]) => {
+                let expression = command.trim_start()[word.len()..].trim();
+                self.machine.world.watches.push(expression.to_string());
+                return Ok(true);
+            }
+            ("show", [_, what]) if what.eq_ignore_ascii_case("watch") => {
+                inspect::show_watch(machine, ctx)
+            }
+            ("up", [_]) => return self.move_frame(true).map(|()| true),
+            ("down", [_]) => return self.move_frame(false).map(|()| true),
+            _ => return Ok(false),
+        };
+        self.send(&answer)?;
+        // The getters that the answer ran count now, after the rows that listed their counters.
+        self.machine.settle_getters();
+        Ok(true)
+    }
+
+    // `up` and `down` answer with the listing of the new frame's file, and with a status at the end
+    // of the stack.
+    fn move_frame(&mut self, up: bool) -> Result<(), String> {
+        let total = self.machine.stack.len() + 1;
+        self.moves += 1;
+        let refused = self.refuse_move == Some(self.moves)
+            || self
+                .refuse_moves_from
+                .is_some_and(|from| self.moves >= from);
+        if refused {
+            return self.send(if up {
+                "MSG_STATUS;\nAlready at the top call level. (3070)\n\0"
+            } else {
+                "MSG_STATUS;\nAlready at the bottom call level. (3067)\n\0"
+            });
+        }
+        match (up, self.selected) {
+            (true, at) if at + 1 >= total => {
+                self.send("MSG_STATUS;\nAlready at the top call level. (3070)\n\0")
+            }
+            (true, _) => {
+                self.selected += 1;
+                self.send_selected_listing()
+            }
+            (false, 0) => self.send("MSG_STATUS;\nAlready at the bottom call level. (3067)\n\0"),
+            (false, _) => {
+                self.selected -= 1;
+                self.send_selected_listing()
+            }
+        }
+    }
+
+    // The answer to a move: the listing of the file of the frame that is selected now.
+    fn send_selected_listing(&mut self) -> Result<(), String> {
+        let listing =
+            wire::listing_of_selected(&self.machine, self.ctx(), &self.wrapper, &self.breakpoints);
+        self.send(&listing)
     }
 
     // Replaces the whole set. The counter of ids never resets and counts a request that sets
@@ -333,6 +466,7 @@ impl Avm {
     // Runs statements until the mode says stop, a breakpoint is hit, an interrupt comes, or the
     // program ends.
     fn resume(&mut self, mode: Mode) -> Result<Flow, String> {
+        self.selected = 0;
         let start_depth = self.machine.depth();
         loop {
             if !self.read_running_commands()? {
@@ -441,6 +575,17 @@ impl Avm {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn list(machine: &Machine, ctx: Option<usize>, what: &str) -> String {
+    match what.to_ascii_lowercase().as_str() {
+        "variables" => inspect::list_variables(machine, ctx),
+        "parameters" => inspect::list_parameters(machine, ctx),
+        "buffers" => inspect::list_buffers(machine, ctx),
+        "temp-tables" => inspect::list_temp_tables(machine, ctx),
+        "datasets" => inspect::list_datasets(machine, ctx),
+        _ => wire::error("Please specify PARAMETERS, BUFFERS, or VARIABLES.", 3080),
     }
 }
 

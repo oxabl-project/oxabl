@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::data::{Slot, World};
 use super::source::{Source, UnitKind};
-use super::statement::{Effect, parse};
+use super::statement::{Arg, ArgMode, Effect, Run, parse};
+use super::val::Val;
 
 #[derive(Debug, Clone)]
 pub struct Frame {
@@ -17,6 +19,22 @@ pub struct Frame {
     pub unit: usize,
     /// 0 before the first statement of the program.
     pub line: u32,
+    /// The parameters and the variables of the unit.
+    pub locals: Vec<Slot>,
+    /// The object of a method or a constructor.
+    pub this: Option<u32>,
+}
+
+impl Frame {
+    fn at(source: usize, unit: usize, line: u32) -> Frame {
+        Frame {
+            source,
+            unit,
+            line,
+            locals: Vec::new(),
+            this: None,
+        }
+    }
 }
 
 /// What one statement did besides moving the stack.
@@ -31,14 +49,13 @@ pub struct Outcome {
 }
 
 pub struct Machine {
-    sources: Vec<Source>,
+    pub(super) sources: Vec<Source>,
     pub stack: Vec<Frame>,
+    pub world: World,
     // The persistent procedure that a handle variable names.
     handles: HashMap<String, usize>,
     // The procedure that a trigger of an event runs, and the source it is in.
     triggers: HashMap<String, (String, usize)>,
-    // The class of an object variable.
-    objects: HashMap<String, String>,
     propath: Vec<PathBuf>,
     // What `top` gives when the program has ended and the stack is empty.
     floor: Frame,
@@ -49,22 +66,16 @@ impl Machine {
     pub fn start(target: &str, propath: Vec<PathBuf>) -> Result<Machine, String> {
         let source =
             Source::load(target).ok_or_else(|| format!("{target} was not found. (293)"))?;
+        let mut world = World::default();
+        world.programs.insert(0, Machine::program_slots(&source));
         Ok(Machine {
             sources: vec![source],
-            stack: vec![Frame {
-                source: 0,
-                unit: 0,
-                line: 0,
-            }],
+            stack: vec![Frame::at(0, 0, 0)],
+            world,
             handles: HashMap::new(),
             triggers: HashMap::new(),
-            objects: HashMap::new(),
             propath,
-            floor: Frame {
-                source: 0,
-                unit: 0,
-                line: 0,
-            },
+            floor: Frame::at(0, 0, 0),
         })
     }
 
@@ -80,8 +91,12 @@ impl Machine {
             return Some(at);
         }
         let source = Source::load(path)?;
+        let at = self.sources.len();
+        self.world
+            .programs
+            .insert(at, Machine::program_slots(&source));
         self.sources.push(source);
-        Some(self.sources.len() - 1)
+        Some(at)
     }
 
     /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the
@@ -184,24 +199,45 @@ impl Machine {
         }
     }
 
+    // The values of the arguments of a call, evaluated in the caller's frame. An argument that is
+    // not an input, or that the model cannot read, is `None`.
+    fn arg_values(&self, args: &[Arg]) -> Vec<Option<Val>> {
+        let ctx = self.stack.len().saturating_sub(1);
+        args.iter()
+            .map(|arg| match arg.mode {
+                ArgMode::Output => None,
+                _ => self.eval(&arg.expr, ctx),
+            })
+            .collect()
+    }
+
     // Pushes the frame that the statement calls. `false` when it calls nothing that has a
     // statement to run.
     fn call(&mut self, caller: &Frame, effect: Effect) -> bool {
+        let ctx = self.stack.len().saturating_sub(1);
         match effect {
-            Effect::Run {
+            Effect::Run(run) => self.call_run(caller, run),
+            Effect::New {
+                class,
+                variable,
+                args,
+            } => self.call_new(&class, variable.as_deref(), &args),
+            Effect::Method {
+                variable,
                 name,
-                handle,
-                persistent_set,
-            } => self.call_run(caller, &name, handle, persistent_set),
-            Effect::New { class, variable } => {
-                if let Some(variable) = variable {
-                    self.objects
-                        .insert(variable.to_ascii_lowercase(), class.clone());
+                args,
+            } => self.call_method(&variable, &name, &args),
+            Effect::Super { args } => self.call_super(caller, &args),
+            Effect::Assign(pairs) => {
+                for (target, expression) in pairs {
+                    self.assign(&target, &expression, ctx);
                 }
-                self.call_constructor(&class)
+                false
             }
-            Effect::Method { variable, name } => self.call_method(&variable, &name),
-            Effect::Super => self.call_super(caller),
+            Effect::Create { table } => {
+                self.create_record(&table, ctx);
+                false
+            }
             Effect::Apply { event } => self.call_trigger(&event),
             Effect::OnTrigger { event, procedure } => {
                 self.triggers
@@ -216,46 +252,65 @@ impl Machine {
         }
     }
 
-    fn call_run(
-        &mut self,
-        caller: &Frame,
-        name: &str,
-        handle: Option<String>,
-        persistent_set: Option<String>,
-    ) -> bool {
-        let owner = match &handle {
+    fn call_run(&mut self, caller: &Frame, run: Run) -> bool {
+        let values = self.arg_values(&run.args);
+        let owner = match &run.handle {
             Some(handle) => self.handles.get(&handle.to_ascii_lowercase()).copied(),
             None => Some(caller.source),
         };
         if let Some(owner) = owner
-            && let Some(unit) = self.sources[owner].find_unit(name, &[UnitKind::Procedure])
+            && let Some(unit) = self.sources[owner].find_unit(&run.name, &[UnitKind::Procedure])
         {
-            return self.push(owner, unit);
+            return self.push(owner, unit, None, values);
         }
-        if handle.is_some() {
+        if run.handle.is_some() {
             return false;
         }
-        let Some(found) = self.find_file(caller.source, name) else {
+        let Some(found) = self.find_file(caller.source, &run.name) else {
             return false;
         };
-        if let Some(variable) = persistent_set {
+        if let Some(variable) = run.persistent_set {
             self.handles.insert(variable.to_ascii_lowercase(), found);
         }
-        self.push(found, 0)
+        self.push(found, 0, None, values)
     }
 
-    fn call_constructor(&mut self, class: &str) -> bool {
+    // `NEW Class(args)`: the object exists, and the variable holds it, before its constructor
+    // runs.
+    fn call_new(&mut self, class: &str, variable: Option<&str>, args: &[Arg]) -> bool {
+        let ctx = self.stack.len().saturating_sub(1);
+        let values = self.arg_values(args);
+        let Some(id) = self.create_object(class) else {
+            return false;
+        };
+        if let Some(variable) = variable
+            && let Some((loc, elem)) = self.locate(variable, ctx)
+        {
+            self.write(loc, elem, Val::Obj(id));
+        }
+        self.call_constructor(class, id, values)
+    }
+
+    fn call_constructor(&mut self, class: &str, this: u32, values: Vec<Option<Val>>) -> bool {
         let Some(at) = self.class_source(class) else {
             return false;
         };
         match self.sources[at].find_unit(class, &[UnitKind::Constructor]) {
-            Some(unit) => self.push(at, unit),
+            Some(unit) => self.push(at, unit, Some(this), values),
             None => false,
         }
     }
 
-    fn call_method(&mut self, variable: &str, name: &str) -> bool {
-        let Some(class) = self.objects.get(&variable.to_ascii_lowercase()).cloned() else {
+    fn call_method(&mut self, variable: &str, name: &str, args: &[Arg]) -> bool {
+        let ctx = self.stack.len().saturating_sub(1);
+        let values = self.arg_values(args);
+        let Some((loc, elem)) = self.locate(variable, ctx) else {
+            return false;
+        };
+        let Some(Val::Obj(id)) = self.read(loc, elem) else {
+            return false;
+        };
+        let Some(class) = self.object_class(id).map(str::to_string) else {
             return false;
         };
         // The method of the class, or the nearest one that a base class has.
@@ -268,18 +323,21 @@ impl Machine {
                 return false;
             };
             if let Some(unit) = self.sources[at].find_unit(name, &[UnitKind::Method]) {
-                return self.push(at, unit);
+                return self.push(at, unit, Some(id), values);
             }
             next = self.sources[at].base_class.clone();
         }
         false
     }
 
-    fn call_super(&mut self, caller: &Frame) -> bool {
-        let Some(base) = self.sources[caller.source].base_class.clone() else {
+    fn call_super(&mut self, caller: &Frame, args: &[Arg]) -> bool {
+        let values = self.arg_values(args);
+        let (Some(base), Some(this)) =
+            (self.sources[caller.source].base_class.clone(), caller.this)
+        else {
             return false;
         };
-        self.call_constructor(&base)
+        self.call_constructor(&base, this, values)
     }
 
     fn call_trigger(&mut self, event: &str) -> bool {
@@ -287,23 +345,36 @@ impl Machine {
             return false;
         };
         match self.sources[at].find_unit(&procedure, &[UnitKind::Procedure]) {
-            Some(unit) => self.push(at, unit),
+            Some(unit) => self.push(at, unit, None, Vec::new()),
             None => false,
         }
     }
 
     // A unit with no statement to run is not entered: the call returns at once.
-    fn push(&mut self, source: usize, unit: usize) -> bool {
+    fn push(
+        &mut self,
+        source: usize,
+        unit: usize,
+        this: Option<u32>,
+        args: Vec<Option<Val>>,
+    ) -> bool {
         match self.sources[source].first_exec_of(unit) {
             Some(line) => {
-                self.stack.push(Frame { source, unit, line });
+                let locals = self.unit_locals(source, unit, &args);
+                self.stack.push(Frame {
+                    source,
+                    unit,
+                    line,
+                    locals,
+                    this,
+                });
                 true
             }
             None => false,
         }
     }
 
-    fn class_source(&mut self, class: &str) -> Option<usize> {
+    pub(super) fn class_source(&mut self, class: &str) -> Option<usize> {
         let file = format!("{}.cls", class.replace('.', "/"));
         self.find_file_named(0, &file)
     }

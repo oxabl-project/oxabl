@@ -34,6 +34,11 @@ pub enum Command {
     Interrupt,
     /// Ends the program at once, with no further statement.
     Stop,
+    /// Selects the caller of the selected frame. The AVM answers with the listing of the file
+    /// of that frame, and with a status (3070) when there is no caller.
+    Up,
+    /// Selects the callee of the selected frame (status 3067 when none).
+    Down,
     ShowStackIde,
     ShowWatch,
     ListVariables,
@@ -83,6 +88,8 @@ impl Command {
             Command::StepOut => "step-out".to_owned(),
             Command::Interrupt => "interrupt".to_owned(),
             Command::Stop => "stop".to_owned(),
+            Command::Up => "up".to_owned(),
+            Command::Down => "down".to_owned(),
             Command::ShowStackIde => "show stack-ide".to_owned(),
             Command::ShowWatch => "show watch".to_owned(),
             Command::ListVariables => "list variables".to_owned(),
