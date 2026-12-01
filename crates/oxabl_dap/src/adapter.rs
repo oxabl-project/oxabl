@@ -7,6 +7,7 @@
 //! editor waits at most that long.
 
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -20,6 +21,7 @@ use crate::book::Book;
 use crate::debuggee::{self, Debuggee, Ended};
 use crate::inbound::Inbound;
 use crate::message::{Output, Request, parse_request};
+use crate::pasoe;
 use crate::pathmap::PathMap;
 use crate::session::{
     RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
@@ -92,6 +94,8 @@ pub struct Adapter<W: Write> {
     pub avm_ended: bool,
     /// The path map of the session, for the paths in the output of the AVM.
     pub paths: PathMap,
+    /// The editor said that it takes the `invalidated` event (`supportsInvalidatedEvent`).
+    pub invalidated_event: bool,
 }
 
 impl<W: Write> Adapter<W> {
@@ -106,6 +110,7 @@ impl<W: Write> Adapter<W> {
             keep_debuggee: false,
             avm_ended: false,
             paths: PathMap::default(),
+            invalidated_event: false,
         }
     }
 
@@ -228,7 +233,10 @@ impl<W: Write> Adapter<W> {
 
     pub fn dispatch(&mut self, request: Request) {
         let result = match request.command.as_str() {
-            "initialize" => Ok(capabilities()),
+            "initialize" => {
+                self.invalidated_event = request.arguments["supportsInvalidatedEvent"] == true;
+                Ok(capabilities())
+            }
             "launch" => return self.launch(request),
             "attach" => return self.attach(request),
             "disconnect" => return self.disconnect(&request),
@@ -242,6 +250,7 @@ impl<W: Write> Adapter<W> {
             "scopes" => self.scopes(&request.arguments),
             "variables" => self.variables(&request.arguments),
             "evaluate" => self.evaluate(&request.arguments),
+            "setVariable" => self.set_variable(&request.arguments),
             "continue" => self.resume(Resume::Continue, "continue"),
             "next" => self.resume(Resume::Next, "next"),
             "stepIn" => self.resume(Resume::Step, "stepIn"),
@@ -249,7 +258,14 @@ impl<W: Write> Adapter<W> {
             "pause" => self.pause(),
             other => Err(format!("{other} is not supported")),
         };
+        // A value that was set can be the value of a variable in another frame too: the editor
+        // asks for the variables again, and gets the lists that the set patched.
+        let changed = request.command == "setVariable" && result.is_ok();
         self.out.respond(&request, result);
+        if changed && self.invalidated_event {
+            self.out
+                .event("invalidated", json!({"areas": ["variables"]}));
+        }
     }
 
     fn launch(&mut self, request: Request) {
@@ -272,7 +288,16 @@ impl<W: Write> Adapter<W> {
                 *program = remote;
             }
         }
-        let plan = debuggee::plan(&arguments)?;
+        let startup = self.apply_pasoe(&mut arguments)?;
+        let mut plan = debuggee::plan_with(&arguments, &startup)?;
+        match plan.claim_named_port() {
+            Ok(Some(warning)) => self.out.output("console", &warning),
+            Ok(None) => {}
+            Err(text) => {
+                plan.discard();
+                return Err(text);
+            }
+        }
         let (process, stdin) =
             debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -294,6 +319,29 @@ impl<W: Write> Adapter<W> {
             outputs_open: 2,
             sources: Sources::new(paths, arguments.propath.clone()),
         })
+    }
+
+    // Reads the agent that the launch names, puts its PROPATH after the entries of the launch and
+    // gives its startup words. Tells the editor what was read.
+    fn apply_pasoe(&mut self, arguments: &mut LaunchArguments) -> Result<Vec<String>, String> {
+        let Some(pasoe) = arguments.pasoe.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let request = pasoe::Request {
+            instance: Path::new(&pasoe.instance),
+            application: &pasoe.application,
+            avm_instance: pasoe.avm_instance.as_deref(),
+            variables: &pasoe.variables,
+            expect_sha256: pasoe.expect_sha256.as_deref(),
+            expect_parameter_files: pasoe.expect_parameter_files.as_ref(),
+        };
+        let agent = pasoe::resolve(&request)?;
+        self.out.output("console", &pasoe_summary(&agent));
+        for warning in pasoe_warnings(arguments, &agent) {
+            self.out.output("console", &warning);
+        }
+        arguments.propath.extend(agent.propath.iter().cloned());
+        Ok(agent.startup)
     }
 
     fn attach(&mut self, request: Request) {
@@ -637,9 +685,166 @@ fn capabilities() -> Value {
         "supportsConfigurationDoneRequest": true,
         "supportsTerminateRequest": true,
         "supportTerminateDebuggee": true,
-        "supportsSetVariable": false,
+        "supportsConditionalBreakpoints": true,
+        "supportsHitConditionalBreakpoints": true,
+        "supportsLogPoints": true,
+        "supportsSetVariable": true,
         "supportsEvaluateForHovers": true,
         "supportsStepBack": false,
         "exceptionBreakpointFilters": []
     })
+}
+
+// The AVM keeps the first connection of a database and gives only a warning (1012) for a second
+// `-db` of the same name, so a connection of the command (a `-db`, a `-pf` file or a `PROSTARTUP`
+// file, which the AVM reads before the command line) would shadow the agent's.
+const COMMAND_CONNECTS: &str = "oxabl: the command also has -db, -pf, PROSTARTUP or --env-file \
+    words (or sets PROSTARTUP with no value), and they come before the agent's. The AVM keeps the \
+    first connection of a database and only warns about the second, so the command's connection \
+    wins over the agent's.\n";
+
+// The AVM gives the options that come before a `-db` to that connection, so a user and a password
+// of the command reach the first database of the agent.
+const COMMAND_USER: &str = "oxabl: the command has -U or -P words, and they come before the \
+    agent's. The AVM gives the options that come before a -db to that connection, so they can \
+    reach the first database of the agent.\n";
+
+// The debugger puts `-p <wrapper>` after the agent's words (`debuggee::plan_with`), and the AVM
+// takes the last value of `-p`, so a `-p` in a file that this machine cannot read changes nothing.
+// What such a file can still set is not known here.
+const UNREAD_PARAMETER_FILE: &str = "oxabl: a -pf file of the agent was not read here, so its \
+    connections are not in the number found, and the debugger cannot show what else it sets. A -p \
+    in it cannot change the program: the debugger puts -p <wrapper> after the agent's words, and \
+    the AVM takes the last -p.\n";
+
+// The options of `docker exec` and `podman exec` that take the next word as their value.
+const EXEC_VALUE_WORDS: [&str; 8] = [
+    "-e",
+    "--env",
+    "-u",
+    "--user",
+    "-w",
+    "--workdir",
+    "--env-file",
+    "--detach-keys",
+];
+
+// The index of the container name in a `docker exec` or `podman exec` command: the first word
+// after the options of `exec`. `None` for any other command, or when no name follows.
+fn container_name_at(command: &[String]) -> Option<usize> {
+    let program = command.first()?.rsplit('/').next()?;
+    if !matches!(program, "docker" | "podman") || command.get(1).map(String::as_str) != Some("exec")
+    {
+        return None;
+    }
+    let mut at = 2;
+    while at < command.len() {
+        let word = command[at].as_str();
+        if !word.starts_with('-') {
+            return Some(at);
+        }
+        at += if EXEC_VALUE_WORDS.contains(&word) {
+            2
+        } else {
+            1
+        };
+    }
+    None
+}
+
+// The options of a command that stay in front of the agent's words, each with its value, without
+// the program (`-p <wrapper>`) and without the words of a container command before the container
+// name (the options of `docker exec`, which the AVM does not see). The AVM gives an option that
+// comes before a `-db` to that connection, so each can apply to the agent's first database.
+fn options_before_agent(command: &[String]) -> Vec<String> {
+    let mut options = Vec::new();
+    let mut at = container_name_at(command).map_or(0, |name| name + 1);
+    while at < command.len() {
+        let word = &command[at];
+        let value = command
+            .get(at + 1)
+            .filter(|next| !next.starts_with('-') && !next.is_empty());
+        at += 1;
+        if !word.starts_with('-') || word.len() < 2 {
+            continue;
+        }
+        let Some(value) = value else {
+            options.push(word.clone());
+            continue;
+        };
+        at += 1;
+        if word != "-p" {
+            options.push(format!("{word} {value}"));
+        }
+    }
+    options
+}
+
+// True when the words of a command can set `PROSTARTUP` for the AVM: a word `PROSTARTUP=<file>`,
+// a `PROSTARTUP` with no value after `-e` or `--env`, the forms `--env=PROSTARTUP` and
+// `-ePROSTARTUP`, and any `--env-file` (a file of variables that nothing reads here).
+fn command_sets_prostartup(command: &[String]) -> bool {
+    command.iter().enumerate().any(|(at, word)| {
+        let after_env = at > 0 && matches!(command[at - 1].as_str(), "-e" | "--env");
+        word.contains("PROSTARTUP=")
+            || word.starts_with("--env=PROSTARTUP")
+            || word.starts_with("-ePROSTARTUP")
+            || (word == "PROSTARTUP" && after_env)
+            || word == "--env-file"
+            || word.starts_with("--env-file=")
+    })
+}
+
+// What a launch with `pasoe` tells the editor about the words that come before or after the
+// agent's and can change which database connects or which program runs.
+fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<String> {
+    let has = |wanted: &[&str]| {
+        arguments
+            .command
+            .iter()
+            .any(|word| wanted.contains(&word.as_str()))
+    };
+    let prostartup =
+        arguments.env.contains_key("PROSTARTUP") || command_sets_prostartup(&arguments.command);
+    let mut warnings = Vec::new();
+    if has(&["-db", "-pf"]) || prostartup {
+        warnings.push(COMMAND_CONNECTS.to_string());
+    }
+    if has(&["-U", "-P"]) {
+        warnings.push(COMMAND_USER.to_string());
+    }
+    let options = options_before_agent(&arguments.command);
+    if !options.is_empty() {
+        warnings.push(format!(
+            "oxabl: these words of the command stay in front of the agent's words and can apply \
+             to the agent's first database (the AVM gives an option that comes before a -db to \
+             that connection): {}\n",
+            options.join(" ")
+        ));
+    }
+    if agent.parameter_files.iter().any(|file| !file.readable) {
+        warnings.push(UNREAD_PARAMETER_FILE.to_string());
+    }
+    warnings
+}
+
+// What the editor is told about the agent that a launch read. A `-pf` file that this machine
+// cannot read is counted: its connections are not in the number of connections found.
+fn pasoe_summary(agent: &pasoe::Agent) -> String {
+    let unread = agent
+        .parameter_files
+        .iter()
+        .filter(|file| !file.readable)
+        .count();
+    format!(
+        "oxabl: the agent of {} in {}: PROPATH of {} entries ({}), {} startup words ({}), \
+         {} database connections found, {unread} -pf files not read here\n",
+        agent.application,
+        agent.file,
+        agent.propath.len(),
+        agent.propath_from,
+        agent.startup.len(),
+        agent.startup_from.as_deref().unwrap_or("none"),
+        agent.connections.len()
+    )
 }

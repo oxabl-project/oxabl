@@ -525,6 +525,31 @@ fn r_code_shows_its_source_when_the_propath_has_it_and_the_breakpoint_is_confirm
     dap.disconnect();
 }
 
+fn rcode_session(project: &Project) -> Dap {
+    let local = project.dir.path().to_string_lossy().into_owned();
+    let mut dap = Dap::spawn();
+    let mut arguments = project.launch_arguments(cases::RCODE);
+    arguments["propath"] = json!([local]);
+    start(&mut dap, arguments);
+    dap
+}
+
+#[test]
+fn a_hit_count_in_rcode_skips_the_stop() {
+    let project = Project::new();
+    let mut dap = rcode_session(&project);
+    cases::a_hit_count_in_rcode_skips_the_stop(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
+#[test]
+fn a_logpoint_in_rcode_writes_and_never_stops() {
+    let project = Project::new();
+    let mut dap = rcode_session(&project);
+    cases::a_logpoint_in_rcode_writes_and_never_stops(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
 #[test]
 fn a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoint_is_there() {
     let project = Project::new();

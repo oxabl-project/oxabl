@@ -41,11 +41,13 @@ const NODE_JOBS: [(&str, &str); 3] = [
 
 /// Crates with code that differs by platform, or that the Windows binary needs a `cfg` for:
 /// a change builds the Windows binary. The umbrella crate selects it through the release area.
-const WINDOWS_CRATES: [&str; 9] = [
+const WINDOWS_CRATES: [&str; 11] = [
     "oxabl_common",
     "oxabl_build",
     "oxabl_build_remote",
     "oxabl_daemon",
+    "oxabl_dap",
+    "oxabl_debug",
     "oxabl_daemon_protocol",
     "oxabl_lsp",
     "oxabl_pipeline",
@@ -1218,6 +1220,8 @@ mod tests {
             "crates/oxabl_build/src/lib.rs",
             "crates/oxabl/tests/check_cli.rs",
             "crates/oxabl_preprocessor/src/lib.rs",
+            "crates/oxabl_dap/src/ports.rs",
+            "crates/oxabl_debug/src/lib.rs",
         ] {
             assert!(
                 select_paths(&[path]).jobs.contains("windows-binary"),

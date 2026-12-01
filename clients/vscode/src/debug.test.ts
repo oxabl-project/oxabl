@@ -12,6 +12,9 @@ const state = vi.hoisted(() => ({
   trusted: true,
   /** What the person answers to the next question; `undefined` is Escape. */
   answer: "Debug" as string | undefined,
+  /** When set, the answer to a question is `decide(detail)`, and every question waits for `hold`. */
+  decide: undefined as ((detail: string) => string | undefined) | undefined,
+  hold: undefined as Promise<void> | undefined,
   questions: [] as { message: string; detail: string }[],
   messages: [] as string[],
   started: [] as unknown[],
@@ -34,7 +37,10 @@ vi.mock("vscode", () => ({
     showWarningMessage: async (message: string, options?: { detail?: string }) => {
       if (options?.detail !== undefined) {
         state.questions.push({ message, detail: options.detail });
-        return state.answer;
+        if (state.hold) {
+          await state.hold;
+        }
+        return state.decide ? state.decide(options.detail) : state.answer;
       }
       state.messages.push(message);
       return undefined;
@@ -88,12 +94,28 @@ function launchJson(program: string, command?: string[]): string {
 
 const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
-function writeBinary(options: { adapter?: boolean; fail?: string; command?: string[] } = {}) {
-  const { adapter = true, fail, command } = options;
+/** What `oxabl debug-adapter --read-pasoe` does in the script: print `agent`, fail, or (`false`) not exist in this binary. */
+type PasoeScript = { agent: unknown } | { fail: string } | false;
+
+function writeBinary(options: { adapter?: boolean; fail?: string; command?: string[]; pasoe?: PasoeScript } = {}) {
+  const { adapter = true, fail, command, pasoe = false } = options;
+  const adapterCase = !adapter
+    ? "echo \"unrecognized subcommand 'debug-adapter'\" >&2; exit 2"
+    : `case "$2" in
+      --help) ${pasoe === false ? "echo 'Usage: oxabl debug-adapter'" : "echo 'Usage: oxabl debug-adapter --read-pasoe <INSTANCE>'"}; exit 0 ;;
+      --read-pasoe) ${
+        pasoe === false
+          ? "exit 2"
+          : "fail" in pasoe
+            ? `printf '%s\\n' ${shellQuote(`oxabl debug-adapter: ${pasoe.fail}`)} >&2; exit 2`
+            : `printf '%s\\n' ${shellQuote(JSON.stringify(pasoe.agent))}`
+      } ;;
+      *) exit 0 ;;
+    esac`;
   const script = `#!/bin/sh
 echo "$*" >> ${JSON.stringify(log)}
 case "$1" in
-  debug-adapter) ${adapter ? "exit 0" : "echo \"unrecognized subcommand 'debug-adapter'\" >&2; exit 2"} ;;
+  debug-adapter) ${adapterCase} ;;
   run)
     ${fail ? `printf '%s\\n' ${shellQuote(`error: ${fail}`)} >&2; exit 3` : ""}
     prog=""
@@ -135,6 +157,8 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => {
   state.trusted = true;
   state.answer = "Debug";
+  state.decide = undefined;
+  state.hold = undefined;
   state.questions.length = 0;
   state.messages.length = 0;
   state.started.length = 0;
@@ -533,5 +557,261 @@ describe("F5 and the play button", () => {
       await debuggerOfAbl.debugActiveFile();
     }
     expect(state.started).toEqual([]);
+  });
+});
+
+describe("two sessions that start together", () => {
+  const own = { ...base, command: ["_progres", "-b", "-pf", "db.pf", "-p", "{wrapper}"] };
+  const at = (debuggerOfAbl: Debugger, program: string, config: Record<string, unknown> = {}) =>
+    debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...own, cwd: project, program: path.join(project, "src", program), ...config });
+
+  /** Holds every question until `release` is called, so that the sessions overlap. */
+  function holdQuestions(): () => void {
+    let release = () => {};
+    state.hold = new Promise<void>((resolve) => (release = resolve));
+    return release;
+  }
+
+  it("ask one question for one command, and both start", async () => {
+    const debuggerOfAbl = make();
+    const release = holdQuestions();
+    const first = at(debuggerOfAbl, "a.p");
+    const second = at(debuggerOfAbl, "b.p");
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    // The second session joins the question that is open: it is the same command.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(state.questions).toHaveLength(1);
+    release();
+    expect(await first).toMatchObject({ program: path.join(project, "src", "a.p") });
+    expect(await second).toMatchObject({ program: path.join(project, "src", "b.p") });
+    expect(state.questions).toHaveLength(1);
+    // The answer is kept, as it is for a session that starts alone.
+    expect(await at(debuggerOfAbl, "c.p")).not.toBeNull();
+    expect(state.questions).toHaveLength(1);
+  });
+
+  it("both stay out when the person refuses the one question", async () => {
+    const debuggerOfAbl = make();
+    state.answer = undefined;
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p"), at(debuggerOfAbl, "b.p")]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect(await both).toEqual([null, null]);
+    // A refusal is not kept: the next launch asks again.
+    state.answer = "Debug";
+    state.hold = undefined;
+    expect(await at(debuggerOfAbl, "a.p")).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+  });
+
+  it("ask their own question for another command, and an answer for one never approves the other", async () => {
+    const debuggerOfAbl = make();
+    state.decide = (detail) => (detail.includes("kill-the-first") ? "Debug" : undefined);
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p", { terminateCommand: ["kill-the-first", "{pid}"] }), at(debuggerOfAbl, "b.p", { terminateCommand: ["kill-the-second", "{pid}"] })]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(2));
+    release();
+    const [first, second] = await both;
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    // Only the approved command is remembered.
+    state.hold = undefined;
+    state.decide = undefined;
+    expect(await at(debuggerOfAbl, "a.p", { terminateCommand: ["kill-the-first", "{pid}"] })).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+    expect(await at(debuggerOfAbl, "b.p", { terminateCommand: ["kill-the-second", "{pid}"] })).not.toBeNull();
+    expect(state.questions).toHaveLength(3);
+  });
+
+  it("ask at every launch when a -pf file cannot be read, also when they start together", async () => {
+    const debuggerOfAbl = make();
+    const config = { command: ["_progres", "-pf", "/in/the/container.pf", "-p", "{wrapper}"] };
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p", config), at(debuggerOfAbl, "b.p", config)]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect((await both).every((one) => one !== null)).toBe(true);
+    // No approval is kept: a later session asks.
+    state.hold = undefined;
+    expect(await at(debuggerOfAbl, "a.p", config)).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+  });
+
+  it("attach to another host with the same host and port ask once", async () => {
+    const debuggerOfAbl = make();
+    const attach = { type: "oxabl", request: "attach", name: "Attach", host: "build.example", port: 24700 };
+    state.answer = "Attach";
+    const release = holdQuestions();
+    const both = Promise.all([
+      debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...attach, cwd: project }),
+      debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...attach, cwd: project }),
+    ]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect((await both).every((one) => one !== null)).toBe(true);
+    expect(state.questions).toHaveLength(1);
+  });
+});
+
+describe("a launch with the agent of a PASOE instance", () => {
+  let instance: string;
+  let properties: string;
+  let connect: string;
+  const pasoe = () => ({ instance, application: "erp" });
+  const agent = () => ({
+    file: properties,
+    fileSha256: "a".repeat(64),
+    application: "erp",
+    sessionManager: "erp",
+    sections: [{ name: "AppServer.Agent.erp", line: 3 }],
+    propath: [`${project}/agent-code`, "/psc/dlc/tty"],
+    propathFrom: "[AppServer.Agent.erp] line 3",
+    startupParameters: ["-T", "/tmp", "-pf", connect, "-P", "****"],
+    startupFrom: "[AppServer.SessMgr.erp] line 7",
+    parameterFiles: [{ path: connect, readable: true, sha256: "1".repeat(64) }],
+    connections: [{ text: "-db main -H dbhost -S 1000", source: connect }],
+    variables: [],
+    workDir: null,
+    notes: [],
+  });
+  const resolve = (debuggerOfAbl: Debugger, config: Record<string, unknown> = {}) =>
+    debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...base, program: path.join(project, "src", "a.p"), pasoe: pasoe(), ...config });
+
+  beforeEach(() => {
+    instance = path.join(dir, "instance");
+    fs.mkdirSync(path.join(instance, "conf"), { recursive: true });
+    properties = path.join(instance, "conf", "openedge.properties");
+    fs.writeFileSync(properties, "[AppServer]\n");
+    connect = path.join(dir, "connect.pf");
+    fs.writeFileSync(connect, "-db main -H dbhost -S 1000\n");
+    writeBinary({ pasoe: { agent: agent() } });
+  });
+
+  it("reads the agent, shows what it read in the question, and gives the adapter the pasoe field with no PROPATH of oxabl.toml", async () => {
+    const config = await resolve(make());
+    expect(calls()).toContain(`debug-adapter --read-pasoe ${instance} --application erp`);
+    expect(state.questions).toHaveLength(1);
+    const detail = state.questions[0].detail;
+    expect(detail).toContain("The PASOE agent of erp");
+    expect(detail).toContain(`agent PROPATH ([AppServer.Agent.erp] line 3, after the propath entries of the configuration): ${project}/agent-code, /psc/dlc/tty`);
+    expect(detail).toContain("database connection: -db main -H dbhost -S 1000");
+    expect(detail).toContain("-P '****'");
+    // The command of oxabl.toml had `-pf db.pf`: the agent connects the databases, so it is left out, and the question says so.
+    expect(detail).toContain(`Left out of the command of oxabl.toml, because the agent's parameters connect the databases (the AVM keeps the first connection of a database): -pf ${path.join(project, "db.pf")}`);
+    expect(detail).not.toContain("also holds -db or -pf");
+    expect(config).toMatchObject({ pasoe: pasoe(), command: expect.arrayContaining(["{wrapper}"]) });
+    expect((config as unknown as { command: string[] }).command).not.toContain("-pf");
+    expect(config).not.toHaveProperty("propath");
+  });
+
+  it("gives the adapter the hash of the instance file that the person was shown", async () => {
+    const config = (await resolve(make())) as unknown as { pasoe: Record<string, unknown> };
+    expect(config.pasoe).toEqual({ ...pasoe(), expectSha256: "a".repeat(64), expectParameterFiles: { [connect]: "1".repeat(64) } });
+  });
+
+  it("gives the adapter the state of each -pf file as the question showed it: the hash of a file that was read, null for one that was not", async () => {
+    writeBinary({
+      pasoe: {
+        agent: {
+          ...agent(),
+          parameterFiles: [
+            { path: connect, readable: true, sha256: "1".repeat(64) },
+            { path: "/in/the/container.pf", readable: false, why: "cannot open it" },
+          ],
+        },
+      },
+    });
+    const config = (await resolve(make())) as unknown as { pasoe: { expectParameterFiles: Record<string, string | null> } };
+    expect(config.pasoe.expectParameterFiles).toEqual({ [connect]: "1".repeat(64), "/in/the/container.pf": null });
+  });
+
+  it("refuses a command of oxabl.toml whose -db has an option that it does not know, before it asks", async () => {
+    writeBinary({ command: ["_progres", "-b", "-db", "main", "-U", "me", "-p", "a.p"], pasoe: { agent: agent() } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.questions).toHaveLength(0);
+    expect(state.messages.join("\n")).toContain("-U");
+  });
+
+  it("starts nothing when the person refuses", async () => {
+    state.answer = undefined;
+    expect(await resolve(make())).toBeNull();
+    expect(state.questions).toHaveLength(1);
+  });
+
+  it("asks again when the instance file, a -pf file of the agent or the agent itself changes, and not before", async () => {
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(1);
+    // The binary read the files: a changed instance file has another hash in its answer, and so does a changed -pf file.
+    writeBinary({ pasoe: { agent: { ...agent(), fileSha256: "b".repeat(64) } } });
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(2);
+    writeBinary({ pasoe: { agent: { ...agent(), fileSha256: "b".repeat(64), parameterFiles: [{ path: connect, readable: true, sha256: "2".repeat(64) }] } } });
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(3);
+    writeBinary({ pasoe: { agent: { ...agent(), propath: ["/elsewhere"] } } });
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(4);
+    expect(state.questions[3].detail).toContain("/elsewhere");
+  });
+
+  it("asks at every launch, and says why, when a -pf file of the agent cannot be read on this machine", async () => {
+    writeBinary({ pasoe: { agent: { ...agent(), parameterFiles: [{ path: "/in/the/container.pf", readable: false, why: "cannot open it" }] } } });
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(2);
+    expect(state.questions[1].detail).toContain("/in/the/container.pf of the agent cannot be read on this machine");
+  });
+
+  it("does not read a -pf path of the agent on this machine: the binary read it, with its path mapped, and its hash is in the answer", async () => {
+    // The path is the AVM's; no such file is here. The file was read under the instance, and the answer has its hash.
+    writeBinary({ pasoe: { agent: { ...agent(), parameterFiles: [{ path: "/psc/wrk/erp/conf/x.pf", readable: true, sha256: "3".repeat(64) }] } } });
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(1);
+    expect(state.questions[0].detail).not.toContain("cannot be read on this machine");
+  });
+
+  it("works with a command of launch.json, runs no oxabl run, and puts the entries of propath before the agent's", async () => {
+    const config = await resolve(make(), { command: ["_progres", "-b", "-p", "{wrapper}"], cwd: project, propath: ["/mine"] });
+    expect(calls().filter((call) => call.startsWith("run"))).toEqual([]);
+    expect(config).toMatchObject({ propath: ["/mine"], pasoe: pasoe() });
+    expect(state.questions[0].detail).toContain(`propath (for {propath}): /mine,${project}/agent-code,/psc/dlc/tty`);
+  });
+
+  it("says why when the instance cannot be read, and asks nothing and runs no oxabl run", async () => {
+    writeBinary({ pasoe: { fail: "the application gamma is not in applications=erp of [AppServer]" } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("the application gamma is not in applications=erp");
+    expect(state.messages.join("\n")).not.toContain("oxabl debug-adapter:");
+    expect(state.questions).toHaveLength(0);
+    expect(calls().filter((call) => call.startsWith("run"))).toEqual([]);
+  });
+
+  it("says to update oxabl for a binary that cannot read an instance, and an answer it does not know", async () => {
+    writeBinary();
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("--read-pasoe");
+    state.messages.length = 0;
+    writeBinary({ pasoe: { agent: { nothing: true } } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("Update the extension");
+    expect(state.questions).toHaveLength(0);
+  });
+
+  it("refuses a pasoe field that is not well formed before it runs anything", async () => {
+    expect(await resolve(make(), { pasoe: { instance: "relative", application: "erp" } })).toBeNull();
+    expect(state.messages.join("\n")).toContain("pasoe.instance");
+    expect(calls()).toEqual([]);
+  });
+
+  it("starts nothing in an untrusted workspace", async () => {
+    state.trusted = false;
+    expect(await resolve(make())).toBeNull();
+    expect(calls()).toEqual([]);
   });
 });

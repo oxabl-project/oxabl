@@ -24,8 +24,13 @@ pub struct LaunchArguments {
     pub cwd: Option<String>,
     /// The work directory as the AVM sees it, for `{root}`. Default: `cwd`.
     pub root: Option<String>,
+    /// Entries of the PROPATH, as the AVM names them. With `pasoe`, they go in front of the
+    /// PROPATH of the agent.
     pub propath: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Run with the PROPATH, the startup parameters and the database connections of the agent of
+    /// a PASOE instance, read from its `openedge.properties`.
+    pub pasoe: Option<PasoeArguments>,
     /// Where the adapter writes the wrapper program, on this machine. Default: a new directory
     /// in the temporary directory.
     pub wrapper_path: Option<String>,
@@ -51,6 +56,29 @@ pub struct LaunchArguments {
     pub path_mappings: Vec<PathMapping>,
     pub local_root: Option<String>,
     pub remote_root: Option<String>,
+}
+
+/// The agent of a PASOE instance whose settings a launch takes (`docs/design/debugger.md`, "PASOE
+/// code in a classic session"). A field that is not here is an error: the reader names it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasoeArguments {
+    /// The instance directory on this machine. The file is `conf/openedge.properties` in it.
+    pub instance: String,
+    /// The ABL application, a name of `applications` in the section `[AppServer]`.
+    pub application: String,
+    /// The instance directory as the AVM sees it (`${CATALINA_BASE}`). Default: `instance`.
+    pub avm_instance: Option<String>,
+    /// Values for the `${NAME}` references of the file that the reader cannot know.
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+    /// The SHA-256 of `openedge.properties` that the person approved. A client that asks before it
+    /// launches sets it, and the launch fails when the file has changed since.
+    pub expect_sha256: Option<String>,
+    /// The `-pf` files of the agent that the person was shown, each with the SHA-256 that this
+    /// client read, or `null` for a file that the client could not read. The launch fails when
+    /// the files that it reads now are not these, with these hashes and these `null`s.
+    pub expect_parameter_files: Option<BTreeMap<String, Option<String>>>,
 }
 
 /// One pair of the path map: a directory of the editor and the same directory as the AVM sees it.
@@ -137,8 +165,31 @@ pub struct SourceArguments {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceBreakpoint {
     pub line: u32,
+    /// A condition in the adapter's own small language. It is never sent to the AVM.
+    #[serde(default)]
+    pub condition: Option<String>,
+    /// `= n`, `>= n` or `% n`.
+    #[serde(default)]
+    pub hit_condition: Option<String>,
+    /// A message with `{expression}` parts. A breakpoint with one logs and never stops.
+    #[serde(default)]
+    pub log_message: Option<String>,
+}
+
+impl SourceBreakpoint {
+    /// A breakpoint with no rule, as the old `lines` form has.
+    #[must_use]
+    pub fn at(line: u32) -> SourceBreakpoint {
+        SourceBreakpoint {
+            line,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -177,6 +228,14 @@ pub struct VariablesArguments {
     pub filter: Option<String>,
     pub start: Option<u64>,
     pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SetVariableArguments {
+    pub variables_reference: i64,
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

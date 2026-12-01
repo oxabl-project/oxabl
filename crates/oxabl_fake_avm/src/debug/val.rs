@@ -13,6 +13,8 @@ pub enum Val {
     Bool(bool),
     /// The id of an object.
     Obj(u32),
+    /// The id of a handle (a query or a buffer).
+    Handle(u32),
 }
 
 /// A literal of the source: a number, a quoted string, `TRUE`, `FALSE`, `YES`, `NO` or `?`.
@@ -122,6 +124,7 @@ pub fn wire(value: &Val, class: Option<&str>) -> String {
             let inner = format!("\"{}\"", escaped(text));
             format!("\u{12}{}{inner}", inner.chars().count())
         }
+        Val::Handle(id) => id.to_string(),
         Val::Obj(id) => format!("{id}  (Class {})", class.unwrap_or("Progress.Lang.Object")),
     }
 }

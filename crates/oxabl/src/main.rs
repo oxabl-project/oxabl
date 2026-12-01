@@ -571,7 +571,30 @@ enum Cli {
     /// `launch` starts an AVM from a command list and stops it when the editor
     /// ends the session. `attach` connects to an AVM that runs with
     /// `-debugReady <port>`. The standard output carries only protocol messages.
-    DebugAdapter,
+    ///
+    /// With `--read-pasoe`, it serves no editor: it reads the agent of a PASOE
+    /// instance (the PROPATH, the startup parameters and the database
+    /// connections that a `launch` with `pasoe` would take), prints what it
+    /// read as JSON and exits. It reads files only.
+    DebugAdapter {
+        /// The directory of a PASOE instance: the file read is
+        /// `<INSTANCE>/conf/openedge.properties`.
+        #[arg(long, value_name = "INSTANCE", requires = "application")]
+        read_pasoe: Option<PathBuf>,
+
+        /// The ABL application of the instance (a name of `applications`).
+        #[arg(long, value_name = "NAME", requires = "read_pasoe")]
+        application: Option<String>,
+
+        /// The instance directory as the AVM sees it, for `${CATALINA_BASE}`
+        /// (default: the instance directory).
+        #[arg(long, value_name = "PATH", requires = "read_pasoe")]
+        avm_instance: Option<String>,
+
+        /// A value for a `${NAME}` reference in the file, as `NAME=VALUE`. Repeat it.
+        #[arg(long = "variable", value_name = "NAME=VALUE", requires = "read_pasoe")]
+        variables: Vec<String>,
+    },
 
     /// Check for a newer oxabl release and install it.
     // Hidden: the advertised surface stays at the commands every build has,
@@ -1211,7 +1234,18 @@ fn dispatch(cli: Cli) -> ExitCode {
         }),
         Cli::Lsp => run_lsp(),
         Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
-        Cli::DebugAdapter => run_debug_adapter(),
+        Cli::DebugAdapter {
+            read_pasoe: Some(instance),
+            application,
+            avm_instance,
+            variables,
+        } => run_read_pasoe(
+            &instance,
+            application.as_deref().unwrap_or_default(),
+            avm_instance.as_deref(),
+            &variables,
+        ),
+        Cli::DebugAdapter { .. } => run_debug_adapter(),
         Cli::SelfUpdate {
             check,
             json,
@@ -1364,6 +1398,49 @@ fn run_lsp() -> ExitCode {
         Err(e) => {
             eprintln!("oxabl lsp: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints the agent that `oxabl_dap::pasoe` reads, as JSON, for a client that shows it before it
+/// starts the adapter. The exit code is 2 with a message on the standard error when the file
+/// cannot be read as the agent of the application.
+fn run_read_pasoe(
+    instance: &Path,
+    application: &str,
+    avm_instance: Option<&str>,
+    variables: &[String],
+) -> ExitCode {
+    let mut named = std::collections::BTreeMap::new();
+    for variable in variables {
+        let Some((name, value)) = variable.split_once('=') else {
+            eprintln!("oxabl debug-adapter: --variable wants NAME=VALUE, not {variable}");
+            return ExitCode::from(2);
+        };
+        named.insert(name.to_string(), value.to_string());
+    }
+    let request = oxabl_dap::pasoe::Request {
+        instance,
+        application,
+        avm_instance,
+        variables: &named,
+        expect_sha256: None,
+        expect_parameter_files: None,
+    };
+    match oxabl_dap::pasoe::resolve(&request) {
+        Ok(agent) => match serde_json::to_string(&agent) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("oxabl debug-adapter: {error}");
+                ExitCode::from(2)
+            }
+        },
+        Err(error) => {
+            eprintln!("oxabl debug-adapter: {error}");
+            ExitCode::from(2)
         }
     }
 }

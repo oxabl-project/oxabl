@@ -534,7 +534,24 @@ fn windows_binary(context: &Context) -> Job {
                 ]),
             )
             .needing(PWSH),
+            debugger_tests_build(),
         ],
+    )
+}
+
+// The debugger crates have code for Unix only; their tests must still build on Windows.
+fn debugger_tests_build() -> Step {
+    step(
+        "build the tests of the debugger crates",
+        Command::cargo(&[
+            "test",
+            "-p",
+            "oxabl_dap",
+            "-p",
+            "oxabl_debug",
+            "--locked",
+            "--no-run",
+        ]),
     )
 }
 

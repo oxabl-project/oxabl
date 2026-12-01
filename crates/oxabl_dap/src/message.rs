@@ -127,6 +127,19 @@ impl<W: Write> Output<W> {
         self.event("output", json!({"category": category, "output": text}));
     }
 
+    /// Output that belongs to a line of a file, as a log message does.
+    pub fn output_at(&mut self, category: &str, text: &str, path: &str, line: u32) {
+        self.event(
+            "output",
+            json!({
+                "category": category,
+                "output": text,
+                "source": {"path": path},
+                "line": line,
+            }),
+        );
+    }
+
     fn send(&mut self, mut message: Map<String, Value>) {
         if self.broken {
             return;

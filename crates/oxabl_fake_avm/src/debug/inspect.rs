@@ -81,7 +81,17 @@ fn visible_members<'a>(machine: &'a Machine, id: u32, own_class: &str) -> Vec<(O
         return Vec::new();
     };
     let mut out = Vec::new();
+    // The members of the class of the frame and of its bases: a method of a base class does not
+    // list the members of a derived class of its object (observed on 12.8.9).
+    let top = machine.world.objects[object]
+        .layers
+        .iter()
+        .position(|entry| entry.class == own_class)
+        .unwrap_or(usize::MAX);
     for (layer, entry) in machine.world.objects[object].layers.iter().enumerate() {
+        if layer > top {
+            break;
+        }
         for (index, slot) in entry.slots.iter().enumerate() {
             if slot.visibility != Visibility::Private || entry.class == own_class {
                 let owner = Owner {
@@ -369,7 +379,7 @@ fn members_of(machine: &Machine, id: u32, class: &str) -> String {
 }
 
 // A watched expression: its type, access and value in the selected frame.
-fn watched(
+pub(super) fn watched(
     machine: &Machine,
     ctx: Option<usize>,
     expression: &str,
@@ -410,7 +420,7 @@ fn watched(
     (ty, access, value_text(machine, &value))
 }
 
-fn field_type(machine: &Machine, ctx: usize, expression: &str) -> Option<String> {
+pub(super) fn field_type(machine: &Machine, ctx: usize, expression: &str) -> Option<String> {
     let (buffer, field) = expression.split_once('.')?;
     let source = machine.stack.get(ctx)?.source;
     let table = machine.sources[source].decls.table_of_buffer(buffer)?;
