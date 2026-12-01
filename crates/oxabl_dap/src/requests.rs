@@ -84,8 +84,9 @@ impl<W: Write> Adapter<W> {
         };
         let all = stops::frames(&rows, wrapper.as_deref());
         let indexes = stops::visible_indexes(&rows, wrapper.as_deref());
+        let methods = stops::method_indexes(&rows, wrapper.as_deref());
         if let Ok(session) = self.session() {
-            session.vars.keep_visible_frames(indexes);
+            session.vars.keep_visible_frames(indexes, methods);
         }
         let total = all.len();
         let from = usize::try_from(arguments.start_frame.unwrap_or(0)).unwrap_or(usize::MAX);

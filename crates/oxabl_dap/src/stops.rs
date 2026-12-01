@@ -42,14 +42,16 @@ pub fn is_wrapper(path: &str, wrapper: Option<&str>) -> bool {
     wrapper.is_some_and(|name| file_name(path) == name)
 }
 
+// A member of a class is in a class file: the AVM lists its object with the frame.
+fn is_member_of_class(frame: &StackFrame) -> bool {
+    frame.source_file.ends_with(".cls")
+}
+
 // The name of a frame: the procedure or method, with its class for a class, and the program for
 // a main block.
 fn frame_name(frame: &StackFrame) -> String {
     let program = file_name(&frame.program);
-    match (
-        frame.procedure.as_str(),
-        frame.source_file.ends_with(".cls"),
-    ) {
+    match (frame.procedure.as_str(), is_member_of_class(frame)) {
         ("*NO_LABEL*", _) => program.to_string(),
         (procedure, true) => format!("{program}:{procedure}"),
         (procedure, false) => procedure.to_string(),
@@ -73,6 +75,15 @@ fn visible<'a>(
 #[must_use]
 pub fn visible_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> {
     visible(rows, wrapper).map(|(index, _)| index).collect()
+}
+
+/// The AVM indexes of the visible frames that are members of a class.
+#[must_use]
+pub fn method_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> {
+    visible(rows, wrapper)
+        .filter(|(_, row)| is_member_of_class(row))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The frames of a `stackTrace` response, the current one first, with the wrapper left out. The
@@ -200,6 +211,18 @@ mod tests {
         ];
         assert_eq!(visible_indexes(&between, wrapper), [0, 2]);
         assert_eq!(frames(&between, wrapper).len(), 2);
+    }
+
+    #[test]
+    fn the_frames_of_a_class_are_the_methods() {
+        let rows = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            row(false, "/w/Kid.cls", "Kid", "Greet", 14),
+            row(true, "/w/b.p", "/w/b.p", "sub1", 3),
+        ];
+        // The AVM counts from the newest: `sub1` is 0, `Greet` 1 and the main block 2.
+        assert_eq!(method_indexes(&rows, None), [1]);
+        assert_eq!(visible_indexes(&rows, None), [0, 1, 2]);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use std::fs;
 use common::dap::{Dap, Project};
 use common::variable_cases::{
     self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
-    IN_SUB1_LINE, IN_SUB2_LINE, RUN_SUB1_LINE, VALUES, named, reference_of, scopes, text,
-    variables,
+    IN_SUB1_LINE, IN_SUB2_LINE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES, named, reference_of,
+    scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -162,13 +162,13 @@ fn evaluate_refuses_what_is_not_a_read_and_never_sends_it_to_the_avm() {
 fn what_is_not_a_read_of_the_frame_is_refused_with_its_reason_and_never_sent() {
     let (mut dap, _project, log) = logged_session();
     cases::evaluate_not_sent(&mut dap);
-    // The only watch that the AVM got is the last one, `aBig[7]`.
+    // The AVM got no watch: an item of an array is read with `GET-ARRAY`.
     let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
-    let watches: Vec<&str> = sent
-        .lines()
-        .filter(|line| line.starts_with("watch"))
-        .collect();
-    assert_eq!(watches, ["watch aBig[7]"], "{sent}");
+    assert!(
+        sent.lines().all(|line| !line.starts_with("watch")),
+        "a watch was sent:\n{sent}"
+    );
+    assert!(sent.contains("GET-ARRAY aBig"), "{sent}");
     dap.disconnect();
 }
 
@@ -176,16 +176,12 @@ fn what_is_not_a_read_of_the_frame_is_refused_with_its_reason_and_never_sent() {
 fn a_hover_or_a_watch_never_runs_the_getter_of_a_property() {
     let (mut dap, _project, log) = logged_getter_session(GETTER_LINE);
     cases::a_hover_runs_no_getter(&mut dap);
-    // The AVM was asked only about the variables of the class that the view had shown.
+    // No watch was sent: the members of the object are answered from what the view showed, and
+    // the one `GET-CLASS-INFO` before the second opening is the person's.
     let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
-    let watches: Vec<&str> = sent
-        .lines()
-        .filter(|line| line.starts_with("watch"))
-        .collect();
-    assert_eq!(
-        watches,
-        ["watch oCounted:Runs", "watch oCounted:Plain"],
-        "{sent}"
+    assert!(
+        sent.lines().all(|line| !line.starts_with("watch")),
+        "a watch was sent:\n{sent}"
     );
     dap.disconnect();
 }
@@ -223,6 +219,7 @@ fn a_method_frame_is_listed_once_for_each_stop() {
 #[test]
 fn a_hover_over_a_name_needs_no_watch_and_the_watches_are_bounded() {
     let (mut dap, _project, log) = logged_session();
+    cases::open_frame(&mut dap);
     for _ in 0..3 {
         dap.ok(
             "evaluate",
@@ -378,5 +375,48 @@ fn a_session_that_cannot_select_the_newest_frame_again_ends() {
     dap.event("terminated");
     let next = dap.request("scopes", json!({"frameId": 1}));
     assert_eq!(next["success"], false, "{next}");
+    dap.disconnect();
+}
+
+#[test]
+fn a_hover_before_the_view_is_refused_and_another_context_reads_a_procedure_frame() {
+    let (mut dap, _project) = session_at(RUN_SUB1_LINE);
+    cases::a_hover_before_the_view_is_refused(&mut dap);
+    dap.disconnect();
+}
+
+#[test]
+fn nothing_lists_the_frame_of_a_method_but_the_view() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, GETTER);
+    stop_at(&mut dap, &project, "Counted.cls", IN_PEEK_LINE);
+    cases::nothing_lists_the_frame_of_a_method_but_the_view(&mut dap);
+    dap.disconnect();
+}
+
+#[test]
+fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property() {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let mut arguments = project.launch_arguments(SHARE);
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, SHARE, SHARE_LINE);
+    cases::a_watch_is_never_read_in_a_frame_where_its_name_is_a_property(&mut dap);
+    // The AVM got the two watches of the dataset's attributes, and no other.
+    let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
+    let watches: Vec<&str> = sent
+        .lines()
+        .filter(|line| line.starts_with("watch"))
+        .collect();
+    assert_eq!(
+        watches,
+        ["watch dsShared:NUM-BUFFERS", "watch dsShared:NUM-RELATIONS"],
+        "{sent}"
+    );
     dap.disconnect();
 }

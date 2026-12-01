@@ -23,7 +23,7 @@ pub use expr::{EXPRESSION_CHARS_MAX, validate};
 pub use item::{Element, Expand, Item, items_of_reply};
 pub use read::{FrameData, Watches};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, VecDeque};
 
 /// The references that one stop can hand out.
 pub const HANDLES_MAX: usize = 4096;
@@ -59,11 +59,17 @@ pub struct Handles {
     nodes: Vec<Node>,
     generation: u32,
     frames: BTreeMap<usize, FrameData>,
+    // The frames in the order this stop read them, the oldest first.
+    frame_order: VecDeque<usize>,
     // The members that the Variables view showed as data members (not properties), by frame and
-    // path in lower case: `evaluate` may read these (`read::plan`).
-    data_members: BTreeSet<(usize, String)>,
+    // path in lower case, with the item that the view showed: `evaluate` answers from these and
+    // never asks the AVM (`read::plan`).
+    data_members: BTreeMap<(usize, String), Item>,
     // The AVM index (newest is 0) of each frame that `stackTrace` shows, by position.
     visible: Option<Vec<usize>>,
+    // The AVM indexes of the frames whose source is a class: listing one runs the getters of
+    // its object.
+    method_frames: Vec<usize>,
 }
 
 impl Default for Handles {
@@ -72,8 +78,10 @@ impl Default for Handles {
             nodes: Vec::new(),
             generation: 1,
             frames: BTreeMap::new(),
-            data_members: BTreeSet::new(),
+            frame_order: VecDeque::new(),
+            data_members: BTreeMap::new(),
             visible: None,
+            method_frames: Vec::new(),
         }
     }
 }
@@ -83,8 +91,10 @@ impl Handles {
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.frames.clear();
+        self.frame_order.clear();
         self.data_members.clear();
         self.visible = None;
+        self.method_frames.clear();
         self.generation = if self.generation >= GENERATION_MAX {
             1
         } else {
@@ -137,25 +147,33 @@ impl Handles {
         self.frames.get(&frame)
     }
 
+    /// Keeps the lists of a frame. A full table drops the frame it has kept the longest, and only
+    /// that one: a stop that reads a frame again would run the getters of a method's object again.
     pub fn keep_frame(&mut self, frame: usize, data: FrameData) {
-        if self.frames.len() >= FRAMES_KEPT_MAX {
-            self.frames.clear();
+        if self.frames.insert(frame, data).is_none() {
+            self.frame_order.push_back(frame);
         }
-        self.frames.insert(frame, data);
-    }
-
-    /// Notes that the path is a data member in the frame (a variable of a class, which a read
-    /// cannot run code for).
-    pub fn note_data_member(&mut self, frame: usize, path: &str) {
-        if self.data_members.len() < HANDLES_MAX {
-            self.data_members.insert((frame, path.to_ascii_lowercase()));
+        while self.frames.len() > FRAMES_KEPT_MAX {
+            let Some(oldest) = self.frame_order.pop_front() else {
+                break;
+            };
+            self.frames.remove(&oldest);
         }
     }
 
+    /// Notes that the item is a data member of the frame (a variable of a class, which a read
+    /// cannot run code for), as the Variables view showed it. The item is at its path, `expr`.
+    pub fn note_data_member(&mut self, frame: usize, item: Item) {
+        let key = (frame, item.expr.to_ascii_lowercase());
+        if self.data_members.len() < HANDLES_MAX || self.data_members.contains_key(&key) {
+            self.data_members.insert(key, item);
+        }
+    }
+
+    /// The item that the Variables view showed for the path, when it is a data member.
     #[must_use]
-    pub fn is_data_member(&self, frame: usize, path: &str) -> bool {
-        self.data_members
-            .contains(&(frame, path.to_ascii_lowercase()))
+    pub fn data_member(&self, frame: usize, path: &str) -> Option<&Item> {
+        self.data_members.get(&(frame, path.to_ascii_lowercase()))
     }
 
     /// The AVM indexes of the visible frames, in the order of the ids that `stackTrace` gave.
@@ -164,8 +182,18 @@ impl Handles {
         self.visible.as_deref()
     }
 
-    pub fn keep_visible_frames(&mut self, indexes: Vec<usize>) {
+    /// Keeps the frames of the stack that the editor sees, and which of them are methods.
+    pub fn keep_visible_frames(&mut self, indexes: Vec<usize>, methods: Vec<usize>) {
         self.visible = Some(indexes);
+        self.method_frames = methods;
+    }
+
+    /// Whether the frame is a method, constructor or other member of a class. Its lists run the
+    /// getters of the object. A stack that was not read gives `None`.
+    #[must_use]
+    pub fn is_method_frame(&self, frame: usize) -> Option<bool> {
+        self.visible.as_ref()?;
+        Some(self.method_frames.contains(&frame))
     }
 }
 
@@ -220,16 +248,38 @@ mod tests {
     fn a_stop_keeps_its_frames_and_data_members_until_the_next_one() {
         let mut handles = Handles::default();
         handles.keep_frame(1, FrameData::default());
-        handles.note_data_member(1, "oHolder:Tag");
-        handles.keep_visible_frames(vec![0, 2]);
+        let tag = Item {
+            expr: "oHolder:Tag".into(),
+            ..Item::named("Tag", "x", Expand::None)
+        };
+        handles.note_data_member(1, tag);
+        handles.keep_visible_frames(vec![0, 2], vec![2]);
         assert!(handles.frame(1).is_some());
-        assert!(handles.is_data_member(1, "OHOLDER:TAG"));
-        assert!(!handles.is_data_member(2, "oHolder:Tag"));
+        assert!(handles.data_member(1, "OHOLDER:TAG").is_some());
+        assert!(handles.data_member(2, "oHolder:Tag").is_none());
         assert_eq!(handles.visible_frames(), Some(&[0, 2][..]));
+        assert_eq!(handles.is_method_frame(2), Some(true));
+        assert_eq!(handles.is_method_frame(0), Some(false));
         handles.clear();
         assert!(handles.frame(1).is_none());
-        assert!(!handles.is_data_member(1, "oHolder:Tag"));
+        assert!(handles.data_member(1, "oHolder:Tag").is_none());
         assert!(handles.visible_frames().is_none());
+        assert_eq!(handles.is_method_frame(2), None);
+    }
+
+    #[test]
+    fn a_full_table_of_frames_drops_the_oldest_frame_and_only_that_one() {
+        let mut handles = Handles::default();
+        for frame in 0..=FRAMES_KEPT_MAX {
+            handles.keep_frame(frame, FrameData::default());
+        }
+        assert!(handles.frame(0).is_none(), "the oldest frame went");
+        for frame in 1..=FRAMES_KEPT_MAX {
+            assert!(handles.frame(frame).is_some(), "frame {frame} stays");
+        }
+        // Keeping a frame again does not make it newer, and does not drop another.
+        handles.keep_frame(5, FrameData::default());
+        assert!(handles.frame(1).is_some());
     }
 
     #[test]

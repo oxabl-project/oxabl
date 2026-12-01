@@ -26,6 +26,10 @@ pub const GETTER: &str = "getter.p";
 pub const GETTER_LINE: u32 = 6;
 /// `iSeen = 1.` in `Counted:Peek`.
 pub const IN_PEEK_LINE: u32 = 12;
+/// The program that has a dataset, and whose method `ShareB:Probe` has a property named like it.
+pub const SHARE: &str = "share.p";
+/// `iSum = 1.` in `share.p`, before the call of `ShareB:Probe`.
+pub const SHARE_LINE: u32 = 7;
 
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
@@ -78,6 +82,12 @@ pub fn read_only(variable: &Value) -> bool {
     variable["presentationHint"]["attributes"]
         .as_array()
         .is_some_and(|attributes| attributes.contains(&json!("readOnly")))
+}
+
+/// Reads the lists of the newest frame, as the editor's Variables view does at each stop. A hover
+/// answers from the lists of this stop and never reads them itself.
+pub fn open_frame(dap: &mut Dap) {
+    scopes(dap, 1);
 }
 
 pub fn evaluate(dap: &mut Dap, expression: &str) -> Value {
@@ -289,6 +299,7 @@ pub fn procedure_parameters(dap: &mut Dap) {
 
 /// Stopped at `values.p` line 37.
 pub fn evaluate_references(dap: &mut Dap) {
+    open_frame(dap);
     assert_eq!(text(&evaluate(dap, "iCount"), "result"), "1");
     assert_eq!(text(&evaluate(dap, "  cText "), "result"), "\"alpha;beta\"");
     assert_eq!(text(&evaluate(dap, "aInt[2]"), "result"), "20");
@@ -320,8 +331,16 @@ pub fn evaluate_references(dap: &mut Dap) {
     assert_eq!(array["indexedVariables"], 3);
     let items = variables(dap, reference(&array));
     assert_eq!(text(&items[1], "value"), "20");
-    let object = evaluate(dap, "oHolder:Inner");
-    assert!(text(&object, "result").starts_with("HolderBase (id "));
+    // A hover shows the children of a value at once, and for an object that runs its getters: so
+    // the object of a hover has no reference. A watch shows it collapsed.
+    let hovered = evaluate(dap, "oHolder:Inner");
+    assert!(text(&hovered, "result").starts_with("HolderBase (id "));
+    assert_eq!(reference(&hovered), 0, "{hovered}");
+    let object = dap.ok(
+        "evaluate",
+        json!({"expression": "oHolder:Inner", "context": "watch"}),
+    );
+    assert!(reference(&object) > 0, "{object}");
     let members = variables(dap, reference(&object));
     assert_eq!(text(named(&members, "Memo"), "value"), "\"nested\"");
 
@@ -372,6 +391,7 @@ pub fn method_frames(dap: &mut Dap) {
 
 /// Stopped in `Holder:Describe`, line 15.
 pub fn evaluate_in_frames(dap: &mut Dap) {
+    open_frame(dap);
     for context in ["watch", "hover", "repl", "clipboard"] {
         let result = dap.ok(
             "evaluate",
@@ -422,25 +442,29 @@ pub fn evaluate_refusals(dap: &mut Dap) {
     assert_eq!(text(&value, "result"), "1");
 }
 
-/// Stopped at `values.p` line 37: each different reference that is not a name is a watch that
-/// the AVM keeps for good, so the adapter takes 64 and then refuses.
+/// Stopped at `values.p` line 37: each different field is a watch that the AVM keeps for good, so
+/// the adapter takes 64 and then refuses. An item of an array is read with `GET-ARRAY` and takes
+/// none.
 pub fn watch_bound(dap: &mut Dap) {
-    let mut accepted = 0;
+    open_frame(dap);
     for index in 1..=70 {
-        let response = dap.request("evaluate", json!({"expression": format!("aBig[{index}]")}));
-        if response["success"] == true {
-            accepted += 1;
-        } else {
-            assert!(
-                text(&response, "message").contains("64 different"),
-                "{response}"
-            );
+        let item = dap.ok("evaluate", json!({"expression": format!("aBig[{index}]")}));
+        assert_eq!(text(&item, "result"), "0");
+    }
+    let mut refused = 0;
+    for index in 1..=70 {
+        let response = dap.request(
+            "evaluate",
+            json!({"expression": format!("ttOrder.ordNum[{index}]")}),
+        );
+        if response["success"] == false && text(&response, "message").contains("64 different") {
+            refused += 1;
         }
     }
-    assert_eq!(accepted, 64);
+    assert_eq!(refused, 6, "64 of the 70 fields take a watch");
     // The same expression again costs no new watch.
-    let again = dap.ok("evaluate", json!({"expression": "aBig[1]"}));
-    assert_eq!(text(&again, "result"), "0");
+    let again = dap.request("evaluate", json!({"expression": "ttOrder.ordNum[1]"}));
+    assert!(!text(&again, "message").contains("64 different"), "{again}");
     // A name is still read after the limit.
     let name = dap.ok("evaluate", json!({"expression": "iCount"}));
     assert_eq!(text(&name, "result"), "1");
@@ -467,6 +491,7 @@ pub fn table_parameter(dap: &mut Dap) {
 /// Stopped at `values.p` line 37. What the adapter does not send, and why: the AVM reads a watch
 /// in the program, and the message names the reason.
 pub fn evaluate_not_sent(dap: &mut Dap) {
+    open_frame(dap);
     let cases = [
         // A name that is not in the lists has no value, and a keyword or a class name used to
         // take one of the watches that the AVM cannot remove.
@@ -515,9 +540,24 @@ pub fn evaluate_not_sent(dap: &mut Dap) {
 pub fn a_hover_runs_no_getter(dap: &mut Dap) {
     let scopes = scopes(dap, 1);
     let locals = variables(dap, reference_of(&scopes, "Locals"));
-    let object = reference(named(&locals, "oCounted"));
+    // The hover of an object variable. VS Code shows the children of a hover as a tree and asks
+    // for them at once, which is `GET-CLASS-INFO`: so the answer has no reference to ask.
+    let hover = evaluate(dap, "oCounted");
+    assert!(
+        text(&hover, "result").starts_with("Counted (id "),
+        "{hover}"
+    );
+    assert_eq!(reference(&hover), 0, "{hover}");
+    let children = dap.request(
+        "variables",
+        json!({"variablesReference": reference(&hover)}),
+    );
+    assert_ne!(children["success"], true, "{children}");
+
     // Opening the object lists its properties with their values: the getter runs once. The
-    // row of `Runs` comes before the row of `Hits`, so it shows the count from before.
+    // row of `Runs` comes before the row of `Hits`, so it shows the count from before: the
+    // hover and the request that followed it ran nothing.
+    let object = reference(named(&locals, "oCounted"));
     let first = variables(dap, object);
     assert_eq!(text(named(&first, "Runs"), "value"), "0");
     assert_eq!(text(named(&first, "Hits"), "value"), "1");
@@ -535,13 +575,14 @@ pub fn a_hover_runs_no_getter(dap: &mut Dap) {
             assert!(message.contains("variable of its class"), "{message}");
         }
     }
-    // A variable of the class is read, as often as the editor asks, and runs nothing.
+    // A variable of the class is answered from what the view showed, as often as the editor
+    // asks, and the AVM is not asked.
     for _ in 0..3 {
         let runs = dap.ok(
             "evaluate",
             json!({"expression": "oCounted:Runs", "context": "hover"}),
         );
-        assert_eq!(text(&runs, "result"), "1");
+        assert_eq!(text(&runs, "result"), "0");
         let plain = dap.ok("evaluate", json!({"expression": "oCounted:Plain"}));
         assert_eq!(text(&plain, "result"), "\"plain\"");
     }
@@ -553,6 +594,7 @@ pub fn a_hover_runs_no_getter(dap: &mut Dap) {
 
 /// Stopped at `getter.p` line 6. A handle gives its attributes, and no method.
 pub fn a_handle_gives_no_method(dap: &mut Dap) {
+    open_frame(dap);
     for member in ["DELETE-ME", "GET-NEXT", "BUFFER-RELEASE", "NoSuchMember"] {
         let response = dap.request(
             "evaluate",
@@ -587,4 +629,93 @@ pub fn a_method_frame_is_listed_once_for_each_stop(dap: &mut Dap) {
     let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Runs"), "value"), "1");
     assert_eq!(text(named(&members, "Hits"), "value"), "2");
+}
+
+/// Stopped at `values.p` line 37, with no `scopes` request yet. A hover answers from the lists
+/// of this stop and never reads them; another context reads the lists of a frame that is not a
+/// method.
+pub fn a_hover_before_the_view_is_refused(dap: &mut Dap) {
+    let hover = dap.request(
+        "evaluate",
+        json!({"expression": "iCount", "context": "hover"}),
+    );
+    assert_eq!(hover["success"], false, "{hover}");
+    assert!(
+        text(&hover, "message").contains("open the Variables view"),
+        "{hover}"
+    );
+    let watch = dap.ok(
+        "evaluate",
+        json!({"expression": "iCount", "context": "watch"}),
+    );
+    assert_eq!(text(&watch, "result"), "1");
+    assert_eq!(text(&evaluate(dap, "iCount"), "result"), "1");
+}
+
+/// Stopped in `Counted:Peek`, line 12, with no `scopes` request yet. The AVM runs the getter of
+/// each property of the object when it lists the frame of a method, so no evaluate lists it: the
+/// first read of the lists is the person's, and it finds the count at 0.
+pub fn nothing_lists_the_frame_of_a_method_but_the_view(dap: &mut Dap) {
+    for context in ["hover", "watch", "repl", "clipboard"] {
+        for frame in [None, Some(1)] {
+            let mut arguments = json!({"expression": "iSeen", "context": context});
+            if let Some(frame) = frame {
+                arguments["frameId"] = json!(frame);
+            }
+            let response = dap.request("evaluate", arguments);
+            assert_eq!(response["success"], false, "{context} {frame:?}");
+            assert!(
+                text(&response, "message").contains("open the Variables view"),
+                "{response}"
+            );
+        }
+    }
+    let first = scopes(dap, 1);
+    let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "0");
+    assert_eq!(text(named(&members, "Hits"), "value"), "1");
+    // With the lists read, the hover answers from them.
+    assert_eq!(text(&evaluate(dap, "iSeen"), "result"), "0");
+}
+
+/// Stopped at `share.p` line 7. The AVM keeps a watch for the session and reads every watch
+/// again, in the frame that is selected, at each `show watch`. `dsShared` is a dataset here, and
+/// a property that counts its getter's runs in `ShareB:Probe`: a read there that sent a watch
+/// would run it. The adapter refuses every read that needs a watch while a watched name is a
+/// property in the frame.
+pub fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property(dap: &mut Dap) {
+    let main = scopes(dap, 1);
+    let datasets = variables(dap, reference_of(&main, "Datasets"));
+    let attributes = variables(dap, reference(named(&datasets, "dsShared")));
+    assert_eq!(text(named(&attributes, "NUM-BUFFERS"), "value"), "1");
+
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.step("stepIn")["reason"], "step");
+    assert_eq!(dap.frames()[0].0, "ShareB:Probe");
+    // The lists of the method run the getter once. `Runs` shows the count from before.
+    let top = scopes(dap, 1);
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "0");
+    assert_eq!(text(named(&members, "dsShared"), "value"), "1");
+    // A handle of the method has attributes that are watches: the AVM would read the old watch
+    // of `dsShared:NUM-BUFFERS` in this frame too, where `dsShared` is the property.
+    for context in ["hover", "watch", "repl", "clipboard"] {
+        let response = dap.request(
+            "evaluate",
+            json!({"expression": "hLocal:NAME", "context": context}),
+        );
+        assert_eq!(response["success"], false, "{context}: {response}");
+        let message = text(&response, "message");
+        assert!(
+            message.contains("dsshared") && message.contains("property"),
+            "{context}: {message}"
+        );
+    }
+    // The next stop lists the frame again: the getter ran once more for that list and for
+    // nothing else, so the refused reads sent no command.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "1");
+    assert_eq!(text(named(&members, "dsShared"), "value"), "2");
 }

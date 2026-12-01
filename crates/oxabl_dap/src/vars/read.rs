@@ -27,16 +27,35 @@ pub const WATCHES_MAX: usize = 64;
 pub const DATASET_WATCHES_MAX: usize = 16;
 
 /// The expressions that this session has handed to `watch`.
+///
+/// The AVM keeps a watch for the life of the session and reads it again, in the frame that is
+/// selected then, at every `show watch`. A watch that names a variable of a procedure would run
+/// a getter in the frame of a method where that name is a property. So the session also keeps the
+/// root name of each watch, and a read checks that name against the lists of the frame it is
+/// about to read in (`bind`).
 #[derive(Debug, Default)]
 pub struct Watches {
     seen: BTreeSet<String>,
     datasets: BTreeSet<String>,
+    roots: BTreeSet<String>,
+    bound: Bound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Budget {
     Evaluate,
     Dataset,
+}
+
+/// What the lists of the frame in the next read say about the watches the session already holds.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Bound {
+    /// Nobody has checked a frame: a read fails closed.
+    #[default]
+    Unchecked,
+    Clear,
+    /// The name of the watched root that is a property in the frame.
+    Property(String),
 }
 
 impl Watches {
@@ -49,6 +68,37 @@ impl Watches {
         match budget {
             Budget::Evaluate => (&mut self.seen, WATCHES_MAX),
             Budget::Dataset => (&mut self.datasets, DATASET_WATCHES_MAX),
+        }
+    }
+
+    /// Checks the watches of the session against the lists of the frame that the next read is
+    /// about. Call it before each `evaluate` or `children` that may read a watch. With no lists
+    /// (`None`) the frame is not known and the next read is refused.
+    pub fn bind(&mut self, frame: Option<&FrameData>) {
+        self.bound = match frame {
+            None => Bound::Unchecked,
+            Some(data) => self
+                .roots
+                .iter()
+                .find(|root| {
+                    data.variable(root)
+                        .is_some_and(|row| row.kind != MemberKind::Variable)
+                })
+                .map_or(Bound::Clear, |root| Bound::Property(root.clone())),
+        };
+    }
+
+    // The reason that a read in the bound frame is refused: the AVM would read every watch of the
+    // session in that frame, and a getter would run.
+    fn refusal(&self) -> Option<String> {
+        match &self.bound {
+            Bound::Clear => None,
+            Bound::Unchecked => Some("the frame was not checked for watches".to_string()),
+            Bound::Property(root) => Some(format!(
+                "{root} is watched, and in this frame it is a property: the AVM reads every watch \
+                 again at each read, and the getter would run. Watches cannot be removed, so no \
+                 expression can be read in this frame"
+            )),
         }
     }
 }
@@ -80,9 +130,9 @@ pub struct Scopes {
 pub struct Children {
     pub items: Vec<Item>,
     pub total: usize,
-    /// The paths of the children that are data members and not properties: reading one of them
-    /// runs no code.
-    pub data_members: Vec<String>,
+    /// The children that are data members and not properties, all of them and not only the page:
+    /// the view keeps them, and `evaluate` answers from them (reading one runs no code).
+    pub data_members: Vec<Item>,
 }
 
 const OBJECT_ROOT: &str = "Progress.Lang.Object";
@@ -151,17 +201,27 @@ impl FrameData {
         }
     }
 
-    /// The paths of the members of `THIS-OBJECT` that are variables and not properties.
+    /// The members of `THIS-OBJECT` that are variables and not properties, as the scope shows
+    /// them.
     #[must_use]
-    pub fn this_object_data_members(&self) -> Vec<String> {
+    pub fn this_object_data_members(&self) -> Vec<Item> {
         let Some(start) = members_start(&self.variables) else {
             return Vec::new();
         };
         self.variables[start..]
             .iter()
             .filter(|row| row.kind == MemberKind::Variable)
-            .map(|row| format!("THIS-OBJECT:{}", row.name))
+            .map(|row| Item::from_variable(row, "THIS-OBJECT:"))
             .collect()
+    }
+
+    // A local of the frame: a variable of a procedure or main block, or a local of a method (the
+    // rows before the members of `THIS-OBJECT`). A local is never a property.
+    fn local(&self, name: &str) -> Option<&Variable> {
+        let end = members_start(&self.variables).unwrap_or(self.variables.len());
+        self.variables[..end]
+            .iter()
+            .find(|variable| variable.name.eq_ignore_ascii_case(name))
     }
 
     fn parameter(&self, name: &str) -> Option<&Parameter> {
@@ -339,16 +399,16 @@ fn object<L: Link>(
     limit: usize,
 ) -> Result<Children, SessionError> {
     let info = client.class_info(expression, (depth > 0).then_some(depth))?;
-    let data_members = info
-        .members
-        .iter()
-        .filter(|member| member.kind == MemberKind::Variable)
-        .map(|member| format!("{expression}:{}", member.name))
-        .collect();
     let mut items: Vec<Item> = info
         .members
         .iter()
         .map(|member| Item::from_member(member, expression))
+        .collect();
+    let data_members = items
+        .iter()
+        .zip(&info.members)
+        .filter(|(_, member)| member.kind == MemberKind::Variable)
+        .map(|(item, _)| item.clone())
         .collect();
     if let Some(base) = &info.base {
         items.push(Item::base_class(base, expression, depth));
@@ -409,6 +469,9 @@ fn watch<L: Link>(
     expression: &str,
     budget: Budget,
 ) -> Result<Result<Watchpoint, String>, SessionError> {
+    if let Some(reason) = watches.refusal() {
+        return Ok(Err(reason));
+    }
     let rows = if watches.has(expression) {
         client.watchpoints()?
     } else {
@@ -424,6 +487,9 @@ fn watch<L: Link>(
         };
         let (seen, _) = watches.account(budget);
         seen.insert(expression.to_string());
+        if let Some((root, _)) = expression.split_once(':') {
+            watches.roots.insert(root.to_ascii_lowercase());
+        }
         rows
     };
     // A newer row is the one that holds the value now.
@@ -439,8 +505,17 @@ fn watch<L: Link>(
 pub enum Plan {
     /// The lists answer: no question is needed.
     Answer(Box<Item>),
-    /// The AVM reads it as a watch, and the form is one that the observations show runs no code.
+    /// The AVM reads it as a watch. Only a form that can never be a property in any frame (a
+    /// field of a buffer, an attribute of a handle or a dataset) is sent: a watch stays for the
+    /// session and the AVM reads it again in every frame.
     Watch,
+    /// An item of an array that is a variable, read with `GET-ARRAY` (a question that is asked
+    /// once and not kept).
+    ArrayItem {
+        array: String,
+        element: Element,
+        index: usize,
+    },
     /// The reason that the adapter does not send it.
     Refuse(String),
 }
@@ -488,18 +563,20 @@ fn not_in_frame(name: &str) -> Plan {
 
 /// Decides what to do with a valid expression (`expr::validate` passed it) in a frame.
 ///
-/// The AVM reads a watch in the program and again at every `show watch`. Observed on 12.8.9: it
-/// runs the getter of a property (`oHolder:Hits` ran its `GET` block at each read), and the
-/// static constructor and the static getters of a class that a path such as `Pkg.Stat:Prop`
-/// names. It runs no method that has no parentheses, and no keyword or function. So a watch is
-/// sent only for a name of the frame, an item of an array, a field of a buffer of the frame, an
-/// attribute of a handle or a dataset of the frame, and a path of members that the Variables view
-/// showed as variables of their classes (a variable cannot run code, and the AVM does not say
-/// which member is a property unless it lists the class, which reads every property of it).
+/// Observed on 12.8.9: the AVM runs the getter of a property at each read (`watch`, `show watch`,
+/// `GET-CLASS-INFO`, `list variables` in a method), and the static constructor and the static
+/// getters of a class that a path such as `Pkg.Stat:Prop` names. It runs no method that has no
+/// parentheses, and no keyword or function. It keeps a watch for the session and reads every
+/// watch again, in the frame that is selected, at each `show watch` (the experiment of "What a
+/// read runs", 9). So a name that was safe in one frame can be a property in another.
+///
+/// A watch is therefore sent only for a form that cannot be a property in any frame: a field of a
+/// buffer, and an attribute of a handle or a dataset that the frame lists as a local or a
+/// parameter. Everything else is answered from the lists of the frame and from what the Variables
+/// view showed (a member of an object, only when the view showed it as a variable), or refused.
 #[must_use]
 pub fn plan(data: &FrameData, handles: &Handles, frame: usize, expression: &str) -> Plan {
     match expr::classify(expression) {
-        Reference::Name { name, indexed } => plan_name(data, name, indexed),
         Reference::Field { buffer } => {
             if data.is_buffer(buffer) {
                 Plan::Watch
@@ -509,34 +586,69 @@ pub fn plan(data: &FrameData, handles: &Handles, frame: usize, expression: &str)
                 ))
             }
         }
-        Reference::Members { parts } => plan_members(data, handles, frame, &parts),
         Reference::Qualified => Plan::Refuse(
             "a qualified name or a class path is not read: it can load a class and run its \
              static code"
                 .to_string(),
         ),
+        _ => match split_index(expression) {
+            Some((array, index)) => plan_item(plan_reference(data, handles, frame, array), index),
+            None => plan_reference(data, handles, frame, expression),
+        },
     }
 }
 
-fn plan_name(data: &FrameData, name: &str, indexed: bool) -> Plan {
-    if indexed {
-        // An item of an array that is a variable or a parameter. An array property would run its
-        // getter.
-        let array = match (data.variable(name), data.parameter(name)) {
-            (Some(variable), _) => variable.kind == MemberKind::Variable && variable.extent != 0,
-            (None, Some(parameter)) => parameter.extent != 0,
-            (None, None) => return not_in_frame(name),
-        };
-        return if array {
-            Plan::Watch
-        } else {
-            Plan::Refuse(format!(
-                "{name} is not an array variable, so its items are not read"
-            ))
-        };
+// `name[3]` as `name` and 3. The index is a number: `expr::validate` refuses anything else.
+fn split_index(text: &str) -> Option<(&str, usize)> {
+    let inner = text.strip_suffix(']')?;
+    let (array, index) = inner.rsplit_once('[')?;
+    Some((array, index.parse().unwrap_or(usize::MAX)))
+}
+
+fn plan_reference(data: &FrameData, handles: &Handles, frame: usize, text: &str) -> Plan {
+    match expr::classify(text) {
+        Reference::Name { name, .. } => plan_name(data, name),
+        Reference::Members { parts } => plan_members(data, handles, frame, &parts),
+        Reference::Field { .. } | Reference::Qualified => not_in_frame(text),
     }
-    // A name that the lists show is answered from them, as the scopes show it: the value is the
-    // one that the AVM listed when the frame was read.
+}
+
+// An item of an array that the lists or the view show as a variable or a parameter. An array
+// property would run its getter, so it is refused.
+fn plan_item(array: Plan, index: usize) -> Plan {
+    let Plan::Answer(item) = array else {
+        return array;
+    };
+    match item.expand {
+        Expand::Array {
+            expr,
+            element,
+            extent,
+        } if item.kind == "data" => {
+            if (1..=extent).contains(&index) {
+                Plan::ArrayItem {
+                    array: expr,
+                    element,
+                    index,
+                }
+            } else {
+                Plan::Refuse(format!("{} has {extent} items, not {index}", item.name))
+            }
+        }
+        Expand::Array { .. } => Plan::Refuse(format!(
+            "{} is an array property, so its items are not read: the getter would run",
+            item.name
+        )),
+        _ => Plan::Refuse(format!(
+            "{} is not an array variable, so its items are not read",
+            item.name
+        )),
+    }
+}
+
+// A name that the lists show is answered from them, as the scopes show it: the value is the one
+// that the AVM listed when the frame was read.
+fn plan_name(data: &FrameData, name: &str) -> Plan {
     if let Some(parameter) = data.parameter(name) {
         return Plan::Answer(Box::new(Item::from_parameter(parameter)));
     }
@@ -564,24 +676,12 @@ fn plan_name(data: &FrameData, name: &str, indexed: bool) -> Plan {
 fn plan_members(data: &FrameData, handles: &Handles, frame: usize, parts: &[&str]) -> Plan {
     let root_part = parts.first().copied().unwrap_or("");
     let root = base_name(root_part);
-    let refuse_unknown = |path: &str| {
-        Plan::Refuse(format!(
-            "{path} is not known to be a variable of its class: expand its object in the \
-             Variables view first (a property can run its code when it is read)"
-        ))
-    };
     let this_object = root.eq_ignore_ascii_case("THIS-OBJECT");
     // A handle or a dataset takes one attribute.
     let one_member = parts.len() == 2 && !root_part.contains('[') && !parts[1].contains('[');
     if !this_object {
-        if let Some(variable) = data.variable(root) {
-            if variable.type_name.eq_ignore_ascii_case("HANDLE") {
-                return plan_attribute(one_member, parts, "a handle", &HANDLE_ATTRIBUTES);
-            }
-        } else if let Some(parameter) = data.parameter(root) {
-            if parameter.type_name.eq_ignore_ascii_case("HANDLE") {
-                return plan_attribute(one_member, parts, "a handle", &HANDLE_ATTRIBUTES);
-            }
+        if is_handle(data, root) {
+            return plan_handle(data, root, one_member, parts);
         }
         if data.is_dataset(root) {
             return plan_attribute(one_member, parts, "a dataset", &DATASET_READ_ATTRIBUTES);
@@ -601,16 +701,52 @@ fn plan_members(data: &FrameData, handles: &Handles, frame: usize, parts: &[&str
             ));
         }
     }
-    // Every member of the path must be a data member that the view showed.
-    let mut path = root_part.to_string();
-    for part in &parts[1..] {
+    plan_view(handles, frame, root_part, &parts[1..])
+}
+
+fn is_handle(data: &FrameData, name: &str) -> bool {
+    match (data.variable(name), data.parameter(name)) {
+        (Some(variable), _) => variable.type_name.eq_ignore_ascii_case("HANDLE"),
+        (None, Some(parameter)) => parameter.type_name.eq_ignore_ascii_case("HANDLE"),
+        (None, None) => false,
+    }
+}
+
+// An attribute of a handle that is a local variable or a parameter. A handle that is a member of
+// `THIS-OBJECT` can be a property: its getter would run when the AVM reads the handle.
+fn plan_handle(data: &FrameData, root: &str, one_member: bool, parts: &[&str]) -> Plan {
+    let local = data
+        .local(root)
+        .is_some_and(|variable| variable.kind == MemberKind::Variable);
+    if local || (data.variable(root).is_none() && data.parameter(root).is_some()) {
+        return plan_attribute(one_member, parts, "a handle", &HANDLE_ATTRIBUTES);
+    }
+    Plan::Refuse(format!(
+        "{root} is a member of THIS-OBJECT, so it can be a property and its getter would run: \
+         an attribute is read only for a handle that is a local variable or a parameter"
+    ))
+}
+
+// A member path that the Variables view showed: every member of it must be a variable of its
+// class, and the answer is the item that the view showed for the last one.
+fn plan_view(handles: &Handles, frame: usize, root: &str, members: &[&str]) -> Plan {
+    let mut path = root.to_string();
+    let mut last = None;
+    for part in members {
         let member = format!("{path}:{}", base_name(part));
-        if !handles.is_data_member(frame, &member) {
-            return refuse_unknown(&member);
-        }
+        let Some(item) = handles.data_member(frame, &member) else {
+            return Plan::Refuse(format!(
+                "{member} is not known to be a variable of its class: expand its object in the \
+                 Variables view first (a property can run its code when it is read)"
+            ));
+        };
+        last = Some(item);
         path = format!("{path}:{part}");
     }
-    Plan::Watch
+    match last {
+        Some(item) => Plan::Answer(Box::new(item.clone())),
+        None => not_in_frame(root),
+    }
 }
 
 fn plan_attribute(one_member: bool, parts: &[&str], what: &str, allowed: &[&str]) -> Plan {
@@ -622,6 +758,29 @@ fn plan_attribute(one_member: bool, parts: &[&str], what: &str, allowed: &[&str]
         )),
         _ => Plan::Refuse(format!("only one attribute of {what} is read")),
     }
+}
+
+/// The item that `plan` named with `Plan::ArrayItem`.
+///
+/// # Errors
+///
+/// A `SessionError` that ends the call; the inner `Err` is the reason that there is no value.
+pub fn array_item<L: Link>(
+    client: &mut Client<L>,
+    array: &str,
+    element: &Element,
+    index: usize,
+) -> Result<Result<Item, String>, SessionError> {
+    let rows = match client.array(array) {
+        Ok(rows) => rows,
+        Err(error) => return avm_text(client, error).map(Err),
+    };
+    let row = rows
+        .iter()
+        .find(|row| usize::try_from(row.index).ok() == Some(index));
+    Ok(row
+        .map(|row| Item::from_array_item(row, array, element))
+        .ok_or_else(|| format!("{array} has no item {index} in this frame")))
 }
 
 /// The value of an expression that `plan` said to watch, in the selected frame.
@@ -718,7 +877,9 @@ mod tests {
             variables: rows,
             ..FrameData::default()
         };
-        assert_eq!(data.this_object_data_members(), ["THIS-OBJECT:iStat"]);
+        let members = data.this_object_data_members();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].expr, "THIS-OBJECT:iStat");
     }
 
     #[test]
@@ -769,33 +930,89 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_watch_is_sent_only_for_a_root_that_the_frame_lists() {
-        let mut array = row("aInt", "INTEGER", None, MemberKind::Variable);
+    fn array_row(name: &str, kind: MemberKind) -> Variable {
+        let mut array = row(name, "INTEGER", None, kind);
         array.extent = 3;
-        let data = frame_with(vec![
-            array,
-            row("iCount", "INTEGER", None, MemberKind::Variable),
-            row("hQuery", "HANDLE", None, MemberKind::Variable),
-            row("oHolder", OBJECT_ROOT, Some("Holder"), MemberKind::Variable),
-        ]);
+        array.value = Value::Bare("[3]".into());
+        array
+    }
+
+    fn object_row(name: &str, kind: MemberKind) -> Variable {
+        row(name, OBJECT_ROOT, Some("Holder"), kind)
+    }
+
+    #[test]
+    fn a_name_is_answered_from_the_lists_and_an_unlisted_name_is_refused() {
+        let data = frame_with(vec![row("iCount", "INTEGER", None, MemberKind::Variable)]);
         let handles = Handles::default();
         let check = |text: &str| plan(&data, &handles, 0, text);
-        // A name the lists show is answered with no watch, and a name they do not show is not
-        // sent either: a keyword, a procedure or a class name has no value.
         assert!(matches!(check("iCount"), Plan::Answer(_)));
         assert!(matches!(check("ttOrder"), Plan::Answer(_)));
+        // A keyword, a procedure or a class name has no value, and is not sent.
         assert!(refusal(check("DEFINE")).contains("not a variable"));
         assert!(refusal(check("sub1")).contains("not a variable"));
-        // An item of an array and a field of a buffer of the frame.
-        assert!(is_watch(&check("aInt[2]")));
-        assert!(refusal(check("iCount[2]")).contains("not an array"));
         assert!(refusal(check("noSuch[2]")).contains("not a variable"));
-        assert!(is_watch(&check("ttOrder.ordNum")));
-        assert!(refusal(check("DICTDB.field")).contains("not a buffer"));
         // A class path would load the class and run its static constructor.
         assert!(refusal(check("Pkg.Stat:Prop")).contains("static"));
         assert!(refusal(check("noSuch:Prop")).contains("not a variable"));
+    }
+
+    #[test]
+    fn a_field_of_a_buffer_of_the_frame_is_the_one_watch_of_a_buffer() {
+        let data = frame_with(Vec::new());
+        let handles = Handles::default();
+        assert!(is_watch(&plan(&data, &handles, 0, "ttOrder.ordNum")));
+        assert!(is_watch(&plan(&data, &handles, 0, "ttOrder.ordNum[2]")));
+        let text = refusal(plan(&data, &handles, 0, "DICTDB.field"));
+        assert!(text.contains("not a buffer"), "{text}");
+    }
+
+    // A watch stays for the session and the AVM reads it again in every frame, so an item of an
+    // array is read with `GET-ARRAY` and never watched.
+    #[test]
+    fn an_item_of_an_array_variable_is_read_by_get_array_and_never_watched() {
+        let data = frame_with(vec![
+            array_row("aInt", MemberKind::Variable),
+            row("iCount", "INTEGER", None, MemberKind::Variable),
+        ]);
+        let handles = Handles::default();
+        let found = plan(&data, &handles, 0, "aInt[2]");
+        let Plan::ArrayItem {
+            array,
+            element,
+            index,
+        } = found
+        else {
+            panic!("not an array item: {found:?}");
+        };
+        assert_eq!((array.as_str(), index), ("aInt", 2));
+        assert_eq!(element, Element::Scalar("INTEGER".into()));
+        assert!(refusal(plan(&data, &handles, 0, "aInt[4]")).contains("3 items"));
+        assert!(refusal(plan(&data, &handles, 0, "aInt[0]")).contains("3 items"));
+        assert!(refusal(plan(&data, &handles, 0, "iCount[2]")).contains("not an array"));
+    }
+
+    #[test]
+    fn an_item_of_an_array_property_is_refused() {
+        let [next, prev] = root_links();
+        let data = frame_with(vec![next, prev, array_row("aProp", MemberKind::Property)]);
+        let handles = Handles::default();
+        let text = refusal(plan(&data, &handles, 0, "aProp[2]"));
+        assert!(text.contains("array property"), "{text}");
+        // THIS-OBJECT:aVar is a variable of the class, and is read once the view showed it.
+        let mut handles = Handles::default();
+        let data = frame_with(vec![
+            root_links()[0].clone(),
+            root_links()[1].clone(),
+            array_row("aVar", MemberKind::Variable),
+        ]);
+        for item in data.this_object_data_members() {
+            handles.note_data_member(0, item);
+        }
+        assert!(matches!(
+            plan(&data, &handles, 0, "THIS-OBJECT:aVar[3]"),
+            Plan::ArrayItem { index: 3, .. }
+        ));
     }
 
     #[test]
@@ -816,6 +1033,28 @@ mod tests {
     }
 
     #[test]
+    fn a_handle_that_is_a_member_of_this_object_gives_no_attribute() {
+        // A property that holds a handle runs its getter when the AVM reads the handle.
+        let [next, prev] = root_links();
+        let data = frame_with(vec![
+            row("hLocal", "HANDLE", None, MemberKind::Variable),
+            next,
+            prev,
+            row("hProp", "HANDLE", None, MemberKind::Property),
+            row("hData", "HANDLE", None, MemberKind::Variable),
+        ]);
+        let handles = Handles::default();
+        assert!(is_watch(&plan(&data, &handles, 0, "hLocal:NAME")));
+        for name in ["hProp", "hData"] {
+            let text = refusal(plan(&data, &handles, 0, &format!("{name}:NAME")));
+            assert!(text.contains("member of THIS-OBJECT"), "{name}: {text}");
+        }
+        // A row of a property in a list that has no members: still not a handle to read.
+        let data = frame_with(vec![row("hProp", "HANDLE", None, MemberKind::Property)]);
+        assert!(!is_watch(&plan(&data, &handles, 0, "hProp:NAME")));
+    }
+
+    #[test]
     fn a_dataset_gives_its_attributes_and_nothing_else() {
         let data = frame_with(Vec::new());
         let handles = Handles::default();
@@ -825,28 +1064,60 @@ mod tests {
     }
 
     #[test]
-    fn a_member_of_an_object_is_read_only_after_the_view_showed_it_as_a_variable() {
+    fn a_member_of_an_object_is_answered_from_the_view_and_never_watched() {
         let data = frame_with(vec![
-            row("oHolder", OBJECT_ROOT, Some("Holder"), MemberKind::Variable),
-            row("oProp", OBJECT_ROOT, Some("Holder"), MemberKind::Property),
+            object_row("oHolder", MemberKind::Variable),
+            object_row("oProp", MemberKind::Property),
         ]);
         let mut handles = Handles::default();
         let unknown = refusal(plan(&data, &handles, 0, "oHolder:Hits"));
         assert!(unknown.contains("expand its object"), "{unknown}");
-        // A property of the object: the view lists it with kind `P`, so it is never noted.
-        handles.note_data_member(0, "oHolder:Tag");
-        assert!(is_watch(&plan(&data, &handles, 0, "oHolder:Tag")));
-        assert!(is_watch(&plan(&data, &handles, 0, "OHOLDER:tag")));
+        // The view showed `Tag` as a variable of the class: the answer is the item it showed.
+        let tag = Item::from_variable(&row("Tag", "CHARACTER", None, MemberKind::Variable), "");
+        let tag = Item {
+            expr: "oHolder:Tag".into(),
+            value: "\"tag\"".into(),
+            ..tag
+        };
+        handles.note_data_member(0, tag);
+        for text in ["oHolder:Tag", "OHOLDER:tag"] {
+            let Plan::Answer(item) = plan(&data, &handles, 0, text) else {
+                panic!("{text} is not answered");
+            };
+            assert_eq!(item.value, "\"tag\"");
+        }
         assert!(!is_watch(&plan(&data, &handles, 0, "oHolder:Hits")));
         // Each member of a path must be known, and the frame is part of the key.
-        assert!(!is_watch(&plan(&data, &handles, 0, "oHolder:Inner:Memo")));
-        handles.note_data_member(0, "oHolder:Inner");
-        handles.note_data_member(0, "oHolder:Inner:Memo");
-        assert!(is_watch(&plan(&data, &handles, 0, "oHolder:Inner:Memo")));
-        assert!(!is_watch(&plan(&data, &handles, 1, "oHolder:Inner:Memo")));
+        assert!(refusal(plan(&data, &handles, 0, "oHolder:Inner:Memo")).contains("oHolder:Inner"));
+        for path in ["oHolder:Inner", "oHolder:Inner:Memo"] {
+            let item = Item::from_variable(&row("x", "CHARACTER", None, MemberKind::Variable), "");
+            handles.note_data_member(
+                0,
+                Item {
+                    expr: path.into(),
+                    ..item
+                },
+            );
+        }
+        assert!(matches!(
+            plan(&data, &handles, 0, "oHolder:Inner:Memo"),
+            Plan::Answer(_)
+        ));
+        assert!(!matches!(
+            plan(&data, &handles, 1, "oHolder:Inner:Memo"),
+            Plan::Answer(_)
+        ));
         // The object that a property holds runs the getter on the way to its members.
-        handles.note_data_member(0, "oProp:Tag");
-        assert!(!is_watch(&plan(&data, &handles, 0, "oProp:Tag")));
+        let item = Item::from_variable(&row("Tag", "CHARACTER", None, MemberKind::Variable), "");
+        handles.note_data_member(
+            0,
+            Item {
+                expr: "oProp:Tag".into(),
+                ..item
+            },
+        );
+        let text = refusal(plan(&data, &handles, 0, "oProp:Tag"));
+        assert!(text.contains("not an object"), "{text}");
     }
 
     #[test]
@@ -859,13 +1130,52 @@ mod tests {
             row("Memo", "CHARACTER", None, MemberKind::Property),
         ]);
         let mut handles = Handles::default();
-        for path in data.this_object_data_members() {
-            handles.note_data_member(0, &path);
+        for item in data.this_object_data_members() {
+            handles.note_data_member(0, item);
         }
-        assert!(is_watch(&plan(&data, &handles, 0, "THIS-OBJECT:Tag")));
-        assert!(!is_watch(&plan(&data, &handles, 0, "THIS-OBJECT:Memo")));
+        assert!(matches!(
+            plan(&data, &handles, 0, "THIS-OBJECT:Tag"),
+            Plan::Answer(_)
+        ));
+        // A property is never answered through THIS-OBJECT, and never watched.
+        assert!(
+            refusal(plan(&data, &handles, 0, "THIS-OBJECT:Memo")).contains("expand its object")
+        );
         // A property is shown from the list, as the scope shows it.
         assert!(matches!(plan(&data, &handles, 0, "Memo"), Plan::Answer(_)));
+    }
+
+    // The AVM reads every watch of a session in the frame it is on at each `show watch`.
+    #[test]
+    fn a_watch_that_names_a_property_in_the_frame_blocks_every_read_there() {
+        let (mut client, script) = scripted::stopped();
+        let mut watches = Watches::default();
+        // A watch of an attribute of the handle `hItem`, which is a local of a procedure.
+        script.feed(&["MSG_WATCHPOINTS;1;hItem:NAME;CHARACTER;0;R;\"x\";\n"]);
+        let procedure = frame_with(vec![row("hItem", "HANDLE", None, MemberKind::Variable)]);
+        watches.bind(Some(&procedure));
+        let first = evaluate(&mut client, &mut watches, "hItem:NAME");
+        assert!(matches!(first, Ok(Ok(_))), "{first:?}");
+        let sent = script.sent().len();
+        // In a method, `hItem` is a property: no command is sent, and the reason names it.
+        let [next, prev] = root_links();
+        let method = frame_with(vec![
+            next,
+            prev,
+            row("hItem", "HANDLE", None, MemberKind::Property),
+        ]);
+        watches.bind(Some(&method));
+        let blocked = evaluate(&mut client, &mut watches, "ttOrder.ordNum");
+        let Ok(Err(reason)) = blocked else {
+            panic!("a read in the frame was sent: {blocked:?}");
+        };
+        assert!(reason.contains("hitem"), "{reason}");
+        assert_eq!(script.sent().len(), sent, "the AVM was not asked");
+        // Where it is a variable again, the reads go on. A frame that was not checked blocks.
+        watches.bind(Some(&procedure));
+        assert_eq!(watches.refusal(), None);
+        watches.bind(None);
+        assert!(watches.refusal().is_some());
     }
 
     // The lists of a stopped session whose reply to a `break` is still due: the next error frame
@@ -910,7 +1220,9 @@ mod tests {
     fn an_error_frame_that_ends_the_session_is_not_the_text_of_a_watch() {
         let (mut client, script) = stopped_with_a_break_reply_due();
         script.feed(&["MSG_ERROR;\nboom (1)\n"]);
-        let found = evaluate(&mut client, &mut Watches::default(), "iCount");
+        let mut watches = Watches::default();
+        watches.bind(Some(&FrameData::default()));
+        let found = evaluate(&mut client, &mut watches, "iCount");
         assert!(
             matches!(found, Err(SessionError::Avm { .. })),
             "the error belongs to the session, not to the value: {found:?}"

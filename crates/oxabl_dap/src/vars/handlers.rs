@@ -15,6 +15,10 @@ use crate::stops;
 
 const NOT_STOPPED: &str = "the program is running";
 
+const NOT_READ: &str = "the variables of this frame were not read in this stop: open the Variables \
+    view first (the AVM runs the getter of each property of an object when it lists the frame of \
+    a method, so a hover or an evaluate does not)";
+
 // Reads the lists of a frame, once for each stop: the scopes and `evaluate` both need them, and
 // the AVM runs the getter of each property of the object of a frame when it lists the frame.
 // The members that the lists show as variables are the first that `evaluate` may read.
@@ -23,11 +27,29 @@ fn ensure_frame(session: &mut Session, frame: usize) -> Result<(), SessionError>
         return Ok(());
     }
     let data = read::at_frame(&mut session.client, frame, read::fetch_frame)?;
-    for path in data.this_object_data_members() {
-        session.vars.note_data_member(frame, &path);
+    for item in data.this_object_data_members() {
+        session.vars.note_data_member(frame, item);
     }
     session.vars.keep_frame(frame, data);
     Ok(())
+}
+
+// What `evaluate` does when it needs the lists of a frame that this stop has not read. A hover
+// never reads them, and nothing reads the lists of a method's frame: the AVM runs the getter of
+// each property of the object to list it ("The variables of a frame of a method"). The scopes
+// request, which the person's Variables view makes, is the one that reads them.
+fn frame_for_evaluate(
+    session: &mut Session,
+    frame: usize,
+    hover: bool,
+) -> Result<Result<(), String>, SessionError> {
+    if session.vars.frame(frame).is_some() {
+        return Ok(Ok(()));
+    }
+    if hover || session.vars.is_method_frame(frame) != Some(false) {
+        return Ok(Err(NOT_READ.to_string()));
+    }
+    ensure_frame(session, frame).map(Ok)
 }
 
 // A scope with its items, or nothing for an empty list.
@@ -132,25 +154,34 @@ fn require_stopped(session: &Session) -> Result<(), String> {
 }
 
 impl<W: Write> Adapter<W> {
+    // Reads the stack when no `stackTrace` did in this stop: the frame ids and the frames that are
+    // members of a class come from it.
+    fn ensure_stack(&mut self) -> Result<(), String> {
+        let session = self.session()?;
+        require_stopped(session)?;
+        if session.vars.visible_frames().is_some() {
+            return Ok(());
+        }
+        let rows = match session.client.stack() {
+            Ok(rows) => rows,
+            Err(error) => return Err(self.fail(error)),
+        };
+        let Ok(session) = self.session() else {
+            return Err("the session has ended".to_string());
+        };
+        let wrapper = session.wrapper.clone();
+        session.vars.keep_visible_frames(
+            stops::visible_indexes(&rows, wrapper.as_deref()),
+            stops::method_indexes(&rows, wrapper.as_deref()),
+        );
+        Ok(())
+    }
+
     // The AVM index (newest is 0) of the frame that `stackTrace` showed with this id. The ids are
     // positions in the list of the visible frames, so a frame that the editor never sees (the
     // wrapper) cannot be named, wherever it is in the stack.
     fn frame_of(&mut self, frame_id: i64) -> Result<usize, String> {
-        let session = self.session()?;
-        require_stopped(session)?;
-        if session.vars.visible_frames().is_none() {
-            let rows = match session.client.stack() {
-                Ok(rows) => rows,
-                Err(error) => return Err(self.fail(error)),
-            };
-            let Ok(session) = self.session() else {
-                return Err("the session has ended".to_string());
-            };
-            let wrapper = session.wrapper.clone();
-            session
-                .vars
-                .keep_visible_frames(stops::visible_indexes(&rows, wrapper.as_deref()));
-        }
+        self.ensure_stack()?;
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
         };
@@ -206,13 +237,14 @@ impl<W: Write> Adapter<W> {
                 }
                 let asked = (window.start, window.limit);
                 let watches = &mut session.watches;
+                watches.bind(session.vars.frame(frame));
                 let answer = read::at_frame(&mut session.client, frame, |client| {
                     read::children(client, watches, &expand, asked)
                 });
                 match answer {
-                    Ok(children) => {
-                        for path in &children.data_members {
-                            session.vars.note_data_member(frame, path);
+                    Ok(mut children) => {
+                        for item in std::mem::take(&mut children.data_members) {
+                            session.vars.note_data_member(frame, item);
                         }
                         (frame, children)
                     }
@@ -229,14 +261,20 @@ impl<W: Write> Adapter<W> {
     pub fn evaluate(&mut self, arguments: &Value) -> Result<Value, String> {
         let arguments: EvaluateArguments = args::read(arguments)?;
         let expression = expr::validate(&arguments.expression)?;
+        let hover = arguments.context.as_deref() == Some("hover");
         let frame = match arguments.frame_id {
             Some(frame_id) => self.frame_of(frame_id)?,
-            None => 0,
+            None => {
+                self.ensure_stack()?;
+                0
+            }
         };
         let session = self.session()?;
         require_stopped(session)?;
-        if let Err(error) = ensure_frame(session, frame) {
-            return Err(self.fail(error));
+        match frame_for_evaluate(session, frame, hover) {
+            Ok(Ok(())) => {}
+            Ok(Err(text)) => return Err(text),
+            Err(error) => return Err(self.fail(error)),
         }
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
@@ -249,8 +287,23 @@ impl<W: Write> Adapter<W> {
             Plan::Refuse(text) => return Err(text),
             Plan::Watch => {
                 let watches = &mut session.watches;
+                watches.bind(session.vars.frame(frame));
                 let answer = read::at_frame(&mut session.client, frame, |client| {
                     read::evaluate(client, watches, expression)
+                });
+                match answer {
+                    Ok(Ok(item)) => item,
+                    Ok(Err(text)) => return Err(text),
+                    Err(error) => return Err(self.fail(error)),
+                }
+            }
+            Plan::ArrayItem {
+                array,
+                element,
+                index,
+            } => {
+                let answer = read::at_frame(&mut session.client, frame, |client| {
+                    read::array_item(client, &array, &element, index)
                 });
                 match answer {
                     Ok(Ok(item)) => item,
@@ -262,7 +315,7 @@ impl<W: Write> Adapter<W> {
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
         };
-        Ok(evaluate_json(&mut session.vars, frame, &item))
+        Ok(evaluate_json(&mut session.vars, frame, item, hover))
     }
 }
 
@@ -279,7 +332,13 @@ fn page_of(items: Vec<Item>, window: &Window) -> Children {
     }
 }
 
-fn evaluate_json(handles: &mut Handles, frame: usize, item: &Item) -> Value {
+// A hover shows the children of a value as a tree and asks for them at once, with no click: for
+// an object that is `GET-CLASS-INFO`, which runs the getter of each property. So the object of
+// a hover has no reference and cannot open (the class is in its value).
+fn evaluate_json(handles: &mut Handles, frame: usize, mut item: Item, hover: bool) -> Value {
+    if hover && matches!(item.expand, Expand::Object { .. }) {
+        item.expand = Expand::None;
+    }
     let shown = item.to_json(handles, frame);
     let mut out = json!({
         "result": shown["value"],
