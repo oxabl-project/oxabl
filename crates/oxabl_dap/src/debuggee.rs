@@ -102,7 +102,9 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
 }
 
 /// As `plan`, with `startup` (the words of an agent's startup parameters) after the command and
-/// before `-debugReady`. The words are never read as placeholders.
+/// before `-debugReady`. The words are never read as placeholders. The AVM takes the last `-p`, and
+/// a `-pf` file that nobody read can hold one, so after the startup words the plan puts `-p
+/// <wrapper>` again: the wrapper always runs.
 ///
 /// # Errors
 ///
@@ -143,6 +145,9 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         .clone()
         .or_else(|| default_terminate_command(&argv));
     argv.extend(startup.iter().cloned());
+    if !startup.is_empty() {
+        argv.extend(["-p".to_string(), wrapper_avm.clone()]);
+    }
     argv.extend([
         "-debugReady".to_string(),
         port.to_string(),
@@ -930,6 +935,39 @@ mod tests {
         let plan = plan_with(&arguments, &startup(&["-T", "/a b/x;y"])).unwrap();
         assert!(plan.argv.contains(&"/a b/x;y".to_string()));
         plan.discard();
+    }
+
+    #[test]
+    fn startup_words_are_followed_by_the_wrapper_again_so_the_last_p_is_the_wrapper() {
+        let mut arguments = launch();
+        let words: Vec<String> = ["-T", "/tmp", "-pf", "/unread.pf"]
+            .iter()
+            .map(|word| word.to_string())
+            .collect();
+        let plan = plan_with(&arguments, &words).unwrap();
+        assert_eq!(
+            plan.argv[6..],
+            [
+                "-T",
+                "/tmp",
+                "-pf",
+                "/unread.pf",
+                "-p",
+                "/avm/w/oxabl_debug_wrapper.p",
+                "-debugReady",
+                "4321",
+                "-param",
+                "/w/a.p"
+            ]
+        );
+        let last_p = plan.argv.iter().rposition(|word| word == "-p").unwrap();
+        assert_eq!(plan.argv[last_p + 1], "/avm/w/oxabl_debug_wrapper.p");
+        plan.discard();
+        // With no startup words nothing is added.
+        arguments.port = Some(4321);
+        let plain = plan_with(&arguments, &[]).unwrap();
+        assert_eq!(plain.argv.iter().filter(|word| *word == "-p").count(), 1);
+        plain.discard();
     }
 
     #[test]

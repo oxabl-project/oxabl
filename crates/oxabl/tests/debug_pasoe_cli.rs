@@ -517,11 +517,13 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
         expected,
         "{argv:?}"
     );
-    assert_eq!(
-        argv[command_end + expected.len()],
-        "-debugReady",
-        "{argv:?}"
-    );
+    // The last `-p` is the wrapper again: a `-p` in a `-pf` file that nobody read cannot win.
+    let wrapper = argv[wrapper_at].clone();
+    let tail = &argv[command_end + expected.len()..];
+    assert_eq!(tail[..2], ["-p".to_string(), wrapper], "{argv:?}");
+    assert_eq!(tail[2], "-debugReady", "{argv:?}");
+    assert_eq!(tail[4], "-param", "{argv:?}");
+    assert_eq!(tail.len(), 6, "{argv:?}");
     dap.disconnect();
     assert_eq!(before, instance.snapshot(), "the instance was changed");
 }
@@ -739,7 +741,18 @@ fn a_launch_says_what_the_words_around_the_agents_can_do() {
     assert!(told.contains("PROSTARTUP words"), "{told}");
     assert!(told.contains("-U or -P words"), "{told}");
     assert!(
-        told.contains("a -p in it would change the program that runs"),
+        told.contains("A -p in it cannot change the program"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("the debugger would not stop"),
+        "the text must say only what is still true: {told}"
+    );
+    // The words of the command that stay in front of the agent's: -U me is one of them.
+    assert!(
+        told.contains("stay in front of the agent's words")
+            && told.contains("apply to the agent's first database")
+            && told.contains("-U me"),
         "{told}"
     );
     dap.disconnect();

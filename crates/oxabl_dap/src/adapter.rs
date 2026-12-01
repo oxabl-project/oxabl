@@ -338,7 +338,7 @@ impl<W: Write> Adapter<W> {
         let agent = pasoe::resolve(&request)?;
         self.out.output("console", &pasoe_summary(&agent));
         for warning in pasoe_warnings(arguments, &agent) {
-            self.out.output("console", warning);
+            self.out.output("console", &warning);
         }
         arguments.propath.extend(agent.propath.iter().cloned());
         Ok(agent.startup)
@@ -708,17 +708,46 @@ const COMMAND_USER: &str = "oxabl: the command has -U or -P words, and they come
     agent's. The AVM gives the options that come before a -db to that connection, so they can \
     reach the first database of the agent.\n";
 
-// The AVM takes the last value of `-p`. A `-pf` file of the agent comes after the command's
-// `-p <wrapper>`, so a `-p` in a file that this machine cannot read would run another program with
-// no debugger. `-debugReady` and `-param` come after the agent's words and win.
-const UNREAD_PARAMETER_FILE: &str = "oxabl: a -pf file of the agent was not read here. The AVM \
-    takes the last value of -p, and that file comes after the wrapper, so a -p in it would change \
-    the program that runs, and the debugger would not stop. The debugger's -debugReady and -param \
-    come after the file and win.\n";
+// The debugger puts `-p <wrapper>` after the agent's words (`debuggee::plan_with`), and the AVM
+// takes the last value of `-p`, so a `-p` in a file that this machine cannot read changes nothing.
+// What such a file can still set is not known here.
+const UNREAD_PARAMETER_FILE: &str = "oxabl: a -pf file of the agent was not read here, so its \
+    connections are not in the number found, and the debugger cannot show what else it sets. A -p \
+    in it cannot change the program: the debugger puts -p <wrapper> after the agent's words, and \
+    the AVM takes the last -p.\n";
+
+// The options of a command that stay in front of the agent's words, each with its value, without
+// the program (`-p <wrapper>`) and the PROPATH word of a container command. The AVM gives an
+// option that comes before a `-db` to that connection, so each can apply to the agent's first
+// database.
+fn options_before_agent(command: &[String]) -> Vec<String> {
+    let mut options = Vec::new();
+    let mut at = 0;
+    while at < command.len() {
+        let word = &command[at];
+        let value = command
+            .get(at + 1)
+            .filter(|next| !next.starts_with('-') && !next.is_empty());
+        at += 1;
+        if !word.starts_with('-') || word.len() < 2 {
+            continue;
+        }
+        let Some(value) = value else {
+            options.push(word.clone());
+            continue;
+        };
+        at += 1;
+        let own = word == "-p" || (word == "-e" && value.starts_with("PROPATH="));
+        if !own {
+            options.push(format!("{word} {value}"));
+        }
+    }
+    options
+}
 
 // What a launch with `pasoe` tells the editor about the words that come before or after the
 // agent's and can change which database connects or which program runs.
-fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<&'static str> {
+fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<String> {
     let has = |wanted: &[&str]| {
         arguments
             .command
@@ -732,13 +761,22 @@ fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<&'st
             .any(|word| word.contains("PROSTARTUP="));
     let mut warnings = Vec::new();
     if has(&["-db", "-pf"]) || prostartup {
-        warnings.push(COMMAND_CONNECTS);
+        warnings.push(COMMAND_CONNECTS.to_string());
     }
     if has(&["-U", "-P"]) {
-        warnings.push(COMMAND_USER);
+        warnings.push(COMMAND_USER.to_string());
+    }
+    let options = options_before_agent(&arguments.command);
+    if !options.is_empty() {
+        warnings.push(format!(
+            "oxabl: these words of the command stay in front of the agent's words and can apply \
+             to the agent's first database (the AVM gives an option that comes before a -db to \
+             that connection): {}\n",
+            options.join(" ")
+        ));
     }
     if agent.parameter_files.iter().any(|file| !file.readable) {
-        warnings.push(UNREAD_PARAMETER_FILE);
+        warnings.push(UNREAD_PARAMETER_FILE.to_string());
     }
     warnings
 }

@@ -251,7 +251,10 @@ function isContainerExec(command: string[]): boolean {
  * needs the `{propath}` word whatever oxabl.toml gives, and the `-pf` and `-db` words of the
  * command and a `PROSTARTUP` (in the command or in `env`) are left out (`dropped` lists them), because
  * the AVM keeps the first connection of a database and only warns about a second, so the command's
- * connection would win over the agent's. A word that would still reach the agent's databases is an error.
+ * connection would win over the agent's. A `-U` or `-P`, and an `--env-file` or a `PROSTARTUP` without
+ * a value of a container command, are errors. Every other word stays, and it comes before the agent's:
+ * an option that comes before a `-db` joins that connection, so such a word can apply to the agent's
+ * first database. The question and the console list those words (`optionsBeforeAgent`).
  */
 export function derivedFields(
   launch: Launch,
@@ -299,31 +302,74 @@ export function derivedFields(
 /** The words that open a connection and take a value or not, as the AVM reads them after `-db`. */
 const CONNECTION_VALUE_WORDS = ["-H", "-S", "-N", "-ld"];
 const CONNECTION_FLAG_WORDS = ["-1", "-RO"];
-/** Words that can follow a `-db` and are not options of its connection. */
-const NOT_CONNECTION_WORDS = ["-b", "-q", "-p", "-pf", "-db", "-param", "-debugReady"];
 /** The user and the password of a connection: the AVM gives an option that comes before a `-db` to that connection. */
 const USER_WORDS = ["-U", "-P"];
 
+/** The options of a command with their values, as the question and the console show them: the program (`-p <wrapper>`) and the `PROPATH` word of a container command are left out. */
+export function optionsBeforeAgent(command: string[]): string[] {
+  const options: string[] = [];
+  for (let at = 0; at < command.length; at++) {
+    const word = command[at];
+    const next = command[at + 1];
+    if (!word.startsWith("-") || word.length < 2) {
+      continue;
+    }
+    if (next === undefined || next === "" || next.startsWith("-")) {
+      options.push(word);
+      continue;
+    }
+    at += 1;
+    if (word !== "-p" && !(word === "-e" && next.startsWith("PROPATH="))) {
+      options.push(`${word} ${next}`);
+    }
+  }
+  return options;
+}
+
+/** The value of a `PROSTARTUP` that an environment option of a container command sets, in the four forms `-e X`, `-eX`, `--env X` and `--env=X`. `none` for any other word. */
+function environmentValue(command: string[], at: number): { value: string; width: number } | { value?: undefined } {
+  const word = command[at];
+  if (word === "-e" || word === "--env") {
+    return command[at + 1] === undefined ? {} : { value: command[at + 1], width: 2 };
+  }
+  if (word.startsWith("--env=")) {
+    return { value: word.slice("--env=".length), width: 1 };
+  }
+  // `-errorstack` and the like are not an environment option: only a word that names PROSTARTUP is.
+  if (word.startsWith("-ePROSTARTUP")) {
+    return { value: word.slice(2), width: 1 };
+  }
+  return {};
+}
+
 /**
  * The command without its `-pf <file>` and `-db <name> [options]` words, and without a `PROSTARTUP`
- * (a word `PROSTARTUP=<file>`, with the `-e` before it), and what was left out, each as the text
- * that it had. A `-pf` file can hold other parameters than connections; the agent's own parameters
- * replace them. The AVM gives the options that come before a `-db` to that connection (a real 12.8
- * AVM lists `-ct 11` before `-db` in `DBPARAM` of the first database), so an option of the dropped
- * `-db` that this list does not know, and a `-U` or `-P` anywhere, would reach the agent's first
- * database: the result is an error, and nothing is guessed.
+ * (a word `PROSTARTUP=<file>`, or the pair of `-e`, `--env`, `--env=` or `-e` joined to it), and what
+ * was left out, each as the text that it had. A `-pf` file can hold other parameters than
+ * connections; the agent's own parameters replace them. The words of a dropped `-db` that this list
+ * knows (`-H`, `-S`, `-N`, `-ld`, `-1`, `-RO`) go with it; any other word stays. The AVM gives an
+ * option that comes before a `-db` to that connection, so a word that stays can apply to the agent's
+ * first database (`optionsBeforeAgent` lists them for the question). A `-U` or `-P` is an error: which
+ * user the agent's first database gets was not established. So is a `PROSTARTUP` without a value (the
+ * container takes the one of this machine) and an `--env-file` (a file that no hash covers).
  */
 export function withoutConnections(command: string[]): { command: string[]; dropped: string[] } | { error: string } {
   const kept: string[] = [];
   const dropped: string[] = [];
   for (let at = 0; at < command.length; at++) {
     const word = command[at];
+    const environment = environmentValue(command, at);
     if (word === "-pf" && at + 1 < command.length) {
       dropped.push(`-pf ${command[at + 1]}`);
       at += 1;
-    } else if (word === "-e" && command[at + 1]?.startsWith("PROSTARTUP=")) {
-      dropped.push(command[at + 1]);
-      at += 1;
+    } else if (environment.value !== undefined && /^PROSTARTUP(=|$)/.test(environment.value)) {
+      if (environment.value === "PROSTARTUP") {
+        return { error: `the command of oxabl.toml sets PROSTARTUP with no value (${word}): the container takes the PROSTARTUP of this machine, and its connections would come before the agent's. Give the value in the command or leave it out, or set "command" in the launch configuration.` };
+      }
+      dropped.push(environment.value);
+      at += environment.width - 1;
+    } else if (word === "--env-file" || word.startsWith("--env-file=")) {
+      return { error: `the command of oxabl.toml has ${word}: a file of variables can set PROSTARTUP, and no hash covers it. Set "command" in the launch configuration without it.` };
     } else if (word.startsWith("PROSTARTUP=")) {
       dropped.push(word);
     } else if (USER_WORDS.includes(word)) {
@@ -337,10 +383,6 @@ export function withoutConnections(command: string[]): { command: string[]; drop
           at += 1;
         } else if (CONNECTION_VALUE_WORDS.includes(next) && at + 2 < command.length) {
           at += 2;
-        } else if (next.startsWith("-") && !NOT_CONNECTION_WORDS.includes(next)) {
-          return {
-            error: `the -db of the command of oxabl.toml has the option ${next}, which the extension does not know. Left in the command it would apply to the first database of the agent. Move it into a -pf file, or set "command" in the launch configuration.`,
-          };
         } else {
           break;
         }
@@ -380,7 +422,7 @@ export function parameterFilesOf(command: string[], cwd: string, root: string): 
  * names a file that no hash covers.
  */
 export function hasHiddenParameterFile(command: string[]): boolean {
-  return command.some((word) => word !== "-pf" && (/(^|[\s;&|'"])-pf([\s=]|$)/.test(word) || /(^|[\s;&|'"])PROSTARTUP=/.test(word)));
+  return command.some((word) => word !== "-pf" && (/(^|[\s;&|'"])-pf([\s=]|$)/.test(word) || /(^|[\s;&|'"=]|^-e)PROSTARTUP=/.test(word)));
 }
 
 /** At most this many levels of `-pf` inside `-pf`, and this many files, are read; more is unverified. */
@@ -650,6 +692,12 @@ export function agentText(agent: PasoeAgent, command: string[] = [], dropped: st
   if (dropped.length > 0) {
     lines.push(`Left out of the command of oxabl.toml, because the agent's parameters connect the databases (the AVM keeps the first connection of a database): ${dropped.map(visible).join("; ")}`);
   }
+  const options = optionsBeforeAgent(command);
+  if (options.length > 0) {
+    lines.push(
+      `These words of the command stay in front of the agent's words and can apply to the agent's first database (the AVM gives an option that comes before a -db to that connection): ${options.map(visible).join(" ")}`,
+    );
+  }
   if (command.some((word) => word === "-db" || word === "-pf")) {
     lines.push("The command of the configuration also holds -db or -pf, and they come before the agent's: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins.");
   }
@@ -661,7 +709,7 @@ export function agentText(agent: PasoeAgent, command: string[] = [], dropped: st
   }
   if (agent.parameterFiles.some((file) => !file.readable)) {
     lines.push(
-      "A -pf file of the agent that this machine cannot read can hold -p. The AVM takes the last -p, and the agent's files come after the wrapper, so such a -p would run another program and the debugger would not stop. The -debugReady and -param of the debugger come after the files and win.",
+      "A -pf file of the agent that this machine cannot read is not checked here: its connections are not in the list above, and the debugger cannot show what else it sets. A -p in it cannot change the program: the debugger puts -p <wrapper> after the agent's words, and the AVM takes the last -p.",
     );
   }
   return lines.join("\n");
