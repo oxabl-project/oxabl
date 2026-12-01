@@ -111,7 +111,7 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
 /// As `plan`.
 pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan, String> {
     let target = target_of(arguments)?;
-    refuse_for_remote_shell(&arguments.command, startup)?;
+    refuse_for_remote_shell(arguments, startup, &target)?;
     let host = arguments
         .host
         .clone()
@@ -196,19 +196,20 @@ fn target_of(arguments: &LaunchArguments) -> Result<String, String> {
 // trusted as that person (`docs/design/debugger.md`, "PASOE code in a classic session").
 const SHELL_CHARACTERS: &str = ";&|<>()$`\\\"'*?[]{}!~#^";
 
-fn refuse_for_remote_shell(command: &[String], startup: &[String]) -> Result<(), String> {
-    let first = command
+fn refuse_for_remote_shell(
+    arguments: &LaunchArguments,
+    startup: &[String],
+    target: &str,
+) -> Result<(), String> {
+    let first = arguments
+        .command
         .first()
         .map(|word| word.rsplit('/').next().unwrap_or(word));
     if first != Some("ssh") {
         return Ok(());
     }
     for word in startup {
-        let bad = word.is_empty()
-            || word
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control() || SHELL_CHARACTERS.contains(c));
-        if bad {
+        if !shell_safe(word, false) {
             return Err(format!(
                 "the startup word {word:?} of the PASOE agent has white space or a shell \
                  character, and ssh gives the command line to a shell on the other machine: the \
@@ -217,7 +218,36 @@ fn refuse_for_remote_shell(command: &[String], startup: &[String]) -> Result<(),
             ));
         }
     }
+    // The adapter adds `-p <wrapper>` and `-param <target>` to every launch. A backslash stays
+    // allowed in them, so that a Windows path still works. The default wrapper is a file in a
+    // directory of the temporary directory whose name has only letters, digits and `-`.
+    let temp = std::env::temp_dir();
+    let wrapper = arguments
+        .wrapper_avm_path
+        .as_deref()
+        .or(arguments.wrapper_path.as_deref())
+        .unwrap_or_else(|| temp.to_str().unwrap_or(""));
+    for (field, word) in [("wrapperAvmPath", wrapper), ("program or class", target)] {
+        if !shell_safe(word, true) {
+            return Err(format!(
+                "the {field} {word:?} has white space or a shell character, and ssh gives the \
+                 command line to a shell on the other machine: it would be split or run there. \
+                 Use a path without them, or start the AVM through a command that takes \
+                 separate arguments"
+            ));
+        }
+    }
     Ok(())
+}
+
+// Whether a word reaches a remote shell as one word that runs nothing.
+fn shell_safe(word: &str, backslash: bool) -> bool {
+    !word.is_empty()
+        && !word.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || (SHELL_CHARACTERS.contains(c) && !(backslash && c == '\\'))
+        })
 }
 
 fn environment(arguments: &LaunchArguments, propath: &str) -> Vec<(String, String)> {
@@ -934,6 +964,32 @@ mod tests {
         let plan = plan_with(&arguments, &startup(&["-T", "/a b/x;y"])).unwrap();
         assert!(plan.argv.contains(&"/a b/x;y".to_string()));
         plan.discard();
+    }
+
+    #[test]
+    fn a_wrapper_path_or_a_target_that_a_remote_shell_would_split_is_refused_behind_ssh() {
+        let words =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        let mut arguments = launch();
+        arguments.command = words(&["ssh", "host", "_progres", "-b"]);
+        arguments.wrapper_avm_path = Some("/work/my tools/oxabl_debug_wrapper.p".into());
+        let error = plan_with(&arguments, &[]).unwrap_err();
+        assert!(error.contains("wrapperAvmPath"), "{error}");
+        arguments.wrapper_avm_path = Some("/avm/w/oxabl_debug_wrapper.p".into());
+        for program in ["/w/a b.p", "/w/a;id.p", "/w/$(id).p"] {
+            arguments.program = Some(program.into());
+            let error = plan_with(&arguments, &[]).unwrap_err();
+            assert!(error.contains("program or class"), "{program}: {error}");
+        }
+        // A Windows path keeps its backslashes.
+        arguments.wrapper_avm_path = Some("C:\\work\\oxabl_debug_wrapper.p".into());
+        arguments.program = Some("C:\\work\\a.p".into());
+        plan_with(&arguments, &[]).unwrap().discard();
+        // Without ssh the words reach the AVM as separate arguments.
+        arguments.command = words(&["_progres", "-b"]);
+        arguments.wrapper_avm_path = Some("/work/my tools/oxabl_debug_wrapper.p".into());
+        arguments.program = Some("/w/a b.p".into());
+        plan_with(&arguments, &[]).unwrap().discard();
     }
 
     #[test]
