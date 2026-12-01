@@ -25,6 +25,7 @@ import {
   withAgent,
   notDebuggable,
   optionsBeforeAgent,
+  containerNameAt,
   parameterFilesOf,
   programFile,
   targetOf,
@@ -122,13 +123,12 @@ describe("derivedFields", () => {
     }
   });
 
-  it("keeps a word it does not know in front of the agent's words and lists it, instead of refusing", () => {
+  it("keeps a word before a -db in front of the agent's words and lists it", () => {
     // A real AVM lists an option that comes before a -db with that connection (DBPARAM of the first database),
     // so a word that stays can apply to the agent's first database: the question has to say so.
     const command = (words: string[]) => ({ ...launch, command: ["_progres", "-b", ...words, "-p", "a.p"], programAt: [2 + words.length + 1] });
     for (const [words, kept, listed] of [
-      [["-db", "a", "-ct", "5"], ["_progres", "-b", "-ct", "5", "-p", "{wrapper}"], ["-b", "-ct 5"]],
-      [["-ct", "11", "-db", "a", "-H", "h", "-S", "1", "-trig", "t"], ["_progres", "-b", "-ct", "11", "-trig", "t", "-p", "{wrapper}"], ["-b", "-ct 11", "-trig t"]],
+      [["-ct", "11", "-db", "a", "-H", "h", "-S", "1"], ["_progres", "-b", "-ct", "11", "-p", "{wrapper}"], ["-b", "-ct 11"]],
       [["-db", "a", "-H", "h", "-b", "-q"], ["_progres", "-b", "-b", "-q", "-p", "{wrapper}"], ["-b", "-b", "-q"]],
     ] as [string[], string[], string[]][]) {
       const derived = derivedFields(command(words), { program: "a.p" }, true);
@@ -138,10 +138,29 @@ describe("derivedFields", () => {
       expect(detail).toContain("stay in front of the agent's words and can apply to the agent's first database");
       expect(detail).toContain(listed.join(" "));
     }
-    // The program and the PROPATH word are not options of the connection; a command with no option says nothing.
-    expect(optionsBeforeAgent(["docker", "exec", "-e", "PROPATH={propath}", "-i", "dev", "_progres", "-p", "{wrapper}"])).toEqual(["-i dev"]);
     const none = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: { instance: "/psc/wrk/erp", application: "erp" } }, "oxabl.toml", [], agent).detail;
     expect(none).not.toContain("stay in front of the agent's words");
+  });
+
+  it("refuses an option of a dropped -db that it does not know, because it would apply to the agent's first database", () => {
+    const command = (words: string[]) => ({ ...launch, command: ["_progres", "-b", ...words, "-p", "a.p"], programAt: [2 + words.length + 1] });
+    for (const words of [["-db", "a", "-ct", "5"], ["-ct", "11", "-db", "a", "-H", "h", "-S", "1", "-trig", "t"], ["-db", "a", "-H", "h", "-trig", "x"]]) {
+      expect(derivedFields(command(words), { program: "a.p" }, true), words.join(" ")).toMatchObject({ error: expect.stringContaining("the extension does not know") });
+      // Without an agent the command is not changed.
+      expect("error" in derivedFields(command(words), { program: "a.p" })).toBe(false);
+    }
+  });
+
+  it("lists only the options that the AVM sees: not -p <wrapper>, not the words of a container command before its name", () => {
+    expect(optionsBeforeAgent(["docker", "exec", "-e", "PROPATH={propath}", "-i", "dev", "_progres", "-p", "{wrapper}"])).toEqual([]);
+    expect(optionsBeforeAgent(["docker", "exec", "-i", "-u", "root", "-w", "/work", "-e", "A=1", "dev", "_progres", "-b", "-q", "-p", "{wrapper}"])).toEqual(["-b", "-q"]);
+    expect(optionsBeforeAgent(["podman", "exec", "-it", "dev", "_progres", "-s", "5", "-p", "{wrapper}"])).toEqual(["-s 5"]);
+    expect(optionsBeforeAgent(["_progres", "-b", "-s", "5", "-p", "{wrapper}"])).toEqual(["-b", "-s 5"]);
+    expect(containerNameAt(["docker", "exec", "-u", "root", "dev", "x"])).toBe(4);
+    expect(containerNameAt(["_progres", "-b"])).toBeUndefined();
+    // A usual container command gives the person no line at all.
+    const config = { command: ["docker", "exec", "-i", "-e", "PROPATH={propath}", "dev", "_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: { instance: "/psc/wrk/erp", application: "erp" } };
+    expect(debugApprovalText("/w", config, "oxabl.toml", [], agent).detail).not.toContain("stay in front of the agent's words");
   });
 
   it("leaves a PROSTARTUP out when an agent connects the databases: in env, in a word, behind -e", () => {
@@ -189,6 +208,13 @@ describe("derivedFields", () => {
       expect(derivedFields(docker(...words), { program: "a.p" }, true), words.join(" ")).toMatchObject({ error: expect.stringContaining("--env-file") });
       expect("error" in derivedFields(docker(...words), { program: "a.p" })).toBe(false);
     }
+    // A group of short options with an e may be -i -e: the next word is its value, so it is refused before the container name only.
+    for (const group of ["-ie", "-ei", "-ite"]) {
+      const refused = derivedFields({ ...launch, command: ["docker", "exec", group, "PROSTARTUP=/w/start.pf", "-i", "dev", "_progres", "-p", "a.p"], programAt: [8] }, { program: "a.p" }, true);
+      expect(refused, group).toMatchObject({ error: expect.stringContaining(`option group ${group}`) });
+    }
+    expect("error" in derivedFields({ ...launch, command: ["docker", "exec", "-it", "dev", "_progres", "-p", "a.p"], programAt: [6] }, { program: "a.p" }, true)).toBe(false);
+    expect("error" in derivedFields({ ...launch, command: ["docker", "exec", "dev", "_progres", "-nb", "-p", "a.p"], programAt: [6] }, { program: "a.p" }, true)).toBe(false);
     // A startup option that only begins with -e is not an environment option.
     expect(fieldsOf(derivedFields({ ...launch, command: ["_progres", "-errorstack", "-p", "a.p"], programAt: [3] }, { program: "a.p" }, true)).command).toEqual(["_progres", "-errorstack", "-p", "{wrapper}"]);
   });
@@ -751,6 +777,25 @@ describe("the pasoe field", () => {
     expect(debugApprovalText("/w", config, "launch.json", [], read).detail).not.toContain("sets PROSTARTUP");
     expect(debugApprovalText("/w", { ...config, command: ["_progres", "-U", "me", "-p", "{wrapper}"] }, "launch.json", [], read).detail).toContain("holds -U or -P");
     expect(debugApprovalText("/w", config, "launch.json", [], read).detail).not.toContain("holds -U or -P");
+  });
+
+  it("warns of a PROSTARTUP with no value after an env option and of any --env-file, in a command of launch.json", () => {
+    const config = { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe };
+    const read = { ...agent, parameterFiles: [] };
+    for (const words of [["docker", "exec", "-e", "PROSTARTUP", "c"], ["docker", "exec", "--env", "PROSTARTUP", "c"], ["docker", "exec", "--env=PROSTARTUP", "c"], ["docker", "exec", "-ePROSTARTUP", "c"], ["docker", "exec", "--env-file", "f", "c"], ["docker", "exec", "--env-file=f", "c"]]) {
+      expect(debugApprovalText("/w", { ...config, command: [...words, "_progres", "-p", "{wrapper}"] }, "launch.json", [], read).detail, words.join(" ")).toContain("sets PROSTARTUP");
+    }
+    // A word that only holds the letters, and a PROSTARTUP that is not after an env option, say nothing.
+    for (const words of [["docker", "exec", "-i", "c"], ["docker", "exec", "-e", "A=1", "c"]]) {
+      expect(debugApprovalText("/w", { ...config, command: [...words, "_progres", "-p", "{wrapper}"] }, "launch.json", [], read).detail, words.join(" ")).not.toContain("sets PROSTARTUP");
+    }
+  });
+
+  it("says in the question that the debugger ends the command with -p <wrapper>, -debugReady and -param, with or without an agent", () => {
+    const plain = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w" }, "oxabl.toml");
+    expect(plain.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
+    const withAgent = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe }, "oxabl.toml", [], agent);
+    expect(withAgent.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
   });
 
   it("says when the command of the configuration connects databases too", () => {

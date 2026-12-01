@@ -698,9 +698,10 @@ fn capabilities() -> Value {
 // The AVM keeps the first connection of a database and gives only a warning (1012) for a second
 // `-db` of the same name, so a connection of the command (a `-db`, a `-pf` file or a `PROSTARTUP`
 // file, which the AVM reads before the command line) would shadow the agent's.
-const COMMAND_CONNECTS: &str = "oxabl: the command also has -db, -pf or PROSTARTUP words, and \
-    they come before the agent's. The AVM keeps the first connection of a database and only \
-    warns about the second, so the command's connection wins over the agent's.\n";
+const COMMAND_CONNECTS: &str = "oxabl: the command also has -db, -pf, PROSTARTUP or --env-file \
+    words (or sets PROSTARTUP with no value), and they come before the agent's. The AVM keeps the \
+    first connection of a database and only warns about the second, so the command's connection \
+    wins over the agent's.\n";
 
 // The AVM gives the options that come before a `-db` to that connection, so a user and a password
 // of the command reach the first database of the agent.
@@ -716,13 +717,48 @@ const UNREAD_PARAMETER_FILE: &str = "oxabl: a -pf file of the agent was not read
     in it cannot change the program: the debugger puts -p <wrapper> after the agent's words, and \
     the AVM takes the last -p.\n";
 
+// The options of `docker exec` and `podman exec` that take the next word as their value.
+const EXEC_VALUE_WORDS: [&str; 8] = [
+    "-e",
+    "--env",
+    "-u",
+    "--user",
+    "-w",
+    "--workdir",
+    "--env-file",
+    "--detach-keys",
+];
+
+// The index of the container name in a `docker exec` or `podman exec` command: the first word
+// after the options of `exec`. `None` for any other command, or when no name follows.
+fn container_name_at(command: &[String]) -> Option<usize> {
+    let program = command.first()?.rsplit('/').next()?;
+    if !matches!(program, "docker" | "podman") || command.get(1).map(String::as_str) != Some("exec")
+    {
+        return None;
+    }
+    let mut at = 2;
+    while at < command.len() {
+        let word = command[at].as_str();
+        if !word.starts_with('-') {
+            return Some(at);
+        }
+        at += if EXEC_VALUE_WORDS.contains(&word) {
+            2
+        } else {
+            1
+        };
+    }
+    None
+}
+
 // The options of a command that stay in front of the agent's words, each with its value, without
-// the program (`-p <wrapper>`) and the PROPATH word of a container command. The AVM gives an
-// option that comes before a `-db` to that connection, so each can apply to the agent's first
-// database.
+// the program (`-p <wrapper>`) and without the words of a container command before the container
+// name (the options of `docker exec`, which the AVM does not see). The AVM gives an option that
+// comes before a `-db` to that connection, so each can apply to the agent's first database.
 fn options_before_agent(command: &[String]) -> Vec<String> {
     let mut options = Vec::new();
-    let mut at = 0;
+    let mut at = container_name_at(command).map_or(0, |name| name + 1);
     while at < command.len() {
         let word = &command[at];
         let value = command
@@ -737,12 +773,26 @@ fn options_before_agent(command: &[String]) -> Vec<String> {
             continue;
         };
         at += 1;
-        let own = word == "-p" || (word == "-e" && value.starts_with("PROPATH="));
-        if !own {
+        if word != "-p" {
             options.push(format!("{word} {value}"));
         }
     }
     options
+}
+
+// True when the words of a command can set `PROSTARTUP` for the AVM: a word `PROSTARTUP=<file>`,
+// a `PROSTARTUP` with no value after `-e` or `--env`, the forms `--env=PROSTARTUP` and
+// `-ePROSTARTUP`, and any `--env-file` (a file of variables that nothing reads here).
+fn command_sets_prostartup(command: &[String]) -> bool {
+    command.iter().enumerate().any(|(at, word)| {
+        let after_env = at > 0 && matches!(command[at - 1].as_str(), "-e" | "--env");
+        word.contains("PROSTARTUP=")
+            || word.starts_with("--env=PROSTARTUP")
+            || word.starts_with("-ePROSTARTUP")
+            || (word == "PROSTARTUP" && after_env)
+            || word == "--env-file"
+            || word.starts_with("--env-file=")
+    })
 }
 
 // What a launch with `pasoe` tells the editor about the words that come before or after the
@@ -754,11 +804,8 @@ fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<Stri
             .iter()
             .any(|word| wanted.contains(&word.as_str()))
     };
-    let prostartup = arguments.env.contains_key("PROSTARTUP")
-        || arguments
-            .command
-            .iter()
-            .any(|word| word.contains("PROSTARTUP="));
+    let prostartup =
+        arguments.env.contains_key("PROSTARTUP") || command_sets_prostartup(&arguments.command);
     let mut warnings = Vec::new();
     if has(&["-db", "-pf"]) || prostartup {
         warnings.push(COMMAND_CONNECTS.to_string());

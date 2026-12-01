@@ -738,7 +738,7 @@ fn a_launch_says_what_the_words_around_the_agents_can_do() {
     dap.event("stopped");
     let told = dap.output("console");
     assert!(told.contains("1 -pf files not read here"), "{told}");
-    assert!(told.contains("PROSTARTUP words"), "{told}");
+    assert!(told.contains("PROSTARTUP or --env-file words"), "{told}");
     assert!(told.contains("-U or -P words"), "{told}");
     assert!(
         told.contains("A -p in it cannot change the program"),
@@ -755,6 +755,137 @@ fn a_launch_says_what_the_words_around_the_agents_can_do() {
             && told.contains("-U me"),
         "{told}"
     );
+    dap.disconnect();
+}
+
+#[test]
+fn a_launch_with_no_agent_ends_the_arguments_with_the_wrapper_the_port_and_the_target() {
+    let project = Project::new();
+    let mut arguments = launch_arguments(&project, Value::Null);
+    arguments
+        .as_object_mut()
+        .expect("an object")
+        .remove("pasoe");
+    // A `-pf` of the command can hold a `-p`: the last `-p` must still be the wrapper.
+    arguments["command"]
+        .as_array_mut()
+        .expect("a command")
+        .extend([json!("-pf"), json!("none.pf")]);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let main = project.path("main.p");
+    dap.set_breakpoints(&main, &[1]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    let argv: Vec<String> = fs::read_to_string(project.path("avm.argv"))
+        .expect("the arguments")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let tail = &argv[argv.len() - 6..];
+    assert_eq!(tail[0], "-p", "{argv:?}");
+    assert_eq!(tail[1], project.path("oxabl_debug_wrapper.p"), "{argv:?}");
+    assert_eq!(tail[2], "-debugReady", "{argv:?}");
+    assert_eq!(tail[4], "-param", "{argv:?}");
+    assert_eq!(tail[5], "main.p", "{argv:?}");
+    let pf_at = argv.iter().position(|word| word == "-pf").expect("-pf");
+    assert!(pf_at < argv.len() - 6, "{argv:?}");
+    dap.disconnect();
+}
+
+// A stand-in for `docker exec`: it takes the options of `exec`, drops the container name and runs
+// the rest, so a command that starts with it has the shape of a container command.
+fn fake_docker(project: &Project) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = project.dir.path().join("bin");
+    fs::create_dir_all(&dir).expect("bin");
+    let script = dir.join("docker");
+    fs::write(
+        &script,
+        "#!/bin/sh\nshift\nwhile :; do case $1 in -i|-t) shift;; -u|-w|-e) shift 2;; *) break;; esac; done\nshift\nexec \"$@\"\n",
+    )
+    .expect("script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("mode");
+    script.to_string_lossy().into_owned()
+}
+
+#[test]
+fn the_words_of_a_container_command_before_its_name_are_not_listed_and_a_value_less_prostartup_is_told()
+ {
+    let project = Project::new();
+    let instance = Instance::new();
+    fs::remove_file(project.dir.path().join("main.p")).expect("remove");
+    let mut arguments = launch_arguments(
+        &project,
+        json!({"instance": instance.root().to_string_lossy(), "application": "alpha"}),
+    );
+    // `-e PROSTARTUP` has no value: the container takes the one of this machine.
+    arguments["command"] = json!([
+        fake_docker(&project),
+        "exec",
+        "-i",
+        "-u",
+        "root",
+        "-e",
+        "PROSTARTUP",
+        "box",
+        fake_avm().to_string_lossy(),
+        "-b",
+        "-p",
+        "{wrapper}"
+    ]);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let main = instance.root().join("code/main.p").display().to_string();
+    dap.set_breakpoints(&main, &[16]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    let told = dap.output("console");
+    assert!(told.contains("PROSTARTUP or --env-file words"), "{told}");
+    assert!(
+        told.contains("apply to the agent's first database (the AVM gives an option that comes before a -db to that connection): -b\n"),
+        "{told}"
+    );
+    for text in ["-u root", "-i box", "-e PROSTARTUP"] {
+        assert!(!told.contains(text), "{text}: {told}");
+    }
+    dap.disconnect();
+}
+
+#[test]
+fn a_launch_with_a_file_of_variables_in_its_command_is_told_that_it_may_set_prostartup() {
+    let project = Project::new();
+    let instance = Instance::new();
+    fs::remove_file(project.dir.path().join("main.p")).expect("remove");
+    let mut arguments = launch_arguments(
+        &project,
+        json!({"instance": instance.root().to_string_lossy(), "application": "alpha"}),
+    );
+    // The script ignores the option; only the adapter's warning is under test.
+    arguments["command"] = json!([
+        "sh",
+        "-c",
+        "exec \"$@\"",
+        "sh",
+        fake_avm().to_string_lossy(),
+        "--env-file=/nowhere/vars",
+        "-p",
+        "{wrapper}"
+    ]);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let main = instance.root().join("code/main.p").display().to_string();
+    dap.set_breakpoints(&main, &[16]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    let told = dap.output("console");
+    assert!(told.contains("PROSTARTUP or --env-file words"), "{told}");
     dap.disconnect();
 }
 

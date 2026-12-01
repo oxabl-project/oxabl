@@ -252,9 +252,11 @@ function isContainerExec(command: string[]): boolean {
  * command and a `PROSTARTUP` (in the command or in `env`) are left out (`dropped` lists them), because
  * the AVM keeps the first connection of a database and only warns about a second, so the command's
  * connection would win over the agent's. A `-U` or `-P`, and an `--env-file` or a `PROSTARTUP` without
- * a value of a container command, are errors. Every other word stays, and it comes before the agent's:
- * an option that comes before a `-db` joins that connection, so such a word can apply to the agent's
- * first database. The question and the console list those words (`optionsBeforeAgent`).
+ * a value of a container command, a group of short options with an `e` before the container name, and
+ * an option that a dropped `-db` leaves that is not known, are errors. Every other word stays, and it
+ * comes before the agent's: an option that comes before a `-db` joins that connection, so such a word
+ * can apply to the agent's first database. The question and the console list those words
+ * (`optionsBeforeAgent`).
  */
 export function derivedFields(
   launch: Launch,
@@ -302,13 +304,38 @@ export function derivedFields(
 /** The words that open a connection and take a value or not, as the AVM reads them after `-db`. */
 const CONNECTION_VALUE_WORDS = ["-H", "-S", "-N", "-ld"];
 const CONNECTION_FLAG_WORDS = ["-1", "-RO"];
+/** Words that can follow a `-db` and are not options of its connection. */
+const NOT_CONNECTION_WORDS = ["-b", "-q", "-p", "-pf", "-db", "-param", "-debugReady"];
 /** The user and the password of a connection: the AVM gives an option that comes before a `-db` to that connection. */
 const USER_WORDS = ["-U", "-P"];
+/** The options of `docker exec` and `podman exec` that take the next word as their value. */
+const EXEC_VALUE_WORDS = ["-e", "--env", "-u", "--user", "-w", "--workdir", "--env-file", "--detach-keys"];
 
-/** The options of a command with their values, as the question and the console show them: the program (`-p <wrapper>`) and the `PROPATH` word of a container command are left out. */
+/** The index of the container name in a `docker exec` or `podman exec` command: the first word after the options of `exec`. `undefined` for any other command, or when no name follows. */
+export function containerNameAt(command: string[]): number | undefined {
+  if (!isContainerExec(command)) {
+    return undefined;
+  }
+  for (let at = 2; at < command.length; at++) {
+    const word = command[at];
+    if (!word.startsWith("-")) {
+      return at;
+    }
+    if (EXEC_VALUE_WORDS.includes(word)) {
+      at += 1;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The options of a command with their values, as the question and the console show them: the
+ * program (`-p <wrapper>`) is left out, and so are the words of a container command before the
+ * container name (they are the options of `docker exec`, and the AVM does not see them).
+ */
 export function optionsBeforeAgent(command: string[]): string[] {
   const options: string[] = [];
-  for (let at = 0; at < command.length; at++) {
+  for (let at = (containerNameAt(command) ?? -1) + 1; at < command.length; at++) {
     const word = command[at];
     const next = command[at + 1];
     if (!word.startsWith("-") || word.length < 2) {
@@ -319,7 +346,7 @@ export function optionsBeforeAgent(command: string[]): string[] {
       continue;
     }
     at += 1;
-    if (word !== "-p" && !(word === "-e" && next.startsWith("PROPATH="))) {
+    if (word !== "-p") {
       options.push(`${word} ${next}`);
     }
   }
@@ -343,19 +370,39 @@ function environmentValue(command: string[], at: number): { value: string; width
 }
 
 /**
+ * True when the words of a command can set `PROSTARTUP` for the AVM: a word `PROSTARTUP=<file>`, a
+ * `PROSTARTUP` with no value after `-e` or `--env`, the forms `--env=PROSTARTUP` and `-ePROSTARTUP`,
+ * and any `--env-file` (a file of variables that nothing reads here).
+ */
+export function commandSetsProstartup(command: string[]): boolean {
+  return command.some(
+    (word, at) =>
+      word.includes("PROSTARTUP=") ||
+      word.startsWith("--env=PROSTARTUP") ||
+      word.startsWith("-ePROSTARTUP") ||
+      (word === "PROSTARTUP" && (command[at - 1] === "-e" || command[at - 1] === "--env")) ||
+      word === "--env-file" ||
+      word.startsWith("--env-file="),
+  );
+}
+
+/**
  * The command without its `-pf <file>` and `-db <name> [options]` words, and without a `PROSTARTUP`
  * (a word `PROSTARTUP=<file>`, or the pair of `-e`, `--env`, `--env=` or `-e` joined to it), and what
  * was left out, each as the text that it had. A `-pf` file can hold other parameters than
  * connections; the agent's own parameters replace them. The words of a dropped `-db` that this list
- * knows (`-H`, `-S`, `-N`, `-ld`, `-1`, `-RO`) go with it; any other word stays. The AVM gives an
- * option that comes before a `-db` to that connection, so a word that stays can apply to the agent's
- * first database (`optionsBeforeAgent` lists them for the question). A `-U` or `-P` is an error: which
- * user the agent's first database gets was not established. So is a `PROSTARTUP` without a value (the
- * container takes the one of this machine) and an `--env-file` (a file that no hash covers).
+ * knows (`-H`, `-S`, `-N`, `-ld`, `-1`, `-RO`) go with it. A word of a dropped `-db` that it does not
+ * know (and that is not `-b`, `-q`, `-p`, `-pf`, `-db`) is an error: left in the command it would
+ * apply to the agent's first database. Any other word stays, in front of the agent's words
+ * (`optionsBeforeAgent` lists them for the question). A `-U` or `-P` is an error: which user the
+ * agent's first database gets was not established. So is a `PROSTARTUP` without a value (the
+ * container takes the one of this machine), an `--env-file` (a file that no hash covers) and a group
+ * of short options with an `e` before the container name (`-ie`: it may be `-i -e`).
  */
 export function withoutConnections(command: string[]): { command: string[]; dropped: string[] } | { error: string } {
   const kept: string[] = [];
   const dropped: string[] = [];
+  const containerAt = containerNameAt(command);
   for (let at = 0; at < command.length; at++) {
     const word = command[at];
     const environment = environmentValue(command, at);
@@ -372,6 +419,8 @@ export function withoutConnections(command: string[]): { command: string[]; drop
       return { error: `the command of oxabl.toml has ${word}: a file of variables can set PROSTARTUP, and no hash covers it. Set "command" in the launch configuration without it.` };
     } else if (word.startsWith("PROSTARTUP=")) {
       dropped.push(word);
+    } else if (containerAt !== undefined && at < containerAt && /^-[a-zA-Z]{2,}$/.test(word) && word.includes("e")) {
+      return { error: `the command of oxabl.toml has the option group ${word} before the container name: it may hold -e, and then it sets a variable (PROSTARTUP) that the extension cannot read in this form. Write the options one by one (-i -e X), or set "command" in the launch configuration.` };
     } else if (USER_WORDS.includes(word)) {
       return { error: `the command of oxabl.toml has ${word}: the AVM gives the options that come before a -db to that connection, so it would reach the first database of the agent. Set "command" in the launch configuration.` };
     } else if (word === "-db" && at + 1 < command.length) {
@@ -383,6 +432,10 @@ export function withoutConnections(command: string[]): { command: string[]; drop
           at += 1;
         } else if (CONNECTION_VALUE_WORDS.includes(next) && at + 2 < command.length) {
           at += 2;
+        } else if (next.startsWith("-") && !NOT_CONNECTION_WORDS.includes(next)) {
+          return {
+            error: `the -db of the command of oxabl.toml has the option ${next}, which the extension does not know. Left in the command it would apply to the first database of the agent. Move it into a -pf file, or set "command" in the launch configuration.`,
+          };
         } else {
           break;
         }
@@ -666,7 +719,7 @@ export function debugApprovalText(
     detail:
       `It starts in ${visible(String(config.cwd ?? root))}. It comes from ${origin}, and runs with your rights. ` +
       "The debugger writes a wrapper program (it removes an existing file there only when that file is an old wrapper of its own) " +
-      "and adds -debugReady <port> and -param <program> at the end.\n\n" +
+      "and adds -p <wrapper>, -debugReady <port> and -param <program> at the end (the AVM takes the last -p, so the wrapper always runs).\n\n" +
       `${lines.join("\n")}\n\n${read}${commandLine({ command, env: effectiveEnv(config) })}${terminate}${why}`,
   };
 }
@@ -701,8 +754,8 @@ export function agentText(agent: PasoeAgent, command: string[] = [], dropped: st
   if (command.some((word) => word === "-db" || word === "-pf")) {
     lines.push("The command of the configuration also holds -db or -pf, and they come before the agent's: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins.");
   }
-  if (command.some((word) => word.includes("PROSTARTUP=")) || "PROSTARTUP" in env) {
-    lines.push("The configuration sets PROSTARTUP. The AVM reads a PROSTARTUP file before the command line, and keeps the first connection of a database, so a connection in that file wins over the agent's.");
+  if (commandSetsProstartup(command) || "PROSTARTUP" in env) {
+    lines.push("The configuration sets PROSTARTUP (or can: an --env-file or a PROSTARTUP with no value). The AVM reads a PROSTARTUP file before the command line, and keeps the first connection of a database, so a connection in that file wins over the agent's.");
   }
   if (command.some((word) => word === "-U" || word === "-P")) {
     lines.push("The command of the configuration holds -U or -P before the agent's parameters: the AVM gives the options that come before a -db to that connection, so they can reach the first database of the agent.");
