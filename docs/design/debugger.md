@@ -898,11 +898,10 @@ The VS Code extension runs the same adapter and the same fake in its end-to-end 
 - Whether `THIS-OBJECT` has a way to its class info with a name that is not a member (`GET-CLASS-INFO THIS-OBJECT` is an error).
 - Why the private member of a base class in an array item of the base type came as `**Unavailable**`.
 - A path that holds `;`.
-- Windows, PASOE and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
+- Windows, the PASOE agent process (`_mproapsv`) and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
 - Whether `stop` also works on a Windows AVM, and whether `/proc/self/stat` has a counterpart there (the wrapper writes no process id on Windows, so only the process that was started is killed, and the adapter says that it cannot confirm the end).
 - Whether a `-debugReady` AVM that was not started through the wrapper stops at its next statement when a client connects: `attach` relies on it, and the test only shows it for the fake.
 - The stop of `interrupt` in a loop is on the `END` line of the loop in the one run of D2. The line of the statement that a stop in a `PAUSE` shows was not studied.
-
 - Whether a list says that a variable or a field is `CASE-SENSITIVE`. None of the lists was seen to, and the adapter treats two texts that differ only in case as not decided ("Conditions, hit counts and log messages").
 - Whether a pause that was asked for, and a breakpoint stop that comes at the same time, leave the interrupt pending in the AVM. The adapter shows such a stop with no rule applied.
 - Whether the status `Stopped` also comes for a `next` that ends on a line with a breakpoint, or a `step-out` that ends on one. Only `step` onto a breakpoint was seen (no status).
