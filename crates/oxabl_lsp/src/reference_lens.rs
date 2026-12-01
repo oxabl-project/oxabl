@@ -1255,7 +1255,7 @@ fn lens_outcome(
                 ErrorCode::ContentModified as i32,
                 "oxabl-lsp: an edit replaced this analysis".to_string(),
             ),
-            ReferenceError::Failed(reason) => {
+            ReferenceError::Failed(reason) | ReferenceError::Refused(reason) => {
                 Outcome::Title(unknown(&format!("the file gives no answer: {reason}")))
             }
         },

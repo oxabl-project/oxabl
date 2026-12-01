@@ -63,6 +63,7 @@ mod range_formatting;
 mod read_only;
 mod reference_lens;
 mod references;
+mod rename;
 mod schema;
 mod semantic_tokens;
 mod signature_help;
@@ -88,8 +89,8 @@ use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
     CodeActionRequest, Completion, DocumentHighlightRequest, DocumentLinkRequest,
     DocumentSymbolRequest, FoldingRangeRequest, Formatting, GotoDefinition, GotoImplementation,
-    HoverRequest, InlayHintRequest, RangeFormatting, References, Request as _,
-    ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullDeltaRequest,
+    HoverRequest, InlayHintRequest, PrepareRenameRequest, RangeFormatting, References, Rename,
+    Request as _, ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullDeltaRequest,
     SemanticTokensFullRequest, SemanticTokensRangeRequest, SignatureHelpRequest,
     TypeHierarchyPrepare, TypeHierarchySubtypes, TypeHierarchySupertypes, WorkspaceSymbolRequest,
 };
@@ -1772,6 +1773,10 @@ impl<'c> Server<'c> {
                                 self.handle_document_link(req)?;
                             } else if req.method == References::METHOD {
                                 self.handle_references(req)?;
+                            } else if req.method == PrepareRenameRequest::METHOD {
+                                self.handle_prepare_rename(req)?;
+                            } else if req.method == Rename::METHOD {
+                                self.handle_rename(req)?;
                             } else if req.method == CallHierarchyPrepare::METHOD {
                                 self.handle_prepare_call_hierarchy(req)?;
                             } else if req.method == CallHierarchyIncomingCalls::METHOD {

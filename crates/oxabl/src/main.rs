@@ -27,6 +27,7 @@ mod explain;
 mod fix_cmd;
 mod mcp;
 mod paths;
+mod rename_cmd;
 #[cfg(unix)]
 mod run_cmd;
 mod schema_cache;
@@ -509,6 +510,39 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
+    /// Rename the name at a place of a file in every file of the workspace.
+    // Hidden: the advertised surface stays settled; the language server's
+    // rename is the product, this is the same edit for scripts and checks.
+    ///
+    /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
+    /// the language server's rename: they cover a variable, a parameter, a
+    /// buffer, a temp-table and its fields, a procedure, a function, a method or
+    /// a property with its overrides, and a name declared in an include. The
+    /// command fails closed: when a use may hide where oxabl cannot see it, the
+    /// new name is not a name or is a keyword, or it clashes with a declared name,
+    /// nothing is written and each reason is printed. The command writes every
+    /// new file next to its old one first and then renames them one after
+    /// another. A write that fails puts the files already renamed back. A crash
+    /// during the renames can leave some files renamed, and a crash before them
+    /// can leave `.NAME.oxabl-PID.tmp` files, with every real file whole. Exit
+    /// codes: 0 renamed, 1 refused, 2 usage or failure.
+    #[command(hide = true)]
+    Rename {
+        /// `FILE:LINE:COLUMN` of the name to rename.
+        place: String,
+
+        /// The new name, written as given.
+        new_name: String,
+
+        /// Workspace root. Defaults to the directory of the nearest `oxabl.toml`
+        /// above the file.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Write nothing: list the files that would change.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the language server over stdio (LSP), publishing live diagnostics.
     Lsp,
     /// Run a Model Context Protocol server over stdio, so a coding agent can ask
@@ -964,7 +998,11 @@ fn main() -> ExitCode {
     // soon schedules its check after it has done its work.
     let after = matches!(
         cli,
-        Cli::Check { .. } | Cli::Format { .. } | Cli::Fix { .. } | Cli::Build { .. }
+        Cli::Check { .. }
+            | Cli::Format { .. }
+            | Cli::Fix { .. }
+            | Cli::Rename { .. }
+            | Cli::Build { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -1151,6 +1189,17 @@ fn dispatch(cli: Cli) -> ExitCode {
             stdout,
             style: style.as_deref(),
             jobs: job_count(jobs),
+        }),
+        Cli::Rename {
+            place,
+            new_name,
+            root,
+            check,
+        } => rename_cmd::run(&rename_cmd::Options {
+            place: &place,
+            new_name: &new_name,
+            root: root.as_deref(),
+            check,
         }),
         Cli::Lsp => run_lsp(),
         Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
@@ -3709,6 +3758,35 @@ fn write_stored(
 /// (owner, group and ACLs of the old file are not copied), and a hard link to the
 /// old file keeps the old text.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_atomic(path, bytes)?.commit()
+}
+
+/// A file written next to the one it will replace, with the mode of that file.
+/// Nothing has changed until [`Staged::commit`] renames it. A crash before
+/// that leaves the old file whole and this file behind as `.NAME.oxabl-PID.tmp`.
+struct Staged {
+    tmp: PathBuf,
+    real: PathBuf,
+}
+
+impl Staged {
+    /// Put the file in place with one rename.
+    fn commit(self) -> std::io::Result<()> {
+        let renamed = std::fs::rename(&self.tmp, &self.real);
+        if renamed.is_err() {
+            self.discard();
+        }
+        renamed
+    }
+
+    /// Remove the file without replacing anything.
+    fn discard(&self) {
+        drop(std::fs::remove_file(&self.tmp));
+    }
+}
+
+/// The first half of [`write_atomic`]: everything but the rename.
+fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
     let real = std::fs::canonicalize(path)?;
     // Opens with no truncation: only the permission check matters.
@@ -3727,13 +3805,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.set_permissions(mode)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &real)
+        file.sync_all()
     })();
-    if written.is_err() {
-        drop(std::fs::remove_file(&tmp));
+    match written {
+        Ok(()) => Ok(Staged { tmp, real }),
+        Err(error) => {
+            drop(std::fs::remove_file(&tmp));
+            Err(error)
+        }
     }
-    written
 }
 
 /// The text of the source file at `path`, decoded as `decoding`.
