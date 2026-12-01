@@ -162,7 +162,8 @@ export async function debugProgram(ctx) {
     const asked = await until("the question", async () => (await dialogText(page)).includes("Debug with this command from oxabl.toml?"));
     const question = await dialogText(page);
     check(`${name}: the first debug session asks before it starts the command`, asked, question);
-    check(`${name}: the question shows the command with the wrapper in place of the program`, question.includes("oxabl_fake_avm") && question.includes("-b -p '{wrapper}'"), question);
+    check(`${name}: the question shows the command as it runs, with the wrapper in place of the program`, question.includes("oxabl_fake_avm") && question.includes("-p '(a new file in a private temporary directory)'") && !question.includes("{wrapper}'"), question);
+    check(`${name}: the question shows the root, the wrapper path and the host`, ["root (for {root}):", "wrapperPath (where", "wrapperAvmPath (the wrapper", "host (where the debugger connects): 127.0.0.1"].every((line) => question.includes(line)), question);
     check(`${name}: the question shows the variables the session gets`, question.includes("TERM=dumb"), question);
     check(`${name}: the question says what the debugger adds`, question.includes("-debugReady"), question);
     await screenshot(page, `${name}-question`);
@@ -207,12 +208,16 @@ export async function debugProgram(ctx) {
     const again = await until("the second stop", async () => (await stackRows(page)).some((r) => r.includes(`main.p${BREAKPOINT_LINE}:`)), 60_000);
     check(`${name}: the debug button next to the run button starts a session, with no question for the same command`, again && !(await dialogText(page)).includes("Debug with this command"), await dialogText(page));
     check(`${name}: an AVM runs while the session is stopped`, processes(fake, "-debugReady").length > 0);
+    // The console is cleared first: a program that ran on after Stop would print `main done` into it.
+    await page.locator('a[aria-label="Clear Console"]').first().click({ timeout: 15_000 });
+    check(`${name}: the console is empty before Stop`, await until("the console to clear", async () => !(await consoleText(page)).includes("main done"), 10_000), await consoleText(page));
     await page.keyboard.press("Shift+F5");
     const stopped2 = await until("the session to end", async () => (await page.locator(".debug-toolbar").count()) === 0, 30_000);
     check(`${name}: Stop ends the session`, stopped2);
     const gone = await until("the AVM to end", async () => processes(fake, "-debugReady").length === 0, 15_000);
     check(`${name}: Stop ends the AVM`, gone, JSON.stringify(processes(fake, "-debugReady")));
-    check(`${name}: no program ran on after Stop`, !(await consoleText(page)).includes("main done") || (await consoleText(page)).split("main done").length <= 2, await consoleText(page));
+    await sleep(1500);
+    check(`${name}: no program ran on after Stop`, !(await consoleText(page)).includes("main done"), await consoleText(page));
 
     // 8a. F5 with no launch.json debugs the active file.
     await page.locator(".monaco-editor .view-lines").first().click();

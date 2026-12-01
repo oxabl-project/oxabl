@@ -9,6 +9,7 @@ import {
   debugApprovalKey,
   debugApprovalText,
   derivedFields,
+  hasHiddenParameterFile,
   merge,
   NO_ADAPTER,
   notDebuggable,
@@ -138,6 +139,10 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if ("error" in target) {
       return this.refuse(target.error);
     }
+    const why = "program" in target ? notDebuggable(programFile(target.program, folder?.uri.fsPath)) : undefined;
+    if (why) {
+      return this.refuse(why);
+    }
     const root = this.rootOf(config, folder);
     if (!root) {
       return this.refuse("no oxabl.toml found above this file. Add one with [build.workers] to debug OpenEdge.");
@@ -148,7 +153,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if (Array.isArray(config.command)) {
       resolved = { ...config, cwd: config.cwd ?? root };
       source = "launch.json";
-      files = parameterFilesOf(config.command as string[], String(resolved.cwd), String(config.root ?? resolved.cwd));
+      files = parameterFilesOf(config.command as string[], String(resolved.cwd), String(resolved.root ?? resolved.cwd));
     } else {
       const derived = await this.derive(root, config, target);
       if (!derived) {
@@ -233,21 +238,39 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       this.deps.log.warn(`oxabl debug: ${warning}`);
       void vscode.window.showWarningMessage(`oxabl: ${warning}`);
     }
-    return { resolved: merge(config, derived.fields), files: launch.parameterFiles };
+    const resolved = merge(config, derived.fields);
+    // `oxabl run` maps a worker path to its host file, which holds for the directory it chose.
+    // Another `cwd` changes where a relative `-pf` is read, so the files come from the merged command.
+    const files =
+      resolved.cwd === launch.cwd
+        ? launch.parameterFiles
+        : parameterFilesOf(resolved.command as string[], String(resolved.cwd), String(resolved.root ?? resolved.cwd));
+    return { resolved, files };
   }
 
-  /** The first launch of a command asks; the answer holds until the command changes. */
+  /**
+   * The first launch of a command asks; the answer holds until the command changes. A `-pf` file that
+   * this machine cannot read, or a `-pf` inside a shell string, is a change that no hash sees: the
+   * question is asked at every launch, says why, and no approval is kept.
+   */
   private async approved(root: string, config: DebugConfig, source: CommandSource, files: string[]): Promise<boolean> {
-    const key = debugApprovalKey(config, await hashFiles(files));
+    const hashes = await hashFiles(files);
+    const unverified = files.filter((_, index) => hashes[index] === "unreadable").map((file) => `The -pf file ${file} cannot be read on this machine, so a change of it is not seen.`);
+    if (hasHiddenParameterFile((config.command as string[] | undefined) ?? [])) {
+      unverified.push("A -pf inside a command string names a file that is not checked.");
+    }
+    const key = debugApprovalKey(config, source, hashes);
     if (this.approvals.shown(root, key)) {
       return true;
     }
-    const { message, detail } = debugApprovalText(root, config, source);
+    const { message, detail } = debugApprovalText(root, config, source, unverified);
     const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, "Debug");
     if (choice !== "Debug") {
       return false;
     }
-    await this.approvals.mark(root, key);
+    if (unverified.length === 0) {
+      await this.approvals.mark(root, key);
+    }
     return true;
   }
 }

@@ -898,6 +898,60 @@ fn disconnect_of_an_attach_can_end_the_avm_and_the_program_runs_no_further() {
     assert!(!text.contains("SHOULD-NOT-RUN"), "{text}");
 }
 
+// The adapter removes a file at `wrapperPath` only when it is an old wrapper of its own.
+#[test]
+fn a_wrapper_path_on_a_foreign_file_refuses_the_launch_and_leaves_the_file() {
+    let project = Project::new();
+    let foreign = project.path("notes.txt");
+    fs::write(&foreign, "keep me").expect("a file");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(foreign);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("is not a wrapper"), "{message}");
+    assert_eq!(fs::read_to_string(&foreign).expect("the file"), "keep me");
+    dap.disconnect();
+    assert_eq!(fs::read_to_string(&foreign).expect("the file"), "keep me");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wrapper_path_on_a_link_refuses_the_launch_and_leaves_the_target() {
+    let project = Project::new();
+    let target = project.path("notes.txt");
+    fs::write(&target, "keep me").expect("a file");
+    let link = project.path("link.p");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(link);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    assert_eq!(fs::read_to_string(&target).expect("the file"), "keep me");
+    dap.disconnect();
+}
+
+// A wrapper that an earlier session left (the adapter was killed) is replaced.
+#[test]
+fn an_old_wrapper_at_the_wrapper_path_is_replaced() {
+    let project = Project::new();
+    let mut first = Dap::spawn();
+    launch(&mut first, &project, "main.p");
+    let wrapper = project.path("oxabl_debug_wrapper.p");
+    let text = fs::read_to_string(&wrapper).expect("the wrapper");
+    first.disconnect();
+    fs::write(&wrapper, text).expect("an old wrapper");
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "main.p");
+    let stop = run_to(&mut dap, &project, "main.p", 16);
+    assert_eq!(stop["reason"], "breakpoint");
+    dap.disconnect();
+}
+
 #[test]
 fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     let project = Project::new();

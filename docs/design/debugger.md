@@ -359,12 +359,12 @@ The arguments of `launch` are a plain list, so the command can come from `[build
 
 | Argument | Meaning |
 | --- | --- |
-| `command` | The AVM command as a list. `{wrapper}` (the wrapper program as the AVM sees it), `{root}` and `{propath}` are replaced in each argument. The adapter adds `-debugReady <port> -param <target>` at the end. |
+| `command` | The AVM command as a list. `{wrapper}` (the wrapper program as the AVM sees it), `{root}` and `{propath}` are replaced in each argument, in one pass: a value that holds `{propath}` stays text. The adapter adds `-debugReady <port> -param <target>` at the end. |
 | `program` or `class` | What to run, as the AVM sees it. A class is started with `NEW` (`DYNAMIC-NEW`). Exactly one of the two. |
 | `cwd`, `root` | The directory of the process on this machine, and the work directory as the AVM sees it (`{root}`, default `cwd`). |
 | `propath` | Entries joined with `,`, in the variable `PROPATH` of the process and in `{propath}`. A command behind `docker exec` needs `env PROPATH={propath}` in front of the AVM executable: the variable does not reach the container. |
 | `env` | More variables for the process. |
-| `wrapperPath`, `wrapperAvmPath` | Where the adapter writes the wrapper on this machine, and the path of the wrapper as the AVM sees it. Default: a new directory of mode 0700 in the temporary directory, removed at the end. A `wrapperPath` that the caller names is replaced (the old file or link is removed, a new file is made) and removed at the end. |
+| `wrapperPath`, `wrapperAvmPath` | Where the adapter writes the wrapper on this machine, and the path of the wrapper as the AVM sees it. Default: a new directory of mode 0700 in the temporary directory, removed at the end. A `wrapperPath` that the caller names is removed first only when it is a regular file with the content of the wrapper (an old wrapper); any other file, and a link, stops the launch and is left as it was. A new file is made and removed at the end. |
 | `host`, `port` | The debug port as this machine reaches it. Default: `127.0.0.1` and a free port of this machine. For a `host` that is a container, give `port` too: a free port of this machine says nothing about the container. |
 | `encoding` | The code page of the AVM's stream: `utf-8` (default) or `latin1`. |
 | `stopOnEntry` | Stop before the first statement. Default false. |

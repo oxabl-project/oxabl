@@ -778,12 +778,21 @@ A field that you set wins over the command of `oxabl.toml`; `env` adds to it. Wi
 file of the workspace, or a name on the PROPATH); `class` starts a class with
 `NEW`. **Debug Program** does not start a `.cls` file on its own.
 
-The first launch of a command asks, in a modal dialog that shows the command, the
-variables, the directory and, when set, the terminate command, and says whether
-it comes from `oxabl.toml` or from `launch.json`. The program is not part of the
+The first launch of a command asks, in a modal dialog that shows what runs: the
+command with `{wrapper}`, `{root}` and `{propath}` replaced as the adapter
+replaces them, the variables the process gets, the directory, `root`,
+`wrapperPath`, `wrapperAvmPath`, the `host` the debugger connects to, the
+PROPATH and, when set, the terminate command. It says whether the command comes
+from `oxabl.toml` or from `launch.json`. The program is not part of the
 question, so the same command debugs another program with no question. A change
-of the command, a variable, the directory, the `-pf` content, the places where
-the debugger writes, or the terminate command asks again. **oxabl: Forget
+of the command, a variable, the directory, `root`, the wrapper paths, the `host`,
+the `-pf` content or the terminate command asks again, and so does a change of
+the PROPATH when a command word uses `{propath}`, `env` names a `PROPATH`, or the
+command is in `launch.json`. `cwd` must be an absolute directory. A `-pf` file
+that this machine cannot read (a path inside a container), or a `-pf` inside a
+shell string, cannot be checked: the dialog says so, asks at every launch and
+keeps no approval. The adapter removes an existing file at `wrapperPath` only
+when it is an old wrapper of its own; any other file stops the launch. **oxabl: Forget
 Approved Run Commands** makes each run and debug command ask again. A workspace
 that is not trusted starts no debugger, no adapter and no AVM; an attach is
 refused too.

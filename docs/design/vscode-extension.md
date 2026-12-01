@@ -735,10 +735,21 @@ question in Restricted Mode too; the extension does not depend on it. Every comm
 starts is approved first, the derived one (the question says `oxabl.toml`) and one that
 `launch.json` gives (it says `launch.json`): the question shows the command, the variables, the
 directory and the terminate command, with the same written-out characters as the run question. The
+person approves exactly what runs, so the question shows the command as the adapter expands it
+(`expandPlaceholders`, one pass, so a value is never expanded again, as in
+`oxabl_dap::debuggee::expand`), the variables that the process gets (`propath` wins over a `PROPATH`
+of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host` and `propath`. The
 key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
-`wrapperAvmPath`, the terminate command and the content of the `-pf` files (the CLI reports
-`parameter_files` for a derived command; for a written one the extension reads the `-pf` words from
-the directory of the AVM). The program is not part of it, and neither is the PROPATH. The kind
+`wrapperAvmPath`, `host`, the terminate command and the content of the `-pf` files. The PROPATH is
+in the key when a command word uses `{propath}` (the derived `PROPATH={propath}` word of a container
+command excepted), when `env` names a `PROPATH`, and for a command in `launch.json`. The program is
+not part of it. The `-pf` files come from the merged command and the effective `cwd` (an absolute
+directory; a relative one is refused); the CLI's `parameter_files` serve a derived command in the
+directory it chose. A `-pf` file that this machine cannot read, or a `-pf` inside a shell string, makes
+the question ask at every launch, say why and keep no approval. A table in `debugModel.test.ts` gives
+each field of `LaunchArguments` a class, `keyed+shown` or `exempt` with a reason, read from `args.rs`: a
+new field with no row fails the test. The adapter removes an existing file at `wrapperPath` only when it
+is an old wrapper of its own, and refuses any other file or link. The kind
 `debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
 debug session. The answers are in the workspace state like those of a run;
 **oxabl: Forget Approved Run Commands** forgets both. An attach starts no command and asks nothing.

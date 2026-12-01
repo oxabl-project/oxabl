@@ -189,11 +189,27 @@ impl Plan {
     }
 }
 
+// One pass over the argument: a value is copied as it is and never scanned again, so a `root`
+// that holds `{propath}` stays text. The client shows the command the same way.
 fn expand(argument: &str, wrapper: &str, root: &str, propath: &str) -> String {
-    argument
-        .replace("{wrapper}", wrapper)
-        .replace("{root}", root)
-        .replace("{propath}", propath)
+    let mut out = String::with_capacity(argument.len());
+    let mut rest = argument;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (name, value) = [
+            ("{wrapper}", wrapper),
+            ("{root}", root),
+            ("{propath}", propath),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest.starts_with(name))
+        .unwrap_or(("{", "{"));
+        out.push_str(value);
+        rest = &rest[name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // The options of `docker exec` that take a value in the next argument.
@@ -275,18 +291,38 @@ fn make_private_directory(directory: &Path) -> io::Result<()> {
     builder.create(directory)
 }
 
+// Removes the file at a path that the caller named, only when it is an old wrapper of this
+// adapter: a regular file (not a link) with the content of the wrapper. Any other file is not
+// ours, so the launch is refused and the file stays as it was.
+fn remove_old_wrapper(path: &Path) -> io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let ours = meta.file_type().is_file()
+        && meta.len() == WRAPPER_SOURCE.len() as u64
+        && std::fs::read(path).is_ok_and(|content| content == WRAPPER_SOURCE.as_bytes());
+    if !ours {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "wrapperPath {} exists and is not a wrapper of this adapter: it is left as it is",
+                path.display()
+            ),
+        ));
+    }
+    std::fs::remove_file(path)
+}
+
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
-// wrapper (or a link): it is removed first, so the write never follows a link.
+// wrapper: it is removed first, so the write never follows a link.
 fn write_wrapper(plan: &Plan) -> io::Result<()> {
     if plan.wrapper_dir_made.is_none() {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
         }
-        match std::fs::remove_file(&plan.wrapper_file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        remove_old_wrapper(&plan.wrapper_file)?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -663,6 +699,16 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_never_expanded_again() {
+        let mut arguments = launch();
+        arguments.command = vec!["sh".into(), "-c".into(), "{root} {wrapper} {nope} {".into()];
+        arguments.root = Some("{propath}".into());
+        arguments.wrapper_avm_path = Some("{root}".into());
+        let plan = plan(&arguments).unwrap();
+        assert_eq!(plan.argv[2], "{propath} {root} {nope} {");
+    }
+
+    #[test]
     fn the_command_is_expanded_and_the_debug_arguments_are_appended() {
         let plan = plan(&launch()).unwrap();
         assert_eq!(
@@ -842,10 +888,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_wrapper_is_written_to_a_new_file_and_never_through_a_link() {
+    fn a_link_at_the_wrapper_path_is_refused_and_its_target_is_left() {
         let directory = scratch("link");
         let victim = directory.join("victim.txt");
-        std::fs::write(&victim, "precious").unwrap();
+        std::fs::write(&victim, WRAPPER_SOURCE).unwrap();
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::os::unix::fs::symlink(&victim, &wrapper).unwrap();
         let mut arguments = launch();
@@ -854,12 +900,37 @@ mod tests {
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
         let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
-        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
-        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
-        assert!(!std::fs::symlink_metadata(&wrapper).unwrap().is_symlink());
-        process.discard();
+        let error = spawn(&plan, Encoding::Utf8, &sender).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(std::fs::symlink_metadata(&wrapper).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), WRAPPER_SOURCE);
+        std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_file(&victim).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn an_old_wrapper_is_replaced_and_any_other_file_is_left() {
+        let directory = scratch("old");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
+        let mut arguments = launch();
+        arguments.command = vec!["true".into()];
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        let plan = plan(&arguments).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        process.remove_wrapper();
+        assert!(!wrapper.exists());
+
+        std::fs::write(&wrapper, format!("{WRAPPER_SOURCE}more")).unwrap();
+        assert!(spawn(&plan, Encoding::Utf8, &sender).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&wrapper).unwrap(),
+            format!("{WRAPPER_SOURCE}more")
+        );
+        std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_dir(&directory).unwrap();
     }
 }
