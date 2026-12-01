@@ -18,10 +18,13 @@ mod item;
 mod read;
 #[cfg(test)]
 mod scripted;
+mod set;
+mod setvar;
 
 pub use expr::{EXPRESSION_CHARS_MAX, validate};
 pub use item::{Element, Expand, Item, items_of_reply};
 pub use read::{FrameData, Watches};
+pub use setvar::{Kind, Setting};
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -65,6 +68,9 @@ pub struct Handles {
     // path in lower case, with the item that the view showed: `evaluate` answers from these and
     // never asks the AVM (`read::plan`).
     data_members: BTreeMap<(usize, String), Item>,
+    // The children of a lazy node that the view showed, by reference and name in lower case:
+    // `setVariable` names one of them. A lazy node is asked from the AVM, and asking again could run code.
+    shown: BTreeMap<(i64, String), Item>,
     // The AVM index (newest is 0) of each frame that `stackTrace` shows, by position.
     visible: Option<Vec<usize>>,
     // The AVM indexes of the frames whose source is a class: listing one runs the getters of
@@ -80,6 +86,7 @@ impl Default for Handles {
             frames: BTreeMap::new(),
             frame_order: VecDeque::new(),
             data_members: BTreeMap::new(),
+            shown: BTreeMap::new(),
             visible: None,
             method_frames: Vec::new(),
         }
@@ -93,6 +100,7 @@ impl Handles {
         self.frames.clear();
         self.frame_order.clear();
         self.data_members.clear();
+        self.shown.clear();
         self.visible = None;
         self.method_frames.clear();
         self.generation = if self.generation >= GENERATION_MAX {
@@ -141,6 +149,13 @@ impl Handles {
         self.nodes.get(place.checked_sub(1)?)
     }
 
+    /// Writes a value that was set into the lists of the frame, when this stop kept them.
+    pub fn note_set_in_frame(&mut self, frame: usize, target: &str, value: &oxabl_debug::Value) {
+        if let Some(data) = self.frames.get_mut(&frame) {
+            data.note_set(target, value);
+        }
+    }
+
     /// The lists of a frame, when this stop has read them.
     #[must_use]
     pub fn frame(&self, frame: usize) -> Option<&FrameData> {
@@ -174,6 +189,62 @@ impl Handles {
     #[must_use]
     pub fn data_member(&self, frame: usize, path: &str) -> Option<&Item> {
         self.data_members.get(&(frame, path.to_ascii_lowercase()))
+    }
+
+    /// Notes a child of a lazy node that the view showed.
+    pub fn note_shown(&mut self, reference: i64, item: Item) {
+        let key = (reference, item.name.to_ascii_lowercase());
+        if self.shown.len() < HANDLES_MAX || self.shown.contains_key(&key) {
+            self.shown.insert(key, item);
+        }
+    }
+
+    /// The frame and the item that a `setVariable` request names: a child of a scope, or a child
+    /// of a lazy node that the view showed. Nothing for any other name.
+    #[must_use]
+    pub fn shown(&self, reference: i64, name: &str) -> Option<(usize, Item)> {
+        match self.get(reference)? {
+            Node::Items { frame, items } => items
+                .iter()
+                .find(|item| item.name == name)
+                .map(|item| (*frame, item.clone())),
+            Node::Lazy { frame, .. } => self
+                .shown
+                .get(&(reference, name.to_ascii_lowercase()))
+                .map(|item| (*frame, item.clone())),
+        }
+    }
+
+    /// Shows a value that was set: the kept item and the data member with that path say the new
+    /// value, so the editor's next request for the children does not show the old one.
+    pub fn note_set(&mut self, reference: i64, name: &str, frame: usize, value: &str) {
+        let mut path = None;
+        if let Some(Node::Items { items, .. }) = self
+            .generation_place(reference)
+            .and_then(|place| self.nodes.get_mut(place))
+        {
+            if let Some(item) = items.iter_mut().find(|item| item.name == name) {
+                item.value = value.to_string();
+                path = Some(item.expr.to_ascii_lowercase());
+            }
+        }
+        if let Some(item) = self.shown.get_mut(&(reference, name.to_ascii_lowercase())) {
+            item.value = value.to_string();
+            path = Some(item.expr.to_ascii_lowercase());
+        }
+        if let Some(item) = path.and_then(|path| self.data_members.get_mut(&(frame, path))) {
+            item.value = value.to_string();
+        }
+    }
+
+    fn generation_place(&self, reference: i64) -> Option<usize> {
+        let reference = u32::try_from(reference).ok()?;
+        if reference >> PLACE_BITS != self.generation {
+            return None;
+        }
+        usize::try_from(reference & ((1 << PLACE_BITS) - 1))
+            .ok()?
+            .checked_sub(1)
     }
 
     /// The AVM indexes of the visible frames, in the order of the ids that `stackTrace` gave.

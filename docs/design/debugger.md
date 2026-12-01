@@ -122,6 +122,8 @@ The client sends these commands. `oxabl_debug::Command` has a variant for each o
 | `GET-CLASS-INFO <expr> [DEPTH n]` | `MSG_CLASSINFO` | The members that one class declares. It runs the getter of each property that it lists. |
 | `GET-ARRAY <expr>` | `MSG_ARRAY` | The items of an array. |
 | `watch <expr>` | none | A name, an array item, a field, a path through the members of objects, or an attribute of a handle or a dataset. An expression with an operator or a method gives `UNKNOWN`. It runs the getter of a property, and the static code of a class that the path names ("What a read runs"). |
+| `assign [VARIABLE \| PARAMETER \| FIELD] <target> = <constant>` | none | Sets one variable, parameter, field or array item of the selected frame to one constant. Silent when it takes the value. **It also takes a property, and runs its setter.** See "Set a variable". |
+| `display <name>` | `MSG_ERROR` | The value of one name or of one attribute of a handle, in an error frame (see "Set a variable"). **It reads a property by running its getter.** |
 | `show watch` | `MSG_WATCHPOINTS` | Every watch, read again in the selected frame, whatever frame it was made in. A watch of a property runs its getter again, also a watch that named a variable in another frame ("What a read runs", 9). |
 
 The AVM answers a question only while the program is stopped. While the program runs:
@@ -249,6 +251,62 @@ A debugger must not change the program by a hover, and the AVM reads each watch 
 So the AVM runs program code for a watch in two cases: the getter of a property (also when the property is on a path, as in `oHolder:Hits`, and when `GET-CLASS-INFO` or `list variables` lists it), and the static code of a class that a path names. It runs no method, no function and no keyword. The adapter cannot ask the AVM which member of an object is a property: `GET-CLASS-INFO` says (kind `P`), and it runs the getters of the class to say it. So a member of an object is answered only from what the person's opening of the object in the Variables view showed, which is the one place that the AVM is asked to list the class ("`evaluate`").
 
 Experiment 9 shows the other half: a watch is not a read of one frame. It stays for the session, and each `show watch` reads all of them in the frame that is selected then. A question that is not kept (`GET-ARRAY`, `GET-FIELDS`, `GET-CLASS-INFO`) is read once, in the frame that was selected for it, and the lists of that frame say what it runs. So the adapter sends a watch only for a form that cannot be a property in any frame, and before each read it checks that no watched name is a property in the frame it reads in ("`evaluate`").
+
+### Set a variable
+
+D6b looked for a command that sets a value. The MIT `vscode-abl` client has none, so the names were found from the AVM's own error replies, which name the commands of the old text debugger. Each form was sent as the whole command at a stop of a small program (a main block, a procedure, a class method), and the program printed its values at the end.
+
+Forms that failed, each with `MSG_ERROR;\nInvalid debugger command: <text> (2986)\n`: `set`, `set iNum 7`, `set iNum = 7`, `iNum = 7`, `setvar`, `set-var`, `set-variable`, `SET-VALUE`, `set-field`, `SET-FIELDS ttA`, `SET-ARRAY aInt`, `eval`, `evaluate`, `print`, `modify`, `put`, `let`, `change`, `exec`, `call`, `go` and `help set`. `?` gives `Command may not begin with a '?'. (3120)`, `show var`, `show variables` and `show value` give 3063, and `update iNum 7` gives `Invalid UPDATE command.`.
+
+Two commands work. Their texts came from the errors of the forms above (`Syntax for ASSIGN command is:   ASSIGN [FIELD | PARAMETER | VARIABLE] target-name = constant (4351)`):
+
+| Command | Result |
+| --- | --- |
+| `assign [VARIABLE \| PARAMETER \| FIELD] <target> = <constant>` | A good value gives **no frame**. The value stays: the program printed it. |
+| `display <name>` | `MSG_ERROR;\n     (<where>) <name> = <value>\n`. `<where>` is `<file>:<line>` in a main block, `<procedure> <file>:<line>` in a procedure and `<method> <class>:<line>` in a method. A string is in the `\x12<n>"…"` form. The frame needs no watch. |
+
+What the words match: `VARIABLE` finds a local or a variable of the program (not a parameter), `PARAMETER` a parameter, and `FIELD` a field of a temp-table (`FIELD ttB.ba`). With no word, each of them is found. `assign PARAMETER iLoc = 54` for a local, and `assign VARIABLE ipA = …` for a parameter, give ` ** No data item matches <name>. (2988)`. That frame has **no `MSG_ERROR;` before it** and a blank before the stars. `assign VARIABLE THIS-OBJECT:Plain = 15` gives `Inconsistant reference of widget:attribute. (6123)`, and `assign THIS-OBJECT:Plain = 14` works, so a member of `THIS-OBJECT` is assigned with no word. An array item takes a constant index (`aInt[2]`, `VARIABLE aInt[3]`); `assign aInt = 5` (2991), `aInt[9]` (2993) and `aInt[iNum]` (2987) fail.
+
+Where it works, and it keeps the value: a local, a variable of the program, an `INPUT`, `OUTPUT` or `INPUT-OUTPUT` parameter, the field of the current record of a temp-table (a buffer with no record gives `Cannot ASSIGN value to bB.bb. Buffer has no record. (4356)`), an array item, and a variable of the frame that `up` selected (`assign VARIABLE iMain = 102` changed it).
+
+The constant is one token. Errors, all as `MSG_ERROR;\n<text>\n` unless noted: no argument `Invalid syntax for the ASSIGN command. (4354)`; a wrong shape (`assign iNum 7`, `assign iNum =`, `assign = 7`, a sum, two constants, a trailing word, `"q""uote"`) the 4351 text; `assign iNum = "abc"` `** Invalid character in numeric input a. (76)`; `99999999999` into an INTEGER `Value 99999999999 too large to fit in INTEGER. (15747)`; `1e3` into a DECIMAL (76); `1.5.` (75); `lFlg = 1` `** Input value: 1 should be yes/no. (87)`; a month of 31 `** The month of a date must be from 1 to 12. (80)`; a LONGCHAR `Incompatible datatypes found during runtime conversion. (5729)`; a handle `Invalid handle. Not initialized or points to a deleted object. (3135)`; a RAW (4358) and a MEMPTR (4370). A sum (`4 + 1`) and a variable name are not constants (76 for the first character).
+
+What the constant can be: an integer with a sign or leading zeros; `3.7` into an INTEGER **rounds** to 4; `?` sets the unknown value; for a string a bare word, `"with space"`, `'single'`, `""`, `42` (the text "42"), `"a;b"`, and the bare word `unknown` (the text "unknown", not the unknown value); `~~` is a tilde and `~"` a quote, but **`~n` becomes the letter `n`**, `~t` the letter `t` and `~012` the text `012`, so a string cannot hold a line break; leading and trailing blanks stay; a logical `yes`, `no`, `true`, `false`; a date `02/20/2026` or `2/3/26` (it reads back as `02/20/26`); a DATETIME `"03/01/2026 11:12:13.000"` (a bare date is midnight) and a DATETIME-TZ with `+01:00`; an INT64 `123456789012`. **`TODAY` for a DATE and `NOW` for a DATETIME are accepted and the AVM runs them as functions** (`12/01/26`), so a word that is not a literal is evaluated. Characters outside the code page of the session are mojibake in an ISO8859-1 session.
+
+**Properties.** In a class method, `assign Prop = 9`, `assign THIS-OBJECT:Prop = 10`, `assign VARIABLE Prop = 11` and an auto-property were accepted with no frame, and a counter in the `SET` block went from 0 up by one for each. In a caller, `assign oCnt:Prop = 32` ran the setter too (`assign oCnt:Plain = 30`, a variable of an object, did not). `display Prop` and `display oCnt:Prop` ran the getter (a counter in the `GET` block). So `assign` and `display` are as unsafe for a property as `watch` is. A property that holds a handle is the same: `display hProp:TYPE` gave error 3135 and ran the getter, and `display THIS-OBJECT:hProp:TYPE` and `display oH:hProp:TYPE` ran it and gave **no reply at all**. **Some failures are silent**, so a client that sends `display` ends the batch with `show stack-ide` and reads up to its answer (`Client::displays`, `Client::assign`).
+
+**What the adapter does** ("`setVariable`"): it sends `assign` only for a target that the lists of the frame show as a variable, a parameter or a field of a temp-table, or an item of an array of one of them, and never for a property, a member of an object that the view showed through an object, or a field of a buffer that is not a temp-table (the AVM would run the write triggers of a database record). It writes the constant itself (`setvar::constant`): from a small grammar for each type, so `TODAY`, `NOW` and `~n` are never sent, and it refuses a LONGCHAR, a RAW, a MEMPTR, a ROWID, a handle and an object before it sends anything.
+
+### Handles
+
+`list variables` shows a handle as its id (`hQ;HANDLE;?;V;0;RW;1002;`). The attributes come from `display <handle>:<ATTRIBUTE>`, which needs no watch. These were read at a stop in a main block, and the counters of the program (a persistent procedure with a function that counts its calls, a query that stayed open) did not move: **no attribute ran code, and no method ran**.
+
+| Type | Attributes that gave a value |
+| --- | --- |
+| `QUERY` | `TYPE` (`"QUERY"`), `NAME` (`""`), `NUM-RESULTS`, `CURRENT-RESULT-ROW`, `QUERY-OFF-END`, `IS-OPEN`, `PREPARE-STRING`, `FORWARD-ONLY`, `NUM-BUFFERS`, `UNIQUE-ID` |
+| `BUFFER` | `TYPE`, `NAME`, `TABLE`, `AVAILABLE`, `RECID`, `ROWID`, `NUM-FIELDS`, `DBNAME`, `RECORD-LENGTH`, `HANDLE`, `TABLE-HANDLE` (`ID` is not a widget reference) |
+| `PROCEDURE` | `TYPE`, `NAME`, `FILE-NAME`, `PERSISTENT`, `PRIVATE-DATA`, `INTERNAL-ENTRIES`, `UNIQUE-ID` |
+| `FRAME` | `TYPE`, `NAME`, `ROW`, `COLUMN`, `VISIBLE`, `TITLE`, `WIDTH-CHARS` |
+| `TEMP-TABLE` | `TYPE`, `NAME`, `DEFAULT-BUFFER-HANDLE` (`NUM-FIELDS` is not a widget reference) |
+| `DATASET` | `TYPE`, `NAME`, `NUM-BUFFERS` |
+| `BUFFER-FIELD` | `TYPE`, `NAME`, `DATA-TYPE`, `BUFFER-VALUE`, `LABEL` |
+| `PSEUDO-WIDGET` (`SESSION:HANDLE`) | `TYPE`, `BATCH-MODE`, `NUMERIC-FORMAT`, `DATE-FORMAT`, `CPINTERNAL` |
+| `SOCKET` | `TYPE` (`CONNECTED` is not a widget reference) |
+
+A method (`hQ:GET-NEXT`, `hQ:GET-NEXT()`, `hB:BUFFER-DELETE`, `hP:fCount`, `hP:fCount()`, `hP:pAny`, `hP:GET-SIGNATURE`, `hQ:QUERY-CLOSE`, `hB:BUFFER-VALUE`) and an unknown name give `This expression is not a valid widget reference` and ran nothing. An unset handle gives error 3135 for every attribute, and so does `CURRENT-WINDOW` in a batch session. Inside a class, a handle that is a variable of a method, a parameter or a variable of the class reads in the same way; **a property of type `HANDLE` runs its getter**, as above. A hover cannot know which a member is, so only a local variable or a parameter opens ("Variables in the adapter").
+
+### Stop on an error, `STOP` or `CATCH`
+
+No form of the `break` message stopped the AVM at an error. D0 found that `E;1;E;-2` and `E;1;E;-1` are accepted. D6b sent them, and the other forms that came from the client source or from the replies, as the whole message of a `break` at a stop in a program that has an error in `RUN … NO-ERROR`, a division by zero in `DO ON ERROR UNDO, LEAVE`, `UNDO, THROW` with a `CATCH`, a second throw, an uncaught `RUN`, `STOP` inside `DO ON STOP`, `INTEGER("abc")` and a bare `STOP`. Each was followed by `cont`.
+
+| Message | Reply | The program |
+| --- | --- | --- |
+| `break E;1;E;-2`, `break E;1;E;-1`, `E;1;E;-2;E;2;E;-1` | `MSG_LISTING` with count 0 (it clears the breakpoint set) | No stop at any error. It printed its output (also the second throw) and sent `MSG_EXIT`. |
+| `break B;1;E;<file>;3; ;E;2;E;-2;E;3;E;-1` (a breakpoint and the error entries) | `…;1;0;3;2`: the breakpoint kept, id 2, and no entry for the others | No stop at `INTEGER("abc")` (`** Invalid character in numeric input a. (76)` on the output, then `MSG_EXIT`), none at `STOP` (`MSG_EXIT` with no frame). |
+| `break E;1;E;-2; ;`, `break E;1;E;-2;0; ;` | `MSG_ERROR;\nError in breakpoint list.  Not all breakpoints have been set.\n` | The list is parsed, and these shapes are refused. |
+| `break B;1;E;-2;0; ;`, `B;1;E;-1;0; ;` | `MSG_LISTING` with count 0 | No stop. |
+
+The startup parameters that change what the AVM does at an error (`-debugalert`) are not in the MIT client and were not tried. So the adapter has **no exception breakpoint filter** (`exceptionBreakpointFilters` is empty, and `setExceptionBreakpoints` answers with nothing set): a filter that cannot stop would be wrong. To stop at a `CATCH`, set a breakpoint on a line in its block, which works (D0).
 
 ### Errors
 
@@ -415,7 +473,7 @@ The phases are `Idle`, `Starting` (the start thread runs; the loop looks at the 
 
 | Request | What the adapter does |
 | --- | --- |
-| `initialize` | Gives the capabilities: `configurationDone`, `terminate`, `terminateDebuggee`. |
+| `initialize` | Gives the capabilities: `configurationDone`, `terminate`, `terminateDebuggee`, `setVariable`, and no exception breakpoint filter ("Stop on an error, `STOP` or `CATCH`"). |
 | `launch` | Starts an AVM (below). It answers after the first stop, and then sends `initialized`: the AVM drops the breakpoints at its first stop, so the editor can send them only after it. A launch that fails answers with the output of the process first, so the editor shows why. |
 | `attach` | Connects to `host:port` of an AVM that runs with `-debugReady` (it takes `pathMappings`, or `localRoot` and `remoteRoot`, and `propath`, as `launch` does), and waits for its first stop. It writes no key: the AVM must stop when a client connects (a wrapper that has read its key, or a program that reads the socket between statements). |
 | `setBreakpoints` | Replaces the breakpoints of one file and sends the union of all files in one `break`, each with the path of the AVM (the path map). The answer has a breakpoint for each line, with the adapter's own id, which stays the same for the same file and line. A file that no root of the map holds, and a line past the end of a file on this machine, are not sent: they are not verified, and say why. |
@@ -426,6 +484,8 @@ The phases are `Idle`, `Starting` (the start thread runs; the loop looks at the 
 | `threads` | One thread, id 1. |
 | `stackTrace` | `show stack-ide`, newest frame first, without the wrapper. The frame ids are the positions in that list from 1. |
 | `scopes`, `variables`, `evaluate` | The variables of a frame, what a value opens to, and a read of a reference. See "Variables in the adapter". |
+| `setVariable` | Sets a variable, a parameter, a field of a temp-table or an array item to a constant (`assign`), and answers with the value that the AVM holds after it (`display`). See "`setVariable`". |
+| `setExceptionBreakpoints` | Answers with nothing set: the adapter has no filter. |
 | `terminate` | For a launch: ends the AVM ("Ending the program"), then `exited` and `terminated`. During the start: the launch fails with "the launch was terminated", and `terminated` follows. When the adapter cannot show that the AVM ended, the response is a failure that says so, and an `output` event of the category `important` says it too. For an attach: a failure. |
 | `disconnect` | Ends the adapter. `terminateDebuggee` (default true for a launch and false for an attach) decides whether it ends the AVM, in the same way as `terminate`, for an attach too (the protocol `stop` only). With `terminateDebuggee: false` the AVM runs on: the adapter only closes the debug connection and removes the wrapper, and the AVM runs its program to its end with no debugger. Its standard input and output are pipes of the adapter, which close when the adapter exits. |
 | any other | A failure that names the request. |
@@ -540,6 +600,7 @@ What a value opens to is asked from the AVM when the editor opens it, with the f
 | A buffer, a temp-table or a table parameter | The fields of the current record, with their types. A field with an extent is an array. A buffer with no record shows `** Unavailable **` and its fields are read-only. | `GET-FIELDS <name>` |
 | An array (the value `[n]`, or an extent) | `[1]` to `[n]`, with the type of the items. The scope item says `indexedVariables`. | `GET-ARRAY <expression>` |
 | An object | The members of the class that the variable declares, with their access (`presentationHint.visibility`), then `<base>`, which is the next class up (`presentationHint.kind` `baseClass`) and opens to its members and its own `<base>`, down to `Progress.Lang.Object`. A member that holds an object or an array opens in turn, and its expression is the path (`oHolder:Inner:Memo`). A null object does not open. | `GET-CLASS-INFO <expression> [DEPTH n]` |
+| A handle that is a local variable or a parameter and holds an id | `TYPE` first, then the attributes of that type from a table that holds only the attributes that gave a value on the AVM (`read::HANDLE_TABLE`, "Handles"), each read-only, and left out when the AVM gave none. A handle that holds `?`, a member of `THIS-OBJECT` and a property do not open: a property of type `HANDLE` runs its getter. A hover gives no tree for a handle. | `display <name>:TYPE`, then `display <name>:<ATTRIBUTE>` for the table of the type (at most 64 in one batch) |
 | A dataset | `NUM-BUFFERS` and `NUM-RELATIONS`, which the AVM reads through a watch. The tables of a dataset cannot be listed (see "What is not known"); they are in `Buffers` and `Temp-tables` with no sign of the dataset. | `watch <dataset>:<attribute>` |
 
 A value shows as the AVM writes it, except that a string is in quotes with `~n` and `~r` for its line breaks, an object is `Class (id 1002)`, and a text over 1000 characters is cut with `…`. Each item has `evaluateName`, the expression that names it to the AVM, so an editor can add it to a watch.
@@ -560,6 +621,23 @@ Every answer is bounded:
 | What the AVM sends | The frame limit of the client (4 MiB). A frame over it is dropped and the question fails. |
 
 `filter: indexed` gives the items of an array, `filter: named` gives the children of everything else, and the other filter gives none. The adapter asks `GET-ARRAY` again for each page, because the stop is the only thing that holds the values still, and a cache would hold the memory of the largest array of the session.
+
+#### `setVariable`
+
+The person's edit of a value in the Variables view is the one request that changes the program, and **it never runs program code**: `assign` runs the setter of a property. Each item has a setting (`item::Setting`) that the lists give it, and a request that names an item whose setting is not `Allowed` fails with its reason, before anything is sent:
+
+| Item | Setting |
+| --- | --- |
+| A local or a program variable of type INTEGER, INT64, DECIMAL, LOGICAL, CHARACTER, DATE, DATETIME or DATETIME-TZ | `assign VARIABLE <name> = <constant>` |
+| A member of `THIS-OBJECT` that is a variable of the class | `assign THIS-OBJECT:<name> = <constant>`: no word. The row must be a variable (kind `V`), and a property is refused. |
+| A parameter (not a table, dataset or buffer) | `assign PARAMETER <name> = <constant>` |
+| A field of a temp-table or a buffer of one | `assign FIELD <buffer>.<field> = <constant>`. The frame must list the buffer as a temp-table (`FrameData::is_temp_table`): a database buffer runs write triggers. A read-only field (no record) is refused. |
+| An item of an array that is one of the above | `assign VARIABLE <array>[<n>] = <constant>` (the word of the array) |
+| A property, any member that the view showed through an object (`oHolder:Tag`), a handle attribute, a buffer, a temp-table, a dataset, an object, a handle, LONGCHAR, RAW, MEMPTR, ROWID, RECID, an array as a whole, an array property and its items | Refused |
+
+The value is the text that the person typed, and `setvar::constant` turns it into the constant, or refuses it and sends nothing: `?` for the unknown value, an integer that is only digits with a sign, a decimal with one point, `yes`/`no`/`true`/`false`, a date of three numbers with slashes (`TODAY` is refused), a DATETIME of digits and `/:.+- TZ`, and a string either bare or in quotes (a quote and a tilde are written `~"` and `~~`; `~n`, `~r` and any control character are refused, since the AVM turns `~n` into the letter `n`). A value over 4096 bytes is refused.
+
+The request runs in the frame of the node (`read::at_frame`): `assign`, then `display <target>` to read the value back, then the newest frame again. The answer is the value that the AVM gave, in the form that the view shows; when `display` gave none (the AVM left it unanswered), it is the constant. The adapter then writes the value into the node that the view holds, into the lists of the frame for the stop (a hover and `evaluate` answer from them) and into the data member of that path, so the editor's next `variables` request shows it. A lazy node (an array, a buffer) is asked from the AVM again when the editor opens it. The AVM's text is the failure when it refuses the value (`too large to fit in INTEGER`). A request fails while the program runs, and for an item that this stop did not show.
 
 #### `evaluate`
 
@@ -655,16 +733,20 @@ The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targe
 
 The VS Code extension runs the same adapter and the same fake in its end-to-end scenarios `debug` and `debug-untrusted` (`clients/vscode/test/e2e/scenarios/debug.mjs`). The fake finds a program that is a name, and not a file, on the PROPATH, as the AVM does (`a_program_given_by_name_is_found_on_the_propath`).
 
+`setvals.p` with `Setter.cls` is the program of the tests of `setVariable` and of the handles: scalars of each type, an array, a temp-table with a current record, a procedure with an `INPUT-OUTPUT` parameter, an object with a property whose `SET` block counts its runs in `Sets`, and a query and a buffer handle. The cases are in `common/variable_cases.rs` (`set_scalars`, `set_fields_and_items`, `set_parameters_and_caller_frames`, `a_property_of_an_object_is_never_set`, `a_property_of_this_object_is_never_set`, `handles_open_as_their_attributes`) and run against the real AVM with the same assertions. `Sets` is how they show that no setter ran. In the fake test, the command log shows what was sent: the `assign` lines that exist, and that none names a property, an object, a handle, a LONGCHAR or a refused value. The fake has `assign` and `display` (`assign.rs`: the words, the silent success and the errors of "Set a variable") and a small model of a query and a buffer handle (`handle.rs`: `CREATE QUERY`, `h = BUFFER t:HANDLE`, `:SET-BUFFERS`, `:QUERY-PREPARE`, `:QUERY-OPEN`), and it counts the runs of a setter of the form `SET(INPUT v AS INTEGER): n = n + 1.` when `assign` takes a property. The client's tests of `assign`, `display` and their frames are in `crates/oxabl_debug/tests/integration/assign.rs`, and the tests of the settings and of the handle table are unit tests of `crates/oxabl_dap/src/vars` (`item.rs`, `read.rs`, `set.rs`, `setvar.rs`).
+
 `crates/oxabl/tests/debug_openedge.rs` is the opt-in suite for a real AVM (`#[ignore]`; the variables are in its header and in `docs/overview.md`).
 
 ## What is not known
 
 - What `GENLISTING` does in IDE mode, where field 3 of `MSG_LISTING` comes from, and what `*LOCAL*` and the `W` of `MSG_ARRAY` mean.
-- A way to stop on an error or `STOP`.
+- A way to stop on an error, `STOP` or a thrown error: no `break` form tried by D6b did ("Stop on an error, `STOP` or `CATCH`"). The startup parameters that change what the AVM does at an error were not tried.
 - The rule that moves a line that is not executable.
 - How to remove one watch.
-- How to set a variable (D6), and how to run a method or a function in an evaluation (the adapter never asks the AVM for one).
-- Whether a handle attribute other than the ones in "What a read runs" runs code. The adapter reads only the ones that the experiments read, and refuses any other member of a handle.
+- How to run a method or a function in an evaluation (the adapter never asks the AVM for one), how to set a property without running its setter, and how to set a variable of a record that is not a temp-table (the write triggers).
+- Whether `display` takes an array item and a field with an extent: the adapter reads the value of `aInt[2]` back with it and shows the constant when the AVM gives none.
+- Whether a handle attribute other than the ones in "What a read runs" and "Handles" runs code. The adapter reads only the ones that the experiments read, and refuses any other member of a handle; the attributes of a type that is not in the table are not shown (only `NAME`).
+- Whether `TODAY` and `NOW` are the only words that `assign` evaluates. The adapter writes literal constants only.
 - Whether `list variables` and `GET-CLASS-INFO` can be asked without the getters of the properties. They run them, and the adapter keeps the lists of a frame for the stop to read them once. A person who opens an object, or stops in a method of a class with a property whose getter has a side effect, runs it.
 - Whether a `~` that is not followed by `n` or `r` in a value has a meaning, and how the AVM writes a `"` or a `~` that is in the text (`~~`, `~"`). The client leaves them as they are.
 - The order of the reply to a `break` and of the frames of a stop, when the program stops at the new breakpoint, and what the AVM does with other commands while the program runs (only `show stack-ide`, `list variables`, `cont`, `break` and `interrupt` were tried).
@@ -702,6 +784,7 @@ The work is tracked in issue #461.
 | D4 | Include files: breakpoints in a `.i`, verified and hit in every unit that expands it, and stops shown in the include at its own line. Path maps for an AVM in a container, on another machine or on Windows, for breakpoints, frames, `source` and output. R-code with and without a source. Done: "Include files, r-code and path maps". |
 | D5 | The VS Code extension: `contributes.debuggers`, launch configurations from `oxabl.toml`, end-to-end scenarios against the fake AVM. Done. |
 | D5b | Debug PASOE code in a classic session, with the PROPATH and connections of an agent. |
-| D6 | Conditional breakpoints, set a variable, handles, a stop on `CATCH`, `STOP` or error, several sessions, Windows. |
+| D6 | Conditional breakpoints, several sessions, Windows. |
+| D6b | Set a variable (`setVariable`), the attributes of a handle in the Variables view, and a stop on `CATCH`, `STOP` or an error: the first two are done ("Set a variable", "Handles"); the third has no form that works ("Stop on an error, `STOP` or `CATCH`"), so the adapter has no exception breakpoint filter. |
 
 Each step has black-box tests against the fake AVM. The opt-in suite against a real AVM, `debug_openedge.rs`, came with D2.

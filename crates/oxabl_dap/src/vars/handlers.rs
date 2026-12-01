@@ -146,7 +146,7 @@ fn wanted(filter: Option<&str>, indexed: bool) -> bool {
 }
 
 // The session, when the program is stopped: a question needs a stopped AVM.
-fn require_stopped(session: &Session) -> Result<(), String> {
+pub(super) fn require_stopped(session: &Session) -> Result<(), String> {
     match session.client.state() {
         State::Stopped => Ok(()),
         _ => Err(NOT_STOPPED.to_string()),
@@ -246,6 +246,11 @@ impl<W: Write> Adapter<W> {
                         for item in std::mem::take(&mut children.data_members) {
                             session.vars.note_data_member(frame, item);
                         }
+                        for item in &children.items {
+                            session
+                                .vars
+                                .note_shown(arguments.variables_reference, item.clone());
+                        }
                         (frame, children)
                     }
                     Err(error) => return Err(self.fail(error)),
@@ -340,6 +345,8 @@ fn page_of(items: Vec<Item>, window: &Window) -> Children {
 fn hover_opens(item: &Item) -> bool {
     match &item.expand {
         Expand::None | Expand::Buffer(_) | Expand::Dataset(_) => true,
+        // A handle's attributes are asked with `display`, which a hover does not need.
+        Expand::Handle(_) => false,
         Expand::Array { .. } => item.kind == "data",
         Expand::Object { .. } => false,
     }

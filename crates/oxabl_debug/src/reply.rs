@@ -51,6 +51,8 @@ pub enum Reply {
     },
     ArrayError(String),
     Watchpoints(Vec<Watchpoint>),
+    /// The answer to `display`. The AVM sends it in a `MSG_ERROR` frame.
+    Displayed(Displayed),
 }
 
 /// `MSG_LISTING`: the file of the stop and its breakpoints. It describes this file only.
@@ -227,6 +229,16 @@ pub struct Watchpoint {
     pub value: Value,
 }
 
+/// The answer to `display <name>`: `MSG_ERROR;\n     (<where>) <name> = <value>\n`. `<where>` is
+/// the program and line of the selected frame (`p1 /w/a.p:21`, `/w/a.p:11`, `Work Cnt:19`). The
+/// text of `<name>` is the one that was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Displayed {
+    pub location: String,
+    pub expression: String,
+    pub value: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
     /// The whole frame, without its NUL.
@@ -395,8 +407,30 @@ fn message(payload: &str) -> String {
     payload.trim_matches('\n').to_owned()
 }
 
+// `(<where>) <name> = <value>`: the answer of `display`, which the AVM writes as an error frame.
+// A name has no blank, and no error text of the AVM starts with `(`. The location ends at the
+// first `) `, so a program path that holds that text is not read.
+fn displayed(text: &str) -> Option<Displayed> {
+    let rest = text.trim_start().strip_prefix('(')?;
+    let (location, rest) = rest.split_once(") ")?;
+    let (expression, value) = rest.split_once(" = ")?;
+    if expression.is_empty() || expression.contains(char::is_whitespace) {
+        return None;
+    }
+    // The value is read as a row field: it ends with a `;` that the AVM does not write here.
+    let value = Cursor::new(&format!("{value};")).value().ok()?;
+    Some(Displayed {
+        location: location.to_owned(),
+        expression: expression.to_owned(),
+        value,
+    })
+}
+
 fn error(payload: &str) -> Reply {
     let text = message(payload);
+    if let Some(shown) = displayed(&text) {
+        return Reply::Displayed(shown);
+    }
     Reply::Error {
         number: message_number(&text),
         text,

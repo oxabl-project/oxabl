@@ -242,6 +242,7 @@ impl<W: Write> Adapter<W> {
             "scopes" => self.scopes(&request.arguments),
             "variables" => self.variables(&request.arguments),
             "evaluate" => self.evaluate(&request.arguments),
+            "setVariable" => self.set_variable(&request.arguments),
             "continue" => self.resume(Resume::Continue, "continue"),
             "next" => self.resume(Resume::Next, "next"),
             "stepIn" => self.resume(Resume::Step, "stepIn"),
@@ -637,7 +638,7 @@ fn capabilities() -> Value {
         "supportsConfigurationDoneRequest": true,
         "supportsTerminateRequest": true,
         "supportTerminateDebuggee": true,
-        "supportsSetVariable": false,
+        "supportsSetVariable": true,
         "supportsEvaluateForHovers": true,
         "supportsStepBack": false,
         "exceptionBreakpointFilters": []

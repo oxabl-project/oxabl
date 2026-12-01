@@ -11,8 +11,8 @@ use std::fs;
 use common::dap::{Dap, Project};
 use common::variable_cases::{
     self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
-    IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES, named,
-    reference_of, scopes, text, variables,
+    IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE, SET_SUB_LINE,
+    SETVALS, SHARE, SHARE_LINE, VALUES, named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -438,5 +438,134 @@ fn nothing_lists_a_method_that_stopped_in_an_include() {
     launch(&mut dap, &project, INCLUDE);
     stop_at(&mut dap, &project, "incbody.i", 1);
     cases::nothing_lists_a_method_that_stopped_in_an_include(&mut dap);
+    dap.disconnect();
+}
+
+/// A session of `setvals.p` that logs the commands that the fake AVM gets, stopped at `line` of
+/// `file`.
+fn logged_set_session(file: &str, line: u32) -> (Dap, Project, String) {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let mut dap = Dap::spawn();
+    let initialized = dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    assert_eq!(initialized["supportsSetVariable"], true, "{initialized}");
+    // No form of the `break` message stops on an error, a `STOP` or a throw (D6b): no filter.
+    assert_eq!(initialized["exceptionBreakpointFilters"], json!([]));
+    let mut arguments = project.launch_arguments(SETVALS);
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, file, line);
+    (dap, project, log)
+}
+
+fn sent_commands(log: &str) -> Vec<String> {
+    fs::read_to_string(log)
+        .expect("the fake logs the commands it gets")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_variable_is_set_to_a_constant_and_the_program_goes_on_with_it() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SET_MAIN_LINE);
+    cases::set_scalars(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "assign VARIABLE iNum = 41"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign VARIABLE cText = \"two words\""),
+        "{sent:?}"
+    );
+    // A refused value, an object, a handle and a LONGCHAR were never sent.
+    let assigns: Vec<&String> = sent.iter().filter(|l| l.starts_with("assign")).collect();
+    for never in ["abc", "oSet", "hQuery", "lcBig", "~n", "iNoSuch"] {
+        assert!(
+            assigns.iter().all(|line| !line.contains(never)),
+            "{never}: {assigns:?}"
+        );
+    }
+    dap.disconnect();
+}
+
+#[test]
+fn a_field_of_a_temp_table_and_an_item_of_an_array_are_set() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SET_MAIN_LINE);
+    cases::set_fields_and_items(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign VARIABLE aInt[2] = 30"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign FIELD ttSet.sNum = 5"),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_parameter_a_local_and_a_variable_of_the_caller_are_set() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SET_SUB_LINE);
+    cases::set_parameters_and_caller_frames(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "assign PARAMETER ioNum = 9"),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_property_is_never_assigned_because_assign_runs_its_setter() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SET_MAIN_LINE);
+    cases::a_property_of_an_object_is_never_set(&mut dap);
+    dap.disconnect();
+    let (mut dap, _project, log_this) = logged_set_session("Setter.cls", SET_LOOK_LINE);
+    cases::a_property_of_this_object_is_never_set(&mut dap);
+    for file in [log, log_this] {
+        for line in sent_commands(&file)
+            .iter()
+            .filter(|l| l.starts_with("assign"))
+        {
+            assert!(
+                !line.contains("Prop") && !line.contains("Sets") && !line.contains("oSet"),
+                "{line}"
+            );
+        }
+    }
+    dap.disconnect();
+}
+
+#[test]
+fn a_handle_opens_as_its_attributes_and_no_method_is_sent() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SET_MAIN_LINE);
+    cases::handles_open_as_their_attributes(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "display hQuery:TYPE"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .filter(|line| line.starts_with("display"))
+            .all(|line| line.contains(":")),
+        "{sent:?}"
+    );
+    for line in &sent {
+        for method in ["GET-", "QUERY-CLOSE", "QUERY-OPEN", "SET-BUFFERS", "DELETE"] {
+            assert!(!line.to_ascii_uppercase().contains(method), "{line}");
+        }
+    }
+    assert!(
+        sent.iter().all(|line| !line.starts_with("assign")),
+        "{sent:?}"
+    );
     dap.disconnect();
 }

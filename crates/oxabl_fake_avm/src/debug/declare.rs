@@ -36,6 +36,10 @@ pub struct Var {
     /// runs a getter whenever a debugger reads the property, and a test reads the counter to
     /// show that a hover does not.
     pub getter_counter: Option<String>,
+    /// The variable that the setter of a property counts its runs in (`SET(...): n = n + 1.`):
+    /// an `assign` of the property runs it, and a test reads the counter to show that no
+    /// request of the adapter did.
+    pub setter_counter: Option<String>,
     pub unit: usize,
 }
 
@@ -139,7 +143,16 @@ fn visibility_of(words: &[String]) -> Visibility {
 
 // `GET(): n = n + 1` in the words of a property: the name of the counter.
 fn getter_counter(words: &[String]) -> Option<String> {
-    let get = find(words, "GET")?;
+    block_counter(words, "GET")
+}
+
+// `SET(INPUT v AS INTEGER): n = n + 1` in the words of a property.
+fn setter_counter(words: &[String]) -> Option<String> {
+    block_counter(words, "SET")
+}
+
+fn block_counter(words: &[String], block: &str) -> Option<String> {
+    let get = find(words, block)?;
     if words.get(get + 1).map(String::as_str) != Some("(") {
         return None;
     }
@@ -179,6 +192,7 @@ fn parse_var(words: &[String], unit: usize) -> Option<Var> {
         visibility: visibility_of(words),
         property: words[kind].eq_ignore_ascii_case("PROPERTY"),
         getter_counter: getter_counter(words),
+        setter_counter: setter_counter(words),
         unit,
     })
 }
