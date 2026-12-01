@@ -42,6 +42,10 @@ pub const PAGE_MAX: usize = 1000;
 /// fit.
 pub const FRAMES_KEPT_MAX: usize = 16;
 
+/// The value that an item shows when a set in another frame may have changed it and this stop
+/// does not ask for it again.
+pub const NOT_READ_AGAIN: &str = "(set in another frame; not read again)";
+
 // A reference holds the number of its stop above the place in the table, so a reference of an
 // earlier stop never names a node of this one. 13 bits hold `HANDLES_MAX` places; 17 bits of
 // stop number keep the whole reference under 2^31 (the protocol's integer). The number wraps
@@ -218,7 +222,8 @@ impl Handles {
     }
 
     /// Drops the lists of a frame and what was taken from them, so that the next question about
-    /// it reads them again (or is refused, for a method).
+    /// it reads them again. Only for a frame that is not a method: the lists of a method run the
+    /// getters of its object, and a stop reads them once.
     pub fn forget_frame(&mut self, frame: usize) {
         self.frames.remove(&frame);
         self.frame_order.retain(|kept| *kept != frame);
@@ -262,6 +267,14 @@ impl Handles {
                 item.value.clone_from(shown);
             }
         }
+    }
+
+    /// Says that the target may have changed in the frame and that this stop does not read it
+    /// again: everything that the stop kept for the target shows `NOT_READ_AGAIN` for its value.
+    /// The frame keeps its lists, so no question lists it a second time.
+    pub fn mark_unread(&mut self, frame: usize, word: Option<AssignKind>, target: &str) {
+        let value = oxabl_debug::Value::Bare(NOT_READ_AGAIN.to_string());
+        self.patch_value(frame, word, target, &value);
     }
 
     /// The AVM indexes of the visible frames, in the order of the ids that `stackTrace` gave.

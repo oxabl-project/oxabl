@@ -138,7 +138,14 @@ pub fn assign(machine: &mut Machine, ctx: Option<usize>, rest: &str) -> Option<S
         Ok(parts) => parts,
         Err(frame) => return Some(frame),
     };
-    let found = ctx.and_then(|ctx| Some((ctx, machine.locate(target, ctx)?)));
+    let found = ctx.and_then(|ctx| {
+        let place = if word == Some(Word::Variable) {
+            machine.locate_variable(target, ctx)
+        } else {
+            machine.locate(target, ctx)
+        };
+        Some((ctx, place?))
+    });
     let Some((ctx, (loc, elem))) = found else {
         return Some(no_match(target));
     };

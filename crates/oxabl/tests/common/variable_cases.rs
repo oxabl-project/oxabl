@@ -60,6 +60,20 @@ pub const READ_SHADOW: &str = "readlocal.p";
 /// `MESSAGE` in `ReadShadow:Shadow`.
 pub const READ_SHADOW_LINE: u32 = 13;
 
+/// The program whose procedure `inner` has a local `iX` with the name of a variable of the
+/// program.
+pub const SHARE_LOCAL: &str = "shadow.p";
+/// `iX = iX + 0.` in `inner` of `shadow.p`.
+pub const SHARE_LOCAL_LINE: u32 = 4;
+/// The program whose procedure `inner` has a parameter and an array parameter with the names of
+/// a variable and an array of the program.
+pub const SHARE_PARAM: &str = "shareparam.p";
+/// `iP = iP + 0.` in `inner` of `shareparam.p`.
+pub const SHARE_PARAM_LINE: u32 = 7;
+/// The program whose method `Counted:Peek` has a local `iSeen` with the name of a variable of the
+/// program, and whose display of `iSeen` the fake AVM leaves unanswered.
+pub const UNREAD: &str = "unread.p";
+
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
     body["scopes"].as_array().expect("scopes").clone()
@@ -831,7 +845,7 @@ fn refused(dap: &mut Dap, reference: i64, name: &str, value: &str, why: &str) {
     assert!(message.contains(why), "{name} = {value}: {message}");
 }
 
-fn locals_of(dap: &mut Dap, frame_id: u64) -> (i64, Vec<Value>) {
+pub fn locals_of(dap: &mut Dap, frame_id: u64) -> (i64, Vec<Value>) {
     let scopes = scopes(dap, frame_id);
     let reference = reference_of(&scopes, "Locals");
     (reference, variables(dap, reference))
@@ -1145,4 +1159,71 @@ pub fn a_member_that_a_local_shares_its_name_with_is_not_read(dap: &mut Dap) {
         assert_eq!(response["success"], false, "{expression}: {response}");
         assert!(text(&response, "message").contains("shares its name"));
     }
+}
+
+/// Stopped in `inner` of `shadow.p`, line 4. The local `iX` and the variable `iX` of the program
+/// are two rows of one frame with one name. The AVM answers the name for the local (observed on
+/// 12.8.9: `assign VARIABLE iX = 9` changed the local and `display iX` read it), and the editor
+/// names a row by its name only, so no set of either row is made, and nothing is sent.
+pub fn a_name_that_two_rows_of_a_frame_share_is_not_set(dap: &mut Dap) {
+    let (locals, rows) = locals_of(dap, 1);
+    let values: Vec<String> = rows
+        .iter()
+        .filter(|row| row["name"] == "iX")
+        .map(|row| text(row, "value"))
+        .collect();
+    assert_eq!(values, ["2", "1"], "{rows:?}");
+    refused(dap, locals, "iX", "9", "shares its name");
+    let (_, after) = locals_of(dap, 1);
+    let values: Vec<String> = after
+        .iter()
+        .filter(|row| row["name"] == "iX")
+        .map(|row| text(row, "value"))
+        .collect();
+    assert_eq!(values, ["2", "1"], "{after:?}");
+}
+
+/// Stopped in `inner` of `shareparam.p`, line 7. The parameters `iP` and `aP` have the names of
+/// a variable and an array of the program, which the frame lists as well. The AVM reads the
+/// parameter for a name and sets the variable for `assign VARIABLE` (observed on 12.8.9: `display
+/// p` gave the parameter after `assign VARIABLE p = 5`, and `GET-ARRAY p` gave the parameter's
+/// array), so no row of such a name is set, and the array that the variable's row opens to is
+/// not read. A set in the caller's frame, where the name is one row, is true to the AVM there,
+/// and the lists of the frame of `inner` are read again and show the program's variable.
+pub fn a_parameter_that_has_the_name_of_a_variable_is_not_set(dap: &mut Dap) {
+    // The stack is known before a set looks at the other frames.
+    assert_eq!(dap.frames()[0].0, "inner");
+    let top = scopes(dap, 1);
+    let locals = reference_of(&top, "Locals");
+    let parameters = reference_of(&top, "Parameters");
+    let local_rows = variables(dap, locals);
+    let parameter_rows = variables(dap, parameters);
+    assert_eq!(text(named(&local_rows, "iP"), "value"), "1");
+    assert_eq!(text(named(&parameter_rows, "iP"), "value"), "7");
+    refused(dap, locals, "iP", "9", "shares its name");
+    refused(dap, parameters, "iP", "9", "shares its name");
+    // The parameter's array is the one that a read gives, and it opens; the variable's row does
+    // not open to it.
+    let items = variables_with(
+        dap,
+        reference(named(&parameter_rows, "aP")),
+        json!({"filter": "indexed"}),
+    );
+    assert_eq!(text(named(&items, "[1]"), "value"), "7");
+    let variable = named(&local_rows, "aP");
+    assert!(reference(variable) > 0, "{variable}");
+    let children = variables(dap, reference(variable));
+    assert_eq!(children.len(), 1, "{children:?}");
+    assert!(text(&children[0], "value").contains("shares its name"));
+
+    // The caller sets its own `iP`: the one row of that name in its frame.
+    let (caller_locals, _) = locals_of(dap, 2);
+    assert_eq!(text(&set_ok(dap, caller_locals, "iP", "5"), "value"), "5");
+    // The frame of `inner` lists the variable again, and the value is the variable's, not the
+    // parameter's that `display iP` would have given.
+    let (_, local_rows) = locals_of(dap, 1);
+    assert_eq!(text(named(&local_rows, "iP"), "value"), "5");
+    let again = scopes(dap, 1);
+    let parameter_rows = variables(dap, reference_of(&again, "Parameters"));
+    assert_eq!(text(named(&parameter_rows, "iP"), "value"), "7");
 }

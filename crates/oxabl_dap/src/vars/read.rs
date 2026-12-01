@@ -158,6 +158,15 @@ const SHARED_NAME: &str = "shares its name with another row of this frame (a loc
     or another member), so the AVM would read that row: the plain name is the only form that is \
     read in the class of the frame, and THIS-OBJECT:name is read in the class of the object";
 
+// Why a local or a parameter that shares its name with another row of its frame is not set, and
+// why a local that shares it with a parameter is not opened. The AVM answers a name for one row
+// (a parameter before a variable, a local before a variable of the program; `debugger.md`, "Set
+// a variable"), and the reads and the read-back of a set name no word, so the adapter could not
+// tell which row it shows or changes.
+const SHARED_ROW: &str = "shares its name with another row of this frame: the AVM answers a name \
+    for one row only (a parameter before a variable, a local before a variable of the program), \
+    so the adapter cannot tell which row it would show or set";
+
 // In the frame of a method, `list variables` gives the locals, then the members of
 // `THIS-OBJECT` from the root class down. The root class is the first of them: its two
 // properties (observed on 12.8.9, always the first rows of the members, in a method, a
@@ -245,6 +254,23 @@ impl FrameData {
                 );
             }
         }
+        for item in parameters.iter_mut() {
+            if self.shares_name(&item.name) {
+                item.forbid(SHARED_ROW);
+            }
+        }
+        // A local that a parameter shares its name with is not what a read names: `GET-ARRAY p`
+        // gave the parameter (`debugger.md`, "Set a variable"), so the row opens as the reason.
+        for item in locals.iter_mut() {
+            if !self.shares_name(&item.name) {
+                continue;
+            }
+            if self.parameter(&item.name).is_some() {
+                item.refuse_reads(SHARED_ROW);
+            } else {
+                item.forbid(SHARED_ROW);
+            }
+        }
         for item in members.iter_mut() {
             if self.shares_name(&item.name) {
                 item.refuse_reads(SHARED_NAME);
@@ -253,8 +279,9 @@ impl FrameData {
     }
 
     // Whether more than one row of the frame (a local, a parameter or a member) has the name.
-    // The adapter names a member by its plain name, so it could be reading another row.
-    fn shares_name(&self, name: &str) -> bool {
+    // The adapter names a member by its plain name, so it could be reading another row, and a
+    // read-back names no word, so it could be reading the row that was not set.
+    pub(super) fn shares_name(&self, name: &str) -> bool {
         let same = |other: &str| other.eq_ignore_ascii_case(name);
         let rows = self.variables.iter().filter(|row| same(&row.name)).count()
             + self.parameters.iter().filter(|row| same(&row.name)).count();
