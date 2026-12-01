@@ -38,7 +38,12 @@ const PAGES = {
       '<img src="x" onerror="window.__pageScriptRan = true">' +
       '<a href="javascript:window.__pageScriptRan = true">js link</a>',
   },
-  [`${REF}/Equals-method.html`]: "Equals method",
+  [`${REF}/Equals-method.html`]: {
+    html:
+      "<h1>Equals method</h1>" +
+      '<p><a href="https://docs-be.progress.com/bundle/abl-reference/page/Compare-class.html">The same in OpenEdge 13</a></p>',
+  },
+  "abl-reference/Compare-class.html": "Compare class",
   [`${REF}/ToString-method.html`]: "ToString method",
   [`${REF}/Message-1234.html`]: "Message 1234",
 };
@@ -200,7 +205,24 @@ export async function docsView(ctx) {
       await sleep(2000);
     }
 
+    // A link of a 12.8 page into the 13 bundle opens that page and leaves the version of the window: the
+    // next name that is opened is a page of 12.8 again.
+    const linked = await pageFrame(page);
+    if (linked) {
+      const before13 = pageRequests().length;
+      await linked.locator("main#ox-page a", { hasText: "OpenEdge 13" }).click();
+      const crossed = await until("the page of the other version", async () => pageRequests().slice(before13).includes("/bundle/abl-reference/page/Compare-class.html"), 30_000);
+      check(`${name}: a link into another version's bundle opens that page`, crossed, pageRequests().slice(before13).join(" | "));
+      await until("the page of the other version in the tab", async () => (await tabs(page)).some((t) => t.includes("Compare class")), 30_000);
+      await sleep(2000);
+    }
+    const beforeToString = pageRequests().length;
     await openAt("ToString(", 2, [`/bundle/${REF}/page/ToString-method.html`], "Progress.Lang.Object:ToString");
+    check(
+      `${name}: after a link into another version, F1 still asks the bundle of the window's version`,
+      !pageRequests().slice(beforeToString).some((u) => u.startsWith("/bundle/abl-reference/")),
+      pageRequests().slice(beforeToString).join(" | "),
+    );
     check(`${name}: no page makes a request for a table of contents`, !docs.requests.some((u) => u.startsWith("/api/")), docs.requests.join(" | "));
     await screenshot(page, `${name}-pages`);
 

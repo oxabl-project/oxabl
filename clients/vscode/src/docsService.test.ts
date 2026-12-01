@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { DocsCache } from "./docsCache";
+import { DocsCache, fileSafe } from "./docsCache";
 import { DocsService, docsBaseFrom, readPageHtml } from "./docsService";
 import { DocsStub, tocEntry } from "./docsStub";
 
@@ -217,6 +217,78 @@ describe("the cache", () => {
     expect(await service().peekPage(BUNDLE, "ABS-function.html")).toBeUndefined();
     const again = await service().page(BUNDLE, "ABS-function.html");
     expect(again.kind).toBe("ok");
+  });
+});
+
+describe("a cache that cannot be written", () => {
+  // A regular file where the cache directory should be: every write fails.
+  function broken(errors: string[]): DocsService {
+    const root = path.join(dir, "not-a-directory");
+    fs.writeFileSync(root, "x");
+    return new DocsService({
+      cache: new DocsCache(root),
+      apiBase: stub.base,
+      allowHttp: true,
+      extensionVersion: "9.8.7",
+      maxAgeMs: () => 30 * DAY,
+      timeoutMs: 2000,
+      onCacheError: (message) => errors.push(message),
+    });
+  }
+
+  it("still gives the page that was fetched, and says why it was not saved", async () => {
+    const errors: string[] = [];
+    const result = await broken(errors).page(BUNDLE, "ABS-function.html");
+    expect(result).toMatchObject({ kind: "ok", note: undefined });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("could not be written");
+  });
+
+  it("still gives the table of contents that was fetched", async () => {
+    const result = await broken([]).toc(BUNDLE);
+    expect(result).toMatchObject({ kind: "ok", note: undefined });
+  });
+});
+
+describe("a cached table of contents that is damaged", () => {
+  const stored = (body: string) => {
+    fs.mkdirSync(path.join(dir, BUNDLE), { recursive: true });
+    fs.writeFileSync(path.join(dir, BUNDLE, "toc.json"), JSON.stringify({ fetchedAt: clock, body }));
+  };
+
+  it.each([
+    ["an entry with no children list", "[{}]"],
+    ["a title that is a number", '[{"title":3,"children":[]}]'],
+    ["a page that is a number", '[{"title":"A","page":3,"children":[]}]'],
+    ["a child that is not an object", '[{"title":"A","children":[1]}]'],
+  ])("is a miss for %s, and the next open fetches it again", async (_name, body) => {
+    stored(body);
+    const s = service();
+    expect(await s.cachedToc(BUNDLE)).toBeUndefined();
+    const result = await s.toc(BUNDLE);
+    expect(result.kind === "ok" && result.nodes.map((n) => n.title)).toEqual(["Intro", "Functions"]);
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  it("is used when it has the right shape", async () => {
+    stored('[{"title":"A","children":[{"title":"B","page":"B.html","children":[]}]}]');
+    const result = await service().toc(BUNDLE);
+    expect(result.kind === "ok" && result.nodes[0].children[0].page).toBe("B.html");
+    expect(stub.requests).toHaveLength(0);
+  });
+});
+
+describe("the file name of a long page name", () => {
+  it("stays inside the limit of a file name, keeps names apart and is read back", async () => {
+    const a = `${"(".repeat(240)}a.html`;
+    const b = `${"(".repeat(240)}b.html`;
+    expect(Buffer.byteLength(fileSafe(a))).toBeLessThanOrEqual(150);
+    expect(fileSafe(a)).not.toBe(fileSafe(b));
+    const cache = new DocsCache(dir, { now: () => clock });
+    await cache.put(BUNDLE, a, "A");
+    await cache.put(BUNDLE, b, "B");
+    expect((await cache.get(BUNDLE, a))?.body).toBe("A");
+    expect((await cache.get(BUNDLE, b))?.body).toBe("B");
   });
 });
 

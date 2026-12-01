@@ -84,6 +84,20 @@ describe("a page that holds code", () => {
   });
 });
 
+describe("the classes of a page", () => {
+  const out = (value: string) => sanitizePage(`<div class="${value}">x</div>`, context);
+
+  it("keep the names that are the page's own", () => {
+    expect(out("note  wide-box")).toBe('<div class="note wide-box">x</div>');
+  });
+
+  it("lose the names of the view's own classes, so a page cannot take the place of its bar", () => {
+    expect(out("ox-bar")).toBe("<div>x</div>");
+    expect(out("note ox-bar OX-Status wide")).toBe('<div class="note wide">x</div>');
+    expect(out("ox-note")).not.toContain("class");
+  });
+});
+
 describe("the links of a page", () => {
   const link = (href: string) => sanitizePage(`<a href="${href}">x</a>`, context);
 

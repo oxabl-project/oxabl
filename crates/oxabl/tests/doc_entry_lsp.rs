@@ -20,13 +20,15 @@ const MAIN: &str = "USING OpenEdge.Core.String.\n\
     DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
     DEFINE VARIABLE oStr AS String NO-UNDO.\n\
     DEFINE VARIABLE oMine AS app.Thing NO-UNDO.\n\
+    DEFINE VARIABLE oGone AS some.Missing NO-UNDO.\n\
     cName = SUBSTRING(\"abc\", 1, 2).\n\
     cName = oObj:ToString().\n\
     cName = hBuf:NAME.\n\
     hBuf:GET-BUFFER-HANDLE(1).\n\
     MESSAGE SESSION:BATCH-MODE.\n\
     oMine:NAME = \"x\".\n\
-    oMine:Compute().\n";
+    oMine:Compute().\n\
+    oGone:NAME = \"y\".\n";
 
 const THING: &str = "CLASS app.Thing:\n\
     \x20 DEFINE PUBLIC PROPERTY NAME AS CHARACTER NO-UNDO GET. SET.\n\
@@ -159,5 +161,8 @@ fn a_name_of_the_workspace_and_a_name_that_is_nothing_have_no_page() {
     // of the workspace.
     assert!(doc_entry(&mut session, &main, "NAME = ").is_null());
     assert!(doc_entry(&mut session, &main, "Compute()").is_null());
+    // The class of `oGone` is not on the include path, so the member does not
+    // resolve; the receiver is still an object, so `NAME` is no handle attribute.
+    assert!(doc_entry(&mut session, &main, "NAME = \"y\"").is_null());
     assert!(doc_entry(&mut session, &main, "cName = oObj").is_null());
 }

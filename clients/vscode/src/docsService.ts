@@ -7,7 +7,7 @@
 // local stub server.
 
 import { DocsCache } from "./docsCache";
-import { DOCS_ORIGIN, DocsError, type TocNode, isBundleName, isPageName, parseToc } from "./docsModel";
+import { DOCS_ORIGIN, DocsError, type TocNode, isBundleName, isPageName, parseToc, validToc } from "./docsModel";
 import { UpdateError, isLoopbackHost, request } from "./net";
 
 const MAX_TOC_BYTES = 32 * 1024 * 1024;
@@ -40,6 +40,8 @@ export interface DocsServiceOptions {
   extensionVersion: string;
   maxAgeMs: () => number;
   timeoutMs?: number;
+  /** Told when the cache cannot be written; the fetched answer is still used. */
+  onCacheError?: (message: string) => void;
 }
 
 /** The API base from the test hook `OXABL_DOCS_API_URL`, honoured only for a loopback host. */
@@ -117,7 +119,7 @@ export class DocsService {
     try {
       const body = await this.get(`/api/bundle/${bundle}/toc?language=enus`, MAX_TOC_BYTES);
       const nodes = parseToc(JSON.parse(body));
-      await cache.put(bundle, undefined, JSON.stringify(nodes));
+      await this.store(bundle, undefined, JSON.stringify(nodes));
       return { kind: "ok", nodes, fetchedAt: Date.now(), note: undefined };
     } catch (error) {
       if (cached && stored) {
@@ -142,7 +144,7 @@ export class DocsService {
       if (html === undefined) {
         return { kind: "missing" };
       }
-      await cache.put(bundle, page, html);
+      await this.store(bundle, page, html);
       return { kind: "ok", html, fetchedAt: Date.now(), note: undefined };
     } catch (error) {
       if (error instanceof UpdateError && error.status === 404) {
@@ -152,6 +154,15 @@ export class DocsService {
         return { kind: "ok", html: cached.body, fetchedAt: cached.fetchedAt, note: isOffline(error) ? "offline" : "error" };
       }
       return failure(error);
+    }
+  }
+
+  /** A cache that cannot be written never turns an answer that was fetched into an error. */
+  private async store(bundle: string, page: string | undefined, body: string): Promise<void> {
+    try {
+      await this.options.cache.put(bundle, page, body);
+    } catch (error) {
+      this.options.onCacheError?.(`the documentation cache could not be written: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -187,8 +198,7 @@ export function readPageHtml(body: string): string | undefined {
 
 function readStoredToc(body: string): TocNode[] | undefined {
   try {
-    const nodes: unknown = JSON.parse(body);
-    return Array.isArray(nodes) ? (nodes as TocNode[]) : undefined;
+    return validToc(JSON.parse(body));
   } catch {
     return undefined;
   }

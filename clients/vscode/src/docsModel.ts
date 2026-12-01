@@ -103,6 +103,11 @@ export function bundleOf(version: DocVersion, kind: "reference" | "api-reference
   return kind === "api-reference" ? version.api : version.reference;
 }
 
+/** The kind of page that `bundle` holds. */
+export function kindOfBundle(bundle: string): "reference" | "api-reference" {
+  return DOC_VERSIONS.some((v) => v.api === bundle) ? "api-reference" : "reference";
+}
+
 /** The version that owns `bundle`. */
 export function versionOfBundle(bundle: string): DocVersion | undefined {
   return DOC_VERSIONS.find((v) => v.reference === bundle || v.api === bundle);
@@ -222,6 +227,29 @@ export function parseToc(json: unknown): TocNode[] {
     });
   };
   return read(json, 0);
+}
+
+/**
+ * `json` as a table of contents when it has the shape that `parseToc` makes
+ * (a title, an optional page, a list of children) inside the same limits, and
+ * `undefined` otherwise. The cache is read through it: a file that was
+ * damaged or written by another version is a miss.
+ */
+export function validToc(json: unknown): TocNode[] | undefined {
+  let count = 0;
+  const check = (nodes: unknown, depth: number): boolean => {
+    if (!Array.isArray(nodes) || depth > MAX_TOC_DEPTH) {
+      return false;
+    }
+    return nodes.every((node: unknown) => {
+      if (typeof node !== "object" || node === null || ++count > MAX_TOC_NODES) {
+        return false;
+      }
+      const { title, page, children } = node as { title?: unknown; page?: unknown; children?: unknown };
+      return typeof title === "string" && (page === undefined || typeof page === "string") && check(children, depth + 1);
+    });
+  };
+  return check(json, 0) ? (json as TocNode[]) : undefined;
 }
 
 /** An entry of the flat list that the search reads. */

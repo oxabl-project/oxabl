@@ -3,8 +3,8 @@
 // `docsService.ts`, this module has no `vscode` import, so vitest runs it
 // against a stub server.
 
-import { memberPage } from "./docsHtml";
-import { type DocVersion, MEMBER_SUFFIX, bundleOf } from "./docsModel";
+import { type Action, memberPage } from "./docsHtml";
+import { type DocVersion, MEMBER_SUFFIX, bundleOf, nearestVersions, websiteUrl } from "./docsModel";
 import type { DocsService, PageResult } from "./docsService";
 
 /** The answer of `oxabl/docEntry`. */
@@ -29,13 +29,13 @@ export function isServerEntry(value: unknown): value is ServerEntry {
     typeof entry.page === "string" &&
     (member === null ||
       member === undefined ||
-      (typeof member.name === "string" && typeof member.kind === "string" && member.kind in MEMBER_SUFFIX))
+      (typeof member.name === "string" && typeof member.kind === "string" && Object.hasOwn(MEMBER_SUFFIX, member.kind)))
   );
 }
 
 export type Resolved =
   /** The version has no bundle for this kind of page. */
-  | { kind: "no-bundle"; entry: ServerEntry }
+  | { kind: "no-bundle"; entry: ServerEntry; offers: Action[] }
   | { kind: "page"; bundle: string; page: string; result: PageResult; note: string | undefined };
 
 /**
@@ -48,7 +48,8 @@ export type Resolved =
 export async function resolveEntry(service: DocsService, version: DocVersion, entry: ServerEntry): Promise<Resolved> {
   const bundle = bundleOf(version, entry.bundle);
   if (bundle === undefined) {
-    return { kind: "no-bundle", entry };
+    const offers = offerActions({ bundle: version.reference, page: entry.page }, version, entry.bundle);
+    return { kind: "no-bundle", entry, offers: offers.filter((action) => action.action !== "external") };
   }
   const classPage = await service.page(bundle, entry.page);
   if (!entry.member || classPage.kind !== "ok") {
@@ -69,4 +70,22 @@ export async function resolveEntry(service: DocsService, version: DocVersion, en
     return { kind: "page", bundle, page: entry.page, result: classPage, note: `The page of ${entry.member.name} could not be loaded.` };
   }
   return { kind: "page", bundle, page: found, result: member, note: undefined };
+}
+
+/**
+ * The offers for a page that a version lacks: the same page of the bundle of
+ * `kind` in each other version that has one, nearest first, and the website.
+ * The kind is the caller's, not read from `ref`: for a page that the version
+ * has no bundle for, `ref.bundle` is not a bundle of that kind.
+ */
+export function offerActions(ref: { bundle: string; page: string }, version: DocVersion, kind: "reference" | "api-reference"): Action[] {
+  const actions: Action[] = [];
+  for (const other of nearestVersions(version)) {
+    const bundle = bundleOf(other, kind);
+    if (bundle) {
+      actions.push({ label: `Open in ${other.label}`, action: "open", bundle, page: ref.page });
+    }
+  }
+  actions.push({ label: "Open on the website", action: "external", url: websiteUrl(ref) });
+  return actions;
 }
