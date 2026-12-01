@@ -215,7 +215,15 @@ test build (the `test-panics` feature of `oxabl_common`), the comment
 hints wait the same time while it holds its snapshot (`@600` after the name
 sets the time in ms). Just before it waits, the server sends the client the log
 message `OXABL-TEST-HOLD started: lsp.parameter-hints`, so a test acts when the
-hold is on and not after a guessed delay.
+hold is on and not after a guessed delay. The database analysis writes the line
+`OXABL-TEST-HOLD started: lsp.inlay-hints` to the daemon's stderr when it
+starts to wait. `a_burst_of_edits_runs_one_analysis_at_a_time` sends the first
+request of its burst, waits for that line, and only then sends the rest, so the
+request in its analysis is known. It asserts the property: every other request
+but the newest is cancelled, and the analyses that began are those of the
+opening request, the first one and the newest one. It does not count how many
+edits the server read before the worker took a job, because that depends on the
+speed of the machine.
 
 `crates/oxabl_pipeline/benches/hints_bench.rs` measures the analysis of a
 procedure file of about 5,400 lines. On a loaded development machine it took

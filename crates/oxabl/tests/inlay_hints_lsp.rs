@@ -795,12 +795,11 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
     let pid = session.daemon_pid().expect("the daemon registered itself");
     let big = root.path().join("big.p");
     let count = 8;
-    for k in 0..count {
-        let version = 2 + k as i32;
+    let send_edit_and_ask = |session: &mut Session, k: usize| {
         session.send(json!({
             "jsonrpc": "2.0", "method": "textDocument/didChange",
             "params": {
-                "textDocument": {"uri": session::file_uri(&big), "version": version},
+                "textDocument": {"uri": session::file_uri(&big), "version": 2 + k as i32},
                 "contentChanges": [{"text": format!("{text}/* edit {k} */\n")}]
             }
         }));
@@ -811,6 +810,13 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
                 "range": {"start": {"line": 0, "character": 0}, "end": {"line": 10, "character": 0}}
             }
         }));
+    };
+    // The first request is in its analysis, which holds, before the rest of
+    // the burst comes: it is never stale, whatever the speed of the machine.
+    send_edit_and_ask(&mut session, 0);
+    wait_for_analyses(&session, 2);
+    for k in 1..count {
+        send_edit_and_ask(&mut session, k);
     }
     let mut answers = std::collections::BTreeMap::new();
     let mut most = 0;
@@ -827,18 +833,48 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
             answers.insert(id, m);
         }
     }
-    // One worker computes hints; a request whose text was replaced before
-    // the worker reached it is answered with no analysis. The first request
-    // is analysed while the rest queue behind it (the analysis waits), so
-    // all but the first and the last are stale.
+    // One worker computes hints, so one analysis runs at a time. A request
+    // whose text was replaced before the worker reached it is answered
+    // with no analysis: only the request that was in its analysis and the
+    // newest one get hints.
     assert!(most <= 1, "{most} inlay hint threads at once");
-    let stale = answers
-        .values()
-        .filter(|a| a["error"]["code"] == json!(-32801))
-        .count();
-    assert_eq!(stale, count - 2, "{answers:?}");
-    let last = &answers[&(900 + count as u64 - 1)];
-    assert!(last.get("result").is_some(), "{last}");
+    let (first, last) = (900, 900 + count as u64 - 1);
+    for (id, answer) in &answers {
+        if *id == first || *id == last {
+            assert!(answer.get("result").is_some(), "request {id}: {answer}");
+        } else {
+            assert_eq!(
+                answer["error"]["code"],
+                json!(-32801),
+                "request {id} was not cancelled: {answers:?}"
+            );
+        }
+    }
+    // The opening request, the first request of the burst and the last one
+    // are the only analyses.
+    assert_eq!(analyses(&session), 3, "{}", session.stderr());
+}
+
+/// How many analyses of hints have started, from the daemon's stderr: each
+/// writes a line when it begins to hold.
+fn analyses(session: &Session) -> usize {
+    session
+        .stderr()
+        .matches("OXABL-TEST-HOLD started: lsp.inlay-hints")
+        .count()
+}
+
+#[track_caller]
+fn wait_for_analyses(session: &Session, wanted: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while analyses(session) < wanted {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no analysis {wanted} in 60 s; stderr:\n{}",
+            session.stderr()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
