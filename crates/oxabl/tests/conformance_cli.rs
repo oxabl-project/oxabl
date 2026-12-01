@@ -207,7 +207,7 @@ fn the_visible_surface_is_exactly_the_user_facing_commands() {
         ],
         "the advertised surface must not grow, got:\n{help}"
     );
-    for hidden in ["conformance", "analyze"] {
+    for hidden in ["conformance", "analyze", "rename"] {
         assert!(
             !help.contains(hidden),
             "`{hidden}` is an instrument, not part of the advertised surface, got:\n{help}"

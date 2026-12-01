@@ -164,6 +164,7 @@ LSP features:
 - Workspace symbols
 - Go to definition
 - Find references and call hierarchy
+- Rename symbol, which refuses when the list of uses can be short
 - Go to implementation, go to super method and type hierarchy (classes and interfaces, across files that are not open; an answer that can be short says so)
 - Signature help and parameter-name inlay hints
 - Clickable links on {includes}, RUN targets, and USING

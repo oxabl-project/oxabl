@@ -145,6 +145,7 @@ pub(super) fn references(
                 unit.display(&at.file)
             ))),
             Err(ReferenceError::Cancelled) => Some(Err(super::CANCELLED.to_string())),
+            Err(ReferenceError::Refused(reason)) => Some(Err(reason)),
         }
     })?;
     let mut report = Report::new();

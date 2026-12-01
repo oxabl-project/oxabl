@@ -39,6 +39,9 @@ pub use crate::subtypes::{
     wait_for_subtype_index, want_subtype_index,
 };
 
+mod family;
+pub use family::{Member, MemberFamily, member_family};
+
 /// The most class files the reverse index reads. A workspace with more is
 /// cut, and the answer says so.
 pub const MAX_CLASSES: usize = 20_000;

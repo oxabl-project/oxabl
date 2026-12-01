@@ -173,12 +173,43 @@ pub struct DynamicCalls {
     pub subscribed: std::collections::BTreeSet<String>,
     /// That form with a name that is computed: any method.
     pub subscribed_computed: bool,
+    /// `DYNAMIC-FUNCTION`: any user-defined function, by a name that the call
+    /// computes or writes in a string.
+    pub dynamic_function: bool,
+    /// The folded names of the routines that a call names through a handle
+    /// that the file does not follow or a super procedure (`RUN p IN
+    /// hParameter`).
+    pub unfollowed: std::collections::BTreeSet<String>,
+    /// A call of that kind with no name (`RUN SUPER`), or a list of calls cut
+    /// at [`MAX_SITES`]: any routine can be called.
+    pub unfollowed_any: bool,
+    /// The folded names that a `RUN` names with no handle and that the file
+    /// does not declare: a program, or a routine that a super procedure
+    /// supplies.
+    pub plain_runs: std::collections::BTreeSet<String>,
+    /// `ADD-SUPER-PROCEDURE`: a super procedure can supply a routine that a
+    /// program runs and does not declare.
+    pub adds_super_procedure: bool,
+    /// The folded strings in the `SUBSCRIBE`, `UNSUBSCRIBE`, `PUBLISH` and
+    /// `RUN-PROCEDURE` statements: each can name a routine that runs by that
+    /// name when the event comes.
+    pub event_names: std::collections::BTreeSet<String>,
+    /// One of those statements names its event with no string: any routine.
+    pub event_computed: bool,
+    /// The folded strings that are one name, or a list of names with commas
+    /// and no space, such as a callback name. A string can name a routine
+    /// that a call runs by that name.
+    pub name_strings: std::collections::BTreeSet<String>,
 }
 
 impl DynamicCalls {
-    /// Whether the file makes no such call.
+    /// Whether the file makes no such call. The names of its plain `RUN`s are
+    /// no call of this kind.
     pub fn is_empty(&self) -> bool {
-        *self == DynamicCalls::default()
+        let mut calls = self.clone();
+        calls.plain_runs.clear();
+        calls.name_strings.clear();
+        calls == DynamicCalls::default()
     }
 
     /// Join the calls of another file into these.
@@ -190,6 +221,43 @@ impl DynamicCalls {
         self.reflection |= other.reflection;
         self.subscribed.extend(other.subscribed.iter().cloned());
         self.subscribed_computed |= other.subscribed_computed;
+        self.dynamic_function |= other.dynamic_function;
+        self.unfollowed.extend(other.unfollowed.iter().cloned());
+        self.unfollowed_any |= other.unfollowed_any;
+        self.plain_runs.extend(other.plain_runs.iter().cloned());
+        self.adds_super_procedure |= other.adds_super_procedure;
+        self.event_names.extend(other.event_names.iter().cloned());
+        self.event_computed |= other.event_computed;
+        self.name_strings.extend(other.name_strings.iter().cloned());
+    }
+
+    /// Whether a string of the workspace is the name `name`, or one name of a
+    /// list.
+    pub fn string_names(&self, name: &str) -> bool {
+        self.name_strings.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether a super procedure that the workspace adds can supply a routine
+    /// named `name` to a program that runs it with no declaration.
+    pub fn supplied_by_super(&self, name: &str) -> bool {
+        self.adds_super_procedure && self.plain_runs.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether an event statement of the workspace can run a routine named
+    /// `name`.
+    pub fn names_event(&self, name: &str) -> bool {
+        self.event_computed || self.names_event_string(name)
+    }
+
+    /// Whether a string of an event statement of the workspace is `name`.
+    pub fn names_event_string(&self, name: &str) -> bool {
+        self.event_names.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether a call through a handle that is not followed or a super
+    /// procedure can call a routine named `name`.
+    pub fn unfollowed_names(&self, name: &str) -> bool {
+        self.unfollowed_any || self.unfollowed.contains(&name.to_ascii_lowercase())
     }
 
     /// Whether a `Subscribe` of the workspace can run a method named `name`.
@@ -251,12 +319,16 @@ impl FileCalls {
             }
         });
         expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
-        out.dynamic = dynamic;
+        note_event_names(source, tokens, &mut dynamic);
+        note_name_facts(source, tokens, &mut dynamic);
+        note_site_names(&out.sites, &mut dynamic);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if out.sites.len() > MAX_SITES {
             out.sites.truncate(MAX_SITES);
             out.truncated = true;
+            dynamic.unfollowed_any = true;
         }
+        out.dynamic = dynamic;
         out
     }
 }
@@ -733,6 +805,187 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
     }
 }
 
+/// Whether the token at `at` is the attribute or method name after a colon
+/// that is written with no space: `h:Subscribe(`, not the `DO:` that ends a
+/// block header before a statement that starts with the same word.
+fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
+    at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
+}
+
+/// Whether `content` is a name, or a list of names with commas and no space.
+fn is_name_list(content: &str) -> bool {
+    !content.is_empty()
+        && content.len() <= 128
+        && content.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'#' | b'$' | b'%' | b'&' | b'-' | b'_' | b',')
+        })
+}
+
+/// The strings that can name a routine, and the callbacks that name one with
+/// no string.
+fn note_name_facts(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+    for (at, token) in tokens.iter().enumerate() {
+        match token.kind {
+            Kind::StringLiteral => {
+                let content = text(source, token).trim_matches(['"', '\'']);
+                if is_name_list(content) {
+                    for part in content.split(',').filter(|part| !part.is_empty()) {
+                        dynamic.name_strings.insert(part.to_ascii_lowercase());
+                    }
+                }
+            }
+            // `EVENT-PROCEDURE expr` of an asynchronous `RUN`, or the
+            // attribute of that name: any routine of the handle's program.
+            Kind::EventProcedure => {
+                let mut next = at + 1;
+                if tokens.get(next).is_some_and(|t| t.kind == Kind::Equals) {
+                    next += 1;
+                }
+                if tokens
+                    .get(next)
+                    .is_none_or(|t| t.kind != Kind::StringLiteral)
+                {
+                    dynamic.event_computed = true;
+                }
+            }
+            _ if after_attribute_colon(tokens, at) => {
+                let word = text(source, token);
+                let name_arg = CALLBACK_METHODS
+                    .iter()
+                    .find(|(method, _)| word.eq_ignore_ascii_case(method))
+                    .map(|(_, arg)| *arg);
+                if let Some(arg) = name_arg
+                    && !argument_is_string(tokens, at + 1, arg)
+                {
+                    dynamic.event_computed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The methods that register a routine of a program as a callback, with the
+/// index of the argument that names it.
+const CALLBACK_METHODS: [(&str, usize); 4] = [
+    ("SET-CALLBACK", 1),
+    ("SET-CALLBACK-PROCEDURE", 1),
+    ("SET-READ-RESPONSE-PROCEDURE", 0),
+    ("SET-CONNECT-PROCEDURE", 0),
+];
+
+/// Whether argument `index` of the call whose `(` is the token at `open` is
+/// one string literal. A call with no such argument is not one.
+fn argument_is_string(tokens: &[Token], open: usize, index: usize) -> bool {
+    if tokens.get(open).is_none_or(|t| t.kind != Kind::LeftParen) {
+        return false;
+    }
+    let (mut depth, mut arg, mut first, mut len) = (0i32, 0usize, None, 0usize);
+    for token in &tokens[open + 1..] {
+        match token.kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen if depth == 0 => break,
+            Kind::RightParen => depth -= 1,
+            Kind::Comma if depth == 0 => {
+                arg += 1;
+                continue;
+            }
+            Kind::Eof => break,
+            _ => {}
+        }
+        if arg == index {
+            first.get_or_insert(token.kind);
+            len += 1;
+        }
+    }
+    len == 1 && first == Some(Kind::StringLiteral)
+}
+
+/// The names that a rename must not change under a call that no search
+/// follows: a call through a handle, a super procedure or an object, and a
+/// `RUN` of a name that no file of the unit declares.
+fn note_site_names(sites: &[CallSite], dynamic: &mut DynamicCalls) {
+    for site in sites {
+        match &site.target {
+            CallTarget::Unknown {
+                name,
+                reason: UnknownCall::Handle | UnknownCall::Super | UnknownCall::Method,
+            } => match name {
+                Some(name) => {
+                    dynamic
+                        .unfollowed
+                        .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+                }
+                None => dynamic.unfollowed_any = true,
+            },
+            CallTarget::Program(name) => {
+                dynamic
+                    .plain_runs
+                    .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The strings of the event statements, and `ADD-SUPER-PROCEDURE`: names that a
+/// routine runs by at run time, in any file of the workspace.
+fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+    const ADD_SUPER: &str = "add-super-procedure";
+    for (at, token) in tokens.iter().enumerate() {
+        let word = text(source, token);
+        // The method can be abbreviated to `add-super`.
+        if (9..=ADD_SUPER.len()).contains(&word.len())
+            && ADD_SUPER[..word.len()].eq_ignore_ascii_case(word)
+        {
+            dynamic.adds_super_procedure = true;
+        }
+        if !matches!(
+            token.kind,
+            Kind::Subscribe | Kind::Unsubscribe | Kind::Publish | Kind::RunProcedure
+        ) || after_attribute_colon(tokens, at)
+        {
+            // Not an event statement: a method of that name, as in
+            // `oEvent:Subscribe(...)`, which `subscribed` covers.
+            continue;
+        }
+        if token.kind == Kind::RunProcedure {
+            // The local name of a subscription is a character expression: only
+            // a string says the name.
+            match tokens.get(at + 1) {
+                Some(next) if next.kind == Kind::StringLiteral => {
+                    let name = text(source, next).trim_matches(['"', '\'']);
+                    dynamic.event_names.insert(name.to_ascii_lowercase());
+                }
+                _ => dynamic.event_computed = true,
+            }
+            continue;
+        }
+        let mut named = false;
+        for next in &tokens[at + 1..] {
+            let ends = next.kind == Kind::Eof
+                || (next.kind == Kind::Period
+                    && source
+                        .as_bytes()
+                        .get(next.end as usize)
+                        .is_none_or(u8::is_ascii_whitespace));
+            if ends {
+                break;
+            }
+            if next.kind == Kind::StringLiteral {
+                named = true;
+                let name = text(source, next).trim_matches(['"', '\'']);
+                dynamic.event_names.insert(name.to_ascii_lowercase());
+            }
+        }
+        // A computed name of a subscription can be any routine. A `PUBLISH`
+        // or an `UNSUBSCRIBE` runs nothing by its own name.
+        if !named && token.kind == Kind::Subscribe {
+            dynamic.event_computed = true;
+        }
+    }
+}
+
 /// The string form of `Subscribe`: its second argument, from the token at
 /// `from` (after the parenthesis), is the name of a method of the subscriber.
 /// The form with one argument names the method by symbol and is not read here.
@@ -802,6 +1055,8 @@ fn expression_calls(
         let t = toks[i];
         let next = toks.get(i + 1).map(|n| n.kind);
         let prev = i.checked_sub(1).map(|p| toks[p].kind);
+        // The colon of `h:name`, with no space: a block header's colon has one.
+        let attr = prev == Some(Kind::Colon) && toks[i - 1].end == t.start;
         let span = Span {
             start: t.start,
             end: t.end,
@@ -814,6 +1069,7 @@ fn expression_calls(
         match t.kind {
             Kind::DynamicFunction | Kind::DynamicInvoke if next == Some(Kind::LeftParen) => {
                 dynamic.dynamic_invoke |= t.kind == Kind::DynamicInvoke;
+                dynamic.dynamic_function |= t.kind == Kind::DynamicFunction;
                 out.push(unknown(UnknownCall::Dynamic));
                 continue;
             }
@@ -831,11 +1087,11 @@ fn expression_calls(
         }
         if t.kind != Kind::StringLiteral {
             let word = text(source, t);
-            if next == Some(Kind::LeftParen) && prev == Some(Kind::Colon) && is_reflection(word) {
+            if next == Some(Kind::LeftParen) && attr && is_reflection(word) {
                 dynamic.reflection = true;
             }
             if next == Some(Kind::LeftParen)
-                && prev == Some(Kind::Colon)
+                && attr
                 && (same(word, "Subscribe") || same(word, "Unsubscribe"))
             {
                 note_subscribe(source, &toks, i + 2, dynamic);
@@ -852,7 +1108,7 @@ fn expression_calls(
             continue;
         }
         let adjacent = toks[i + 1].start == t.end;
-        if prev == Some(Kind::Colon) && i >= 2 {
+        if attr && i >= 2 {
             // `x:name(`: a method of a handle or of an object.
             if toks[i - 1].end != t.start {
                 continue;
