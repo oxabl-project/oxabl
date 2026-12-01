@@ -237,3 +237,34 @@ fn a_second_launch_with_the_port_of_a_running_session_is_refused() {
     a.disconnect();
     assert_eq!(claimed_ports(tmp.path()), Vec::<u16>::new());
 }
+
+// A container that publishes its port has a proxy of the host listening on it, and the AVM that is
+// reached is behind the proxy. So a named port that a program listens on is a warning. Here the
+// fake cannot listen on the port either, so the start fails, but only after the warning, and the
+// failure names the port and not a refusal of the adapter.
+#[test]
+fn a_named_port_that_a_program_listens_on_is_a_warning_and_not_a_refusal() {
+    let tmp = TempDir::new().expect("a directory");
+    let project = Project::new();
+    let mut dap = adapter(tmp.path());
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a port");
+    let port = held.local_addr().expect("an address").port();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let mut arguments = project.launch_arguments("cond.p");
+    arguments["port"] = json!(port);
+    let answer = dap.request("launch", arguments);
+    let console = dap.output("console");
+    assert!(
+        console.contains("Another program listens on the debug port"),
+        "{console}"
+    );
+    assert!(console.contains(&port.to_string()), "{console}");
+    let message = answer["message"].as_str().unwrap_or("");
+    assert!(
+        !message.contains("another debug session"),
+        "the adapter refused the launch: {answer}"
+    );
+    dap.disconnect();
+    drop(held);
+    assert_eq!(claimed_ports(tmp.path()), Vec::<u16>::new());
+}

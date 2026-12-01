@@ -273,9 +273,13 @@ impl<W: Write> Adapter<W> {
             }
         }
         let mut plan = debuggee::plan(&arguments)?;
-        if let Err(text) = plan.claim_named_port() {
-            plan.discard();
-            return Err(text);
+        match plan.claim_named_port() {
+            Ok(Some(warning)) => self.out.output("console", &warning),
+            Ok(None) => {}
+            Err(text) => {
+                plan.discard();
+                return Err(text);
+            }
         }
         let (process, stdin) =
             debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;

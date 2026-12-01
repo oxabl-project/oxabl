@@ -192,26 +192,28 @@ fn is_this_machine(host: &str) -> bool {
 }
 
 impl Plan {
-    /// Claims the port that the caller named, when the AVM runs on this machine: it must be free
-    /// now, and no other debug session of this adapter may hold it. A port of another host says
-    /// nothing here, so it is left to the AVM.
+    /// Claims the port that the caller named, when the AVM runs on this machine: no other debug
+    /// session of this adapter may hold it. A port of another host says nothing here, so it is
+    /// left to the AVM. A port that another program listens on is not refused: a container that
+    /// publishes its port has a proxy of the host on it, and the AVM behind it is the one that
+    /// is reached. The text that comes back is a warning for the person.
     ///
     /// # Errors
     ///
-    /// The text that says that the port is in use.
-    pub fn claim_named_port(&mut self) -> Result<(), String> {
+    /// The text that says that another session holds the port.
+    pub fn claim_named_port(&mut self) -> Result<Option<String>, String> {
         if self.port_reservation.is_some() || !is_this_machine(&self.host) {
-            return Ok(());
+            return Ok(None);
         }
         let reservation = ports::reserve_named(self.port)?;
-        if !ports::is_free(&self.host, self.port) {
-            return Err(format!(
-                "the debug port {} is in use on this machine: another program listens on it",
+        let warning = (!ports::is_free(&self.host, self.port)).then(|| {
+            format!(
+                "Another program listens on the debug port {} of this machine. The debugger connects to it anyway: this is right when the AVM of a container is published on it, and the start fails when it is not.\n",
                 self.port
-            ));
-        }
+            )
+        });
         self.port_reservation = Some(Arc::new(reservation));
-        Ok(())
+        Ok(warning)
     }
 
     /// Removes the directory that `plan` made, for a launch that did not start.
@@ -1210,20 +1212,34 @@ mod tests {
     }
 
     #[test]
-    fn a_named_port_that_another_program_listens_on_is_refused_and_a_port_of_another_host_is_left_to_the_avm()
+    fn a_named_port_that_another_program_listens_on_is_a_warning_and_a_port_of_another_host_is_left_to_the_avm()
      {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let taken = listener.local_addr().unwrap().port();
         let mut busy = plan(&local_launch(taken)).unwrap();
-        let error = busy.claim_named_port().unwrap_err();
-        assert!(error.contains("another program"), "{error}");
+        let warning = busy.claim_named_port().unwrap().expect("a warning");
+        assert!(warning.contains("Another program listens"), "{warning}");
+        assert!(warning.contains(&taken.to_string()), "{warning}");
+        // The claim is kept: another session cannot take the port while this one holds it.
+        if cfg!(unix) {
+            let mut other = plan(&local_launch(taken)).unwrap();
+            let error = other.claim_named_port().unwrap_err();
+            assert!(error.contains("another debug session"), "{error}");
+            other.discard();
+        }
         busy.discard();
+
+        // A free port gives no warning.
+        let free = ports::probe_port().unwrap();
+        let mut quiet = plan(&local_launch(free)).unwrap();
+        assert_eq!(quiet.claim_named_port().unwrap(), None);
+        quiet.discard();
 
         // A container: the port is the container's, so nothing is checked or claimed here.
         let mut arguments = local_launch(taken);
         arguments.host = Some("10.1.2.3".into());
         let mut container = plan(&arguments).unwrap();
-        container.claim_named_port().unwrap();
+        assert_eq!(container.claim_named_port().unwrap(), None);
         assert!(container.port_reservation.is_none());
         container.discard();
     }

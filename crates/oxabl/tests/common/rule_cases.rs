@@ -100,7 +100,9 @@ pub fn a_condition_stops_only_where_it_holds(dap: &mut Dap, path: Paths) {
 }
 
 /// A condition reads a parameter, a field of the current record, an array item and a decimal, with
-/// `AND`, `OR`, `NOT` and parentheses. Text is compared with no regard to case.
+/// `AND`, `OR`, `NOT` and parentheses. Text that differs from its literal only in case is not
+/// decided, because the lists do not say that a variable is `CASE-SENSITIVE`: the program stops
+/// (the tag `B` of the second visit is not known to differ from `b`) and the console says why.
 pub fn a_condition_reads_parameters_fields_items_and_decimals(dap: &mut Dap, path: Paths) {
     let set = dap.set_breakpoints_with(
         &path(PROGRAM),
@@ -128,6 +130,9 @@ pub fn a_condition_reads_parameters_fields_items_and_decimals(dap: &mut Dap, pat
             (15, "5")
         ])
     );
+    let console = dap.output("console");
+    assert!(console.contains("differ only in case"), "{console}");
+    assert!(console.contains("the program stops"), "{console}");
 }
 
 /// `= n`, `>= n` and `% n` count the hits of each breakpoint.
@@ -154,7 +159,7 @@ pub fn a_hit_count_counts_only_the_hits_that_pass_the_condition(dap: &mut Dap, p
         vec![
             with(
                 FIRST,
-                json!({"condition": "ipTag = \"b\"", "hitCondition": "= 2"}),
+                json!({"condition": "ipTag = \"c\" OR ipTag = \"e\"", "hitCondition": "= 2"}),
             ),
             with(
                 SECOND,
@@ -163,7 +168,9 @@ pub fn a_hit_count_counts_only_the_hits_that_pass_the_condition(dap: &mut Dap, p
         ],
     );
     all_verified(&set);
-    assert_eq!(stops(dap), pairs(&[(13, "4"), (14, "4")]));
+    // The tags `c` and `e` pass at the visits 3 and 5, and the second of them is the fifth. The
+    // numbers above 2 pass at 3, 4 and 5, and the second of them is the fourth.
+    assert_eq!(stops(dap), pairs(&[(14, "4"), (13, "5")]));
 }
 
 /// The unknown value: `x = ?` holds for an unknown value, and an order with `?` is unknown, which
@@ -263,7 +270,8 @@ pub fn a_text_that_is_not_read_is_not_set(dap: &mut Dap, path: Paths) {
     assert_eq!(stops(dap), []);
 }
 
-/// A step that lands on a breakpoint is shown whatever its rule says, and it counts no hit.
+/// A step that ends on a line with a breakpoint is a step stop, as the AVM sends it (no `Stopped`
+/// status): no rule is applied and no hit is counted. The count goes on from the run that follows.
 pub fn a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing(dap: &mut Dap, path: Paths) {
     let file = path(PROGRAM);
     dap.set_breakpoints_with(
@@ -278,18 +286,55 @@ pub fn a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing(dap: &mut D
     assert_eq!(line(dap), u64::from(FIRST_RUN));
 
     dap.ok("stepIn", json!({"threadId": 1}));
-    dap.event("stopped");
+    assert_eq!(dap.event("stopped")["reason"], "step");
     assert_eq!(dap.frames()[0].0, "visit");
     assert_eq!(line(dap), u64::from(FIRST));
     assert_eq!(value(dap, "ipNum"), "1");
 
     // The step counted no hit: the second visit is the first hit and the third is the second.
     dap.ok("continue", json!({"threadId": 1}));
-    let (name, _) = dap.event_of(&["stopped", "exited"]);
+    let (name, body) = dap.event_of(&["stopped", "exited"]);
     assert_eq!(name, "stopped");
+    assert_eq!(body["reason"], "breakpoint", "{body}");
     assert_eq!(value(dap, "ipNum"), "3");
     dap.ok("continue", json!({"threadId": 1}));
     assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+}
+
+/// A `next` over a call that holds a logpoint: the program hits the breakpoint while it runs, so
+/// the AVM says `Stopped`. The message is written for the hit, and the step ends there (the reason `step`, no `breakpoint`). The later hits write their messages and never
+/// stop.
+pub fn a_logpoint_hit_during_a_step_writes_its_message_and_ends_the_step(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    let file = path(PROGRAM);
+    dap.set_breakpoints_with(
+        &file,
+        vec![
+            point(FIRST_RUN),
+            with(FIRST, json!({"logMessage": "in visit {ipNum}"})),
+        ],
+    );
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    assert_eq!(line(dap), u64::from(FIRST_RUN));
+
+    dap.ok("next", json!({"threadId": 1}));
+    assert_eq!(dap.event("stopped")["reason"], "step");
+    assert_eq!(dap.frames()[0].0, "visit");
+    assert_eq!(line(dap), u64::from(FIRST));
+
+    dap.ok("continue", json!({"threadId": 1}));
+    assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+    let written: Vec<String> = dap
+        .output_events("console")
+        .iter()
+        .filter(|body| body["line"] == FIRST && body["source"]["path"] == file.as_str())
+        .map(|body| body["output"].as_str().unwrap_or("").to_string())
+        .collect();
+    let wanted: Vec<String> = (1..=5).map(|n| format!("in visit {n}\n")).collect();
+    assert_eq!(written, wanted);
 }
 
 /// The count of a breakpoint goes on when the editor sets the breakpoints of the file again with
@@ -423,4 +468,170 @@ pub fn a_value_is_not_read_in_a_class_file(dap: &mut Dap, path: Paths) {
     assert!(text(&set[0], "message").contains("Not confirmed"), "{set}");
     assert_eq!(stops(dap), []);
     assert!(dap.output("console").contains("in Peek"));
+}
+
+// ---- The values that the adapter assumes, compared with the values of ABL ----
+
+/// The program whose lines `lCnn = (expression).` are the cases.
+pub const SEMANTICS: &str = "semantics.p";
+const SEMANTICS_SOURCE: &str = include_str!("../fixtures/debug/semantics.p");
+/// The expressions in one log message of the check.
+const GROUP: usize = 8;
+
+/// The expressions that the adapter does not decide, with the reason: the text of the two sides
+/// differs only in case, and the answer of ABL depends on `CASE-SENSITIVE`, which no list says.
+pub const FAIL_CLOSED: &[&str] = &["cTag = \"beta\"", "cCase = \"beta\"", "cCase <> \"BETA\""];
+
+/// The cases of `semantics.p`: the name of the logical variable that holds the result of ABL, and
+/// the text of the expression.
+pub fn semantic_cases() -> Vec<(String, String)> {
+    SEMANTICS_SOURCE
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(" = (")?;
+            let expression = rest.strip_suffix(").")?;
+            let digits = name.strip_prefix("lC")?;
+            digits
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+                .then(|| (name.to_string(), expression.to_string()))
+        })
+        .collect()
+}
+
+/// The message of one group: each expression in braces, joined by `|`.
+pub fn semantic_message(group: &[(String, String)]) -> String {
+    let parts: Vec<String> = group
+        .iter()
+        .map(|(_, text)| format!("{{{text}}}"))
+        .collect();
+    parts.join("|")
+}
+
+/// The line of `MESSAGE "gN".`, where the message of the group `index` (from 0) is logged.
+pub fn semantic_group_line(index: usize) -> u32 {
+    let wanted = format!("MESSAGE \"g{}\".", index + 1);
+    let at = SEMANTICS_SOURCE
+        .lines()
+        .position(|line| line == wanted)
+        .expect("a line for the group");
+    u32::try_from(at + 1).expect("a small file")
+}
+
+pub fn semantic_groups(cases: &[(String, String)]) -> Vec<&[(String, String)]> {
+    cases.chunks(GROUP).collect()
+}
+
+/// The adapter and ABL give the same value for each expression of `semantics.p`, or the adapter
+/// says that it does not read the expression and the expression is one that it must close on.
+/// The adapter's answer comes from a log message at a line after the assignments (so the
+/// variables hold their values), and ABL's from the variable that the program assigned.
+pub fn the_comparisons_that_the_adapter_evaluates_are_those_of_abl(dap: &mut Dap, path: Paths) {
+    let file = path(SEMANTICS);
+    let cases = semantic_cases();
+    let groups = semantic_groups(&cases);
+    let last = SEMANTICS_SOURCE.lines().count();
+    let mut points: Vec<Value> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            with(
+                semantic_group_line(index),
+                json!({"logMessage": semantic_message(group)}),
+            )
+        })
+        .collect();
+    points.push(point(u32::try_from(last).expect("a small file")));
+    let set = dap.set_breakpoints_with(&file, points);
+    all_verified(&set);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    let logs = dap.output_events("console");
+    let mut differ: Vec<String> = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let line = semantic_group_line(index);
+        let written: Vec<&str> = logs
+            .iter()
+            .filter(|body| body["line"] == line)
+            .map(|body| body["output"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(written.len(), 1, "the message of group {index}: {logs:?}");
+        let answers: Vec<&str> = written[0].trim_end().split('|').collect();
+        assert_eq!(answers.len(), group.len(), "{written:?}");
+        for ((name, expression), adapter) in group.iter().zip(answers) {
+            let abl = value(dap, name);
+            eprintln!("{expression:<34} ABL {abl:<4} adapter {adapter}");
+            let closed = FAIL_CLOSED.contains(&expression.as_str());
+            let same = if closed {
+                adapter == "<not read>"
+            } else {
+                adapter == abl
+            };
+            if !same {
+                differ.push(format!("{expression}: ABL {abl}, adapter {adapter}"));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "the adapter and ABL differ: {differ:#?}");
+    dap.ok("continue", json!({"threadId": 1}));
+    assert_eq!(dap.event("exited")["exitCode"], 0);
+}
+
+// ---- Names, includes and number formats ----
+
+/// `shadow.p`: the variable `iX` of the main block is 1, and the procedure `inner` has a local
+/// `iX` of 2. A rule in the procedure reads the local, as the program does.
+pub const SHADOW: &str = "shadow.p";
+
+pub fn a_local_variable_hides_the_variable_of_the_program(dap: &mut Dap, path: Paths) {
+    let file = path(SHADOW);
+    let set = dap.set_breakpoints_with(
+        &file,
+        vec![
+            with(4, json!({"condition": "iX = 2"})),
+            with(5, json!({"logMessage": "in {iX}"})),
+            with(8, json!({"logMessage": "out {iX}"})),
+        ],
+    );
+    all_verified(&set);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    assert_eq!(line(dap), 4);
+    assert_eq!(value(dap, "iX"), "2");
+    dap.ok("continue", json!({"threadId": 1}));
+    assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+    let written = |wanted: u32| -> Vec<String> {
+        dap.output_events("console")
+            .iter()
+            .filter(|body| body["line"] == wanted)
+            .map(|body| body["output"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    assert_eq!(written(5), ["in 2\n"]);
+    assert_eq!(written(8), ["out 1\n"]);
+}
+
+/// A logpoint in an include that one unit expands: it is pending when it is set (the AVM lists an
+/// include only when the program stops in it), and the first hit already writes its message and
+/// does not stop.
+pub fn a_logpoint_in_an_include_that_one_unit_expands_writes_and_never_stops(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    let include = path("named.i");
+    dap.set_breakpoints_with(&include, vec![with(2, json!({"logMessage": "cnt={iCnt}"}))]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+    let written: Vec<(String, u64)> = dap
+        .output_events("console")
+        .iter()
+        .filter(|body| body["source"]["path"] == include.as_str())
+        .map(|body| {
+            (
+                body["output"].as_str().unwrap_or("").to_string(),
+                body["line"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(written, [("cnt=1\n".to_string(), 2)]);
 }

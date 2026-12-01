@@ -10,12 +10,22 @@ use crate::adapter::{Adapter, Over, Phase};
 use crate::args::{
     self, SetBreakpointsArguments, SourceArguments, SourceBreakpoint, StackTraceArguments,
 };
-use crate::book::Line;
+use crate::book::{Line, StopAt};
 use crate::rules::Rule;
 use crate::session::{RanBecause, Session};
 use crate::stops;
 
 const CLASS_READ: &str = "A condition or a log message that reads a value is not set in a class file: the AVM runs the getter of every property of an object when it lists the variables of a method, and the adapter never runs program code to decide a stop. Use a hit count, or a message with no {value}, or set the breakpoint in a procedure.";
+
+/// What the rules of the breakpoints make of a stop.
+enum Decision {
+    /// The editor sees the stop.
+    Show,
+    /// No rule shows it.
+    Skip,
+    /// The session ended.
+    Ended,
+}
 
 const NO_SESSION: &str = "no debug session: send launch or attach first";
 
@@ -27,18 +37,21 @@ const LINE_COUNT_MAX: u64 = 8 << 20;
 // for the r-code counts: another file with the same name may be another program. The answer is
 // whether the newest frame is a line of a debug list; the stack decides that, because the title
 // of an include of r-code (`x.inc`) looks like the title of a debug list.
-fn confirm_in_rcode(session: &mut Session) -> Result<bool, SessionError> {
+fn confirm_in_rcode(session: &mut Session) -> Result<Option<Vec<StopAt>>, SessionError> {
     let rows = session.client.stack()?;
     let Some(row) = rows.iter().find(|row| row.current) else {
-        return Ok(false);
+        return Ok(None);
     };
     if !crate::sources::is_debug_list(row) {
-        return Ok(false);
+        return Ok(None);
     }
-    if let Some(source) = session.sources.rcode_source(row) {
-        session.book.confirm_in_rcode(&source, row.source_line);
-    }
-    Ok(true)
+    // The breakpoint that the stop belongs to, when the source of the r-code is found and holds
+    // one at the line: its rule decides the stop.
+    let found = session
+        .sources
+        .rcode_source(row)
+        .and_then(|source| session.book.confirm_in_rcode(&source, row.source_line));
+    Ok(Some(found.into_iter().collect()))
 }
 
 // The lines of a file on this machine, or `None` when it cannot be read whole.
@@ -280,24 +293,32 @@ impl<W: Write> Adapter<W> {
         let reason = stops::reason(stop, false, paused, ran);
         session.pause_requested = false;
         session.vars.clear();
-        let mut in_debug_list = false;
+        let mut rcode: Option<Vec<StopAt>> = None;
         if reason == "breakpoint" && stops::is_debug_list(&stop.listing) {
             match confirm_in_rcode(session) {
-                Ok(found) => in_debug_list = found,
+                Ok(found) => rcode = found,
                 Err(error) => {
                     self.fail(error);
                     return;
                 }
             }
         }
-        // A step, a pause and a stop in r-code are shown: the rules decide only the stops of a
-        // program that runs on its own.
-        let by_rules =
-            reason == "breakpoint" && !in_debug_list && !paused && ran == RanBecause::Continue;
-        if by_rules {
-            match self.apply_rules(stop) {
-                Some(true) => {}
-                Some(false) | None => return,
+        let in_debug_list = rcode.is_some();
+        let mut reason = reason;
+        // A stop on a breakpoint is decided by the rules of the breakpoints that may own it:
+        // after `continue`, and after a step that landed on one (the AVM says it with a
+        // `Stopped` status). A pause that comes with it is shown with no rule.
+        if reason == "breakpoint" && !paused {
+            match self.apply_rules(stop, rcode) {
+                Decision::Show => {}
+                Decision::Ended => return,
+                Decision::Skip if ran == RanBecause::Continue => {
+                    self.run_on();
+                    return;
+                }
+                // The step ended here, on a breakpoint that the rules do not stop at: the editor
+                // sees the end of the step, and the hit is counted and its message written.
+                Decision::Skip => reason = "step",
             }
         }
         self.show_stop(stop, reason, in_debug_list);
@@ -331,19 +352,21 @@ impl<W: Write> Adapter<W> {
     }
 
     // Decides a stop on a breakpoint by the rules of the breakpoints that it may belong to.
-    // `Some(true)` shows it. `Some(false)` runs the program on: the stop was no one's. `None`:
-    // the session ended.
-    fn apply_rules(&mut self, stop: &Stop) -> Option<bool> {
+    // The stop in the debug list of r-code has no row in the table: `rcode` names its breakpoint.
+    fn apply_rules(&mut self, stop: &Stop, rcode: Option<Vec<StopAt>>) -> Decision {
         let Phase::Debugging(session) = &mut self.phase else {
-            return None;
+            return Decision::Ended;
         };
-        let at = session.book.at_stop(
-            session.client.breakpoints(),
-            &stop.listing.file,
-            stop.listing.stopped_line,
-        );
+        let at = match rcode {
+            Some(found) => found,
+            None => session.book.at_stop(
+                session.client.breakpoints(),
+                &stop.listing.file,
+                stop.listing.stopped_line,
+            ),
+        };
         if at.is_empty() {
-            return Some(true);
+            return Decision::Show;
         }
         let decided = crate::stop_rules::decide(session, &at);
         for (path, line, text) in &decided.logs {
@@ -355,21 +378,25 @@ impl<W: Write> Adapter<W> {
         }
         if let Some(error) = decided.failure {
             self.fail(error);
-            return None;
+            return Decision::Ended;
         }
         if decided.show {
-            return Some(true);
+            Decision::Show
+        } else {
+            Decision::Skip
         }
-        // The breakpoints that this stop confirmed are told before the program runs on.
+    }
+
+    // The program runs on after a stop that no rule shows. The breakpoints that the stop
+    // confirmed are told first.
+    fn run_on(&mut self) {
         self.report_breakpoint_changes();
         let Phase::Debugging(session) = &mut self.phase else {
-            return None;
+            return;
         };
         if let Err(error) = session.client.resume(Resume::Continue) {
             self.fail(error);
-            return None;
         }
-        Some(false)
     }
 
     fn report_breakpoint_changes(&mut self) {
