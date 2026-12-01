@@ -17,6 +17,7 @@
 //!   as it does for any process.
 
 use std::io;
+#[cfg(unix)]
 use std::os::fd::{AsFd, OwnedFd};
 
 /// Write one line to stderr. A failed write is dropped: it can only mean that the
@@ -27,6 +28,7 @@ pub fn log(message: &str) {
 }
 
 /// Start the watcher thread of stderr. An error means stderr is not watched.
+#[cfg(unix)]
 pub fn watch() -> io::Result<()> {
     let original = io::stderr().as_fd().try_clone_to_owned()?;
     std::thread::Builder::new()
@@ -45,6 +47,7 @@ pub fn watch() -> io::Result<()> {
 
 /// Wait until `fd` reports that its reader has gone. `false` when the wait fails or
 /// the descriptor is not valid.
+#[cfg(unix)]
 fn reader_gone(fd: &OwnedFd) -> bool {
     use rustix::event::{PollFd, PollFlags, poll};
     loop {
