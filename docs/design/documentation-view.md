@@ -105,7 +105,7 @@ The cache is below `<global storage>/docs/<bundle>/`: `toc.json` and `pages/<fil
 - **A write that fails** (the disk is full, the directory was cleared during the request) is logged; the answer that was fetched is still shown. A long page name is cut and given a hash in its file name, so the name stays inside the limit of a file name.
 - **Offline.** A request that does not reach the site, or times out, is "offline". With a cached copy of any age, the view shows it with the date of the fetch. With none, it says that the view is offline and keeps the link to the website. An HTTP error shows a cached copy with another note, or the error.
 
-The hover reads the cache too (`docsHover.ts`, `describeFromCache`): it shows the first sentence of a page that is already there, from the cache of the version in use, and never asks. `oxabl.docs.hover` turns it off. See "Hover" in `docs/design/navigation.md`.
+The hover reads the cache too (`docsHover.ts`, `describeFromCache`): it shows the first sentence of a page that is already there, from the cache of the version of the hovered document's project, and never asks. `oxabl.docs.hover` turns it off. See "Hover" in `docs/design/navigation.md`.
 
 ## The page
 

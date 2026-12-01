@@ -54,7 +54,7 @@ export interface ClientHooks {
    * The text of a hover with a one-line description from a page of the documentation view's local
    * cache, when it holds one. It sends no request.
    */
-  describeHover(markdown: string): Promise<string>;
+  describeHover(markdown: string, uri: vscode.Uri): Promise<string>;
   /** The keys of the folders whose schema node shows an answer; a restart starts them again. */
   loadedFolders(): string[];
 }
@@ -495,7 +495,7 @@ export class Clients implements vscode.Disposable {
           if (!(part instanceof vscode.MarkdownString)) {
             return hover;
           }
-          const described = await this.hooks.describeHover(part.value).catch(() => part.value);
+          const described = await this.hooks.describeHover(part.value, document.uri).catch(() => part.value);
           if (described === part.value) {
             return hover;
           }

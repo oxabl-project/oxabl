@@ -3,7 +3,8 @@
 // a page that is not in the cache gives the title and the link, as before.
 // Like `docsModel.ts`, this module has no `vscode` import.
 
-import { type DocVersion, pageRefOf } from "./docsModel";
+import type { ProversionCache } from "./docsConfig";
+import { type DocVersion, chooseVersion, pageRefOf } from "./docsModel";
 import type { DocsService } from "./docsService";
 
 /** The longest description a hover shows, in characters. */
@@ -92,4 +93,26 @@ export async function describeFromCache(service: DocsService, version: DocVersio
     }
   }
   return markdown;
+}
+
+/**
+ * The version for a hover: the person's choice for the window, else the
+ * setting and the `PROVERSION` of the project of the hovered document
+ * (`docDir`). The active editor (`fallbackDir`) counts only for a document
+ * that has no directory, because a hover can be in a peek, a diff or another
+ * group, which belong to another project.
+ */
+export async function versionForHover(options: {
+  override: DocVersion | undefined;
+  setting: string;
+  docDir: string | undefined;
+  fallbackDir: string | undefined;
+  proversions: ProversionCache;
+}): Promise<DocVersion> {
+  if (options.override) {
+    return options.override;
+  }
+  const dir = options.docDir ?? options.fallbackDir;
+  const proversion = dir === undefined ? undefined : await options.proversions.get(dir);
+  return chooseVersion(proversion, options.setting).version;
 }

@@ -5,8 +5,8 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 
-import { proversionFor } from "./docsConfig";
-import { describeFromCache } from "./docsHover";
+import { ProversionCache } from "./docsConfig";
+import { describeFromCache, versionForHover } from "./docsHover";
 import { DocsCache } from "./docsCache";
 import {
   type Action,
@@ -113,6 +113,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
   /** A version that a person chose in this window, over the setting and `PROVERSION`. */
   private override: DocVersion | undefined;
   private readonly indexes = new Map<string, SearchIndex>();
+  private readonly proversions = new ProversionCache((file) => fs.readFile(file, "utf8").catch(() => undefined));
   private hosts: ReadonlySet<string>;
 
   constructor(
@@ -131,6 +132,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       onCacheError: (message) => log.warn(message),
     });
     const tree = vscode.window.createTreeView("oxabl.docs", { treeDataProvider: this });
+    const projectFiles = vscode.workspace.createFileSystemWatcher("**/oxabl.toml");
     this.subscriptions.push(
       tree,
       this.changed,
@@ -142,6 +144,10 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       vscode.commands.registerCommand(COMMANDS.clearCache, () => this.clearCache()),
       vscode.commands.registerCommand(COMMANDS.openPage, (bundle: unknown, page: unknown) => this.openFromTree(bundle, page)),
       vscode.languages.registerCodeActionsProvider({ language: "abl" }, this, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+      projectFiles,
+      projectFiles.onDidChange(() => this.proversions.clear()),
+      projectFiles.onDidCreate(() => this.proversions.clear()),
+      projectFiles.onDidDelete(() => this.proversions.clear()),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("oxabl.docs")) {
           this.setEnabled();
@@ -180,22 +186,32 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
    * that page under its title when the page is in the cache. It reads the cache and sends no
    * request, and gives `markdown` back as it was when the page is not there.
    */
-  async describeHover(markdown: string): Promise<string> {
+  async describeHover(markdown: string, uri: vscode.Uri): Promise<string> {
     if (!vscode.workspace.getConfiguration("oxabl.docs").get<boolean>("hover", true)) {
       return markdown;
     }
-    return describeFromCache(this.service, await this.version(), markdown);
+    // The version of the project of the hovered document, not of the active editor.
+    const version = await versionForHover({
+      override: this.override,
+      setting: vscode.workspace.getConfiguration("oxabl.docs").get<string>("version", "auto"),
+      docDir: uri.scheme === "file" ? path.dirname(uri.fsPath) : undefined,
+      fallbackDir: this.activeDirectory(),
+      proversions: this.proversions,
+    });
+    return describeFromCache(this.service, version, markdown);
   }
 
   // The version
 
-  private async proversion(): Promise<string | undefined> {
+  /** The directory of the active editor's file, or the first folder. */
+  private activeDirectory(): string | undefined {
     const active = vscode.window.activeTextEditor?.document.uri;
-    const dir = active?.scheme === "file" ? path.dirname(active.fsPath) : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    if (!dir) {
-      return undefined;
-    }
-    return proversionFor(dir, (file) => fs.readFile(file, "utf8").catch(() => undefined));
+    return active?.scheme === "file" ? path.dirname(active.fsPath) : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  }
+
+  private async proversion(): Promise<string | undefined> {
+    const dir = this.activeDirectory();
+    return dir ? this.proversions.get(dir) : undefined;
   }
 
   /** The version to show: the person's choice, the setting, or the `PROVERSION` of the project. */
