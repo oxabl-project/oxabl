@@ -13431,6 +13431,21 @@ fn dynamic_new_is_a_function_call_over_the_class_and_arguments() {
 }
 
 #[test]
+fn the_class_operand_of_a_dynamic_new_has_the_span_of_its_text() {
+    // The operand is an inner node, so no funnel stamps it.
+    let source = "h = DYNAMIC-NEW cls (1, x).";
+    let stmts = parse_program_stmts(source);
+    let StatementKind::Assignment { value, .. } = &stmts[0].kind else {
+        panic!("expected assignment, got {:?}", stmts[0].kind);
+    };
+    let ExpressionKind::FunctionCall { arguments, .. } = &stmts.expr(*value).kind else {
+        panic!("expected a call, got {:?}", stmts.expr(*value).kind);
+    };
+    let span = stmts.expr(stmts.0.pools.exprs.list(*arguments)[0]).span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "cls");
+}
+
+#[test]
 fn define_workfile_declares_a_temp_table() {
     for source in [
         "DEFINE WORK-TABLE wt FIELD a AS INTEGER FIELD b LIKE t.f.",
@@ -16384,6 +16399,19 @@ fn accumulate_is_head_parsed_with_expression_and_breaks() {
         assert_eq!(b.len(), breaks, "{source}: {b:?}");
         assert!(tail_names(&stmts, &stmts[0]).is_empty(), "{source}");
     }
+}
+
+#[test]
+fn the_name_of_an_accumulate_has_the_span_of_its_text() {
+    // A lone name before the parenthesis is read without the expression
+    // funnels, so it must set its own span.
+    let source = "ACCUMULATE v-total (TOTAL).";
+    let stmts = assert_parses_clean(source);
+    let StatementKind::Accumulate { expression, .. } = &stmts[0].kind else {
+        panic!("expected Accumulate, got {:?}", stmts[0].kind);
+    };
+    let span = stmts.expr(*expression).span;
+    assert_eq!(&source[span.start as usize..span.end as usize], "v-total");
 }
 
 #[test]

@@ -278,6 +278,12 @@ impl ExprPool {
         &self.lists[start..end]
     }
 
+    /// Every stored expression, in the order the parser finished them.
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Expression> {
+        self.nodes.iter()
+    }
+
     /// Number of stored expressions.
     #[inline]
     pub fn len(&self) -> usize {
