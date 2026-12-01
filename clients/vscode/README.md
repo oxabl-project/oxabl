@@ -713,6 +713,94 @@ The commands **oxabl: Build**, **oxabl: Cancel Build** and **oxabl: Show Build
 Log** do what their names say. The build log is the output channel `oxabl
 build`.
 
+## Debug a program
+
+**oxabl: Debug Program** (also the debug entry next to the play button in the
+title bar of a `.p` or `.w` file, and F5) starts the active program in a new
+OpenEdge session under the debugger. Set a breakpoint in any ABL file first. The
+session stops at the breakpoint and the editor shows the line and the call
+stack. Continue, Pause, Step Over, Step Into, Step Out and Stop work. The
+variables come in a later step, so the Variables view is empty. The Debug
+Console shows the output of the program. Stop ends the OpenEdge session, and so
+does the end of the program.
+
+The debugger is `oxabl debug-adapter`, a Debug Adapter Protocol server, run with
+the binary that the extension already found. The AVM needs debugging enabled for
+its installation (`proDebugEnable -enable-all`, run once by an administrator).
+See `docs/design/debugger.md`.
+
+The command comes from `oxabl.toml`, as for **Run Program**: the command of
+`[build.workers]` (its `.pf` connects the databases), its `env`, its root and
+the PROPATH. The extension asks `oxabl run --print-command --json --mode batch`,
+puts the debugger's wrapper program in the place of the program, and gives the
+adapter the result. Behind `docker exec` or `podman exec`, it also gives the
+container the PROPATH (`-e PROPATH={propath}`), because the variables of the
+process do not reach it. The debugger ends an AVM in a container with `kill
+-KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
+
+F5 with no `launch.json` debugs the active file. A `launch.json` with
+`"type": "oxabl"` sets more. Its snippets (**Add Configuration**) give a launch
+with the command of `oxabl.toml`, a class, a command of your own, a command in a
+container, and an attach.
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "oxabl",
+      "request": "launch",
+      "name": "Debug the current program",
+      "program": "${file}",
+      "stopOnEntry": false
+    },
+    {
+      "type": "oxabl",
+      "request": "launch",
+      "name": "Debug in a container",
+      "command": ["docker", "exec", "-i", "-e", "PROPATH={propath}", "-w", "{root}", "dev", "_progres", "-b", "-p", "{wrapper}"],
+      "program": "${file}",
+      "root": "/work",
+      "propath": ["/work"]
+    },
+    {
+      "type": "oxabl",
+      "request": "attach",
+      "name": "Attach to an AVM with -debugReady",
+      "host": "127.0.0.1",
+      "port": 9999
+    }
+  ]
+}
+```
+
+A field that you set wins over the command of `oxabl.toml`; `env` adds to it. With
+`command` set, nothing is read from `oxabl.toml`. `program` is a procedure (a
+file of the workspace, or a name on the PROPATH); `class` starts a class with
+`NEW`. **Debug Program** does not start a `.cls` file on its own.
+
+The first launch of a command asks, in a modal dialog that shows what runs: the
+command with `{wrapper}`, `{root}` and `{propath}` replaced as the adapter
+replaces them, the variables the process gets, the directory, `root`,
+`wrapperPath`, `wrapperAvmPath`, the `host` the debugger connects to, the
+PROPATH and, when set, the terminate command. It says whether the command comes
+from `oxabl.toml` or from `launch.json`. The program is not part of the
+question, so the same command debugs another program with no question. A change
+of the command, a variable, the directory, `root`, the wrapper paths, the `host`,
+the `-pf` content or the terminate command asks again, and so does a change of
+the PROPATH when a command word uses `{propath}`, `env` names a `PROPATH`, or the
+command is in `launch.json`. `cwd` and `wrapperPath` must be absolute, and the directory of `wrapperPath` must be yours and closed to
+your group and to others. The content of the `-pf` files that a `-pf` file names, and of the file of a
+`PROSTARTUP` in `env`, is part of the key too. A file that this machine cannot read (a path inside a
+container), a `-pf` or a `PROSTARTUP` inside a shell string, or too many nested files, cannot be
+checked: the dialog says so, asks at every launch and keeps no approval. The adapter removes an
+existing file at `wrapperPath` only when it is an old wrapper of its own; any other file stops the
+launch. An attach to a `host` other than this machine asks first (host and port); an attach to
+`127.0.0.1`, `localhost` or `::1` asks nothing. **oxabl: Forget
+Approved Run Commands** makes each run and debug command ask again. A workspace
+that is not trusted starts no debugger, no adapter and no AVM; an attach is
+refused too.
+
 ## Updates
 
 VS Code does not update an extension that you installed from a VSIX. So this

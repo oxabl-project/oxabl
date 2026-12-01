@@ -50,6 +50,16 @@ export async function supportsYield(binary: string): Promise<boolean> {
   }
 }
 
+/** Whether `binary` has `oxabl debug-adapter` (a binary from before the debugger has not). */
+export async function supportsDebugAdapter(binary: string): Promise<boolean> {
+  try {
+    await runCli(binary, ["debug-adapter", "--help"], 15_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether `binary` has `oxabl self-update` (a binary from before it has not). */
 export async function supportsSelfUpdate(binary: string): Promise<boolean> {
   try {
