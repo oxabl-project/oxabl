@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::dap::{Dap, Project, frame};
 use common::fake_avm;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 /// Initializes, launches `program` and waits for the `initialized` event.
 fn launch(dap: &mut Dap, project: &Project, program: &str) {
