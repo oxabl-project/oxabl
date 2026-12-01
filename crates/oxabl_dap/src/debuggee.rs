@@ -105,6 +105,7 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
 /// As `plan`.
 pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan, String> {
     let target = target_of(arguments)?;
+    refuse_for_remote_shell(&arguments.command, startup)?;
     let host = arguments
         .host
         .clone()
@@ -175,6 +176,36 @@ fn target_of(arguments: &LaunchArguments) -> Result<String, String> {
         return Err("terminateCommand is empty: give a command as a list".to_string());
     }
     Ok(target)
+}
+
+// `ssh` joins its arguments with spaces and gives the text to a shell on the other machine, so a
+// word of a PASOE file with white space or a shell character would be split or run there. Every
+// other command gets the words as separate arguments. A file that another person owns is as
+// trusted as that person (`docs/design/debugger.md`, "PASOE code in a classic session").
+const SHELL_CHARACTERS: &str = ";&|<>()$`\\\"'*?[]{}!~#^";
+
+fn refuse_for_remote_shell(command: &[String], startup: &[String]) -> Result<(), String> {
+    let first = command
+        .first()
+        .map(|word| word.rsplit('/').next().unwrap_or(word));
+    if first != Some("ssh") {
+        return Ok(());
+    }
+    for word in startup {
+        let bad = word.is_empty()
+            || word
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || SHELL_CHARACTERS.contains(c));
+        if bad {
+            return Err(format!(
+                "the startup word {word:?} of the PASOE agent has white space or a shell \
+                 character, and ssh gives the command line to a shell on the other machine: the \
+                 word would be split or run there. Start the AVM through a command that takes \
+                 separate arguments, or change the file"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn environment(arguments: &LaunchArguments, propath: &str) -> Vec<(String, String)> {
@@ -781,6 +812,29 @@ mod tests {
             port: Some(4321),
             ..LaunchArguments::default()
         }
+    }
+
+    #[test]
+    fn startup_words_with_shell_characters_are_refused_behind_ssh_only() {
+        let startup =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        let mut arguments = launch();
+        arguments.command = startup(&["ssh", "host", "_progres", "-b", "-p", "{wrapper}"]);
+        for word in [
+            "/a b", "x;rm", "$(id)", "`id`", "a|b", "", "q\"", "~x", "a\nb",
+        ] {
+            let error = plan_with(&arguments, &startup(&["-T", word])).unwrap_err();
+            assert!(error.contains("ssh"), "{word}: {error}");
+        }
+        let plan = plan_with(&arguments, &startup(&["-T", "/tmp/x_y-1.2", "-db", "demo"])).unwrap();
+        assert_eq!(plan.argv[6..10], ["-T", "/tmp/x_y-1.2", "-db", "demo"]);
+        plan.discard();
+        arguments.command = startup(&["/usr/bin/ssh", "host", "_progres", "-p", "{wrapper}"]);
+        assert!(plan_with(&arguments, &startup(&["a b"])).is_err());
+        arguments.command = startup(&["_progres", "-p", "{wrapper}"]);
+        let plan = plan_with(&arguments, &startup(&["-T", "/a b/x;y"])).unwrap();
+        assert!(plan.argv.contains(&"/a b/x;y".to_string()));
+        plan.discard();
     }
 
     #[test]

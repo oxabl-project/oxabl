@@ -89,6 +89,28 @@ describe("derivedFields", () => {
     expect(propathWordOf(derivedFields({ ...docker, propath: [] }, { program: "a.p" }))).toBeUndefined();
   });
 
+  it("leaves the -pf and -db words of the command out when an agent connects the databases, and says which", () => {
+    const withDb = {
+      ...launch,
+      command: ["_progres", "-b", "-db", "a", "-H", "h", "-S", "1", "-1", "-pf", "/w/db.pf", "-db", "b", "-s", "5", "-p", "a.p"],
+      programAt: [16],
+    };
+    const derived = derivedFields(withDb, { program: "a.p" }, true);
+    if ("error" in derived) {
+      throw new Error(derived.error);
+    }
+    expect(derived.fields.command).toEqual(["_progres", "-b", "-s", "5", "-p", "{wrapper}"]);
+    expect(derived.dropped).toEqual(["-db a -H h -S 1 -1", "-pf /w/db.pf", "-db b"]);
+    // Without an agent the command is as oxabl run gave it.
+    const plain = derivedFields(withDb, { program: "a.p" });
+    expect("error" in plain ? [] : plain.dropped).toEqual([]);
+    expect(fieldsOf(plain).command).toContain("-pf");
+    // Behind docker exec the {propath} word is added after the drop, at the same place.
+    const docker = { ...launch, command: ["docker", "exec", "-i", "dev", "_progres", "-pf", "/w/db.pf", "-p", "a.p"], programAt: [8] };
+    const behind = derivedFields(docker, { program: "a.p" }, true);
+    expect("error" in behind ? [] : behind.fields.command).toEqual(["docker", "exec", "-e", "PROPATH={propath}", "-i", "dev", "_progres", "-p", "{wrapper}"]);
+  });
+
   it("refuses a command in which the program is not where oxabl run put it after -p", () => {
     for (const bad of [
       { ...launch, programAt: [] },
@@ -514,6 +536,7 @@ describe("the launch schema of package.json", () => {
 
 const agent: PasoeAgent = {
   file: "/psc/wrk/erp/conf/openedge.properties",
+  fileSha256: "a".repeat(64),
   application: "erp",
   sessionManager: "erp",
   sections: [{ name: "AppServer.Agent.erp", line: 9 }],
@@ -533,7 +556,7 @@ describe("the pasoe field", () => {
 
   it("is checked: an absolute instance, an application, known fields, text variables, and a launch only", () => {
     expect(checkConfig(ok)).toBeUndefined();
-    expect(checkConfig({ ...ok, pasoe: { ...ok.pasoe, avmInstance: "/x", variables: { DLC: "/dlc" } } })).toBeUndefined();
+    expect(checkConfig({ ...ok, pasoe: { ...ok.pasoe, avmInstance: "/x", variables: { DLC: "/dlc" }, expectSha256: "0".repeat(64) } })).toBeUndefined();
     const bad: [unknown, string][] = [
       ["erp", "an object"],
       [{ application: "erp" }, "pasoe.instance"],
@@ -543,6 +566,8 @@ describe("the pasoe field", () => {
       [{ instance: "/i", application: "a", paths: 1 }, "paths"],
       [{ instance: "/i", application: "a", variables: { A: 1 } }, "variables"],
       [{ instance: "/i", application: "a", avmInstance: 3 }, "avmInstance"],
+      [{ instance: "/i", application: "a", expectSha256: "abc" }, "expectSha256"],
+      [{ instance: "/i", application: "a", expectSha256: 5 }, "expectSha256"],
     ];
     for (const [pasoe, text] of bad) {
       expect(checkConfig({ ...ok, pasoe }), JSON.stringify(pasoe)).toContain(text);
@@ -557,6 +582,7 @@ describe("the pasoe field", () => {
     expect(parsePasoeAgent(JSON.stringify(agent))).toEqual(agent);
     expect(parsePasoeAgent("not json")).toBeUndefined();
     expect(parsePasoeAgent(JSON.stringify({ ...agent, propath: "x" }))).toBeUndefined();
+    expect(parsePasoeAgent(JSON.stringify({ ...agent, fileSha256: undefined }))).toBeUndefined();
     expect(parsePasoeAgent(JSON.stringify({ ...agent, connections: [{ text: 1 }] }))).toBeUndefined();
   });
 
@@ -607,11 +633,12 @@ describe("the pasoe field", () => {
       { startupParameters: ["-T", "/other"] },
       { connections: [{ text: "-db other", source: "agentStartupParam" }] },
       { parameterFiles: [] },
+      { parameterFiles: [{ ...agent.parameterFiles[0], sha256: "9".repeat(64) }] },
+      { fileSha256: "c".repeat(64) },
       { variables: [] },
     ]) {
       expect(key({ ...agent, ...changed }), JSON.stringify(changed)).not.toBe(key(agent));
     }
-    // A hash of the properties file is part of the files, so a changed file asks again.
     expect(debugApprovalKey(config, "launch.json", ["a"], undefined, agent)).not.toBe(debugApprovalKey(config, "launch.json", ["b"], undefined, agent));
   });
 
@@ -619,6 +646,7 @@ describe("the pasoe field", () => {
     const config = { command: ["_progres", "-pf", "db.pf", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe };
     expect(debugApprovalText("/w", config, "launch.json", [], agent).detail).toContain("also holds -db or -pf");
     const clean = { ...config, command: ["_progres", "-p", "{wrapper}"] };
+    expect(debugApprovalText("/w", clean, "oxabl.toml", [], agent, ["-pf /w/db.pf", "-db a -H h"]).detail).toContain("-pf /w/db.pf; -db a -H h");
     expect(debugApprovalText("/w", clean, "launch.json", [], agent).detail).not.toContain("also holds -db or -pf");
   });
 });

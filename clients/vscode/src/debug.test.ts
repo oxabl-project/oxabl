@@ -559,6 +559,7 @@ describe("a launch with the agent of a PASOE instance", () => {
   const pasoe = () => ({ instance, application: "erp" });
   const agent = () => ({
     file: properties,
+    fileSha256: "a".repeat(64),
     application: "erp",
     sessionManager: "erp",
     sections: [{ name: "AppServer.Agent.erp", line: 3 }],
@@ -566,7 +567,7 @@ describe("a launch with the agent of a PASOE instance", () => {
     propathFrom: "[AppServer.Agent.erp] line 3",
     startupParameters: ["-T", "/tmp", "-pf", connect, "-P", "****"],
     startupFrom: "[AppServer.SessMgr.erp] line 7",
-    parameterFiles: [{ path: connect, readable: true }],
+    parameterFiles: [{ path: connect, readable: true, sha256: "1".repeat(64) }],
     connections: [{ text: "-db main -H dbhost -S 1000", source: connect }],
     variables: [],
     workDir: null,
@@ -594,9 +595,17 @@ describe("a launch with the agent of a PASOE instance", () => {
     expect(detail).toContain(`agent PROPATH ([AppServer.Agent.erp] line 3, after the propath entries of the configuration): ${project}/agent-code, /psc/dlc/tty`);
     expect(detail).toContain("database connection: -db main -H dbhost -S 1000");
     expect(detail).toContain("-P '****'");
-    expect(detail).toContain("also holds -db or -pf");
+    // The command of oxabl.toml had `-pf db.pf`: the agent connects the databases, so it is left out, and the question says so.
+    expect(detail).toContain(`Left out of the command of oxabl.toml, because the agent's parameters connect the databases (the AVM keeps the first connection of a database): -pf ${path.join(project, "db.pf")}`);
+    expect(detail).not.toContain("also holds -db or -pf");
     expect(config).toMatchObject({ pasoe: pasoe(), command: expect.arrayContaining(["{wrapper}"]) });
+    expect((config as unknown as { command: string[] }).command).not.toContain("-pf");
     expect(config).not.toHaveProperty("propath");
+  });
+
+  it("gives the adapter the hash of the instance file that the person was shown", async () => {
+    const config = (await resolve(make())) as unknown as { pasoe: Record<string, unknown> };
+    expect(config.pasoe).toEqual({ ...pasoe(), expectSha256: "a".repeat(64) });
   });
 
   it("starts nothing when the person refuses", async () => {
@@ -610,10 +619,11 @@ describe("a launch with the agent of a PASOE instance", () => {
     await resolve(debuggerOfAbl);
     await resolve(debuggerOfAbl);
     expect(state.questions).toHaveLength(1);
-    fs.writeFileSync(properties, "[AppServer]\n# changed\n");
+    // The binary read the files: a changed instance file has another hash in its answer, and so does a changed -pf file.
+    writeBinary({ pasoe: { agent: { ...agent(), fileSha256: "b".repeat(64) } } });
     await resolve(debuggerOfAbl);
     expect(state.questions).toHaveLength(2);
-    fs.writeFileSync(connect, "-db other -H dbhost -S 2000\n");
+    writeBinary({ pasoe: { agent: { ...agent(), fileSha256: "b".repeat(64), parameterFiles: [{ path: connect, readable: true, sha256: "2".repeat(64) }] } } });
     await resolve(debuggerOfAbl);
     expect(state.questions).toHaveLength(3);
     writeBinary({ pasoe: { agent: { ...agent(), propath: ["/elsewhere"] } } });
@@ -628,7 +638,17 @@ describe("a launch with the agent of a PASOE instance", () => {
     await resolve(debuggerOfAbl);
     await resolve(debuggerOfAbl);
     expect(state.questions).toHaveLength(2);
-    expect(state.questions[1].detail).toContain("/in/the/container.pf cannot be read on this machine");
+    expect(state.questions[1].detail).toContain("/in/the/container.pf of the agent cannot be read on this machine");
+  });
+
+  it("does not read a -pf path of the agent on this machine: the binary read it, with its path mapped, and its hash is in the answer", async () => {
+    // The path is the AVM's; no such file is here. The file was read under the instance, and the answer has its hash.
+    writeBinary({ pasoe: { agent: { ...agent(), parameterFiles: [{ path: "/psc/wrk/erp/conf/x.pf", readable: true, sha256: "3".repeat(64) }] } } });
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(1);
+    expect(state.questions[0].detail).not.toContain("cannot be read on this machine");
   });
 
   it("works with a command of launch.json, runs no oxabl run, and puts the entries of propath before the agent's", async () => {

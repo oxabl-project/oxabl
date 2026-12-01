@@ -25,8 +25,8 @@ const PROPERTIES: &str = "%% Update from a tool\n\
 [AppServer]\n    applications=alpha,beta\n    collectMetrics=1\n\n\
 [AppServer.SessMgr]\n    agentStartupParam=-T \"${catalina.base}/temp\" -db basedb -H basehost -S 1000\n    maxAgents=1\n\n\
 [AppServer.Agent]\n    PROPATH=${CATALINA_BASE}/base_code,${CATALINA_BASE}/base_two\n    workDir=${CATALINA_BASE}/work\n\n\
-[alpha]\n    webApps=ROOT\n\n\
-[AppServer.SessMgr.alpha]\n    agentStartupParam=-T /tmp/x -pf {PF} -db direct -H directhost -S 2000 -U me -P secret\n\n\
+[alpha]\n    sessionMgr=alpha\n    webApps=ROOT\n\n\
+[AppServer.SessMgr.alpha]\n    agentStartupParam=-T \"/tmp/x y\" -pf {PF} -db direct -H directhost -S 2000 -U me -P secret\n\n\
 [AppServer.Agent.alpha]\n    PROPATH=${CATALINA_BASE}/miss, ${CATALINA_BASE}/code ,/psc/dlc/tty\n\n\
 [beta]\n    sessionMgr=shared\n\n\
 [AppServer.SessMgr.shared]\n    maxAgents=2\n\n\
@@ -174,7 +174,7 @@ fn an_application_with_its_own_sections_gives_its_propath_startup_parameters_and
         strings(&read.json["startupParameters"]),
         [
             "-T",
-            "/tmp/x",
+            "/tmp/x y",
             "-pf",
             &pf,
             "-db",
@@ -288,8 +288,8 @@ fn the_instance_directory_as_the_avm_sees_it_is_what_catalina_base_means() {
 #[test]
 fn what_the_reader_does_not_understand_is_named_and_stops_the_read() {
     let agent = "PROPATH=${CATALINA_BASE}/miss, ${CATALINA_BASE}/code ,/psc/dlc/tty";
-    let startup = "-T /tmp/x -pf {PF}";
-    let cases: [(&str, &str, &str); 11] = [
+    let startup = "-T \"/tmp/x y\" -pf {PF}";
+    let cases: [(&str, &str, &str); 20] = [
         ("an unknown variable", agent, "PROPATH=${DLC}/tty"),
         ("a key in another case", agent, "PROPATH=/a\n    Propath=/b"),
         (
@@ -317,6 +317,47 @@ fn what_the_reader_does_not_understand_is_named_and_stops_the_read() {
             "applications=alpha,beta",
             "applications=gamma",
         ),
+        (
+            "a section in another case",
+            "[AppServer.Agent.alpha]",
+            "[AppServer.Agent.ALPHA]",
+        ),
+        (
+            "a session manager with no section",
+            "[alpha]\n    sessionMgr=alpha",
+            "[alpha]\n    sessionMgr=nosuch",
+        ),
+        (
+            "a default session manager that leaves out the sections of the application",
+            "[alpha]\n    sessionMgr=alpha\n",
+            "[alpha]\n",
+        ),
+        ("a registry reference", agent, "PROPATH=@{Startup\\DLC}/tty"),
+        (
+            "a header that is not closed",
+            "[AppServer.Agent.alpha]",
+            "[AppServer.Agent.alpha",
+        ),
+        (
+            "a PROPATH in the parent of the sections",
+            "collectMetrics=1",
+            "collectMetrics=1\n    PROPATH=/x",
+        ),
+        (
+            "a startup parameter in the parent of the sections",
+            "collectMetrics=1",
+            "collectMetrics=1\n    agentStartupParam=-T /x",
+        ),
+        (
+            "a header that is not closed before the first section",
+            "%% Update from a tool\n",
+            "[AppServer\n",
+        ),
+        (
+            "a quote in a comment of a parameter file",
+            "-pf {PF}",
+            "-pf {QUOTED}",
+        ),
     ];
     let expected = [
         "${DLC}",
@@ -327,14 +368,26 @@ fn what_the_reader_does_not_understand_is_named_and_stops_the_read() {
         "twice",
         "hold -p ",
         "quote",
-        "empty",
+        "does not guess what the agent reads",
         "hold -param (in",
         "not in applications=gamma",
+        "[AppServer.Agent.ALPHA]",
+        "sessionMgr=nosuch",
+        "instance name (inst)",
+        "@{",
+        "not understood: [AppServer.Agent.alpha",
+        "PROPATH in [AppServer]",
+        "agentStartupParam in [AppServer]",
+        "not understood: [AppServer",
+        "quotes",
     ];
     for ((why, from, to), needle) in cases.iter().zip(expected) {
         let instance = Instance::new();
         fs::write(instance.path("bad.pf"), "-db x -H h -S 1\n-param oops\n").expect("pf");
-        let to = to.replace("{BAD}", &instance.path("bad.pf"));
+        fs::write(instance.path("quoted.pf"), "-db x -H h -S 1 -P \"a#b\"\n").expect("pf");
+        let to = to
+            .replace("{BAD}", &instance.path("bad.pf"))
+            .replace("{QUOTED}", &instance.path("quoted.pf"));
         instance.change(from, &to);
         let read = read_pasoe(&instance, "alpha", &[]);
         assert!(!read.ok, "{why}: the read passed: {}", read.json);
@@ -384,8 +437,21 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
     // `main.p` is on the PROPATH of the agent only: its stop proves that the PROPATH reached the AVM.
     fs::remove_file(project.dir.path().join("main.p")).expect("remove");
     let before = instance.snapshot();
-    let pasoe = json!({"instance": instance.root().to_string_lossy(), "application": "alpha"});
-    let arguments = launch_arguments(&project, pasoe);
+    // The hash that the person was shown: the launch reads the same file, so it goes on.
+    let shown = read_pasoe(&instance, "alpha", &[]);
+    let sha256 = shown.json["fileSha256"].as_str().expect("a hash");
+    assert_eq!(sha256.len(), 64, "{sha256}");
+    let pasoe = json!({
+        "instance": instance.root().to_string_lossy(),
+        "application": "alpha",
+        "expectSha256": sha256,
+    });
+    let mut arguments = launch_arguments(&project, pasoe);
+    // A command that connects a database too: the console says that its connection comes first.
+    arguments["command"]
+        .as_array_mut()
+        .expect("a command")
+        .extend([json!("-pf"), json!("none.pf")]);
     let mut dap = Dap::spawn();
     dap.ok("initialize", json!({"adapterID": "oxabl"}));
     dap.ok("launch", arguments);
@@ -404,8 +470,10 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
         "{told}"
     );
     assert!(!told.contains("secret"), "{told}");
+    assert!(told.contains("the command's connection wins"), "{told}");
 
     let log = project.path("avm");
+    let pf_path = instance.path("connect.pf");
     let root = instance.root().display().to_string();
     let propath = fs::read_to_string(format!("{log}.propath")).expect("the PROPATH");
     let front = project.dir.path().join("front").display().to_string();
@@ -423,13 +491,37 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
             .position(|arg| arg == word)
             .unwrap_or_else(|| panic!("{word} in {argv:?}"))
     };
-    // The startup parameters come after the command and before the debugger's own words.
-    assert!(at("-p") < at("-T"), "{argv:?}");
-    assert!(at("-T") < at("-debugReady"), "{argv:?}");
-    assert!(at("-P") < at("-debugReady"), "{argv:?}");
-    assert_eq!(argv[at("-P") + 1], "secret");
-    assert_eq!(argv[at("-db") + 1], "direct");
-    assert!(at("-pf") < at("-debugReady"), "{argv:?}");
+    // The startup parameters are exactly the agent's words (a quoted word stays one word), after
+    // the command and before the debugger's own words.
+    let wrapper_at = at("-p") + 1;
+    let command_end = wrapper_at + 1 + 2; // the words that the test's command adds: -pf none.pf
+    assert_eq!(argv[command_end - 2..command_end], ["-pf", "none.pf"]);
+    let expected = [
+        "-T",
+        "/tmp/x y",
+        "-pf",
+        &pf_path,
+        "-db",
+        "direct",
+        "-H",
+        "directhost",
+        "-S",
+        "2000",
+        "-U",
+        "me",
+        "-P",
+        "secret",
+    ];
+    assert_eq!(
+        argv[command_end..command_end + expected.len()],
+        expected,
+        "{argv:?}"
+    );
+    assert_eq!(
+        argv[command_end + expected.len()],
+        "-debugReady",
+        "{argv:?}"
+    );
     dap.disconnect();
     assert_eq!(before, instance.snapshot(), "the instance was changed");
 }
@@ -451,6 +543,14 @@ fn a_launch_that_names_an_agent_that_cannot_be_read_starts_no_avm() {
             json!({"instance": instance.root().to_string_lossy(), "application": "alpha", "paths": 1}),
             "pasoe",
         ),
+        (
+            json!({
+                "instance": instance.root().to_string_lossy(),
+                "application": "alpha",
+                "expectSha256": "0".repeat(64),
+            }),
+            "not the file that was shown",
+        ),
     ];
     for (pasoe, needle) in cases {
         let arguments = launch_arguments(&project, pasoe);
@@ -465,4 +565,138 @@ fn a_launch_that_names_an_agent_that_cannot_be_read_starts_no_avm() {
             "an AVM was started"
         );
     }
+}
+
+#[test]
+fn a_file_that_changed_after_the_question_stops_the_launch_and_a_shell_character_stops_ssh() {
+    let project = Project::new();
+    let instance = Instance::new();
+    let sha256 = read_pasoe(&instance, "alpha", &[]).json["fileSha256"]
+        .as_str()
+        .expect("a hash")
+        .to_string();
+    // The question was answered for this text; the file is now another one.
+    instance.change("/psc/dlc/tty", "/psc/dlc/tty,/added");
+    let pasoe = json!({
+        "instance": instance.root().to_string_lossy(),
+        "application": "alpha",
+        "expectSha256": sha256,
+    });
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let response = dap.request("launch", launch_arguments(&project, pasoe));
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("changed after the question"), "{message}");
+    assert!(!Path::new(&format!("{}.argv", project.path("avm"))).exists());
+
+    // `ssh` hands its words to a shell: the agent's quoted word with a space is refused, and
+    // no process starts.
+    let pasoe = json!({"instance": instance.root().to_string_lossy(), "application": "alpha"});
+    let mut arguments = launch_arguments(&project, pasoe);
+    arguments["command"] = json!(["ssh", "host", "{wrapper}"]);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("ssh") && message.contains("/tmp/x y"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_file_with_a_byte_order_mark_and_comments_in_a_parameter_file_is_read() {
+    let instance = Instance::new();
+    let text = fs::read_to_string(instance.root().join("conf/openedge.properties")).expect("read");
+    fs::write(
+        instance.root().join("conf/openedge.properties"),
+        format!("\u{feff}{text}"),
+    )
+    .expect("write");
+    fs::write(
+        instance.path("connect.pf"),
+        "-db fdm -H dbhost -S 61609 # -p other.p\n# -param x\n-s 5#0 # -db no -H no\n",
+    )
+    .expect("pf");
+    let read = read_pasoe(&instance, "alpha", &[]);
+    assert!(read.ok, "{}", read.stderr);
+    let texts: Vec<&str> = read.json["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "-db fdm -H dbhost -S 61609",
+            "-db direct -H directhost -S 2000"
+        ]
+    );
+}
+
+#[test]
+fn a_parameter_file_under_the_avms_instance_is_read_here_and_another_path_is_the_avms() {
+    let instance = Instance::new();
+    fs::write(instance.root().join("conf/x.pf"), "-db mapped -H h -S 5\n").expect("pf");
+    instance.change(
+        "-pf {PF} -db direct",
+        "-pf /psc/wrk/inst/conf/x.pf -pf {PF} -pf /psc/wrk/inst-two.pf -db direct",
+    );
+    let read = read_pasoe(&instance, "alpha", &["--avm-instance", "/psc/wrk/inst"]);
+    assert!(read.ok, "{}", read.stderr);
+    let files: Vec<String> = read.json["parameterFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| format!("{} {}", f["path"].as_str().unwrap(), f["readable"]))
+        .collect();
+    // The host path of connect.pf is not a path under the AVM's instance: the same name here
+    // could be another file there, so it is not read.
+    assert_eq!(
+        files,
+        [
+            "/psc/wrk/inst/conf/x.pf true".to_string(),
+            format!("{} false", instance.path("connect.pf")),
+            "/psc/wrk/inst-two.pf false".to_string(),
+        ]
+    );
+    assert!(
+        read.json["parameterFiles"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .len()
+            == 64
+    );
+    assert!(
+        read.json["parameterFiles"][1]["why"]
+            .as_str()
+            .unwrap()
+            .contains("path of the AVM")
+    );
+    let texts: Vec<&str> = read.json["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        texts,
+        ["-db mapped -H h -S 5", "-db direct -H directhost -S 2000"]
+    );
+}
+
+#[test]
+fn a_launch_variable_that_split_and_replace_would_read_differently_is_refused() {
+    let instance = Instance::new();
+    instance.change("/psc/dlc/tty", "${DLC}/tty");
+    let read = read_pasoe(&instance, "alpha", &["--variable", "DLC=/a,/b"]);
+    assert!(!read.ok, "{}", read.json);
+    assert!(read.stderr.contains("comma"), "{}", read.stderr);
+    instance.change("-T \"/tmp/x y\"", "-T ${TMP}/t");
+    let read = read_pasoe(&instance, "alpha", &["--variable", "TMP=/a b"]);
+    assert!(!read.ok, "{}", read.json);
+    assert!(read.stderr.contains("white space"), "{}", read.stderr);
 }

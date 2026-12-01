@@ -91,18 +91,54 @@ impl Variables<'_> {
     }
 }
 
+/// Where an expanded value is used. The reader replaces a reference after it has split the text,
+/// and does not know whether the agent replaces first and splits after. A value that the two
+/// orders would read differently is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// An entry of a PROPATH: a `,` would make two entries.
+    Propath,
+    /// A startup word: white space or a quote would make two words or end the quoting.
+    Word,
+}
+
+fn fit(name: &str, text: &str, place: Place) -> Result<(), String> {
+    let (bad, what) = match place {
+        Place::Propath => (text.contains(','), "a comma, and it is used in the PROPATH"),
+        Place::Word => (
+            text.chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\''),
+            "white space or a quote, and it is used in a startup parameter",
+        ),
+    };
+    if bad {
+        return Err(format!(
+            "${{{name}}} has a value with {what}: the reader does not know whether the agent \
+             splits the text before or after it replaces the reference"
+        ));
+    }
+    Ok(())
+}
+
 /// Replaces each `${NAME}` of `value` in one pass: a replacement is never scanned again. `used`
-/// gets each name and value that was replaced.
+/// gets each name and value that was replaced. An `@{...}` (the registry form of
+/// `ubroker.properties`) is not a reference that this file is known to use: it is an error.
 ///
 /// # Errors
 ///
 /// The text that names a variable that is not known, a reference that is not closed or not a
-/// name, or a limit.
+/// name, a value that does not fit its place, or a limit.
 pub fn expand(
     value: &str,
     variables: &Variables<'_>,
+    place: Place,
     used: &mut Vec<(String, String, Origin)>,
 ) -> Result<String, String> {
+    if value.contains("@{") {
+        return Err(format!(
+            "an @{{ reference is not understood in {value}: only ${{NAME}} is read"
+        ));
+    }
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
     let mut references = 0_usize;
@@ -126,6 +162,7 @@ pub fn expand(
                  and the variables of the launch configuration (pasoe.variables)"
             )
         })?;
+        fit(name, text, place)?;
         out.push_str(text);
         if !used.iter().any(|(known, _, _)| known == name) {
             used.push((name.to_string(), text.to_string(), origin));
@@ -178,17 +215,18 @@ mod tests {
         let text = expand(
             "${catalina.base}/x:${DLC}/${CATALINA_BASE}",
             &variables,
+            Place::Propath,
             &mut used,
         )
         .unwrap();
         assert_eq!(text, "/inst/x:/dlc//inst");
         assert_eq!(used.len(), 3);
-        let error = expand("${WRKDIR}/x", &variables, &mut used).unwrap_err();
+        let error = expand("${WRKDIR}/x", &variables, Place::Word, &mut used).unwrap_err();
         assert!(error.contains("WRKDIR"), "{error}");
-        assert!(expand("${open", &variables, &mut used).is_err());
-        assert!(expand("${a b}", &variables, &mut used).is_err());
+        assert!(expand("${open", &variables, Place::Word, &mut used).is_err());
+        assert!(expand("${a b}", &variables, Place::Word, &mut used).is_err());
         assert_eq!(
-            expand("$HOME $x", &variables, &mut used).unwrap(),
+            expand("$HOME $x", &variables, Place::Word, &mut used).unwrap(),
             "$HOME $x"
         );
     }
@@ -200,6 +238,50 @@ mod tests {
             instance: "/inst",
             launch: &launch,
         };
-        assert_eq!(expand("${A}", &variables, &mut Vec::new()).unwrap(), "${B}");
+        let text = expand("${A}", &variables, Place::Word, &mut Vec::new()).unwrap();
+        assert_eq!(text, "${B}");
+    }
+
+    #[test]
+    fn a_registry_reference_is_not_understood() {
+        let variables = Variables {
+            instance: "/inst",
+            launch: &BTreeMap::new(),
+        };
+        let error = expand(
+            "@{Startup\\DLC}/tty",
+            &variables,
+            Place::Propath,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.contains("@{"), "{error}");
+    }
+
+    #[test]
+    fn a_value_that_split_and_replace_would_read_differently_is_refused() {
+        let launch = BTreeMap::from([
+            ("LIST".to_string(), "/a,/b".to_string()),
+            ("SPACED".to_string(), "/a b".to_string()),
+            ("QUOTED".to_string(), "x\"y".to_string()),
+        ]);
+        let variables = Variables {
+            instance: "/inst",
+            launch: &launch,
+        };
+        let run = |text: &str, place| expand(text, &variables, place, &mut Vec::new());
+        assert!(
+            run("${LIST}/x", Place::Propath)
+                .unwrap_err()
+                .contains("comma")
+        );
+        assert!(run("${LIST}/x", Place::Word).is_ok());
+        assert!(
+            run("${SPACED}/x", Place::Word)
+                .unwrap_err()
+                .contains("white space")
+        );
+        assert!(run("${QUOTED}", Place::Word).unwrap_err().contains("quote"));
+        assert_eq!(run("${SPACED}/x", Place::Propath).unwrap(), "/a b/x");
     }
 }

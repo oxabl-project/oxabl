@@ -795,7 +795,7 @@ dialog of the first launch shows what it read: the file, the PROPATH and its sec
 understand. A `-pf` file that this machine cannot read (an instance in a container) is named, and the
 dialog asks at every launch. `avmInstance` is the instance directory as the AVM sees it (for
 `${CATALINA_BASE}`); `variables` gives a value for any other `${NAME}` of the file, and a reference with
-no value stops the launch. The command must not connect the databases that the agent connects.
+no value stops the launch; so does a value that the reader could not split the same way as the agent (a comma in a PROPATH entry, white space or a quote in a startup parameter). The AVM keeps the first connection of a database and only warns about a second one, so with a command from `oxabl.toml` the extension leaves out its `-pf` and `-db` words (the dialog lists them) and the agent's parameters connect the databases. In a `command` of `launch.json`, the words stay and the command's connection wins over the agent's. The extension also gives the adapter the hash of the file that the dialog showed, and the launch fails when the file changed after the question.
 
 A field that you set wins over the command of `oxabl.toml`; `env` adds to it. With
 `command` set, nothing is read from `oxabl.toml`. `program` is a procedure (a
