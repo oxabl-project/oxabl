@@ -10,6 +10,9 @@ pub struct Breakpoint {
     pub id: u32,
     pub path: String,
     pub line: u32,
+    /// A line of an include after its last statement: the AVM lists it in the coordinates of the
+    /// unit, once for each expansion, and stops at the next statement of the unit.
+    pub tail: bool,
 }
 
 /// `a` and `b` are the same file for a breakpoint when their names are the same with no regard
@@ -62,7 +65,12 @@ fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> S
     // A stop in r-code names the debug list as the file of its own lines, and lists no
     // breakpoint for it.
     let (shown, title, listed) = match (&source.rcode, file == source.path) {
-        (Some(rcode), true) => (rcode.listing.as_str(), base_name(&rcode.program), false),
+        (Some(rcode), true) => match &rcode.listing {
+            Some(listing) => (listing.as_str(), base_name(&rcode.program), false),
+            // No debug list: the AVM names the source, and lists no breakpoint of the unit.
+            None => (file, base_name(&rcode.program), false),
+        },
+        (Some(rcode), false) => (file, base_name(&rcode.program), true),
         _ => (file, base_name(&source.path), true),
     };
     // One entry for each place the file is expanded in, as the AVM lists an include.
@@ -71,15 +79,25 @@ fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> S
         .iter()
         .filter(|breakpoint| listed && same_file(&breakpoint.path, file))
         .collect();
+    let mut entries: Vec<(u32, u32)> = Vec::new();
+    for breakpoint in mine {
+        if breakpoint.tail {
+            for (listed, _) in source.tail_places(&breakpoint.path, breakpoint.line) {
+                entries.push((listed, breakpoint.id));
+            }
+        } else {
+            for _ in 0..times {
+                entries.push((breakpoint.line, breakpoint.id));
+            }
+        }
+    }
     let mut text = format!(
         "MSG_LISTING;{shown};{title} (LOCAL);{shown};{};{};{line}",
         listing_id(file),
-        mine.len() * times,
+        entries.len(),
     );
-    for breakpoint in mine {
-        for _ in 0..times {
-            text.push_str(&format!(";{};{}", breakpoint.line, breakpoint.id));
-        }
+    for (listed, id) in entries {
+        text.push_str(&format!(";{listed};{id}"));
     }
     text.push('\0');
     text
@@ -133,7 +151,10 @@ pub fn stack(machine: &Machine, wrapper: &str, selected: usize) -> String {
             _ => ("Y", unit.name.as_str()),
         };
         let (unit_file, program) = match &source.rcode {
-            Some(rcode) => (rcode.listing.as_str(), rcode.program.as_str()),
+            Some(rcode) => (
+                rcode.listing.as_deref().unwrap_or(source.path.as_str()),
+                rcode.program.as_str(),
+            ),
             None => (
                 source.path.as_str(),
                 source.class_name.as_deref().unwrap_or(&source.path),
@@ -141,7 +162,7 @@ pub fn stack(machine: &Machine, wrapper: &str, selected: usize) -> String {
         };
         let (file, line) = source.origin(frame.line);
         let line_file = match &source.rcode {
-            Some(rcode) if file == source.path => rcode.listing.as_str(),
+            Some(rcode) if file == source.path => rcode.listing.as_deref().unwrap_or(file),
             _ => file,
         };
         text.push_str(&format!(

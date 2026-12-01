@@ -129,21 +129,19 @@ impl Book {
         Ok(())
     }
 
-    /// Notes that a stop in r-code at `line` of the program named `stem` (the name of its r-code
-    /// without the extension) was a breakpoint of the files that have that name. The breakpoints
-    /// on that line work, whatever the AVM lists.
-    pub fn confirm_in_rcode(&mut self, stem: &str, line: u32) {
-        for (path, set) in &self.files {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            let file_stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-            if !file_stem.eq_ignore_ascii_case(stem) {
-                continue;
-            }
-            for entry in &set.lines {
-                if entry.number == line && entry.refusal.is_none() {
-                    self.confirmed.insert((path.clone(), line));
-                }
-            }
+    /// Notes that a stop in r-code at `line` of `source` (the file of the editor that the PROPATH
+    /// gives for the r-code) was a breakpoint of that file. The breakpoint on that line works,
+    /// whatever the AVM lists.
+    pub fn confirm_in_rcode(&mut self, source: &str, line: u32) {
+        let Some(set) = self.files.get(source) else {
+            return;
+        };
+        if set
+            .lines
+            .iter()
+            .any(|entry| entry.number == line && entry.refusal.is_none())
+        {
+            self.confirmed.insert((source.to_string(), line));
         }
     }
 
@@ -245,6 +243,8 @@ impl Book {
 const NOT_CONFIRMED: &str =
     "Not confirmed yet: the AVM reports a breakpoint when the program stops in its file.";
 
+const UNCLEAR: &str = "The AVM listed this breakpoint, but its listing does not say where the program stops: the line has no statement of its own, or the AVM gave more than one line for it. Put the breakpoint on a line that has a statement.";
+
 // The AVM moves a line of an include that has no statement to a line of the expanded unit, and
 // that line can be past the end of the include: such a breakpoint is not placed.
 fn status_of(breakpoint: &Breakpoint, extent: Option<u32>) -> (bool, u32, Option<String>) {
@@ -265,6 +265,7 @@ fn status_of(breakpoint: &Breakpoint, extent: Option<u32>) -> (bool, u32, Option
             requested,
             Some("The AVM did not set this breakpoint.".to_string()),
         ),
+        BreakpointStatus::Unclear => (false, requested, Some(UNCLEAR.to_string())),
     }
 }
 
@@ -493,5 +494,41 @@ mod tests {
             entry("/avm/x.i", 4, BreakpointStatus::Moved { id: 2, line: 6 }),
         ]);
         assert!(unknown[1].verified && unknown[1].line == 6);
+    }
+
+    #[test]
+    fn an_unclear_breakpoint_is_never_shown_as_set() {
+        let mut book = Book::default();
+        book.set_file("/h/x.i", Ok("/avm/x.i".to_string()), lines(&[4]), Some(20))
+            .unwrap();
+        let views = book.views(&[entry("/avm/x.i", 4, BreakpointStatus::Unclear)]);
+        assert!(!views[0].verified);
+        assert_eq!(views[0].line, 4);
+        assert!(
+            views[0]
+                .message
+                .as_deref()
+                .unwrap_or("")
+                .contains("statement")
+        );
+    }
+
+    #[test]
+    fn a_stop_in_rcode_confirms_only_the_breakpoints_of_the_source_that_it_names() {
+        let mut book = Book::default();
+        for path in ["/h/a/u3.p", "/h/b/u3.p"] {
+            book.set_file(path, Ok(path.to_string()), lines(&[5]), None)
+                .unwrap();
+        }
+        book.confirm_in_rcode("/h/b/u3.p", 5);
+        // A line that has no breakpoint and a file that has none confirm nothing.
+        book.confirm_in_rcode("/h/b/u3.p", 6);
+        book.confirm_in_rcode("/h/c/u3.p", 5);
+        let views = book.views(&[
+            entry("/h/a/u3.p", 5, BreakpointStatus::Pending),
+            entry("/h/b/u3.p", 5, BreakpointStatus::Pending),
+        ]);
+        assert!(!views[0].verified, "{views:?}");
+        assert!(views[1].verified, "{views:?}");
     }
 }

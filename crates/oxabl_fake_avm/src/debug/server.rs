@@ -451,13 +451,14 @@ impl Avm {
             let id = self.next_id;
             self.next_id += 1;
             let path = present::inn(&path);
-            let Some((file, moved)) = self.machine.place_breakpoint(&path, line) else {
+            let Some((file, moved, tail)) = self.machine.place_breakpoint(&path, line) else {
                 continue;
             };
             self.breakpoints.push(Breakpoint {
                 id,
                 path: file,
                 line: moved,
+                tail,
             });
         }
     }
@@ -507,10 +508,14 @@ impl Avm {
             let (file, line) = self.machine.source(frame.source).origin(frame.line);
             (file.to_string(), line)
         };
-        let on_breakpoint = self
-            .breakpoints
-            .iter()
-            .any(|bp| bp.line == line && wire::same_file(&bp.path, &file));
+        let source = self.machine.source(frame.source);
+        let on_breakpoint = self.breakpoints.iter().any(|bp| match bp.tail {
+            false => bp.line == line && wire::same_file(&bp.path, &file),
+            true => source
+                .tail_places(&bp.path, bp.line)
+                .iter()
+                .any(|&(_, stop)| stop == Some(frame.line)),
+        });
         let depth = self.machine.depth();
         let by_mode = match mode {
             Mode::Continue => false,

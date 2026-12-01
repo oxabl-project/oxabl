@@ -1,7 +1,7 @@
 //! What a stop looks like to the editor: its reason and its call stack.
 
 use oxabl_debug::breakpoints::same_file;
-use oxabl_debug::{Breakpoint, BreakpointStatus, StackFrame, Status, StatusKind, Stop};
+use oxabl_debug::{Breakpoint, BreakpointStatus, Listing, StackFrame, Status, StatusKind, Stop};
 use serde_json::{Value, json};
 
 use crate::session::RanBecause;
@@ -38,7 +38,7 @@ pub fn reason(stop: &Stop, first: bool, pause_requested: bool, ran: RanBecause) 
 /// A stop in a debug-list file (r-code) says nothing about the source, and is never unrequested.
 #[must_use]
 pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
-    if is_debug_list(&stop.listing.file) {
+    if is_debug_list(&stop.listing) {
         return false;
     }
     let line = stop.listing.stopped_line;
@@ -47,15 +47,24 @@ pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
             BreakpointStatus::Moved { line, .. } => line,
             _ => breakpoint.requested_line,
         };
-        at == line && same_file(&breakpoint.path, &stop.listing.file)
+        // A breakpoint that the AVM listed with no line that can be trusted may be the cause.
+        let cause = at == line || breakpoint.status == BreakpointStatus::Unclear;
+        cause && same_file(&breakpoint.path, &stop.listing.file)
     })
 }
 
-/// Whether a file of a stop is no source file by its extension: for r-code with a debug list the
-/// AVM names the debug-list file as the file of the stop.
+/// Whether the listing of a stop is the one of r-code with a debug list: the AVM names the
+/// debug-list file as the file of the unit's own lines, and the r-code as the program in the
+/// title. An include named `.inc` or `.def` has the source program as its title, so it is no
+/// debug list. The stack has the last word (`sources::is_debug_list`).
 #[must_use]
-pub fn is_debug_list(file: &str) -> bool {
-    !has_extension(file, &[".p", ".w", ".cls", ".i", ".t", ".v"])
+pub fn is_debug_list(listing: &Listing) -> bool {
+    let program = listing
+        .title
+        .strip_suffix(" (LOCAL)")
+        .unwrap_or(&listing.title);
+    !has_extension(&listing.file, &[".p", ".w", ".cls", ".i", ".t", ".v"])
+        && has_extension(program, &[".r"])
 }
 
 /// The file name of a path of either kind.
@@ -314,5 +323,55 @@ mod tests {
             frames(&rows, None, &mut Sources::default(), &[])[0]["line"],
             1
         );
+    }
+
+    fn listing_of(file: &str, title: &str) -> Listing {
+        Listing {
+            file: file.into(),
+            title: title.into(),
+            path: file.into(),
+            id: 1,
+            breakpoints: Vec::new(),
+            stopped_line: 3,
+        }
+    }
+
+    #[test]
+    fn a_debug_list_is_the_listing_of_r_code_and_no_include_with_an_odd_extension() {
+        assert!(is_debug_list(&listing_of(
+            "/w/rc/a.dbg",
+            "/w/rc/a.r (LOCAL)"
+        )));
+        // An include named `.inc`, `.def`, `.ih` or with no extension, in a source program.
+        for file in ["/w/a.inc", "/w/a.def", "/w/a.ih", "/w/a"] {
+            assert!(
+                !is_debug_list(&listing_of(file, "/w/a.p (LOCAL)")),
+                "{file}"
+            );
+        }
+        assert!(!is_debug_list(&listing_of("", "/w/a.p (LOCAL)")));
+        assert!(!is_debug_list(&listing_of("/w/a.p", "/w/a.r (LOCAL)")));
+    }
+
+    #[test]
+    fn a_stop_in_an_include_with_an_odd_extension_is_unrequested_when_no_breakpoint_is_there() {
+        let mut at = stop(Some(StatusKind::Stopped {
+            line: 9,
+            location: "/w/a.p".into(),
+        }));
+        at.listing = listing_of("/w/a.inc", "/w/a.p (LOCAL)");
+        let table = [Breakpoint {
+            path: "/w/b.inc".into(),
+            requested_line: 3,
+            status: BreakpointStatus::Pending,
+        }];
+        assert!(unrequested(&at, &table));
+        // A breakpoint that the AVM listed with no line that can be trusted may be the cause.
+        let unclear = [Breakpoint {
+            path: "/w/a.inc".into(),
+            requested_line: 1,
+            status: BreakpointStatus::Unclear,
+        }];
+        assert!(!unrequested(&at, &unclear));
     }
 }

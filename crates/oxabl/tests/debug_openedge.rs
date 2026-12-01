@@ -18,7 +18,10 @@
 //! --test debug_openedge -- --ignored --nocapture --test-threads 1`.
 //!
 //! The editor's paths are the AVM's paths here, except in the tests of the path map, which name
-//! the work directory through a link that the test makes beside it.
+//! the work directory through a link that the test makes beside it. `OXABL_OPENEDGE_WORKSPACE` and
+//! `OXABL_OPENEDGE_WORKER_ROOT` may name different paths (the host and the container): the launch
+//! sets `cwd` and `root` apart and names no map, so a path that the editor writes as the AVM sees
+//! it must go through unchanged.
 //!
 //! The tests of the variables run the cases of `common/variable_cases.rs`, the same assertions
 //! that `debug_variables_cli.rs` runs against the fake AVM, and two that only a real AVM can show:
@@ -810,15 +813,81 @@ fn a_file_with_the_same_name_stops_and_the_adapter_says_so() {
     );
 }
 
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_comment_line_in_a_long_include_is_not_shown_as_set() {
+    include_case(
+        inc::LONG_INCLUDE,
+        inc::a_comment_line_in_a_long_include_is_not_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_include_with_another_extension_confirms_no_other_file() {
+    include_case(
+        inc::ODD_EXTENSION,
+        inc::an_include_with_another_extension_confirms_no_other_file,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_include_on_another_propath_entry_is_debugged_when_root_is_cwd_with_a_slash() {
+    let setup = Setup::new();
+    let library_host = PathBuf::from(format!("{}-lib", setup.host.display()));
+    let library_worker = format!("{}-lib", setup.worker);
+    fs::create_dir(&library_host).expect("a directory");
+    let include = library_host.join("lib.i");
+    let _library = Library {
+        dir: library_host.clone(),
+        file: include.clone(),
+    };
+    fs::write(&include, "iCnt = iCnt + 7.\n").expect("an include");
+    lines_file_in(
+        &setup,
+        "lib_a.p",
+        "DEFINE VARIABLE iCnt AS INTEGER NO-UNDO.\n{lib.i}\niCnt = iCnt + 1.\n",
+    );
+    let mut arguments = setup.launch_arguments(json!({
+        "program": setup.avm("lib_a.p"),
+        "propath": [setup.worker, library_worker],
+    }));
+    arguments["root"] = json!(format!("{}/", setup.worker));
+    let mut dap = Dap::spawn();
+    setup.start_with(&mut dap, arguments);
+    inc::an_include_on_another_propath_entry_stops_in_its_own_file(
+        &mut dap,
+        &format!("{library_worker}/lib.i"),
+    );
+    dap.disconnect();
+}
+
+fn lines_file_in(setup: &Setup, name: &str, text: &str) {
+    fs::write(setup.host.join(name), text).expect("a program");
+}
+
 impl Setup {
     /// Compiles `rc_prog.p` with a debug list into `rc/`, in the AVM, with the command of the
     /// environment. The program is written by the test: `COMPILE` needs no more than the AVM.
     fn compile_rcode(&self) {
+        self.compile("rc_prog.p", "rc", Some("rc/rc_prog.dbg"));
+        assert!(self.host.join("rc/rc_prog.dbg").is_file());
+    }
+
+    /// Compiles `rc_nodbg.p` into `nodbg/` with no debug list.
+    fn compile_rcode_without_debug_list(&self) {
+        self.compile("rc_nodbg.p", "nodbg", None);
+    }
+
+    fn compile(&self, source: &str, into: &str, debug_list: Option<&str>) {
+        let list = debug_list.map_or(String::new(), |file| {
+            format!(" DEBUG-LIST VALUE(\"{}/{file}\")", self.worker)
+        });
         let compile = format!(
             "PROPATH = \"{root},\" + PROPATH.\n\
-             OS-CREATE-DIR VALUE(\"{root}/rc\").\n\
-             COMPILE VALUE(\"{root}/rc_prog.p\") SAVE INTO VALUE(\"{root}/rc\") \
-             DEBUG-LIST VALUE(\"{root}/rc/rc_prog.dbg\").\n",
+             OS-CREATE-DIR VALUE(\"{root}/{into}\").\n\
+             COMPILE VALUE(\"{root}/{source}\") SAVE INTO VALUE(\"{root}/{into}\"){list}.\n",
             root = self.worker
         );
         fs::write(self.host.join("compile_rc.p"), compile).expect("a program");
@@ -834,13 +903,13 @@ impl Setup {
             .args(&command[1..])
             .output()
             .expect("the AVM runs");
+        let stem = source.trim_end_matches(".p");
         assert!(
-            output.status.success() && self.host.join("rc/rc_prog.r").is_file(),
+            output.status.success() && self.host.join(format!("{into}/{stem}.r")).is_file(),
             "the compile failed: {}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(self.host.join("rc/rc_prog.dbg").is_file());
     }
 }
 
@@ -852,6 +921,19 @@ fn r_code_shows_its_source_and_confirms_its_breakpoint() {
     let mut dap = Dap::spawn();
     setup.start(&mut dap, json!({"program": setup.avm("rc/rc_prog.r")}));
     inc::r_code_shows_its_source_and_confirms_its_breakpoint(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn r_code_with_no_debug_list_sets_no_breakpoint_on_its_own_lines() {
+    let setup = Setup::new();
+    setup.compile_rcode_without_debug_list();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("nodbg/rc_nodbg.r")}));
+    inc::r_code_with_no_debug_list_sets_no_breakpoint_on_its_own_lines(&mut dap, &|file| {
+        setup.avm(file)
+    });
     dap.disconnect();
 }
 

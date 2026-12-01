@@ -319,7 +319,7 @@ fn a_frame_in_a_file_that_no_root_holds_has_no_path_and_the_source_request_says_
 }
 
 #[test]
-fn a_launch_with_a_cwd_and_a_root_that_differ_maps_the_first_to_the_second() {
+fn a_launch_names_a_path_map_by_its_pairs_and_the_editor_keeps_its_own_paths() {
     let project = Project::new();
     let local = project.dir.path().to_string_lossy().into_owned();
     let mut dap = Dap::spawn();
@@ -329,6 +329,7 @@ fn a_launch_with_a_cwd_and_a_root_that_differ_maps_the_first_to_the_second() {
         json!({
             "env": {"OXABL_FAKE_AVM_PRESENT": format!("{local}=/u/ws/erp")},
             "root": "/u/ws/erp",
+            "pathMappings": [{"localRoot": local, "remoteRoot": "/u/ws/erp"}],
         }),
     );
     arguments["program"] = json!(project.path("main.p"));
@@ -341,6 +342,48 @@ fn a_launch_with_a_cwd_and_a_root_that_differ_maps_the_first_to_the_second() {
         Some(project.path("main.p").as_str())
     );
     assert!(command_log(&project).contains("/u/ws/erp/main.p;16;"));
+    dap.disconnect();
+}
+
+/// A launch that worked before the path map: the editor writes the files as the AVM sees them,
+/// and `root` is not `cwd`. With no map named, nothing changes: the breakpoint goes as it is, the
+/// frame names the file as the AVM does, and a file outside `cwd` is no different from one in it.
+#[test]
+fn a_cwd_and_a_root_that_differ_make_no_map_when_none_is_named() {
+    let project = Project::new();
+    let local = project.dir.path().to_string_lossy().into_owned();
+    let mut dap = Dap::spawn();
+    let mut arguments = logged(
+        &project,
+        "main.p",
+        json!({
+            "env": {"OXABL_FAKE_AVM_PRESENT": format!("{local}=/u/ws/erp")},
+            "root": "/u/ws/erp/",
+        }),
+    );
+    arguments["program"] = json!("/u/ws/erp/main.p");
+    start(&mut dap, arguments);
+    let set = dap.set_breakpoints("/u/ws/erp/main.p", &[16]);
+    assert_eq!(set[0]["verified"], true, "{set}");
+    // A file that the AVM sees outside `cwd` and `root`.
+    let outside = dap.set_breakpoints("/u/ws/lib/x.i", &[2]);
+    assert_eq!(outside[0]["verified"], false);
+    assert!(
+        !outside[0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("localRoot"),
+        "{outside}"
+    );
+    dap.ok("configurationDone", Value::Null);
+    stopped(&mut dap);
+    assert_eq!(
+        frames_with_paths(&mut dap)[0].2.as_deref(),
+        Some("/u/ws/erp/main.p")
+    );
+    let log = command_log(&project);
+    assert!(log.contains("/u/ws/erp/main.p;16;"), "{log}");
+    assert!(log.contains("/u/ws/lib/x.i;2;"), "{log}");
     dap.disconnect();
 }
 
@@ -386,6 +429,45 @@ fn a_map_that_is_not_well_formed_fails_the_launch_with_the_reason() {
     assert_eq!(missing["success"], false);
 }
 
+#[test]
+fn an_include_on_another_propath_entry_is_debugged_when_root_is_cwd_with_a_slash() {
+    let project = Project::new();
+    let library = TempDir::new().expect("a directory");
+    fs::write(library.path().join("lib.i"), "iCnt = iCnt + 7.\n").expect("an include");
+    fs::write(
+        project.dir.path().join("lib_a.p"),
+        "DEFINE VARIABLE iCnt AS INTEGER NO-UNDO.\n{lib.i}\niCnt = iCnt + 1.\n",
+    )
+    .expect("a program");
+    let local = project.dir.path().to_string_lossy().into_owned();
+    let library_local = library.path().to_string_lossy().into_owned();
+    let mut dap = Dap::spawn();
+    let mut arguments = project.launch_arguments("lib_a.p");
+    arguments["root"] = json!(format!("{local}/"));
+    arguments["propath"] = json!([local, library_local]);
+    arguments["env"] = json!({"PROPATH": format!("{local},{library_local}")});
+    start(&mut dap, arguments);
+    cases::an_include_on_another_propath_entry_stops_in_its_own_file(
+        &mut dap,
+        &format!("{library_local}/lib.i"),
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_comment_line_in_a_long_include_is_not_shown_as_set() {
+    let (mut dap, project) = session(cases::LONG_INCLUDE);
+    cases::a_comment_line_in_a_long_include_is_not_shown_as_set(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
+#[test]
+fn an_include_with_another_extension_confirms_no_other_file() {
+    let (mut dap, project) = session(cases::ODD_EXTENSION);
+    cases::an_include_with_another_extension_confirms_no_other_file(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
 // ---- r-code ----
 
 #[test]
@@ -397,6 +479,15 @@ fn r_code_shows_its_source_when_the_propath_has_it_and_the_breakpoint_is_confirm
     arguments["propath"] = json!([local]);
     start(&mut dap, arguments);
     cases::r_code_shows_its_source_and_confirms_its_breakpoint(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
+#[test]
+fn r_code_with_no_debug_list_sets_no_breakpoint_on_its_own_lines() {
+    let (mut dap, project) = session(cases::RCODE_NO_DEBUG_LIST);
+    cases::r_code_with_no_debug_list_sets_no_breakpoint_on_its_own_lines(&mut dap, &|f| {
+        project.path(f)
+    });
     dap.disconnect();
 }
 

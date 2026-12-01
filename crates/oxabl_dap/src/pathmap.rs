@@ -108,6 +108,26 @@ fn same_name(left: &str, right: &str, ignore_case: bool) -> bool {
     }
 }
 
+// Two pairs with one root on a side and different roots on the other side give an answer that
+// depends on their order, so the map is refused.
+fn refuse_equal_roots(entries: &[Entry]) -> Result<(), String> {
+    let same = |a: &Parsed, b: &Parsed| strip(a, b).is_some_and(<[String]>::is_empty);
+    for (first, left) in entries.iter().enumerate() {
+        for (offset, right) in entries[first + 1..].iter().enumerate() {
+            let second = first + 1 + offset;
+            let local = same(&left.local, &right.local);
+            let remote = same(&left.remote, &right.remote);
+            if local != remote {
+                let side = if local { "localRoot" } else { "remoteRoot" };
+                return Err(format!(
+                    "pathMappings[{first}] and pathMappings[{second}] have the same {side} and different roots on the other side, so a path would have two maps"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The names of `path` after `root`, when `root` holds `path`.
 fn strip<'a>(path: &'a Parsed, root: &Parsed) -> Option<&'a [String]> {
     let ignore_case = root.windows;
@@ -163,6 +183,7 @@ impl PathMap {
                 remote: parse("remoteRoot", remote)?,
             });
         }
+        refuse_equal_roots(&entries)?;
         let remote_cwd = remote_cwd
             .and_then(|text| Parsed::parse(text, windows_like(text)))
             .filter(|parsed| parsed.absolute);
@@ -207,11 +228,27 @@ impl PathMap {
         Ok(remote.render())
     }
 
-    /// The path of the editor for a path of the AVM. `None` when no pair holds it.
+    /// The path of the editor for a path of the AVM. `None` when no pair holds it. A relative
+    /// path with no work directory to resolve it in stays as it is when the map has no pair, and
+    /// is `None` otherwise (`needs_root`).
     #[must_use]
     pub fn to_local(&self, remote: &str) -> Option<String> {
-        let path = self.resolve_remote(remote)?;
-        self.local_of(path)
+        match self.resolve_remote(remote) {
+            Some(path) => self.local_of(path),
+            None if self.entries.is_empty() && self.is_relative(remote) => Some(remote.to_string()),
+            None => None,
+        }
+    }
+
+    /// Whether `remote` is a relative path that cannot be resolved because the work directory of
+    /// the AVM is not known.
+    #[must_use]
+    pub fn needs_root(&self, remote: &str) -> bool {
+        self.remote_cwd.is_none() && self.is_relative(remote)
+    }
+
+    fn is_relative(&self, remote: &str) -> bool {
+        Parsed::parse(remote, windows_like(remote)).is_some_and(|parsed| !parsed.absolute)
     }
 
     // The same for a path that is absolute as written; a word is never read as a relative path.
@@ -498,5 +535,43 @@ mod tests {
     fn output_with_no_pair_is_unchanged() {
         let map = PathMap::new(&[], None).unwrap();
         assert_eq!(map.rewrite_output("/u/ws/a.p"), "/u/ws/a.p");
+    }
+
+    #[test]
+    fn two_pairs_with_one_root_and_different_roots_on_the_other_side_are_refused() {
+        let pair = |local: &str, remote: &str| (local.to_string(), remote.to_string());
+        for pairs in [
+            vec![pair("/h/erp", "/a"), pair("/h/erp", "/b")],
+            vec![pair("/h/one", "/avm"), pair("/h/two", "/avm")],
+            // The same root with another spelling, and a Windows root with another case.
+            vec![pair("/h/erp", "/a"), pair("/h/erp/./", "/b")],
+            vec![pair("/h/erp", "C:\\W"), pair("/h/erp2", "c:/w")],
+        ] {
+            let error = PathMap::new(&pairs, None).unwrap_err();
+            assert!(
+                error.contains("pathMappings[0]") && error.contains("[1]"),
+                "{error}"
+            );
+        }
+        // The same pair twice, and two pairs that share nothing, are fine.
+        let twice = [pair("/h/erp", "/a"), pair("/h/erp", "/a")];
+        assert!(PathMap::new(&twice, None).is_ok());
+        let apart = [pair("/h/erp", "/a"), pair("/h/lib", "/b")];
+        assert!(PathMap::new(&apart, None).is_ok());
+    }
+
+    #[test]
+    fn a_relative_path_needs_the_work_directory_unless_the_map_is_the_identity() {
+        let identity = PathMap::new(&[], None).unwrap();
+        assert_eq!(identity.to_local("./t1.p").as_deref(), Some("./t1.p"));
+        assert!(identity.needs_root("./t1.p"));
+        assert!(!identity.needs_root("/abs/t1.p"));
+        let pairs = [("/h/erp".to_string(), "/avm".to_string())];
+        let mapped = PathMap::new(&pairs, None).unwrap();
+        assert_eq!(mapped.to_local("./t1.p"), None);
+        assert!(mapped.needs_root("./t1.p"));
+        let with_root = PathMap::new(&pairs, Some("/avm")).unwrap();
+        assert_eq!(with_root.to_local("./t1.p").as_deref(), Some("/h/erp/t1.p"));
+        assert!(!with_root.needs_root("./t1.p"));
     }
 }

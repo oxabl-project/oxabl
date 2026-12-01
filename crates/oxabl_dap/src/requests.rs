@@ -18,23 +18,23 @@ const NO_SESSION: &str = "no debug session: send launch or attach first";
 const LINE_COUNT_MAX: u64 = 8 << 20;
 
 // A breakpoint stop in r-code lists no breakpoint of its own: the program and the line of the
-// newest frame say which breakpoints of the editor were hit.
-fn confirm_in_rcode(session: &mut Session) {
-    let Ok(rows) = session.client.stack() else {
-        return;
-    };
+// newest frame say which breakpoint of the editor was hit. Only the source that the PROPATH gives
+// for the r-code counts: another file with the same name may be another program.
+fn confirm_in_rcode(session: &mut Session) -> Result<(), SessionError> {
+    let rows = session.client.stack()?;
     if let Some(row) = rows.iter().find(|row| row.current) {
-        let name = stops::file_name(&row.program);
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        session.book.confirm_in_rcode(stem, row.source_line);
+        if let Some(source) = session.sources.rcode_source(row) {
+            session.book.confirm_in_rcode(&source, row.source_line);
+        }
     }
+    Ok(())
 }
 
 // The lines of a file on this machine, or `None` when it cannot be read whole.
 fn line_count(path: &str) -> Option<u32> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    crate::sources::open_regular(path)
         .ok()?
         .take(LINE_COUNT_MAX + 1)
         .read_to_end(&mut bytes)
@@ -259,9 +259,15 @@ impl<W: Write> Adapter<W> {
         let Phase::Debugging(session) = &mut self.phase else {
             return;
         };
-        if reason == "breakpoint" && stops::is_debug_list(&stop.listing.file) {
-            confirm_in_rcode(session);
+        if reason == "breakpoint" && stops::is_debug_list(&stop.listing) {
+            if let Err(error) = confirm_in_rcode(session) {
+                self.fail(error);
+                return;
+            }
         }
+        let Phase::Debugging(session) = &mut self.phase else {
+            return;
+        };
         let changes = session.book.changes(session.client.breakpoints());
         for view in changes {
             self.out.event(
@@ -392,6 +398,57 @@ mod tests {
         assert_eq!(
             avm.join().unwrap(),
             ["SETPROP IDE 1", "SETPROP RELPATH 0 GENLISTING 1", "cont"]
+        );
+    }
+
+    #[test]
+    fn a_stack_that_cannot_be_read_at_a_stop_in_rcode_ends_the_session() {
+        let (address, avm) = scripted_avm();
+        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let mut config = Config::new(Encoding::Utf8);
+        config.reply_timeout = Duration::from_millis(200);
+        let mut client = Client::new(link, config);
+        let first = client.start(|| Ok(())).unwrap();
+        let (sender, receiver) = sync_channel(4);
+        let mut adapter = Adapter::new(Output::new(Vec::new()), receiver, sender);
+        adapter.phase = Phase::Debugging(Box::new(Session {
+            client,
+            debuggee: None,
+            stdin: None,
+            wrapper: Some("oxabl_debug_wrapper.p".to_string()),
+            stop_on_entry: false,
+            book: Book::default(),
+            ran_because: RanBecause::Continue,
+            pause_requested: false,
+            configured: true,
+            outputs_open: 0,
+            vars: crate::vars::Handles::default(),
+            watches: crate::vars::Watches::default(),
+            sources: crate::sources::Sources::default(),
+        }));
+        // A stop on a breakpoint in r-code: the listing names the debug list, the title the r-code.
+        let mut stop = first;
+        stop.listing.file = "/w/rc/a.dbg".to_string();
+        stop.listing.title = "/w/rc/a.r (LOCAL)".to_string();
+        stop.status = Some(oxabl_debug::Status {
+            text: String::new(),
+            number: Some(3061),
+            kind: oxabl_debug::StatusKind::Stopped {
+                line: 5,
+                location: "/w/rc/a.r".to_string(),
+            },
+        });
+        adapter.on_event(Event::Stopped(stop));
+        // The question for the stack timed out: the client is closed, and the program is over.
+        assert!(
+            matches!(adapter.phase, Phase::Over(_)),
+            "the adapter went on after a failed question"
+        );
+        drop(adapter);
+        let seen = avm.join().unwrap();
+        assert!(
+            seen.iter().any(|command| command == "show stack-ide"),
+            "{seen:?}"
         );
     }
 }

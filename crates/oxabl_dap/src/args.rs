@@ -46,8 +46,8 @@ pub struct LaunchArguments {
     /// any other command, none.
     pub terminate_command: Option<Vec<String>>,
     /// The roots of the files on this machine and on the AVM (`pathMappings`, or one pair as
-    /// `localRoot` and `remoteRoot`). With none, a launch whose `cwd` and `root` differ maps
-    /// `cwd` to `root`.
+    /// `localRoot` and `remoteRoot`). With none, every path is its own map: the editor names the
+    /// files as the AVM sees them, whatever `cwd` and `root` are.
     pub path_mappings: Vec<PathMapping>,
     pub local_root: Option<String>,
     pub remote_root: Option<String>,
@@ -62,22 +62,14 @@ pub struct PathMapping {
 }
 
 impl LaunchArguments {
-    /// The pairs of the path map: `pathMappings` and the single pair, or the one that `cwd` and
-    /// `root` make when they differ and nothing else is given.
+    /// The pairs of the path map: `pathMappings` and the single pair. `cwd` and `root` make no
+    /// pair: a launch that names files as the AVM sees them keeps working with any `cwd`.
     ///
     /// # Errors
     ///
     /// The text that says that only one of `localRoot` and `remoteRoot` is set.
     pub fn path_pairs(&self) -> Result<Vec<(String, String)>, String> {
-        let mut pairs = explicit_pairs(&self.path_mappings, &self.local_root, &self.remote_root)?;
-        if pairs.is_empty() {
-            if let (Some(cwd), Some(root)) = (&self.cwd, &self.root) {
-                if cwd != root {
-                    pairs.push((cwd.clone(), root.clone()));
-                }
-            }
-        }
-        Ok(pairs)
+        explicit_pairs(&self.path_mappings, &self.local_root, &self.remote_root)
     }
 }
 
@@ -111,6 +103,9 @@ pub struct AttachArguments {
     pub path_mappings: Vec<PathMapping>,
     pub local_root: Option<String>,
     pub remote_root: Option<String>,
+    /// The work directory of the AVM, as the AVM names it. A relative path of a stack frame
+    /// (`./a.p`, which a relative PROPATH entry gives) is resolved in it.
+    pub root: Option<String>,
     /// The PROPATH of the AVM, as it names the entries. It lets the adapter find the source of
     /// r-code (a launch takes it from `propath`).
     pub propath: Vec<String>,
@@ -256,5 +251,24 @@ mod tests {
     fn no_arguments_give_the_defaults() {
         let attach: AttachArguments = read(&Value::Null).unwrap();
         assert!(attach.port.is_none() && !attach.stop_on_entry);
+    }
+
+    #[test]
+    fn cwd_and_root_make_no_path_pair() {
+        // A launch that names files as the AVM sees them keeps working when `root` is not `cwd`.
+        let launch: LaunchArguments = read(&json!({
+            "cwd": "/home/me/erp",
+            "root": "/u/ws/erp",
+            "program": "/u/ws/erp/a.p"
+        }))
+        .unwrap();
+        assert!(launch.path_pairs().unwrap().is_empty());
+        let mapped: LaunchArguments = read(&json!({
+            "cwd": "/home/me/erp",
+            "root": "/u/ws/erp",
+            "pathMappings": [{"localRoot": "/home/me/erp", "remoteRoot": "/u/ws/erp"}]
+        }))
+        .unwrap();
+        assert_eq!(mapped.path_pairs().unwrap().len(), 1);
     }
 }

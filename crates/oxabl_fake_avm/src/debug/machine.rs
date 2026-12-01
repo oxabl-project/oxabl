@@ -103,13 +103,31 @@ impl Machine {
     /// Where the AVM sets a breakpoint that is asked for in `path` at `line`: the file and the
     /// line in it, which moves to the next line that runs a statement. A file that is known by
     /// its name counts, whatever its directory. `None` when no file by that name has such a line.
-    pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32)> {
+    /// The flag is set for a line of an include after its last statement: the AVM sets it in the
+    /// unit (`Source::tail_places`).
+    pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32, bool)> {
         let known = self.sources.iter().find_map(|source| {
             source
                 .files()
                 .into_iter()
                 .filter(|file| same_file(path, file))
-                .find_map(|file| Some((file.to_string(), source.first_exec_in(file, line)?)))
+                // R-code with no debug list has no line of the unit to stop at.
+                .filter(|file| {
+                    !source
+                        .rcode
+                        .as_ref()
+                        .is_some_and(|rcode| rcode.listing.is_none() && *file == source.path)
+                })
+                .find_map(|file| {
+                    match (
+                        source.first_exec_in(file, line),
+                        source.tail_places(file, line).is_empty(),
+                    ) {
+                        (Some(moved), _) => Some((file.to_string(), moved, false)),
+                        (None, false) => Some((file.to_string(), line, true)),
+                        (None, true) => None,
+                    }
+                })
         });
         if known.is_some() {
             return known;
@@ -118,9 +136,17 @@ impl Machine {
         // is asked.
         let at = self.resolve_path(path)?;
         let source = self.source(at);
+        if source
+            .rcode
+            .as_ref()
+            .is_some_and(|rcode| rcode.listing.is_none())
+        {
+            return None;
+        }
         Some((
             source.path.clone(),
             source.first_exec_in(&source.path, line)?,
+            false,
         ))
     }
 

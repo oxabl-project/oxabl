@@ -307,7 +307,7 @@ impl<W: Write> Adapter<W> {
         self.require_idle()?;
         let arguments: AttachArguments = args::read(&request.arguments)?;
         let port = arguments.port.ok_or("port is missing")?;
-        let paths = PathMap::new(&arguments.path_pairs()?, None)?;
+        let paths = PathMap::new(&arguments.path_pairs()?, arguments.root.as_deref())?;
         let params = StartParams {
             host: arguments
                 .host

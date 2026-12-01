@@ -19,6 +19,18 @@ pub const ARGS: &str = "inc_args.p";
 pub const NESTED: &str = "inc_nest.p";
 pub const SAME_NAME: &str = "inc_dup.p";
 pub const RCODE: &str = "rc_prog.p";
+pub const RCODE_NO_DEBUG_LIST: &str = "rc_nodbg.p";
+pub const LONG_INCLUDE: &str = "long_a.p";
+pub const ODD_EXTENSION: &str = "stem.p";
+
+/// The `breakpoint` events that come within a short time.
+pub fn breakpoint_changes(dap: &mut Dap) -> Vec<Value> {
+    let mut changes = Vec::new();
+    while let Some(more) = dap.event_within("breakpoint", Duration::from_millis(500)) {
+        changes.push(more);
+    }
+    changes
+}
 
 pub fn stopped(dap: &mut Dap) -> Value {
     let stop = dap.event("stopped");
@@ -154,18 +166,17 @@ pub fn nested_includes_stop_in_their_own_files(dap: &mut Dap, path: Paths) {
 }
 
 /// A line that the AVM does not place must not be shown as the line of another breakpoint. The
-/// AVM lists a breakpoint of an include once for each place it matches, with the same id and
-/// line, so a pairing that does not drop the repeats gives the unplaced line to a repeat. The
-/// real AVM also moves such a line to a line that the include does not have.
+/// AVM lists a breakpoint of an include once for each place it matches, and gives a line after the
+/// last statement of an include in the coordinates of the unit (other lines for other places that
+/// expand it). Such a breakpoint is not shown as set, whatever line the entry has, and the program
+/// stops in the unit, at the statement after the include, which the adapter says it did not ask
+/// for.
 pub fn an_unplaced_line_is_not_given_to_a_repeated_entry(dap: &mut Dap, path: Paths) {
     let twice = path("twice.i");
     dap.set_breakpoints(&twice, &[2, 4]);
     dap.ok("configurationDone", Value::Null);
     stopped(dap);
-    let mut changes = vec![dap.event("breakpoint")];
-    while let Some(more) = dap.event_within("breakpoint", Duration::from_millis(500)) {
-        changes.push(more);
-    }
+    let changes = breakpoint_changes(dap);
     let verified: Vec<&Value> = changes
         .iter()
         .filter(|change| change["breakpoint"]["verified"] == true)
@@ -176,6 +187,83 @@ pub fn an_unplaced_line_is_not_given_to_a_repeated_entry(dap: &mut Dap, path: Pa
     assert_eq!(again[0]["verified"], true, "{again}");
     assert_eq!(again[1]["verified"], false, "{again}");
     assert_eq!(again[1]["line"], 4);
+
+    // The AVM stops at the statement after the include, in the unit.
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("inc_a.p", "inc_a.p", 4)]);
+    let console = dap.output("console");
+    assert!(console.contains("where you set no breakpoint"), "{console}");
+    for change in breakpoint_changes(dap) {
+        assert_ne!(
+            change["breakpoint"]["verified"], true,
+            "the unplaced line was verified: {change}"
+        );
+    }
+}
+
+/// A comment line in the middle of a long include: the AVM stops at the next statement of the
+/// include, but its listing does not say that this line is the breakpoint's (a line of an include
+/// that moved cannot be told from a line of the unit), so it is not shown as set.
+pub fn a_comment_line_in_a_long_include_is_not_shown_as_set(dap: &mut Dap, path: Paths) {
+    let long = path("long.i");
+    let set = dap.set_breakpoints(&long, &[1, 2]);
+    assert_eq!(set[1]["verified"], false, "{set}");
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("long_a.p", "long.i", 1)]);
+    let changes = breakpoint_changes(dap);
+    let verified: Vec<&Value> = changes
+        .iter()
+        .filter(|change| change["breakpoint"]["verified"] == true)
+        .collect();
+    assert_eq!(verified.len(), 1, "{changes:?}");
+    assert_eq!(verified[0]["breakpoint"]["line"], 1, "{changes:?}");
+    let again = dap.set_breakpoints(&long, &[1, 2]);
+    assert_eq!(again[0]["verified"], true, "{again}");
+    assert_eq!(again[1]["verified"], false, "{again}");
+    assert_eq!(again[1]["line"], 2);
+    // The program does stop at the next statement.
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("long_a.p", "long.i", 3)]);
+}
+
+/// An include with an extension that is no source extension (`.inc`) is no debug list. A stop in
+/// it must not confirm a breakpoint of another file that has the name of the program, and the
+/// note about a stop that no breakpoint asked for still comes.
+pub fn an_include_with_another_extension_confirms_no_other_file(dap: &mut Dap, path: Paths) {
+    let other = path("sub/stem.p");
+    let set = dap.set_breakpoints(&other, &[1]);
+    let other_id = set[0]["id"].clone();
+    dap.set_breakpoints(&path("stem.inc"), &[1, 2]);
+    dap.ok("configurationDone", Value::Null);
+    // The AVM matches by the name of the file: the breakpoint of `sub/stem.p` stops `stem.p`.
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("stem.p", "stem.p", 2)]);
+    let mut changes = breakpoint_changes(dap);
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("stem.p", "stem.inc", 1)]);
+    changes.extend(breakpoint_changes(dap));
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("stem.p", "stem.inc", 2)]);
+    changes.extend(breakpoint_changes(dap));
+    assert!(
+        changes
+            .iter()
+            .any(|change| change["breakpoint"]["verified"] == true),
+        "the include breakpoints are confirmed: {changes:?}"
+    );
+    for change in &changes {
+        assert!(
+            !(change["breakpoint"]["id"] == other_id && change["breakpoint"]["verified"] == true),
+            "a stop in an include confirmed a breakpoint of another file: {change}"
+        );
+    }
+    let console = dap.output("console");
+    assert!(console.contains("where you set no breakpoint"), "{console}");
 }
 
 /// The AVM matches a breakpoint by the name of its file, so a breakpoint in `dup/a/util.i` stops
@@ -242,4 +330,60 @@ pub fn r_code_with_no_source_says_so_in_the_source_answer(dap: &mut Dap, path: P
     dap.ok("next", json!({"threadId": 1}));
     assert_eq!(dap.event("exited")["exitCode"], 0);
     dap.event("terminated");
+}
+
+/// R-code compiled with no debug list: the AVM names the source, and sets no breakpoint on a line
+/// of the unit. Such a breakpoint is refused with a reason at once and never shown as set, and the
+/// program never stops there. A breakpoint in an include of it does stop.
+pub fn r_code_with_no_debug_list_sets_no_breakpoint_on_its_own_lines(dap: &mut Dap, path: Paths) {
+    let unit = path("rc_nodbg.p");
+    let set = dap.set_breakpoints(&unit, &[3]);
+    assert_eq!(set[0]["verified"], false, "{set}");
+    assert!(
+        set[0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("did not set"),
+        "{set}"
+    );
+    dap.set_breakpoints(&path("twice.i"), &[2]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("rc_nodbg.r", "twice.i", 2)]);
+    for change in breakpoint_changes(dap) {
+        assert_ne!(
+            change["breakpoint"]["id"], set[0]["id"],
+            "the unit line was reported: {change}"
+        );
+    }
+    let again = dap.set_breakpoints(&unit, &[3]);
+    assert_eq!(again[0]["verified"], false, "{again}");
+    // No stop at line 3 of the unit: the program runs to its end.
+    dap.ok("continue", json!({"threadId": 1}));
+    assert_eq!(dap.event("exited")["exitCode"], 0);
+    dap.event("terminated");
+}
+
+/// An include on a PROPATH entry outside the work directory, in a launch whose `root` is the work
+/// directory written with a trailing `/`. No map is named, so the editor's path goes to the AVM as
+/// it is, and the stop is shown in that file.
+pub fn an_include_on_another_propath_entry_stops_in_its_own_file(
+    dap: &mut Dap,
+    library_include: &str,
+) {
+    let set = dap.set_breakpoints(library_include, &[1]);
+    assert!(
+        !set[0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("localRoot"),
+        "{set}"
+    );
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    let shown = frames_with_paths(dap);
+    assert_eq!(shown[0].1, 1);
+    assert_eq!(shown[0].2.as_deref(), Some(library_include));
+    let confirmed = dap.event("breakpoint");
+    assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
 }

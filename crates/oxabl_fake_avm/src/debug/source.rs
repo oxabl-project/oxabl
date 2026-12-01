@@ -41,6 +41,9 @@ pub struct Source {
     origin: Vec<(String, u32)>,
     // The include file of each expansion, in the order of the expanded text.
     expansions: Vec<String>,
+    // For each expansion: the include file, and the expanded lines of the blank line before it
+    // and of the blank line after it.
+    spans: Vec<(String, u32, u32)>,
     /// Set when the program asks to run as r-code (`FAKE-RCODE <debug list> <r-code>`).
     pub rcode: Option<RCode>,
 }
@@ -49,7 +52,9 @@ pub struct Source {
 /// every line that is not in an include, and names the r-code as the program.
 #[derive(Debug, Clone)]
 pub struct RCode {
-    pub listing: String,
+    /// The debug-list file. `None` for r-code compiled with no debug list: the AVM then names the
+    /// source file, and sets no breakpoint on a line of the unit.
+    pub listing: Option<String>,
     pub program: String,
 }
 
@@ -187,6 +192,7 @@ impl Source {
             decls: Decls::default(),
             origin: expanded.origin,
             expansions: expanded.expansions,
+            spans: expanded.spans,
             rcode: rcode_marker(path, text),
         };
         let mut scan = Scan::default();
@@ -227,6 +233,22 @@ impl Source {
             true => 1,
             false => self.expansions.iter().filter(|name| *name == file).count(),
         }
+    }
+
+    /// The places where the AVM puts a breakpoint at or after `from` in an include that has no
+    /// statement from there on: one for each expansion, as the AVM lists such a line in the
+    /// coordinates of the expanded unit (the blank line after the expansion) and stops at the next
+    /// statement of the unit. Each is the listed line and the expanded line of the stop.
+    #[must_use]
+    pub fn tail_places(&self, file: &str, from: u32) -> Vec<(u32, Option<u32>)> {
+        if file == self.path || self.first_exec_in(file, from).is_some() {
+            return Vec::new();
+        }
+        self.spans
+            .iter()
+            .filter(|(name, _, _)| name == file)
+            .map(|&(_, _, close)| (close, self.next_exec_after(close)))
+            .collect()
     }
 
     /// The first line at or after `from`, in `file` (as that file counts), that runs a statement.
@@ -387,6 +409,7 @@ struct Expanded {
     lines: Vec<String>,
     origin: Vec<(String, u32)>,
     expansions: Vec<String>,
+    spans: Vec<(String, u32, u32)>,
 }
 
 /// The arguments of an include reference: `{1}` and `{&name}`.
@@ -507,17 +530,20 @@ impl Expander<'_> {
                 self.out.origin.push((path.to_string(), number));
                 continue;
             };
+            let open = u32::try_from(self.out.lines.len() + 1).unwrap_or(u32::MAX);
             self.out.lines.push(String::new());
             self.out.origin.push((path.to_string(), number));
             self.out.expansions.push(included_path.clone());
             self.expand(&included_path, &included, &inner_args, depth + 1);
+            let close = u32::try_from(self.out.lines.len() + 1).unwrap_or(u32::MAX);
+            self.out.spans.push((included_path.clone(), open, close));
             self.out.lines.push(String::new());
             self.out.origin.push((path.to_string(), number));
         }
     }
 }
 
-// `FAKE-RCODE <debug list> <r-code>`, each beside the program unless it is absolute.
+// `FAKE-RCODE <debug list> <r-code>` (a `-` for no debug list), each beside the program unless it is absolute.
 fn rcode_marker(path: &str, text: &str) -> Option<RCode> {
     let (_, rest) = text.split_once("FAKE-RCODE")?;
     let mut names = rest.split_whitespace();
@@ -534,7 +560,7 @@ fn rcode_marker(path: &str, text: &str) -> Option<RCode> {
         }
     };
     Some(RCode {
-        listing: beside(listing),
+        listing: (listing != "-").then(|| beside(listing)),
         program: beside(program.trim_end_matches("*/")),
     })
 }
@@ -647,7 +673,10 @@ mod tests {
     fn the_rcode_marker_names_a_debug_list_and_a_program_beside_the_source() {
         let source = Source::parse("/w/a.p", "/* FAKE-RCODE rc/a.dbg rc/a.r */\ni = 1.\n");
         let rcode = source.rcode.unwrap();
-        assert_eq!(rcode.listing, "/w/rc/a.dbg");
+        assert_eq!(rcode.listing.as_deref(), Some("/w/rc/a.dbg"));
         assert_eq!(rcode.program, "/w/rc/a.r");
+        let source = Source::parse("/w/a.p", "/* FAKE-RCODE - rc/a.r */\ni = 1.\n");
+        let rcode = source.rcode.unwrap();
+        assert_eq!(rcode.listing, None);
     }
 }

@@ -198,7 +198,8 @@ fn moved_breakpoints_are_paired_by_the_avm_id_and_not_by_line_order() {
 #[test]
 fn a_refused_entry_is_paired_by_id_with_the_request_that_it_stands_for() {
     // The listing of the include: the requests 2, 1 and 9 got the ids 1, 2 and 3. Line 2 is set,
-    // the comment on line 1 is `-11`, and line 9 moved to line 4.
+    // the comment on line 1 is `-11`, and line 9 moved to line 4: in an include a move is not
+    // taken, because the AVM moves a line of an include to a line of the unit as well.
     let (mut rig, _) = Rig::started(vec![
         expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;1; ;B;3;E;/work/inc1.i;9; ;"),
         send(&[&listing("inc1.i", 14829, 0, &[(2, 1), (-11, 2), (4, 3)])]),
@@ -213,9 +214,125 @@ fn a_refused_entry_is_paired_by_id_with_the_request_that_it_stands_for() {
         [
             BreakpointStatus::Verified { id: 1 },
             BreakpointStatus::Refused,
-            BreakpointStatus::Moved { id: 3, line: 4 },
+            BreakpointStatus::Unclear,
         ]
     );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_moved_line_of_an_include_is_never_taken_for_a_line_of_the_include() {
+    // The AVM moved the comment on line 4 to line 6, which is a line of the unit that expands
+    // the include. The include has 20 lines, so line 6 looks like one of its lines.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;4; ;"),
+        send(&[&listing("inc1.i", 14829, 0, &[(2, 1), (6, 2)])]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("inc1.i", 2), request("inc1.i", 4)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Unclear
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn one_id_listed_with_two_lines_is_one_breakpoint_that_no_line_places() {
+    // Real AVM, an include that two places expand: the second request got the id 2 on the lines
+    // 3 and 2, and the third got the id 3 on 8 and 6. Pairing the repeats with the two unplaced
+    // requests would show the third as moved to line 3.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;2; ;B;2;E;/work/dbg1.p;1; ;B;3;E;/work/dbg1.p;4; ;"),
+        send(&[&listing(
+            "dbg1.p",
+            44151,
+            0,
+            &[(2, 1), (3, 2), (2, 2), (8, 3), (6, 3)],
+        )]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("dbg1.p", 2),
+        request("dbg1.p", 1),
+        request("dbg1.p", 4),
+    ]));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Unclear,
+            BreakpointStatus::Unclear,
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn entries_that_do_not_match_the_requests_one_for_one_place_none_of_the_moved_ones() {
+    // Real AVM: four requests (1, 2, 4, 8) got three ids on the lines 1, 3 and 9. One request
+    // was dropped with no sign, and pairing by order would give line 9 to the request for 4.
+    let (mut rig, _) = Rig::started(vec![
+        expect(
+            "break B;1;E;/work/dbg1.p;1; ;B;2;E;/work/dbg1.p;2; ;B;3;E;/work/dbg1.p;4; ;B;4;E;/work/dbg1.p;8; ;",
+        ),
+        send(&[&listing("dbg1.p", 44151, 0, &[(1, 1), (3, 2), (9, 3)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("dbg1.p", 1),
+        request("dbg1.p", 2),
+        request("dbg1.p", 4),
+        request("dbg1.p", 8),
+    ]));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Unclear,
+            BreakpointStatus::Unclear,
+            BreakpointStatus::Unclear,
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn an_entry_that_one_breakpoint_took_is_not_given_to_another_at_the_next_stop() {
+    // The listing of each later stop in an include repeats its entries. The request that has no
+    // entry must stay pending and not take the entry of the first one (the real AVM showed it as
+    // moved to line 1).
+    let listing_of_include = listing("inc1.i", 14829, 1, &[(1, 2)]);
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;36; ;B;2;E;/work/inc1.i;1; ;B;3;E;/work/inc1.i;8; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[(36, 1)])]),
+        expect("cont"),
+        send(&[&stopped_status(46, "dbg1.p"), ENTER, &listing_of_include]),
+        expect("cont"),
+        send(&[&stopped_status(48, "dbg1.p"), ENTER, &listing_of_include]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("dbg1.p", 36),
+        request("inc1.i", 1),
+        request("inc1.i", 8),
+    ]));
+    must(rig.client.resume(Resume::Continue));
+    must(rig.client.wait_stop(Duration::from_secs(5)));
+    let after_first = statuses(&rig);
+    must(rig.client.resume(Resume::Continue));
+    must(rig.client.wait_stop(Duration::from_secs(5)));
+    assert_eq!(
+        after_first,
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Verified { id: 2 },
+            BreakpointStatus::Pending,
+        ]
+    );
+    assert_eq!(statuses(&rig), after_first);
     assert_eq!(rig.finish(), Ok(()));
 }
 
