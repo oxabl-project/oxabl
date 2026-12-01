@@ -9,6 +9,7 @@ use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde::{Deserialize, Serialize};
 
 use crate::build_config::BuildConfig;
+use crate::run_config::RunConfig;
 
 /// Top-level configuration deserialized from `oxabl.toml`.
 ///
@@ -22,6 +23,11 @@ pub struct WorkspaceConfig {
     /// How `oxabl build` keeps state and compiles (`[build]`).
     #[serde(default)]
     pub build: BuildConfig,
+
+    /// What differs when `oxabl run` starts a session for a person
+    /// (`[run]`).
+    #[serde(default)]
+    pub run: RunConfig,
 }
 
 /// The `[workspace]` section of `oxabl.toml`.
@@ -683,6 +689,7 @@ impl WorkspaceConfig {
                 features: FeaturesConfig::default(),
             },
             build: BuildConfig::default(),
+            run: RunConfig::default(),
         }
     }
 

@@ -7,6 +7,8 @@
 import * as cp from "node:child_process";
 import * as path from "node:path";
 
+import { launchError, parseLaunch, type Launch } from "./runModel";
+
 export interface CliOutput {
   stdout: string;
   stderr: string;
@@ -148,6 +150,16 @@ export function parsePrintConfig(stdout: string, root: string): RootConfig | und
     env: workerEnv(settings),
     output,
   };
+}
+
+/** What `oxabl run --print-command --json` gave: the command of a session, or why there is none. */
+export async function readLaunch(binary: string, args: string[]): Promise<{ launch?: Launch; error?: string }> {
+  try {
+    const launch = parseLaunch((await runCli(binary, args, 30_000)).stdout);
+    return launch ? { launch } : { error: "oxabl run gave an answer that the extension does not know. Update the extension." };
+  } catch (err) {
+    return { error: launchError(err instanceof Error ? err.message : String(err)) };
+  }
 }
 
 /**

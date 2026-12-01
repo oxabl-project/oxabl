@@ -113,6 +113,54 @@ describe("Scheduler", () => {
     expect(calls).toEqual({ start: 1, cancel: 1 });
   });
 
+  describe("whenIdle", () => {
+    it("is at once for a scheduler with nothing to do", async () => {
+      const { scheduler } = setup();
+      expect(scheduler.isIdle()).toBe(true);
+      await scheduler.whenIdle();
+    });
+
+    it("waits for the debounce, the build that follows and its exit", async () => {
+      const { calls, scheduler } = setup();
+      scheduler.request();
+      expect(scheduler.isIdle()).toBe(false);
+      let idle = false;
+      void scheduler.whenIdle().then(() => (idle = true));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls.start).toBe(1);
+      expect(idle).toBe(false);
+      scheduler.exited();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle).toBe(true);
+    });
+
+    it("waits for the build that a change asked for while one ran", async () => {
+      const { calls, scheduler } = setup();
+      scheduler.requestNow();
+      await vi.advanceTimersByTimeAsync(0);
+      scheduler.request();
+      let idle = false;
+      void scheduler.whenIdle().then(() => (idle = true));
+      scheduler.exited();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls.start).toBe(2);
+      expect(idle).toBe(false);
+      scheduler.exited();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle).toBe(true);
+    });
+
+    it("is idle after cancelAll", async () => {
+      const { scheduler } = setup();
+      scheduler.request();
+      let idle = false;
+      void scheduler.whenIdle().then(() => (idle = true));
+      scheduler.cancelAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(idle).toBe(true);
+    });
+  });
+
   describe("claim", () => {
     it("is granted at once when no build runs, and a build that a change wants waits for its release", async () => {
       const { calls, scheduler } = setup();

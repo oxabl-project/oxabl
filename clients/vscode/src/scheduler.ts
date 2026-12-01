@@ -39,6 +39,7 @@ export class Scheduler {
   private timer: NodeJS.Timeout | undefined;
   private burstStart = 0;
   private preemptions = 0;
+  private readonly idleWaiters: Array<() => void> = [];
 
   constructor(private readonly hooks: SchedulerHooks) {}
 
@@ -104,6 +105,7 @@ export class Scheduler {
       return;
     }
     this.startWhenReady();
+    this.notifyIdle();
   }
 
   /** The running build was stopped by another process: ask for one more, after a growing pause. */
@@ -123,10 +125,30 @@ export class Scheduler {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.cancelRunning();
+    this.notifyIdle();
   }
 
   isRunning(): boolean {
     return this.running;
+  }
+
+  /** Nothing runs, nothing waits for its turn and no build is wanted. */
+  isIdle(): boolean {
+    return !this.running && !this.dirty && !this.timer && this.claims.length === 0;
+  }
+
+  /** Resolves when the scheduler is idle: the running build ended and the build that a change wanted ran. */
+  whenIdle(): Promise<void> {
+    if (this.isIdle()) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private notifyIdle(): void {
+    if (this.isIdle()) {
+      this.idleWaiters.splice(0).forEach((resolve) => resolve());
+    }
   }
 
   private cancelRunning(): void {
@@ -141,6 +163,7 @@ export class Scheduler {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.startWhenReady();
+      this.notifyIdle();
     }, ms);
   }
 
