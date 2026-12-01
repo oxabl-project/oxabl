@@ -528,6 +528,7 @@ The extension reads the Progress documentation for you, in the editor. It sends 
 - **The tree.** The **ABL Documentation** view in the Explorer shows the table of contents of the version, once you load it. It reads the saved copy and sends nothing.
 - **Search.** **oxabl: Search the Documentation** finds a keyword, a class, a member or a message number as you type, with one typo allowed, from the saved table of contents. It works offline once the table is saved.
 - **Compiler messages.** For a problem from **oxabl: Check Syntax with the Compiler** that has a message number, the quick fix **Open the documentation for message N** looks for the number in the table of contents of the version. Progress documents the messages in a manual that its API does not serve, so there is usually no page: the view then says so and offers the search.
+- **Hover.** Hover on a built-in shows its title and the link. Once you have opened its page in the view, hover also shows the first sentence of the saved page. Hover never fetches a page. `oxabl.docs.hover` turns the line off.
 - **Offline.** A saved page shows with a note when the site cannot be reached. A page that is not saved says that the view is offline and keeps a link to the website.
 - **The cache.** A saved page is requested again after `oxabl.docs.cacheDays` days. The cache holds at most 64 MiB. **oxabl: Clear the Documentation Cache** empties it.
 
@@ -883,6 +884,7 @@ itself once a day when you run it.
 
 | `oxabl.docs.enable` | `true` | Show the ABL Documentation view in the Explorer. The commands work with it off. |
 | `oxabl.docs.version` | `auto` | The OpenEdge version of the documentation: `auto` (the `proversion` of the project), `12.2`, `12.8` or `13`. |
+| `oxabl.docs.hover` | `true` | Show one line of a saved documentation page in the hover of a built-in. Hover never fetches a page. |
 | `oxabl.docs.cacheDays` | `30` | Days before a saved page or table of contents is requested again. |
 
 Lint and style rules are not VS Code settings. They live in `oxabl.toml`.

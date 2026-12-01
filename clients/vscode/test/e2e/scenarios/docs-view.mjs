@@ -99,6 +99,19 @@ async function focusMain(page) {
   }
 }
 
+/** The text of the hover widget after "Show or Focus Hover" at 1-based `line`, `col`; empty when none shows. */
+async function hoverText(page, line, col) {
+  await focusMain(page);
+  await moveTo(page, line, col);
+  await runCommand(page, "Show or Focus Hover");
+  await until("a hover", async () => (await rows(page, ".monaco-hover-content")).some((t) => t.includes("Progress documentation")), 60_000);
+  await sleep(1500);
+  const text = (await rows(page, ".monaco-hover-content")).join(" | ");
+  await page.keyboard.press("Escape");
+  await sleep(500);
+  return text;
+}
+
 /** Put the cursor on 1-based `line`, `col` of the active editor. */
 async function moveTo(page, line, col) {
   await page.keyboard.press("Control+G");
@@ -154,6 +167,13 @@ export async function docsView(ctx) {
     check(`${name}: the language is ABL`, lang.ok, `status bar shows ${lang.seen}`);
     check(`${name}: no request goes out before a person opens a page`, docs.requests.length === 0, docs.requests.join(" | "));
 
+    // Hover on a built-in: with no saved page it shows the title and the link and sends no request.
+    const sub = lineCol(MAIN, "SUBSTRING(", 2);
+    const before = await hoverText(page, sub.line, sub.col);
+    check(`${name}: hover shows the title and the link`, before.includes("SUBSTRING function") && before.includes("Progress documentation"), before);
+    check(`${name}: hover shows no description before the page is saved`, !before.includes("Synthetic text"), before);
+    check(`${name}: hover sends no request`, docs.requests.length === 0, docs.requests.join(" | "));
+
     /** F1 at `needle` of main.p: the page that the fake server must be asked for, and the tab it opens. */
     const openAt = async (needle, into, expectPaths, tab) => {
       await focusMain(page);
@@ -179,6 +199,11 @@ export async function docsView(ctx) {
     };
 
     await openAt("SUBSTRING(", 2, [`/bundle/${REF}/page/SUBSTRING-function.html`], "SUBSTRING function");
+    // With the page saved, hover shows one line of it, still with no request.
+    const saved = docs.requests.length;
+    const after = await hoverText(page, sub.line, sub.col);
+    check(`${name}: hover shows the first sentence of the saved page`, after.includes("Synthetic text for SUBSTRING function."), after);
+    check(`${name}: hover on a saved page sends no request`, docs.requests.length === saved, docs.requests.slice(saved).join(" | "));
     await openAt("NAME.", 1, [`/bundle/${REF}/page/NAME-attribute.html`], "NAME attribute");
     await openAt("Progress.Lang.Object NO-UNDO", 2, [`/bundle/${REF}/page/Progress.Lang.Object-class.html`], "Progress.Lang.Object");
 

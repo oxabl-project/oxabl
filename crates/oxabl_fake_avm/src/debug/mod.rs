@@ -13,12 +13,17 @@
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
-//! it looks for the program, when it is a name and not a file, and for the files that it runs.
+//! it looks for the program, when it is a name and not a file, and for the files that it runs. The fake expands no include: a line with the comment
+//! `FAKE-INCLUDE <name>` makes `STACK-IDE` report that file, beside the source, as the file of the line.
 
+mod data;
+mod declare;
+mod inspect;
 mod machine;
 mod server;
 mod source;
 mod statement;
+mod val;
 mod wire;
 
 use std::path::PathBuf;

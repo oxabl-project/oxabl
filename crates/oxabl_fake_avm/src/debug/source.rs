@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use super::declare::Decls;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitKind {
     /// The lines outside every procedure, method and constructor.
@@ -33,6 +35,7 @@ pub struct Source {
     unit_of: Vec<usize>,
     pub class_name: Option<String>,
     pub base_class: Option<String>,
+    pub decls: Decls,
 }
 
 /// The first word of a statement, in upper case.
@@ -76,6 +79,55 @@ fn is_declaration(word: &str) -> bool {
     )
 }
 
+// The first `.` outside quotes that ends a statement: it is followed by a blank or the end.
+fn statement_end(text: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, character)) = chars.next() {
+        match (quote, character) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '"' | '\'') => quote = Some(character),
+            (None, '.') if chars.peek().is_none_or(|(_, next)| next.is_whitespace()) => {
+                return Some(at + 1);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+// The `DEFINE` statements of a file, each with the unit that holds its first line. A statement
+// that goes on over several lines is joined.
+fn collect_decls(lines: &[String], unit_of: &[usize]) -> Decls {
+    let mut decls = Decls::default();
+    let mut at = 0;
+    while at < lines.len() {
+        let text = lines[at].trim();
+        let unit = unit_of.get(at).copied().unwrap_or(0);
+        if matches!(first_word(text).as_str(), "METHOD" | "CONSTRUCTOR") {
+            decls.add_header(text, unit);
+        }
+        if !matches!(first_word(text).as_str(), "DEFINE" | "DEF") {
+            at += 1;
+            continue;
+        }
+        let mut statement = String::new();
+        let mut last = at;
+        for (next, line) in lines.iter().enumerate().skip(at) {
+            last = next;
+            statement.push(' ');
+            statement.push_str(line.trim());
+            if let Some(end) = statement_end(&statement) {
+                statement.truncate(end);
+                break;
+            }
+        }
+        decls.add(&statement, unit);
+        at = last + 1;
+    }
+    decls
+}
+
 /// What the scan of a file keeps between lines.
 #[derive(Default)]
 struct Scan {
@@ -105,13 +157,28 @@ impl Source {
             unit_of: Vec::new(),
             class_name: None,
             base_class: None,
+            decls: Decls::default(),
         };
         let mut scan = Scan::default();
         for number in 1..=source.lines.len() {
             let line = source.lines[number - 1].clone();
             source.scan_line(&mut scan, number, &line);
         }
+        source.decls = collect_decls(&source.lines, &source.unit_of);
         source
+    }
+
+    /// The file that a stop on line `number` reports as the file of its line: the include named
+    /// by `FAKE-INCLUDE <name>` in a comment of that line, as a path beside this file. The fake
+    /// expands no include, so a program says where a line would be.
+    pub fn include_of(&self, number: u32) -> Option<String> {
+        let text = self
+            .lines
+            .get(usize::try_from(number).ok()?.checked_sub(1)?)?;
+        let (_, rest) = text.split_once("FAKE-INCLUDE")?;
+        let name = rest.split_whitespace().next()?;
+        let dir = Path::new(&self.path).parent()?;
+        Some(dir.join(name).to_string_lossy().into_owned())
     }
 
     fn scan_line(&mut self, scan: &mut Scan, number: usize, line: &str) {

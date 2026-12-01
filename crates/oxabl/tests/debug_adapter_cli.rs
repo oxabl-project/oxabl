@@ -11,41 +11,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::dap::{Dap, frame};
+use common::dap::{Dap, Project, frame};
 use common::fake_avm;
 use serde_json::{Value, json};
-use tempfile::TempDir;
-
-/// The programs of `tests/fixtures/debug`, copied into a directory of their own.
-struct Project {
-    dir: TempDir,
-}
-
-impl Project {
-    fn new() -> Project {
-        let dir = TempDir::new().expect("a temporary directory");
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debug");
-        for entry in fs::read_dir(source).expect("the fixtures") {
-            let entry = entry.expect("an entry");
-            fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("a copy");
-        }
-        Project { dir }
-    }
-
-    fn path(&self, name: &str) -> String {
-        self.dir.path().join(name).to_string_lossy().into_owned()
-    }
-
-    fn launch_arguments(&self, program: &str) -> Value {
-        json!({
-            "command": [fake_avm().to_string_lossy(), "-p", "{wrapper}"],
-            "program": self.path(program),
-            "cwd": self.dir.path().to_string_lossy(),
-            "wrapperPath": self.path("oxabl_debug_wrapper.p"),
-            "startTimeoutSeconds": 20,
-        })
-    }
-}
 
 /// Initializes, launches `program` and waits for the `initialized` event.
 fn launch(dap: &mut Dap, project: &Project, program: &str) {
@@ -357,17 +325,6 @@ fn stop_on_entry_stops_before_the_first_statement() {
     let next = step(&mut dap, "next");
     assert_eq!(next["reason"], "step");
     assert_eq!(stack(&mut dap), [frame("main.p", "main.p", 16)]);
-    dap.disconnect();
-}
-
-#[test]
-fn scopes_and_variables_are_empty_until_variables_are_served() {
-    let project = Project::new();
-    let mut dap = Dap::spawn();
-    launch(&mut dap, &project, "main.p");
-    run_to(&mut dap, &project, "main.p", 16);
-    let scopes = dap.ok("scopes", json!({"frameId": 1}));
-    assert_eq!(scopes["scopes"], json!([]));
     dap.disconnect();
 }
 

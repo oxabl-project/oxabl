@@ -433,6 +433,11 @@
           "minimum": 1,
           "maximum": 365,
           "description": "How many days a page or a table of contents of the documentation stays in the local cache before the view asks the Progress documentation site again. A page that cannot be refreshed is shown from the cache with a note."
+        },
+        "oxabl.docs.hover": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show one line of description in the hover of a built-in, from a page of the documentation view that is already saved on this machine. Hover never fetches a page."
         }
       }
     },

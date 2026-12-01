@@ -1,7 +1,7 @@
 //! The frames of the debug protocol as the fake writes them. Written from
 //! `docs/design/debugger.md`: it shares no code with `oxabl_debug`.
 
-use super::machine::Machine;
+use super::machine::{Frame, Machine};
 use super::source::UnitKind;
 
 /// One breakpoint the fake holds. `line` is where the fake set it.
@@ -35,7 +35,28 @@ fn base_name(path: &str) -> &str {
 
 /// `MSG_LISTING` for the file of the top frame, with the breakpoints of that file.
 pub fn listing(machine: &Machine, breakpoints: &[Breakpoint]) -> String {
-    let frame = machine.top();
+    listing_of(machine, machine.top(), breakpoints)
+}
+
+/// The listing that `up` and `down` answer with: the file of the selected frame and its line.
+/// `None` is the wrapper, which is a file that the model has no source of.
+pub fn listing_of_selected(
+    machine: &Machine,
+    ctx: Option<usize>,
+    wrapper: &str,
+    breakpoints: &[Breakpoint],
+) -> String {
+    match ctx.and_then(|ctx| machine.stack.get(ctx)) {
+        Some(frame) => listing_of(machine, frame, breakpoints),
+        None => format!(
+            "MSG_LISTING;{wrapper};{} (LOCAL);{wrapper};{};0;5\0",
+            base_name(wrapper),
+            listing_id(wrapper)
+        ),
+    }
+}
+
+fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> String {
     let path = &machine.source(frame.source).path;
     let mine: Vec<&Breakpoint> = breakpoints
         .iter()
@@ -83,11 +104,14 @@ pub fn interrupted_status(machine: &Machine) -> String {
     )
 }
 
-/// `STACK-IDE`: the wrapper frame, then the frames of the program, oldest first.
-pub fn stack(machine: &Machine, wrapper: &str) -> String {
-    let mut text =
-        format!("STACK-IDE;\nN;5;*LOCAL*;N;{wrapper};{wrapper};*NO_LABEL*;{wrapper};5;\n");
-    let last = machine.stack.len().saturating_sub(1);
+/// `STACK-IDE`: the wrapper frame, then the frames of the program, oldest first. The row of the
+/// selected frame, counted from the newest, has the flag `Y`.
+pub fn stack(machine: &Machine, wrapper: &str, selected: usize) -> String {
+    let depth = machine.stack.len();
+    let wrapper_flag = if selected >= depth { "Y" } else { "N" };
+    let mut text = format!(
+        "STACK-IDE;\n{wrapper_flag};5;*LOCAL*;N;{wrapper};{wrapper};*NO_LABEL*;{wrapper};5;\n"
+    );
     for (index, frame) in machine.stack.iter().enumerate() {
         let source = machine.source(frame.source);
         let unit = &source.units[frame.unit];
@@ -96,11 +120,17 @@ pub fn stack(machine: &Machine, wrapper: &str) -> String {
             _ => ("Y", unit.name.as_str()),
         };
         let program = source.class_name.as_deref().unwrap_or(&source.path);
+        let line_file = source
+            .include_of(frame.line)
+            .unwrap_or_else(|| source.path.clone());
         text.push_str(&format!(
-            "{};{};*LOCAL*;{internal};{};{program};{name};{};{};\n",
-            if index == last { "Y" } else { "N" },
+            "{};{};*LOCAL*;{internal};{};{program};{name};{line_file};{};\n",
+            if depth - 1 - index == selected {
+                "Y"
+            } else {
+                "N"
+            },
             frame.line,
-            source.path,
             source.path,
             frame.line
         ));

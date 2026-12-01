@@ -3,13 +3,18 @@
 //! transcript that a failed wait prints.
 
 use std::collections::VecDeque;
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::fake_avm;
 
 /// The longest a test waits for one message.
 pub const WAIT: Duration = Duration::from_secs(30);
@@ -293,4 +298,35 @@ impl Drop for Dap {
 /// A frame as `Dap::frames` gives it.
 pub fn frame(name: &str, file: &str, line: u64) -> (String, String, u64) {
     (name.to_string(), file.to_string(), line)
+}
+
+/// The programs of `tests/fixtures/debug`, copied into a directory of their own.
+pub struct Project {
+    pub dir: TempDir,
+}
+
+impl Project {
+    pub fn new() -> Project {
+        let dir = TempDir::new().expect("a temporary directory");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debug");
+        for entry in fs::read_dir(source).expect("the fixtures") {
+            let entry = entry.expect("an entry");
+            fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("a copy");
+        }
+        Project { dir }
+    }
+
+    pub fn path(&self, name: &str) -> String {
+        self.dir.path().join(name).to_string_lossy().into_owned()
+    }
+
+    pub fn launch_arguments(&self, program: &str) -> Value {
+        json!({
+            "command": [fake_avm().to_string_lossy(), "-p", "{wrapper}"],
+            "program": self.path(program),
+            "cwd": self.dir.path().to_string_lossy(),
+            "wrapperPath": self.path("oxabl_debug_wrapper.p"),
+            "startTimeoutSeconds": 20,
+        })
+    }
 }

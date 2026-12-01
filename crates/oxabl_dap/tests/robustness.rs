@@ -6,6 +6,9 @@ use std::io::{BufReader, Cursor};
 use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::vars::format::VALUE_CHARS_MAX;
+use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, HANDLES_MAX, Handles, items_of_reply, validate};
+use oxabl_debug::{Encoding, parse_frame};
 
 struct Generator(u64);
 
@@ -81,5 +84,85 @@ fn garbage_and_damaged_requests_never_panic() {
             }
         }
         drive(&bytes);
+    }
+}
+
+// Frames as the AVM writes them (observed on 12.8.9, with synthetic names and values).
+const REPLIES: [&str; 8] = [
+    "MSG_VARIABLES;\niCount;INTEGER;?;V;0;RW;1;\ncText;CHARACTER;?;V;0;RW;\u{12}12\"alpha;beta\";\naInt;INTEGER;?;V;3;R;[3];\naDyn;INTEGER;?;V;-32767;R;[2];\noHolder;Progress.Lang.Object;Holder;V;0;R;1002  (Class Holder);\nrRaw;RAW;?;V;0;R;00 00 e8 17 ...;\n",
+    "MSG_PARAMETERS;\nINPUT;ipName;CHARACTER;0;RW;\u{12}5\"abc\";\nINPUT TABLE;ttOrder;UNKNOWN;0;R;...;\nOUTPUT DATASET;dsOrder;UNKNOWN;0;R;...;\nBUFFER;pBuf;UNKNOWN;0;R;...;\n",
+    "MSG_BUFFERS;\nttOrder;IMPLICIT TEMP-TABLE ;\nbOrder;EXPLICIT TEMP-TABLE (for ttOrder);\n",
+    "MSG_FIELDS;ttOrder;\nordNum;INTEGER;RW;2;\nordName;CHARACTER;RW;\u{12}8\"second\";\nordAmt;DECIMAL;R;** Unavailable **;\n",
+    "MSG_CLASSINFO;0;oHolder;Holder;Y;HolderBase;V;Tag;CHARACTER;1;RW;\u{12}5\"tag\";V;Sizes;INTEGER;1;R;[2];V;Inner;HolderBase;1;R;1003  (Class HolderBase);\n",
+    "MSG_ARRAY;aInt;\n1;W;10;\n2;W;20;\n3;W;?;\n",
+    "MSG_WATCHPOINTS;\n1;oHolder:Inner;DECIMAL;0;R;1003  (Class HolderBase);\n2;aInt[2];INTEGER;0;RW;20;\n3;x;UNKNOWN;0;R;** Unavailable **;\n",
+    "MSG_ARRAY_ERR;aNo is not an array, is not in scope, or is ambiguous;\n",
+];
+
+// Every frame that parses is shown without a panic, within the bounds of the view.
+fn show(bytes: &[u8]) {
+    for encoding in [Encoding::Utf8, Encoding::Latin1] {
+        let Ok(reply) = parse_frame(bytes, encoding) else {
+            continue;
+        };
+        let mut handles = Handles::default();
+        for item in items_of_reply(&reply) {
+            let shown = item.to_json(&mut handles, 0);
+            let value = shown["value"].as_str().unwrap_or("");
+            assert!(value.chars().count() <= VALUE_CHARS_MAX + 1, "{value:?}");
+            assert!(shown["variablesReference"].as_i64().is_some_and(|r| r >= 0));
+        }
+        assert!(handles.len() <= HANDLES_MAX);
+    }
+}
+
+#[test]
+fn damaged_replies_never_break_the_variables_view() {
+    let mut random = Generator(0x2545_f491_4f6c_dd1d);
+    for _ in 0..4000 {
+        let mut bytes = REPLIES[random.below(REPLIES.len())].as_bytes().to_vec();
+        for _ in 0..=random.below(4) {
+            if bytes.is_empty() {
+                break;
+            }
+            let at = random.below(bytes.len());
+            match random.below(4) {
+                0 => bytes[at] = u8::try_from(random.below(256)).unwrap(),
+                1 => bytes.truncate(at),
+                2 => bytes.insert(at, b';'),
+                _ => {
+                    let piece = bytes[at..].to_vec();
+                    bytes.extend(piece);
+                }
+            }
+        }
+        show(&bytes);
+    }
+    for frame in REPLIES {
+        show(frame.as_bytes());
+    }
+}
+
+#[test]
+fn an_expression_that_passes_is_a_reference_and_nothing_else() {
+    // The characters of every expression that the adapter sends to the AVM.
+    let alphabet: Vec<char> = "abcZ_-$&%#09:.[]() ;=\"'+,<>@\n\0\u{e9}*".chars().collect();
+    let mut random = Generator(0x1234_5678_9abc_def1);
+    for _ in 0..20_000 {
+        let length = random.below(24);
+        let text: String = (0..length)
+            .map(|_| alphabet[random.below(alphabet.len())])
+            .collect();
+        if let Ok(checked) = validate(&text) {
+            assert!(!checked.is_empty() && checked.chars().count() <= EXPRESSION_CHARS_MAX);
+            assert!(
+                checked
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_-$&%#:.[]".contains(c)),
+                "{checked:?}"
+            );
+            // The brackets are balanced and are not nested.
+            assert!(checked.matches('[').count() == checked.matches(']').count());
+        }
     }
 }
