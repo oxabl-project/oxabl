@@ -1,0 +1,8 @@
+MESSAGE "slow started".
+PAUSE 1.
+PAUSE 1.
+PAUSE 1.
+DEFINE VARIABLE i AS INTEGER NO-UNDO.
+i = 1.
+PAUSE 1.
+i = 2.

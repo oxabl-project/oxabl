@@ -86,4 +86,31 @@ for name, texts in streams.items():
     for control in (0x41, 0x04):
         body = b"".join(t.encode("utf-8") + b"\0" for t in texts)
         (reply / f"seed-{name}-{control:02x}").write_bytes(bytes([control]) + body)
+
+# dap: one control byte (piece size), then DAP messages: valid requests, a request with the wrong
+# types, two messages in one stream, and header damage.
+dap = Path(sys.argv[1]) / "dap"
+dap.mkdir(parents=True, exist_ok=True)
+import json
+def message(body):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return b"Content-Length: %d\r\n\r\n" % len(raw) + raw
+requests = [
+    {"seq": 1, "type": "request", "command": "initialize", "arguments": {"adapterID": "oxabl"}},
+    {"seq": 2, "type": "request", "command": "launch", "arguments": {
+        "command": ["_progres", "-b", "-p", "{wrapper}"], "program": "/w/a.p", "propath": ["/w"],
+        "env": {"A": "b"}, "stopOnEntry": True, "port": 4000, "encoding": "latin1"}},
+    {"seq": 3, "type": "request", "command": "attach", "arguments": {"host": "h", "port": 70000}},
+    {"seq": 4, "type": "request", "command": "setBreakpoints", "arguments": {
+        "source": {"path": "/w/a.p"}, "breakpoints": [{"line": 3}, {"line": -1}], "lines": [1]}},
+    {"seq": 5, "type": "request", "command": "stackTrace", "arguments": {"threadId": 1, "levels": "x"}},
+    {"seq": 6, "type": "response"},
+    {"seq": "7", "type": "request", "command": 8},
+]
+for n, req in enumerate(requests):
+    (dap / f"seed-request-{n}").write_bytes(bytes([0x07]) + message(req))
+(dap / "seed-two").write_bytes(bytes([0x01]) + message(requests[0]) + message(requests[3]))
+(dap / "seed-not-json").write_bytes(bytes([0x03]) + message(b"{not json"))
+(dap / "seed-no-length").write_bytes(bytes([0x03]) + b"Content-Type: x\r\n\r\n{}")
+(dap / "seed-huge-length").write_bytes(bytes([0x03]) + b"Content-Length: 99999999999\r\n\r\n")
 PY

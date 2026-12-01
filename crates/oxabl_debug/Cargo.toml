@@ -5,7 +5,6 @@ edition = "2024"
 license = "MIT"
 description = "Client for the classic AVM debug protocol: framing, typed commands and replies, and a debug session"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_debug"
-publish = false
 
 # std only, on purpose: the client sits below the debug adapter and carries no
 # salsa, no daemon and no other oxabl crate (docs/design/debugger.md).

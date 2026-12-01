@@ -203,7 +203,17 @@ fn the_visible_surface_is_exactly_the_user_facing_commands() {
     assert_eq!(
         listed,
         vec![
-            "check", "explain", "format", "fix", "lsp", "mcp", "schema", "skill", "run", "build",
+            "check",
+            "explain",
+            "format",
+            "fix",
+            "lsp",
+            "mcp",
+            "debug-adapter",
+            "schema",
+            "skill",
+            "run",
+            "build",
             "help"
         ],
         "the advertised surface must not grow, got:\n{help}"
