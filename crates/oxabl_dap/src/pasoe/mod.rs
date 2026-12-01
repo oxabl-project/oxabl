@@ -49,6 +49,10 @@ pub struct Request<'a> {
     /// The SHA-256 of `openedge.properties` that the person was shown. When it is set and the
     /// file read now has another hash, the read fails.
     pub expect_sha256: Option<&'a str>,
+    /// The `-pf` files that the person was shown: the path of each, with its SHA-256 or `None`
+    /// for a file that was not read. When it is set, the files that the read finds must be
+    /// these, with the same hashes, the same unread files and no other.
+    pub expect_parameter_files: Option<&'a BTreeMap<String, Option<String>>>,
 }
 
 /// A variable that a value used, and where its value came from.
@@ -115,7 +119,62 @@ pub fn resolve(request: &Request<'_>) -> Result<Agent, String> {
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("cannot read {shown}: it is not UTF-8 text"))?;
     let properties = properties::parse(&text).map_err(|why| format!("{shown}: {why}"))?;
-    from_properties(&properties, request, &file, sha256).map_err(|why| format!("{shown}: {why}"))
+    let agent = from_properties(&properties, request, &file, sha256)
+        .map_err(|why| format!("{shown}: {why}"))?;
+    if let Some(expected) = request.expect_parameter_files {
+        check_parameter_files(&agent.parameter_files, expected)?;
+    }
+    Ok(agent)
+}
+
+// The `-pf` files that the read found against the ones that were shown for approval. A file that
+// was shown as read and is unread now, one that was shown as unread and is read now, a changed
+// hash, a file that was not shown and a file that is no longer named all stop the launch: what
+// the person approved is not what the AVM would read.
+fn check_parameter_files(
+    found: &[ParameterFile],
+    expected: &BTreeMap<String, Option<String>>,
+) -> Result<(), String> {
+    const AGAIN: &str = "it changed after the question. Start the launch again";
+    for file in found {
+        let Some(shown) = expected.get(&file.path) else {
+            return Err(format!(
+                "the -pf file {} of the agent was not shown for approval: {AGAIN}",
+                file.path
+            ));
+        };
+        match (shown, file.sha256.as_deref()) {
+            (Some(was), Some(now)) if was == now => {}
+            (Some(was), Some(now)) => {
+                return Err(format!(
+                    "the -pf file {} of the agent is not the file that was shown for approval \
+                     (its SHA-256 is {now}, not {was}): {AGAIN}",
+                    file.path
+                ));
+            }
+            (Some(_), None) => {
+                return Err(format!(
+                    "the -pf file {} of the agent was shown as read and cannot be read now: {AGAIN}",
+                    file.path
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(format!(
+                    "the -pf file {} of the agent was shown as not read and is read now: {AGAIN}",
+                    file.path
+                ));
+            }
+            (None, None) => {}
+        }
+    }
+    for path in expected.keys() {
+        if !found.iter().any(|file| &file.path == path) {
+            return Err(format!(
+                "the -pf file {path} was shown for approval and the agent does not name it now: {AGAIN}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn check_variables(variables: &BTreeMap<String, String>) -> Result<(), String> {

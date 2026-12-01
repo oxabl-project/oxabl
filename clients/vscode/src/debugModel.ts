@@ -30,6 +30,8 @@ export interface PasoeConfig {
   variables?: Record<string, string>;
   /** The SHA-256 of `openedge.properties` that the person approved: the adapter refuses a file that changed since. */
   expectSha256?: string;
+  /** The `-pf` files of the agent that the person approved: the SHA-256 of each, or `null` for a file that was not read. The adapter refuses other files. */
+  expectParameterFiles?: Record<string, string | null>;
 }
 
 /** What `oxabl debug-adapter --read-pasoe` read from the instance: the agent of one ABL application. */
@@ -123,7 +125,7 @@ function checkPasoe(config: DebugConfig): string | undefined {
   if (typeof pasoe !== "object" || pasoe === null || Array.isArray(pasoe)) {
     return '"pasoe" of the launch configuration must be an object with "instance" and "application".';
   }
-  const known = ["instance", "application", "avmInstance", "variables", "expectSha256"];
+  const known = ["instance", "application", "avmInstance", "variables", "expectSha256", "expectParameterFiles"];
   const unknown = Object.keys(pasoe).find((key) => !known.includes(key));
   if (unknown !== undefined) {
     return `"pasoe" of the launch configuration has a field that is not known: ${unknown}. The fields are ${known.join(", ")}.`;
@@ -144,6 +146,13 @@ function checkPasoe(config: DebugConfig): string | undefined {
   if (fields.expectSha256 !== undefined && (!isString(fields.expectSha256) || !/^[0-9a-f]{64}$/.test(fields.expectSha256))) {
     return '"pasoe.expectSha256" must be the SHA-256 of openedge.properties, as 64 lower case hex digits.';
   }
+  const files = fields.expectParameterFiles;
+  if (
+    files !== undefined &&
+    (typeof files !== "object" || files === null || Array.isArray(files) || !Object.values(files).every((hash) => hash === null || (isString(hash) && /^[0-9a-f]{64}$/.test(hash))))
+  ) {
+    return '"pasoe.expectParameterFiles" must be a table from a -pf path to its SHA-256 (64 lower case hex digits), or to null for a file that was not read.';
+  }
   return undefined;
 }
 
@@ -152,6 +161,15 @@ const isPasoe = (value: unknown): value is PasoeConfig =>
 
 /** The `pasoe` field of a configuration that `checkConfig` accepted. */
 export const pasoeOf = (config: DebugConfig): PasoeConfig | undefined => (config.pasoe === undefined ? undefined : (config.pasoe as PasoeConfig));
+
+/**
+ * The `-pf` files of the agent as the question showed them, for the adapter to compare at launch: the
+ * hash of each file that the binary read, and `null` for each that it could not read. A file that was
+ * read and has no hash is shown as `null`, so the adapter, which reads it, refuses the launch.
+ */
+export function parameterFilesShown(agent: PasoeAgent): Record<string, string | null> {
+  return Object.fromEntries(agent.parameterFiles.map((file) => [file.path, file.readable && file.sha256 !== undefined ? file.sha256 : null]));
+}
 
 /** The arguments of `oxabl debug-adapter` that read the agent that a `pasoe` field names. */
 export function readPasoeArgs(pasoe: PasoeConfig): string[] {
@@ -231,8 +249,9 @@ function isContainerExec(command: string[]): boolean {
  * that the derivation added to a container command; no other word is that word. `agentPropath` says
  * that the PROPATH and the connections come from an agent (the `pasoe` field): a container command
  * needs the `{propath}` word whatever oxabl.toml gives, and the `-pf` and `-db` words of the
- * command are left out (`dropped` lists them), because the AVM keeps the first connection of a
- * database and only warns about a second, so the command's connection would win over the agent's.
+ * command and a `PROSTARTUP` (in the command or in `env`) are left out (`dropped` lists them), because
+ * the AVM keeps the first connection of a database and only warns about a second, so the command's
+ * connection would win over the agent's. A word that would still reach the agent's databases is an error.
  */
 export function derivedFields(
   launch: Launch,
@@ -247,14 +266,24 @@ export function derivedFields(
     };
   }
   const mapped = launch.command.map((word, index) => (index === at ? "{wrapper}" : word));
-  const { command, dropped } = agentPropath ? withoutConnections(mapped) : { command: mapped, dropped: [] };
+  const left = agentPropath ? withoutConnections(mapped) : { command: mapped, dropped: [] };
+  if ("error" in left) {
+    return { error: left.error };
+  }
+  const { command, dropped } = left;
   // The variables of the process stay on this machine when the AVM runs behind `docker exec`.
   let propathWordAt: number | undefined;
   if (isContainerExec(command) && (launch.propath.length > 0 || agentPropath)) {
     command.splice(2, 0, "-e", "PROPATH={propath}");
     propathWordAt = 3;
   }
-  const { PROPATH: _propath, ...env } = launch.env;
+  const { PROPATH: _propath, ...environment } = launch.env;
+  // A PROSTARTUP file connects its databases before the agent's, as a -pf of the command does.
+  const { PROSTARTUP: startup, ...withoutStartup } = environment;
+  if (agentPropath && startup !== undefined) {
+    dropped.push(`PROSTARTUP=${startup}`);
+  }
+  const env = agentPropath ? withoutStartup : environment;
   // With an agent, the PROPATH is the agent's: the PROPATH of oxabl.toml is not part of the session.
   const fields: DebugConfig = agentPropath ? { command, cwd: launch.cwd, env } : { command, cwd: launch.cwd, env, propath: launch.propath };
   if ("class" in target) {
@@ -270,13 +299,21 @@ export function derivedFields(
 /** The words that open a connection and take a value or not, as the AVM reads them after `-db`. */
 const CONNECTION_VALUE_WORDS = ["-H", "-S", "-N", "-ld"];
 const CONNECTION_FLAG_WORDS = ["-1", "-RO"];
+/** Words that can follow a `-db` and are not options of its connection. */
+const NOT_CONNECTION_WORDS = ["-b", "-q", "-p", "-pf", "-db", "-param", "-debugReady"];
+/** The user and the password of a connection: the AVM gives an option that comes before a `-db` to that connection. */
+const USER_WORDS = ["-U", "-P"];
 
 /**
- * The command without its `-pf <file>` and `-db <name> [options]` words, and what was left out, each
- * as the text that it had. A `-pf` file can hold other parameters than connections; the agent's own
- * parameters replace them.
+ * The command without its `-pf <file>` and `-db <name> [options]` words, and without a `PROSTARTUP`
+ * (a word `PROSTARTUP=<file>`, with the `-e` before it), and what was left out, each as the text
+ * that it had. A `-pf` file can hold other parameters than connections; the agent's own parameters
+ * replace them. The AVM gives the options that come before a `-db` to that connection (a real 12.8
+ * AVM lists `-ct 11` before `-db` in `DBPARAM` of the first database), so an option of the dropped
+ * `-db` that this list does not know, and a `-U` or `-P` anywhere, would reach the agent's first
+ * database: the result is an error, and nothing is guessed.
  */
-export function withoutConnections(command: string[]): { command: string[]; dropped: string[] } {
+export function withoutConnections(command: string[]): { command: string[]; dropped: string[] } | { error: string } {
   const kept: string[] = [];
   const dropped: string[] = [];
   for (let at = 0; at < command.length; at++) {
@@ -284,6 +321,13 @@ export function withoutConnections(command: string[]): { command: string[]; drop
     if (word === "-pf" && at + 1 < command.length) {
       dropped.push(`-pf ${command[at + 1]}`);
       at += 1;
+    } else if (word === "-e" && command[at + 1]?.startsWith("PROSTARTUP=")) {
+      dropped.push(command[at + 1]);
+      at += 1;
+    } else if (word.startsWith("PROSTARTUP=")) {
+      dropped.push(word);
+    } else if (USER_WORDS.includes(word)) {
+      return { error: `the command of oxabl.toml has ${word}: the AVM gives the options that come before a -db to that connection, so it would reach the first database of the agent. Set "command" in the launch configuration.` };
     } else if (word === "-db" && at + 1 < command.length) {
       const start = at;
       at += 1;
@@ -293,6 +337,10 @@ export function withoutConnections(command: string[]): { command: string[]; drop
           at += 1;
         } else if (CONNECTION_VALUE_WORDS.includes(next) && at + 2 < command.length) {
           at += 2;
+        } else if (next.startsWith("-") && !NOT_CONNECTION_WORDS.includes(next)) {
+          return {
+            error: `the -db of the command of oxabl.toml has the option ${next}, which the extension does not know. Left in the command it would apply to the first database of the agent. Move it into a -pf file, or set "command" in the launch configuration.`,
+          };
         } else {
           break;
         }
@@ -570,7 +618,7 @@ export function debugApprovalText(
     ...(mapped.length === 0 ? [] : [`path map (this machine -> the AVM, which changes the program that runs): ${mapped.join("; ")}`]),
   ];
   const why = unverified.length === 0 ? "" : `\n\nIt asks again at every launch: ${unverified.map(visible).join(" ")}`;
-  const read = agent === undefined ? "" : `${agentText(agent, rawCommand, dropped)}\n\n`;
+  const read = agent === undefined ? "" : `${agentText(agent, rawCommand, dropped, effectiveEnv(config))}\n\n`;
   return {
     message: `Debug with this command from ${source}?`,
     detail:
@@ -586,7 +634,7 @@ export function debugApprovalText(
  * parameters (the value of `-P` hidden), the connections, the `-pf` files and the notes. The command
  * line below it ends with the same startup parameters.
  */
-export function agentText(agent: PasoeAgent, command: string[] = [], dropped: string[] = []): string {
+export function agentText(agent: PasoeAgent, command: string[] = [], dropped: string[] = [], env: Record<string, string> = {}): string {
   const lines = [
     `The PASOE agent of ${visible(agent.application)} (session manager ${visible(agent.sessionManager)}), read from ${visible(agent.file)}. The reader only reads: it starts, stops and changes nothing in the instance, and it does not attach to the agent.`,
     `agent PROPATH (${visible(agent.propathFrom)}, after the propath entries of the configuration): ${agent.propath.map(visible).join(", ")}`,
@@ -604,6 +652,17 @@ export function agentText(agent: PasoeAgent, command: string[] = [], dropped: st
   }
   if (command.some((word) => word === "-db" || word === "-pf")) {
     lines.push("The command of the configuration also holds -db or -pf, and they come before the agent's: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins.");
+  }
+  if (command.some((word) => word.includes("PROSTARTUP=")) || "PROSTARTUP" in env) {
+    lines.push("The configuration sets PROSTARTUP. The AVM reads a PROSTARTUP file before the command line, and keeps the first connection of a database, so a connection in that file wins over the agent's.");
+  }
+  if (command.some((word) => word === "-U" || word === "-P")) {
+    lines.push("The command of the configuration holds -U or -P before the agent's parameters: the AVM gives the options that come before a -db to that connection, so they can reach the first database of the agent.");
+  }
+  if (agent.parameterFiles.some((file) => !file.readable)) {
+    lines.push(
+      "A -pf file of the agent that this machine cannot read can hold -p. The AVM takes the last -p, and the agent's files come after the wrapper, so such a -p would run another program and the debugger would not stop. The -debugReady and -param of the debugger come after the files and win.",
+    );
   }
   return lines.join("\n");
 }

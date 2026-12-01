@@ -21,6 +21,7 @@ import {
   parameterFileClosure,
   parameterFilesOf,
   pasoeOf,
+  parameterFilesShown,
   PLACEHOLDER_PROGRAM,
   programFile,
   targetOf,
@@ -187,8 +188,8 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       return null;
     }
     if (agent !== undefined) {
-      // The adapter refuses a file that is not the one that the person was shown.
-      resolved = { ...resolved, pasoe: { ...pasoeOf(resolved), expectSha256: agent.fileSha256 } };
+      // The adapter refuses an instance file or a -pf file of the agent that is not the one that the person was shown.
+      resolved = { ...resolved, pasoe: { ...pasoeOf(resolved), expectSha256: agent.fileSha256, expectParameterFiles: parameterFilesShown(agent) } };
     }
     this.deps.log.info(`oxabl debug: ${commandLine({ command: resolved.command as string[], env: (resolved.env as Record<string, string>) ?? {} })}`);
     return resolved as vscode.DebugConfiguration;

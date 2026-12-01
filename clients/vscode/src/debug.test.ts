@@ -707,7 +707,30 @@ describe("a launch with the agent of a PASOE instance", () => {
 
   it("gives the adapter the hash of the instance file that the person was shown", async () => {
     const config = (await resolve(make())) as unknown as { pasoe: Record<string, unknown> };
-    expect(config.pasoe).toEqual({ ...pasoe(), expectSha256: "a".repeat(64) });
+    expect(config.pasoe).toEqual({ ...pasoe(), expectSha256: "a".repeat(64), expectParameterFiles: { [connect]: "1".repeat(64) } });
+  });
+
+  it("gives the adapter the state of each -pf file as the question showed it: the hash of a file that was read, null for one that was not", async () => {
+    writeBinary({
+      pasoe: {
+        agent: {
+          ...agent(),
+          parameterFiles: [
+            { path: connect, readable: true, sha256: "1".repeat(64) },
+            { path: "/in/the/container.pf", readable: false, why: "cannot open it" },
+          ],
+        },
+      },
+    });
+    const config = (await resolve(make())) as unknown as { pasoe: { expectParameterFiles: Record<string, string | null> } };
+    expect(config.pasoe.expectParameterFiles).toEqual({ [connect]: "1".repeat(64), "/in/the/container.pf": null });
+  });
+
+  it("refuses a command of oxabl.toml whose -db has an option that it does not know, before it asks", async () => {
+    writeBinary({ command: ["_progres", "-b", "-db", "main", "-U", "me", "-p", "a.p"], pasoe: { agent: agent() } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.questions).toHaveLength(0);
+    expect(state.messages.join("\n")).toContain("-U");
   });
 
   it("starts nothing when the person refuses", async () => {

@@ -738,17 +738,17 @@ as the agent of the application (an application that is not listed, a variable t
 A binary whose `debug-adapter --help` has no `--read-pasoe` gets "Update oxabl.". The derived configuration then has **no**
 `propath` (the PROPATH of `oxabl.toml` is not part of the session: the entries of `propath` in `launch.json` go in front of the agent's), a
 `docker exec` command still gets the `-e PROPATH={propath}` word, and the `-pf <file>` and `-db <name> [options]` words of the derived command are left
-out (`withoutConnections`): the AVM keeps the first connection of a database and only warns about a second, so the command's connection would win over the
-agent's. The question and the output channel list what was left out. A command of `launch.json` is not changed, and its question says that its connections win. The adapter reads the file again and does the launch; the
+out (`withoutConnections`), and so is a `PROSTARTUP` of `env`, of a `-e` pair or of a word: the AVM keeps the first connection of a database and only warns about a second, so the command's connection would win over the
+agent's. A `-db` of that command with an option that the extension does not know, and a `-U` or `-P`, are refused before the question, because the AVM gives the options that come before a `-db` to that connection ("PASOE code in a classic session" in the debugger design). The question and the output channel list what was left out. A command of `launch.json` is not changed, and its question says that its connections win. The adapter reads the file again and does the launch; the
 extension only shows what it read and keys the approval on it. `pasoe` is for a launch: an attach with `pasoe` is refused. The question
 adds a block with the file, the PROPATH (and where it came from), the startup parameters (the value of `-P` hidden), each database
 connection and its source, each `-pf` file (a file that this machine cannot read is named, and the question asks at every launch),
 the variables that were replaced and where their values came from, the `workDir` (shown, not used), the lines that were not
-understood, the words that were left out of the command, and a warning when the command still has `-db` or `-pf` words. Its command line ends with the startup parameters. The key
+understood, the words that were left out of the command, and a warning when the command still has `-db` or `-pf` words, a `PROSTARTUP` or a `-U`/`-P`, or when a `-pf` file of the agent is not read here. Its command line ends with the startup parameters. The key
 holds the `pasoe` field and everything the reader found, with the hash of `openedge.properties` and the hash of each `-pf` file that the binary read (the binary
 reads them, with a path under `avmInstance` mapped to `instance`; the extension never opens a path of the agent itself, because on this machine it could be another file), so a
 change of the file, of a PROPATH entry, of a connection or of a `-pf` file asks again. A `-pf` file that this machine cannot read makes the question come at every launch.
-After the person agrees, the extension gives the adapter the hash of the instance file as `pasoe.expectSha256`, and the launch fails when the file changed after the question.
+After the person agrees, the extension gives the adapter the hash of the instance file as `pasoe.expectSha256` and the state of each `-pf` file of the agent as `pasoe.expectParameterFiles` (the hash of a file that the binary read, `null` for one that it could not read), and the launch fails when the instance file or a `-pf` file changed after the question, a file that was not read is read now (or the reverse), or the agent names other files. The AVM reads the `-pf` files again when it starts, so the window between the adapter's read and the AVM's stays. A `-pf` file that this machine cannot read can hold a `-p`, which the AVM would take over the wrapper's: the question says so.
 
 **The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
 `remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
