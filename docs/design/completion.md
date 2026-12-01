@@ -1316,7 +1316,13 @@ document, none for nothing). A source with
 `oxabl-test: completion base prewarm made <uri>`, `not needed` or `evicted`
 when a job ends or a base is dropped; `OXABL-TEST-PANIC:completion.prewarm` and
 `OXABL-TEST-PANIC:completion.refresh` panic the job and the refresh after they
-claimed the document. `lex_parse_counts_lsp.rs`, `edit_waits_lsp.rs` and
+claimed the document. A source with `OXABL-TEST-COUNT:completion.prewarm-events`
+also logs `oxabl-test: completion prewarm queued <uri>` and `... held <uri>`,
+and a held job ends when the test makes the file `<path>.release`: a test that
+needs two held jobs waits for those lines and releases the jobs itself, and a
+test that counts bases asserts the bound (never more than 4 unread, the newest
+4 stay) and not the number of `evicted` lines, which depends on how the two
+workers run. `lex_parse_counts_lsp.rs`, `edit_waits_lsp.rs` and
 `open_burst_lsp.rs` also run with a client that declares completion.
 
 The budget is held in CI for the cheap contexts only (`completion_speed_lsp.rs`:

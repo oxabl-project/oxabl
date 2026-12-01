@@ -25,6 +25,12 @@ use crate::db::AnalysisConfig;
 /// does not wait for it. It also reports a finished job (`OXABL-TEST-COUNT`).
 pub const PREWARM_SITE: &str = "completion.prewarm";
 
+/// The count-marker site of the progress lines of a job: it makes a test build
+/// log `oxabl-test: completion prewarm queued <uri>` when a job is queued and
+/// `... held <uri>` when its hold begins, and a hold ends early when the file
+/// `<path>.release` exists, so a test waits on facts and not on time.
+pub const PREWARM_EVENTS_SITE: &str = "completion.prewarm-events";
+
 /// The most jobs that analyse at the same time.
 const MAX_RUNNING: usize = 2;
 
@@ -134,6 +140,7 @@ impl Bases {
         // The slot is what a finished job stores into: a close removes it.
         let opened = self.next_id();
         self.slots().entry(job.key.clone()).or_default().opened = opened;
+        log_event(&job.text, "queued", &job.key.document);
         if !self.prewarm.submit(job) {
             return;
         }
@@ -176,7 +183,12 @@ fn run(bases: &Arc<Bases>, job: PrewarmJob) {
     };
     let _claim = ClaimGuard::new(bases, &key, token);
     oxabl_common::hold_if_injected(BASE_SITE, &text);
-    oxabl_common::hold_if_injected(PREWARM_SITE, &text);
+    oxabl_common::hold_if_injected_unless(
+        PREWARM_SITE,
+        &text,
+        || log_event(&text, "held", &key.document),
+        || released(&path),
+    );
     oxabl_common::panic_if_injected(PREWARM_SITE, &text);
     // A request that came meanwhile made its own base, or the base would not
     // stay: newer documents hold the places of the unread bases.
@@ -189,6 +201,23 @@ fn run(bases: &Arc<Bases>, job: PrewarmJob) {
         move |id| make_own_base(&config, &path, text, id, generation)
     });
     report(&text, "made", &key.document);
+}
+
+/// Whether the test made the file `<path>.release`, which ends a hold.
+fn released(path: &std::path::Path) -> bool {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".release");
+    std::path::Path::new(&name).exists()
+}
+
+/// Tell a test that asks for it (`OXABL-TEST-COUNT:completion.prewarm-events`)
+/// that `document` was queued or that its job is held.
+fn log_event(text: &str, event: &str, document: &str) {
+    if oxabl_common::count_requested(PREWARM_EVENTS_SITE, text) {
+        crate::stderr::log(&format!(
+            "oxabl-test: completion prewarm {event} {document}"
+        ));
+    }
 }
 
 /// Tell a test that asks for it (`OXABL-TEST-COUNT:completion.prewarm`) how a
