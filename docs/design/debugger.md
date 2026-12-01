@@ -59,7 +59,9 @@ The text of a frame is in the code page of the session (`-cpinternal`). With no 
 A string value is written `\x12<n>"<text>"`. `\x12` is the byte 0x12. `n` is the number of characters after the prefix, with the two quotes. The text can hold `;` and line breaks:
 
 - A line feed in the text is written `~n`, a carriage return `~r`.
-- The AVM puts a raw line feed into a value about every 400 characters. These line feeds are not counted in `n`. A raw line feed is never text, so the client skips it, also when it comes after the last counted character and before the closing `;`. A line feed right after the digits of `n` is an error: D0 does not say where the AVM cuts, so the client does not trust a length that it may have cut.
+- The AVM breaks every row into lines of at most 400 bytes. It counts the bytes from the start of the row, in the code page of the session, and counts again after each break (observed on 12.8.9: a row of ASCII had its first break after 372 characters of the value, which is 400 bytes with the 28 bytes of the row before it, and a value of two-byte characters was broken after 187 and 387 characters). The break is a raw line feed, and it is not counted in `n`. A raw line feed is never text, so the client skips it, also when it comes after the last counted character and before the closing `;`. A row prefix is far shorter than 400 bytes, so a break never falls right after the digits of `n`, and the client treats such a line feed as an error: it does not trust a length that may have been cut.
+- A tilde and a double quote in the text are not escaped. A text of `x`, a line feed and `y~z"q"` came as `x~ny~z"q"`, so a `~n` or `~r` in a value reads as a line break whether it was one or not. The client leaves a tilde that is not followed by `n` or `r` as it is.
+- A `CHARACTER` of 30,000 characters came whole (a `FILL` of 32,000 fails in ABL, with error 9309).
 - An unset value is a bare `?`. Numbers, `yes` and `no`, dates and handle ids are bare. `DATETIME` and `DATETIME-TZ` are quoted with no prefix.
 - A `LONGCHAR` is `\x12<n>(<size>) "<start of the text>..."`. `n` counts everything after the prefix. `size` is the length of the whole text, and the start is cut at 256 characters.
 
@@ -113,13 +115,14 @@ The client sends these commands. `oxabl_debug::Command` has a variant for each o
 | `interrupt` | stop frames | Stops a running program at the next statement. |
 | `stop` | `MSG_EXIT` | Ends the program while it is stopped: no further statement runs, and the AVM process ends. Not the same as closing the connection (see "Ending the program"). |
 | `show stack-ide` | `STACK-IDE` | The call stack. |
-| `list variables`, `list parameters` | `MSG_VARIABLES`, `MSG_PARAMETERS` | The current scope first. |
+| `up`, `down` | `MSG_LISTING` | Selects the caller or the callee of the selected frame. The answer is the listing of the file of the frame that is selected now. A move past either end gives `MSG_STATUS` 3070 (`Already at the top call level.`) or 3067 (`Already at the bottom call level.`). See "The selected frame". |
+| `list variables`, `list parameters` | `MSG_VARIABLES`, `MSG_PARAMETERS` | The selected frame. |
 | `list temp-tables`, `list buffers`, `list datasets` | `MSG_TEMPTABLES`, `MSG_BUFFERS`, `MSG_DATASETS` | They take no argument. |
 | `GET-FIELDS <buffer>` | `MSG_FIELDS` | The current record of a buffer. |
 | `GET-CLASS-INFO <expr> [DEPTH n]` | `MSG_CLASSINFO` | The members that one class declares. |
-| `GET-ARRAY <name>` | `MSG_ARRAY` | The items of an array. |
-| `watch <expr>` | none | A name, an array item or a field. An expression gives `UNKNOWN`. |
-| `show watch` | `MSG_WATCHPOINTS` | |
+| `GET-ARRAY <expr>` | `MSG_ARRAY` | The items of an array. |
+| `watch <expr>` | none | A name, an array item, a field, a path through the members of objects, or an attribute of a dataset. An expression with an operator or a method gives `UNKNOWN`. |
+| `show watch` | `MSG_WATCHPOINTS` | Every watch, read again in the selected frame. |
 
 The AVM answers a question only while the program is stopped. While the program runs:
 
@@ -133,6 +136,21 @@ The AVM answers a question only while the program is stopped. While the program 
 The client refuses a question while the program runs, and does not wait for an answer that cannot come. It allows `interrupt` and `break`.
 
 The reply to a `break` that is sent while the program runs can come late (at the next statement boundary, which can be after a long statement), or together with a stop. The order of the reply and of the stop frames when both come is not known. The client reads a `MSG_LISTING` with no `MSG_ENTER` before it as the reply to a `break` that waits, and a `MSG_LISTING` after `MSG_ENTER` as a stop. A reply that comes after the stop is read with the next call.
+
+### The selected frame
+
+`show stack-ide` marks one row `Y`, the selected frame. It is the newest at a stop. `up` selects the caller and `down` the callee. Observed on 12.8.9:
+
+- Each move is answered with a `MSG_LISTING` of the file of the frame that is selected now (its stopped line is the line of that frame, and its breakpoints are those of that file). A move past the end gives `MSG_STATUS` with 3070 or 3067 and nothing else. The wrapper is a frame: two `up` from a procedure of a program reach it, and its variables are those of the wrapper.
+- The selection holds for `list variables`, `list parameters`, `list buffers`, `list temp-tables`, `list datasets`, `GET-FIELDS`, `GET-ARRAY`, `GET-CLASS-INFO` and `watch`. In the frame of a caller, a variable of the callee is not seen (`watch iLocal` gave `UNKNOWN`) and one of the caller is.
+- The next stop, or a step, selects the newest frame again (`up` then `next`: the `Y` row was the newest).
+- `up 1` was accepted and moved one frame. The client does not use it.
+
+`oxabl_debug::Client::select_frame(index)` counts from the newest, reads the stack, sends exactly the moves that reach the frame, takes the listing of each, and reads the stack again to check it.
+
+### The variables of a frame of a method
+
+`list variables` in the frame of a method or a constructor gives the locals of the method, then `Next-Sibling` and `Prev-Sibling` (the two properties of `Progress.Lang.Object`, kind `P`), then the members of `THIS-OBJECT` from the root class down: the members of each base class that the class can see (a private member of a base class is left out), then the members of the class. The root class's two properties are always the first of the members, so they mark where the members begin. A frame of a procedure or a main block has the locals and then the variables of its program. `GET-CLASS-INFO THIS-OBJECT` is an error, and `THIS-OBJECT:<member>` works in `GET-CLASS-INFO`, `GET-ARRAY` and `watch`. A member name with no prefix works as well, but a local of that name hides it.
 
 ## Replies
 
@@ -194,17 +212,17 @@ With no procedure, the reply is `MSG_STATUS` with message 3066.
 - `access` is `RW` or `R`.
 - An object value is `<id>  (Class <name>)`, with two blanks.
 
-`MSG_PARAMETERS` rows: `mode;name;type;extent;access;value;`. `mode` is `INPUT`, `OUTPUT` or `INPUT-OUTPUT`. Table and dataset parameters were not tested.
+`MSG_PARAMETERS` rows: `mode;name;type;extent;access;value;`. `mode` is `INPUT`, `OUTPUT` or `INPUT-OUTPUT`. A parameter that is not a value has a longer mode and the value `...` (observed on 12.8.9): `INPUT TABLE`, `OUTPUT DATASET`, `INPUT-OUTPUT TABLE-HANDLE` and `BUFFER`, with the type `UNKNOWN` and the access `R`. The name of a table or buffer parameter is a buffer name, so `GET-FIELDS <name>` gives its fields. An object parameter has the type `Progress.Lang.Object` and the object value, as a variable has. An array parameter has the value `[n]`.
 
-`MSG_TEMPTABLES`, `MSG_BUFFERS` and `MSG_DATASETS` rows: `name;kind;`. A buffer kind keeps its trailing blank (`IMPLICIT TEMP-TABLE `).
+`MSG_TEMPTABLES`, `MSG_BUFFERS` and `MSG_DATASETS` rows: `name;kind;`. A buffer kind keeps its trailing blank (`IMPLICIT TEMP-TABLE `). The kinds seen: `IMPLICIT TEMP-TABLE `, `EXPLICIT TEMP-TABLE (for <table>)`, `PARAMETER TEMP-TABLE (for <table>)` (a `BUFFER` parameter), `EXPLICIT (for <db table>)` for a buffer of a database table (`DEFINE BUFFER bFile FOR DICTDB._File`) and `IMPLICIT ` for the buffer that a program makes when it uses a database table by its name. The buffers come in the order of their definitions. The tables, buffers and datasets belong to the program file: a frame of a class has none, and a frame of a procedure sees those of its program.
 
-`MSG_FIELDS;<buffer>;` and rows `name;type;access;value;` with the values of the current record. With no record the value is `** Unavailable **`.
+`MSG_FIELDS;<buffer>;` and rows `name;type;access;value;` with the values of the current record. With no record the value is `** Unavailable **` and the access `R`. A field with an extent has the value `[n]` and the access `R` (`_Fil-misc1;INTEGER;R;[8];` of a database table), and `GET-ARRAY <buffer>.<field>` gives its items. The AVM shows only the current record of a buffer: no command lists the rows of a table (`GET-ROWS`, `GET-RECORDS`, `GET-TABLE`, `list records`, `list rows`, `GET-FIELDS` with a second word and `list buffers <name>` were tried on 12.8.9: error 2986, 3079, 3080 or `Invalid syntax for GET-FIELDS command`). A name that is not a buffer, a dataset name and a qualified name (`DICTDB._File`, `ds.table`, `ds:table`) give `MSG_FIELDS_ERR;<name> is an invalid buffer reference`.
 
-`MSG_CLASSINFO;<depth>;<expression>;<class>;<has base Y|N>;<base or NULL>;` and six fields for each member that the class declares: `<V|P>;<name>;<type>;<access code>;<R|RW>;<value>;`. The access code is 1 for public, 2 for protected and 4 for private.
+`MSG_CLASSINFO;<depth>;<expression>;<class>;<has base Y|N>;<base or NULL>;` and six fields for each member that the class declares: `<V|P>;<name>;<type>;<access code>;<R|RW>;<value>;`. The access code is 1 for public, 2 for protected and 4 for private. The members come with the properties first and then by access code. `DEPTH n` is the n-th class up from the type of the expression: depth 0 is the class that the variable or member declares (not the class of the object it holds), depth 1 its base class, and the last depth is `Progress.Lang.Object` (`N;NULL`, with the members `Next-Sibling` and `Prev-Sibling`, which are links between objects). A member has the type name of its declaration (`Base`, `INTEGER`) and a value as a variable has: `[n]` for an array and `<id>  (Class <name>)` for an object. The expression is a variable, a parameter, a member name seen in the frame, a path through the members (`oHolder:Inner`, `THIS-OBJECT:Inner`), or an array item (`aObj[1]`). A name that is not an object, a null object, `THIS-OBJECT` alone and a path that goes through a value that is not an object (`oHolder:Inner:Memo`) give `MSG_CLASSINFO_ERR;<expression> is an invalid object reference`. A private member of a class shows its value in the runs observed, except one: the private member of a base class of the object in `aObj[1]`, an element of an array of the base type, came as `R;**Unavailable**` (no space inside).
 
-`MSG_ARRAY;<name>;` and rows `<index>;W;<value>;`. The first index is 1.
+`MSG_ARRAY;<name>;` and rows `<index>;W;<value>;`. The first index is 1. The name is a variable or parameter, `<buffer>.<field>`, `<object>:<member>` or `THIS-OBJECT:<member>`; a member of an array item (`aObj[1]:ChildList`) gives `MSG_ARRAY_ERR;<name> has an invalid data member name: ChildList`. An array of objects has `?` or the object value in each row. The whole array comes in one frame, so a very large array is bounded by the frame limit of the client.
 
-`MSG_WATCHPOINTS` rows: `<n>;<expression>;<type>;0;<access>;<value>;`.
+`MSG_WATCHPOINTS` rows: `<n>;<expression>;<type>;0;<access>;<value>;`. The AVM reads each watch again at every `show watch`, in the selected frame, so a value follows the program after a step (`iCount` was 1 before a `next` over a `RUN` and 3 after it). A watch does not stop the program. What a watch reads, observed on 12.8.9: a variable, an array item (`aInt[2]`, `THIS-OBJECT:Sizes[2]`), `<buffer>.<field>` (but not `DICTDB._File._File-Name`), a path through the members of objects (`oKid:Peer:BaseName`), `THIS-OBJECT:<member>`, and the attributes of a dataset name (`dsOrder:NUM-BUFFERS`, `NUM-RELATIONS`, `NUM-TOP-BUFFERS`, `ERROR`, `NAME`). It gives `UNKNOWN`, access `R` and `** Unavailable **` for anything else: an operator (`iCount + 1`), a function, a method call (`dsOrder:GET-BUFFER-HANDLE(1):NAME`), an attribute of a buffer (`ttOrder:HANDLE`, `BUFFER ttOrder:AVAILABLE`), an index that is a variable (`aInt[iCount]`) and a name that is not in the frame. The type of a watch of an object is not reliable: `THIS-OBJECT:Peer` came as `DECIMAL` with the access `R` and the object value. An expression that goes through a name that is not an object gives the same. The AVM keeps every watch for the life of the session and has no command that removes one.
 
 ### Errors
 
@@ -295,7 +313,7 @@ any state --connection lost, frame error, a question out of step--> Closed
 - `resume` sends `cont`, `next`, `step` or `step-out`. `interrupt` is allowed while the program runs.
 - `stop_program` sends `stop` while the program is stopped and leaves the client waiting for `MSG_EXIT` (`poll` or `wait_stop` gives `Event::Exited`). It is refused while the program runs, because the AVM drops the command.
 - `poll(timeout)` reads the frames that the AVM sent and gives the first event: `Stopped`, `Exited` or `BreakpointsChanged`, or `None` for a time-out. `wait_stop(timeout)` waits for a stop or the end only, leaves `BreakpointsChanged` for the next `poll`, and fails with `Timeout` when nothing else comes. The state of a stop that is half read (`MSG_ENTER` and the status) is kept in the client, so a time-out between two frames of a stop loses nothing. A breakpoint status before the listing is part of the stop. A status of an interrupt, which follows its listing, is dropped. A frame that is too long or does not parse while `MSG_ENTER` is read and its listing is not ends the session: the stop cannot be read, and the next listing, which can be the reply to a `break`, would be taken for it.
-- The questions (`stack`, `variables`, `parameters`, `temp_tables`, `buffers`, `datasets`, `fields`, `class_info`, `array`, `watchpoints`) are allowed when stopped. A call in a state that the AVM would leave without an answer is an error.
+- The questions (`stack`, `variables`, `parameters`, `temp_tables`, `buffers`, `datasets`, `fields`, `class_info`, `array`, `watchpoints`) are allowed when stopped. They are about the selected frame, the newest at a stop; `select_frame(index)` moves it (see "The selected frame"). A call in a state that the AVM would leave without an answer is an error.
 - `watch` sends `watch` and `show watch` and returns the list. D0 saw no answer to a `watch`, but it tried few expressions, so an error frame that comes before the list is the error of the `watch`. The expression must not hold `;`: the AVM echoes it as a bare field, and D0 found no way to remove a watch.
 
 A question that gets no answer in time, or a frame that is not its answer, ends the session (`Closed`). The next answer would be read as the answer to the next question. An error frame is an answer and ends nothing, with one exception. While a `break` reply is due the AVM gives no sign of which command an error answers. The error belongs to the `break` only when exactly one reply is due and no question waits (`poll`, or `set_breakpoints` with one reply due). In any other case (a question, a `watch`, or two replies due) the call returns the error as `Avm` and the session is `Closed`. `MSG_EXIT` during a question or a `break` that waits is `SessionError::Exited`.
@@ -330,6 +348,7 @@ One thread runs the loop and owns the client of the AVM and the output to the ed
 | `book` | The breakpoints of the editor by file, the ids, and what the editor was told about each. |
 | `stops` | The reason and the frames of a stop. |
 | `adapter`, `requests` | The phases and the requests. |
+| `vars` | The variables view: `Handles` (the references of one stop), `Item` (a child, and what it expands to), `read` (the questions to the AVM), `expr` (which expressions `evaluate` sends), `format` (the text of a value) and `handlers` (`scopes`, `variables`, `evaluate`). |
 
 The phases are `Idle`, `Starting` (the start thread runs; the loop looks at the process, so a process that exits before the first stop fails the launch at once, with its exit code), `Debugging` and `Over` (the program ended; the adapter tells the editor `exited` and `terminated` once the process and its output are done, or after 5 s). A request that needs a session answers with a failure in the other phases.
 
@@ -345,8 +364,8 @@ The phases are `Idle`, `Starting` (the start thread runs; the loop looks at the 
 | `continue`, `next`, `stepIn`, `stepOut` | `cont`, `next`, `step`, `step-out`. A request while the program runs fails. |
 | `pause` | `interrupt`. The `stopped` event has the reason `pause`. |
 | `threads` | One thread, id 1. |
-| `stackTrace` | `show stack-ide`, newest frame first, without the wrapper. |
-| `scopes`, `variables` | Empty until D3. |
+| `stackTrace` | `show stack-ide`, newest frame first, without the wrapper. The frame ids are the positions in that list from 1. |
+| `scopes`, `variables`, `evaluate` | The variables of a frame, what a value opens to, and a read of a reference. See "Variables in the adapter". |
 | `terminate` | For a launch: ends the AVM ("Ending the program"), then `exited` and `terminated`. During the start: the launch fails with "the launch was terminated", and `terminated` follows. When the adapter cannot show that the AVM ended, the response is a failure that says so, and an `output` event of the category `important` says it too. For an attach: a failure. |
 | `disconnect` | Ends the adapter. `terminateDebuggee` (default true for a launch and false for an attach) decides whether it ends the AVM, in the same way as `terminate`, for an attach too (the protocol `stop` only). With `terminateDebuggee: false` the AVM runs on: the adapter only closes the debug connection and removes the wrapper, and the AVM runs its program to its end with no debugger. Its standard input and output are pipes of the adapter, which close when the adapter exits. |
 | any other | A failure that names the request. |
@@ -412,6 +431,53 @@ A breakpoint is `verified` only when the AVM took it. A listing describes one fi
 
 A stop in the wrapper (the program left its last line) is not shown: the adapter runs on. The editor gets the file and line of fields 7 and 8 of `STACK-IDE`, so a frame in an include file is shown in the include.
 
+### Variables in the adapter
+
+`scopes` for a frame id selects that frame in the AVM (`Client::select_frame`: `up` or `down` to it), asks the lists of the frame (`list parameters`, `list variables`, `list buffers`, `list temp-tables`, `list datasets`), and selects the newest frame again, so the AVM is as the stop left it. The frame ids are the positions of the visible frames, the newest first, so the position counts from the newest as the AVM's moves do. The scopes are the ones that have something to show:
+
+| Scope | From |
+| --- | --- |
+| `Parameters` | `list parameters`. A parameter shows its mode with its type (`INPUT CHARACTER`). A table or buffer parameter opens as a buffer, a dataset parameter as a dataset, and a table-handle parameter does not open. |
+| `Locals` | `list variables`, the rows before the members of `THIS-OBJECT`: the locals of the unit and, in a procedure or a main block, the variables of the program. |
+| `THIS-OBJECT` | The rows of `list variables` after the root class's two links (`Next-Sibling` and `Prev-Sibling`, which are not shown), with the expression `THIS-OBJECT:<name>`. |
+| `Buffers` | `list buffers`: the kind of each buffer is its value. |
+| `Temp-tables` | `list temp-tables`. |
+| `Datasets` | `list datasets`. |
+
+What a value opens to is asked from the AVM when the editor opens it, with the frame that the scope was asked for:
+
+| Value | Children | Question |
+| --- | --- | --- |
+| A buffer, a temp-table or a table parameter | The fields of the current record, with their types. A field with an extent is an array. A buffer with no record shows `** Unavailable **` and its fields are read-only. | `GET-FIELDS <name>` |
+| An array (the value `[n]`, or an extent) | `[1]` to `[n]`, with the type of the items. The scope item says `indexedVariables`. | `GET-ARRAY <expression>` |
+| An object | The members of the class that the variable declares, with their access (`presentationHint.visibility`), then `<base>`, which is the next class up (`presentationHint.kind` `baseClass`) and opens to its members and its own `<base>`, down to `Progress.Lang.Object`. A member that holds an object or an array opens in turn, and its expression is the path (`oHolder:Inner:Memo`). A null object does not open. | `GET-CLASS-INFO <expression> [DEPTH n]` |
+| A dataset | `NUM-BUFFERS` and `NUM-RELATIONS`, which the AVM reads through a watch. The tables of a dataset cannot be listed (see "What is not known"); they are in `Buffers` and `Temp-tables` with no sign of the dataset. | `watch <dataset>:<attribute>` |
+
+A value shows as the AVM writes it, except that a string is in quotes with `~n` and `~r` for its line breaks, an object is `Class (id 1002)`, and a text over 1000 characters is cut with `…`. Each item has `evaluateName`, the expression that names it to the AVM, so an editor can add it to a watch.
+
+The `variablesReference` of an item is an index in a table that holds the node and its frame. The table is emptied at every resume and every stop, as the protocol says, and a request with a reference from an earlier stop fails with "not valid". The AVM answers nothing while the program runs, so the three requests fail when the program runs. The questions of a request block the adapter's loop for at most the `reply_timeout` of the client for each question (5 s), and only when the AVM does not answer.
+
+Every answer is bounded:
+
+| What | Bound |
+| --- | --- |
+| References of one stop | 4096. An item over the bound shows with reference 0 and does not open. |
+| Variables in one response | 1000 (`start` and `count` page through more). A request with no count that has more gets 1000 and a last entry named `…` that says how many it left out. A count over 1000 is cut to 1000. |
+| A value | 1000 characters. |
+| Different watch expressions in a session | 64 (the AVM cannot remove a watch). |
+| An expression for `evaluate` | 256 characters. |
+| What the AVM sends | The frame limit of the client (4 MiB). A frame over it is dropped and the question fails. |
+
+`filter: indexed` gives the items of an array, `filter: named` gives the children of everything else, and the other filter gives none. The adapter asks `GET-ARRAY` again for each page, because the stop is the only thing that holds the values still, and a cache would hold the memory of the largest array of the session.
+
+#### `evaluate`
+
+The contexts `watch`, `hover`, `repl`, `clipboard` and `variables` all read in the same way, in the frame of `frameId` (the newest when there is none). An expression passes only when it is a reference (`expr::validate`): names, `[index]` with a number or a name, `.` and `:` paths, at most 256 characters, with no blank, quote, parenthesis, operator, `;`, `,` or line break. Everything else (`iCount = 5`, `iCount + 1`, a method call, `RUN`, a function, a string) is refused with a message and is never sent to the AVM: the AVM reads a watch in the program, and a debugger must not change the program by a hover. The result is the value, its type, and a reference when it opens.
+
+- A name that `list parameters` or `list variables` shows is answered from those lists, with no watch. This is what a hover over a variable asks for, so a session of hovers does not fill the watch list.
+- Any other reference is handed to `watch` once for the session, and `show watch` gives its value (the AVM reads it again at each stop). A value of `UNKNOWN` with `** Unavailable **` is a failure with the message that the reference has no value in this frame. A value that names an object opens as an object, whatever the type of the watch says; a value `[n]` opens as an array.
+- After 64 different expressions that are not names, a new one fails with the reason, and names and expressions already watched still work.
+
 ### Observed on OpenEdge 12.8.9
 
 The opt-in suite `crates/oxabl/tests/debug_openedge.rs` runs the scenarios on a real AVM (the container of the environment, `docker exec`). The facts below come from it, and the fake AVM (`oxabl_fake_avm`) has the same rules:
@@ -462,6 +528,8 @@ dap.configurations.abl = {
 
 `crates/oxabl/tests/debug_adapter_cli.rs` runs the real `oxabl debug-adapter` over its standard input and output with a test client (`common/dap.rs`) and no editor. The AVM is `oxabl_fake_avm`, started as the `launch` command, or started by the test for an `attach`. The fake (`crates/oxabl_fake_avm/src/debug/`) shares no code with the crate: it runs a small model of ABL (the programs of `crates/oxabl/tests/fixtures/debug`) with `RUN` of internal, external and persistent procedures, `NEW`, `SUPER`, method calls, triggers, `MESSAGE` and `PAUSE`, and it is as strict about the start-up as the AVM is (no stop before the key and two commands, breakpoints cleared at the first stop, error 11823 for an early `cont`, an entry with no trailing blank sets nothing). The tests cover a stop at a breakpoint and the run to the end, stepping over and into `RUN`, persistent procedures, constructors and methods, triggers, a breakpoint that moves, a breakpoint in a file that is not current, a breakpoint set while the program runs, `pause`, `stopOnEntry`, `terminate`, a launch that fails, `attach`, malformed messages, a broken header, and the end of the editor's input. The tests of the end of an AVM run it behind a shell that a kill does not reach, as `docker exec` is, and read the process of the fake from a file: a stop at a breakpoint must end it with no further statement (no output of the next line), a program in a long statement (`FAKE-BLOCK`, a statement that does not read the connection) is ended with the terminate command, an end that cannot be shown is reported, `terminate` during the start fails the launch and sends `terminated`, `disconnect` with `terminateDebuggee: false` leaves the process, a process that exits before it listens fails the launch within seconds, and the output is decoded in the encoding of the launch. The fake runs the program to its end when its client is gone, as the AVM does, and ends at `stop`.
 
+`crates/oxabl/tests/debug_variables_cli.rs` does the same for the variables, with `values.p`, `Holder.cls` and `HolderBase.cls` (a value of each kind: scalars, an array of 3 and one of 1500, an object with a base class and a nested object, a temp-table with a current record and an explicit buffer with none, a dataset, a procedure with parameters, a method with `THIS-OBJECT`, and a table parameter). The cases are in `common/variable_cases.rs` and run against the real AVM in `debug_openedge.rs` with the same assertions, so the fake cannot state a fact that the AVM does not give. The fake (`crates/oxabl_fake_avm/src/debug/`) has a small data model for it: `declare.rs` reads the `DEFINE` lines, `data.rs` keeps the values and finds a name as the AVM does (locals, then the members of `THIS-OBJECT`, then the program), `inspect.rs` writes the answers, and `val.rs` writes the values and wraps every row at 400 bytes. With `OXABL_FAKE_AVM_COMMAND_LOG` set to a file, the fake appends each command that it gets, so a test shows that a refused expression was never sent. `crates/oxabl_dap/tests/robustness.rs` damages replies and expressions with a seeded generator, and the fuzz target `reply` shows every frame that parses as the variables view does.
+
 The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targets/dap.rs`): the messages of a stream never depend on where it is cut, and no input panics. `crates/oxabl_dap/tests/robustness.rs` damages requests with a seeded generator in `cargo test`, and a unit test of `framing` reads streams in every piece size. The target never runs the adapter, because a `launch` in its input would start a process.
 
 `crates/oxabl/tests/debug_openedge.rs` is the opt-in suite for a real AVM (`#[ignore]`; the variables are in its header and in `docs/overview.md`).
@@ -471,17 +539,18 @@ The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targe
 - What `GENLISTING` does in IDE mode, where field 3 of `MSG_LISTING` comes from, and what `*LOCAL*` and the `W` of `MSG_ARRAY` mean.
 - A way to stop on an error or `STOP`.
 - The rule that moves a line that is not executable.
-- How to remove one watch, and whether a watched value refreshes after a step.
-- How to set a variable or evaluate an expression.
+- How to remove one watch.
+- How to set a variable (D6), and how to run a method or a function in an evaluation (the adapter never asks the AVM for one).
 - Whether a `~` that is not followed by `n` or `r` in a value has a meaning, and how the AVM writes a `"` or a `~` that is in the text (`~~`, `~"`). The client leaves them as they are.
-- Where the AVM puts the line feeds that it inserts into a long value, and whether `n` counts them: D0 says only "about every 400 characters". The client skips a line feed before the closing `;` and refuses one right after the digits. Before D3, check the cut points on a real AVM with values of 399, 400 and 401 characters.
 - The order of the reply to a `break` and of the frames of a stop, when the program stops at the new breakpoint, and what the AVM does with other commands while the program runs (only `show stack-ide`, `list variables`, `cont`, `break` and `interrupt` were tried).
 - Whether a `watch` can get an error frame, and whether a `break` that sets nothing always gets a listing. The client handles an error frame for both, but no run showed one.
 - Whether the ids of one `break` follow the order of its entries when the AVM drops an entry (see Breakpoints).
 - Whether the AVM keeps two entries or merges them when two requests end on the same line. If it merges them, one request is shown `Refused` although it is set.
 - The source file and line of a stop in r-code: field 4 of `STACK-IDE` and field 0 of `MSG_LISTING` are the debug-list file, and fields 7 and 8 were not read for r-code. A debug-list file has to be mapped to its source.
 - The bytes of a path in a code page other than UTF-8. In an ISO8859-1 session on a UTF-8 file system, `é` becomes the byte 0xE9, and it does not match the bytes on disk, and the path in a listing decodes as mojibake. Only the two code pages `Latin1` and `Utf8` exist, and every other code page reads as Latin-1. D2 keeps paths as bytes or sends them as ASCII.
-- Table and dataset parameters, and the buffers of a dataset.
+- The tables of a dataset. `list datasets` gives names only, and no question names the buffers of a dataset (D3 tried `GET-FIELDS <dataset>`, `<dataset>.<table>` and `<dataset>:<table>`, `list dataset`, `GET-DATASET`, `GET-BUFFERS`, and a watch of `GET-BUFFER-HANDLE(n)` and `TOP-NAV-BUFFER`). The temp-tables of a dataset are in `list temp-tables` and `list buffers` with no sign of the dataset.
+- Whether `THIS-OBJECT` has a way to its class info with a name that is not a member (`GET-CLASS-INFO THIS-OBJECT` is an error).
+- Why the private member of a base class in an array item of the base type came as `**Unavailable**`.
 - A path that holds `;`.
 - Windows, PASOE and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
 - Whether `stop` also works on a Windows AVM, and whether `/proc/self/stat` has a counterpart there (the wrapper writes no process id on Windows, so only the process that was started is killed, and the adapter says that it cannot confirm the end).
@@ -497,7 +566,7 @@ The work is tracked in issue #461.
 | D0 | The observations of this document. |
 | D1 | `oxabl_debug`: the client, the session, the fake AVM and the tests. |
 | D2 | `oxabl debug-adapter` (`oxabl_dap`): DAP over standard input and output. Launch a program with the wrapper, attach to a `-debugReady` AVM, set breakpoints in `.p`, `.w` and `.cls`, continue, pause, step in, over and out, the call stack. Done. |
-| D3 | Variables, parameters, arrays, buffers and their fields, temp-tables, datasets, object properties with the class hierarchy, watch and evaluate. |
+| D3 | Variables, parameters, arrays, buffers and their fields, temp-tables, datasets, object properties with the class hierarchy, watch and evaluate. Done: "Variables in the adapter". |
 | D4 | Include files: breakpoints in a `.i` and stops shown in it, through the map of the expanded unit. Path maps for an AVM on another machine or in a container. |
 | D5 | The VS Code extension: `contributes.debuggers`, launch configurations from `oxabl.toml`, end-to-end scenarios against the fake AVM. |
 | D5b | Debug PASOE code in a classic session, with the PROPATH and connections of an agent. |

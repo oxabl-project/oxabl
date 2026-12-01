@@ -18,6 +18,10 @@
 //! --test debug_openedge -- --ignored --nocapture --test-threads 1`.
 //!
 //! The editor's paths are the AVM's paths here: the adapter has no path map yet.
+//!
+//! The tests of the variables run the cases of `common/variable_cases.rs`, the same assertions
+//! that `debug_variables_cli.rs` runs against the fake AVM, and two that only a real AVM can show:
+//! a buffer of a database table and a long value.
 
 mod common;
 
@@ -28,6 +32,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use common::dap::{Dap, frame};
+use common::variable_cases as cases;
 use serde_json::{Value, json};
 
 fn var(name: &str) -> String {
@@ -140,6 +145,19 @@ impl Setup {
         dap.ok("initialize", json!({"adapterID": "oxabl"}));
         dap.ok("launch", arguments);
         dap.event("initialized");
+    }
+
+    /// Launches `program` and runs to a breakpoint in `file`, which may be another file.
+    fn stop_at(&self, dap: &mut Dap, program: &str, file: &str, line: u32) {
+        self.start(dap, json!({"program": self.avm(program)}));
+        let breakpoints = dap.set_breakpoints(&self.avm(file), &[line]);
+        assert_eq!(
+            breakpoints.as_array().map(Vec::len),
+            Some(1),
+            "{breakpoints}"
+        );
+        dap.ok("configurationDone", Value::Null);
+        assert_eq!(dap.event("stopped")["reason"], "breakpoint");
     }
 
     /// Writes a program that runs a statement after its line 2 that leaves a file behind. The
@@ -457,5 +475,165 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     assert_eq!(response["success"], false, "{response}");
     let message = response["message"].as_str().unwrap_or("");
     assert!(message.contains("exited with"), "{message}");
+    dap.disconnect();
+}
+
+// The variables. The cases are those of `debug_variables_cli.rs`.
+
+fn variables_case(file: &str, line: u32, case: fn(&mut Dap)) {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.stop_at(&mut dap, cases::VALUES, file, line);
+    case(&mut dap);
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_main_block_shows_its_variables_and_its_tables() {
+    variables_case(cases::VALUES, cases::RUN_SUB1_LINE, cases::main_block);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_array_is_read_in_pages_and_an_unpaged_request_is_bounded() {
+    variables_case(cases::VALUES, cases::RUN_SUB1_LINE, cases::array_paging);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn temp_tables_and_buffers_show_the_fields_of_their_current_record() {
+    variables_case(
+        cases::VALUES,
+        cases::RUN_SUB1_LINE,
+        cases::tables_and_buffers,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_dataset_shows_the_attributes_that_the_avm_can_read() {
+    variables_case(cases::VALUES, cases::RUN_SUB1_LINE, cases::dataset);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_object_shows_its_members_and_each_base_class_below_it() {
+    variables_case(cases::VALUES, cases::RUN_SUB1_LINE, cases::object_hierarchy);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_procedure_shows_its_parameters_with_their_mode() {
+    variables_case(
+        cases::VALUES,
+        cases::IN_SUB1_LINE,
+        cases::procedure_parameters,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_table_parameter_opens_as_a_buffer() {
+    variables_case(cases::VALUES, cases::IN_SUB2_LINE, cases::table_parameter);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_method_shows_this_object_apart_and_a_caller_frame_shows_its_own_variables() {
+    variables_case("Holder.cls", cases::IN_DESCRIBE_LINE, cases::method_frames);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn evaluate_reads_a_reference_in_the_frame_that_the_editor_names() {
+    variables_case(
+        "Holder.cls",
+        cases::IN_DESCRIBE_LINE,
+        cases::evaluate_in_frames,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn evaluate_reads_names_items_fields_and_properties_and_opens_objects() {
+    variables_case(
+        cases::VALUES,
+        cases::RUN_SUB1_LINE,
+        cases::evaluate_references,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn evaluate_refuses_what_is_not_a_read() {
+    variables_case(
+        cases::VALUES,
+        cases::RUN_SUB1_LINE,
+        cases::evaluate_refusals,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_watches_of_a_session_are_bounded() {
+    variables_case(cases::VALUES, cases::RUN_SUB1_LINE, cases::watch_bound);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_database_buffer_shows_its_record() {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    // The line of `MESSAGE`, after the `FIND`.
+    setup.stop_at(&mut dap, "dbbuf.p", "dbbuf.p", 5);
+    let scopes = cases::scopes(&mut dap, 1);
+    let buffers = cases::variables(&mut dap, cases::reference_of(&scopes, "Buffers"));
+    let explicit = cases::named(&buffers, "bFile");
+    assert!(
+        cases::text(explicit, "value").starts_with("EXPLICIT (for"),
+        "{explicit}"
+    );
+    let fields = cases::variables(&mut dap, cases::reference(explicit));
+    assert_eq!(
+        cases::text(cases::named(&fields, "_File-Name"), "value"),
+        "\"_File\""
+    );
+    assert_eq!(
+        cases::text(cases::named(&fields, "_File-Name"), "evaluateName"),
+        "bFile._File-Name"
+    );
+    // A field with an extent is an array: `_Fil-misc1` has 8 items.
+    let misc = cases::named(&fields, "_Fil-misc1");
+    assert_eq!(cases::text(misc, "type"), "INTEGER[8]");
+    assert_eq!(misc["indexedVariables"], 8);
+    let items = cases::variables(&mut dap, cases::reference(misc));
+    assert_eq!(items.len(), 8);
+    let locals = cases::variables(&mut dap, cases::reference_of(&scopes, "Locals"));
+    assert_eq!(
+        cases::text(cases::named(&locals, "cName"), "value"),
+        "\"_File\""
+    );
+    let value = cases::evaluate(&mut dap, "bFile._File-Name");
+    assert_eq!(cases::text(&value, "result"), "\"_File\"");
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_long_value_is_read_whole_through_the_row_wrapping_and_shown_cut() {
+    let setup = Setup::new();
+    fs::write(
+        setup.host.join("long.p"),
+        "DEFINE VARIABLE cBig AS CHARACTER NO-UNDO.\ncBig = FILL(\"x\", 3000).\nMESSAGE \"long done\".\n",
+    )
+    .expect("a program");
+    let mut dap = Dap::spawn();
+    setup.stop_at(&mut dap, "long.p", "long.p", 3);
+    let scopes = cases::scopes(&mut dap, 1);
+    let locals = cases::variables(&mut dap, cases::reference_of(&scopes, "Locals"));
+    let shown = cases::text(cases::named(&locals, "cBig"), "value");
+    assert_eq!(shown.chars().count(), 1000 + 1, "the cut and its sign");
+    assert!(shown.starts_with("\"xxx") && shown.ends_with('…'));
     dap.disconnect();
 }

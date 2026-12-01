@@ -1,0 +1,508 @@
+//! The data of the fake's model: the values of variables, parameters, class members and the
+//! current record of each temp-table, and the rules that read and write them. Names are found as
+//! the AVM finds them in a frame: the locals of the unit, the members of `THIS-OBJECT`, then the
+//! variables of the program.
+
+use std::collections::HashMap;
+
+use super::declare::{Param, Var, Visibility};
+use super::machine::Machine;
+use super::val::{Val, arithmetic, coerce, default_of, literal};
+
+/// A variable, a parameter or a class member, with its values (one for a scalar).
+#[derive(Debug, Clone)]
+pub struct Slot {
+    pub name: String,
+    pub ty: String,
+    pub extent: usize,
+    pub visibility: Visibility,
+    pub property: bool,
+    pub values: Vec<Val>,
+    /// The mode of a parameter.
+    pub mode: Option<String>,
+}
+
+fn initial_of(var: &Var) -> Val {
+    let default = default_of(&var.ty);
+    match var.initial.as_deref().and_then(literal) {
+        Some(value) if var.extent == 0 => coerce(value, &var.ty),
+        _ => default,
+    }
+}
+
+impl Slot {
+    pub fn from_var(var: &Var) -> Slot {
+        Slot {
+            name: var.name.clone(),
+            ty: var.ty.clone(),
+            extent: var.extent,
+            visibility: var.visibility,
+            property: var.property,
+            values: vec![initial_of(var); var.extent.max(1)],
+            mode: None,
+        }
+    }
+
+    pub fn from_param(param: &Param, value: Option<Val>) -> Slot {
+        let default = default_of(&param.ty);
+        Slot {
+            name: param.name.clone(),
+            ty: param.ty.clone(),
+            extent: param.extent,
+            visibility: Visibility::Public,
+            property: false,
+            values: vec![value.unwrap_or(default); param.extent.max(1)],
+            mode: Some(param.mode.clone()),
+        }
+    }
+}
+
+/// The members that one class of an object's chain declares.
+#[derive(Debug, Clone)]
+pub struct Layer {
+    pub class: String,
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Object {
+    pub id: u32,
+    /// The root class first, the class of the object last.
+    pub layers: Vec<Layer>,
+}
+
+impl Object {
+    pub fn class(&self) -> &str {
+        self.layers
+            .last()
+            .map_or("Progress.Lang.Object", |l| &l.class)
+    }
+}
+
+/// Where a value lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loc {
+    Local {
+        frame: usize,
+        slot: usize,
+    },
+    Program {
+        source: usize,
+        slot: usize,
+    },
+    Member {
+        object: usize,
+        layer: usize,
+        slot: usize,
+    },
+    Field {
+        source: usize,
+        table: usize,
+        field: usize,
+    },
+}
+
+const OBJECT_ID_FIRST: u32 = 1002;
+
+#[derive(Debug, Default)]
+pub struct World {
+    pub objects: Vec<Object>,
+    pub programs: HashMap<usize, Vec<Slot>>,
+    // The current record of a table, by source and table index.
+    pub records: HashMap<(usize, usize), Vec<Val>>,
+    pub watches: Vec<String>,
+    next_object: u32,
+}
+
+impl World {
+    pub fn next_object_id(&mut self) -> u32 {
+        let id = OBJECT_ID_FIRST + self.next_object;
+        self.next_object += 1;
+        id
+    }
+
+    pub fn object_index(&self, id: u32) -> Option<usize> {
+        self.objects.iter().position(|object| object.id == id)
+    }
+}
+
+// Splits a path at the `:` that are outside brackets.
+fn segments(path: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0_u32;
+    let mut start = 0;
+    for (at, character) in path.char_indices() {
+        match character {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                out.push(&path[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&path[start..]);
+    out
+}
+
+// `name[expr]` as the name and the text of the index.
+fn split_index(segment: &str) -> (&str, Option<&str>) {
+    match segment.split_once('[') {
+        Some((name, rest)) => (name, rest.strip_suffix(']')),
+        None => (segment, None),
+    }
+}
+
+impl Machine {
+    /// Reads the value of an expression: a literal, a path, or `a op b`.
+    pub fn eval(&self, text: &str, ctx: usize) -> Option<Val> {
+        let parts = super::statement::tokens(text);
+        match parts.as_slice() {
+            [one] => self.atom(one, ctx),
+            [left, op, right] => arithmetic(&self.atom(left, ctx)?, op, &self.atom(right, ctx)?),
+            _ => None,
+        }
+    }
+
+    fn atom(&self, text: &str, ctx: usize) -> Option<Val> {
+        if let Some(value) = literal(text) {
+            return Some(value);
+        }
+        let (loc, elem) = self.locate(text, ctx)?;
+        self.read(loc, elem)
+    }
+
+    /// The slot of a location.
+    pub fn slot(&self, loc: Loc) -> Option<&Slot> {
+        match loc {
+            Loc::Local { frame, slot } => self.stack.get(frame)?.locals.get(slot),
+            Loc::Program { source, slot } => self.world.programs.get(&source)?.get(slot),
+            Loc::Member {
+                object,
+                layer,
+                slot,
+            } => self
+                .world
+                .objects
+                .get(object)?
+                .layers
+                .get(layer)?
+                .slots
+                .get(slot),
+            Loc::Field { .. } => None,
+        }
+    }
+
+    pub fn read(&self, loc: Loc, elem: usize) -> Option<Val> {
+        if let Loc::Field {
+            source,
+            table,
+            field,
+        } = loc
+        {
+            return self
+                .world
+                .records
+                .get(&(source, table))?
+                .get(field)
+                .cloned();
+        }
+        self.slot(loc)?.values.get(elem).cloned()
+    }
+
+    fn slot_mut(&mut self, loc: Loc) -> Option<&mut Slot> {
+        match loc {
+            Loc::Local { frame, slot } => self.stack.get_mut(frame)?.locals.get_mut(slot),
+            Loc::Program { source, slot } => self.world.programs.get_mut(&source)?.get_mut(slot),
+            Loc::Member {
+                object,
+                layer,
+                slot,
+            } => self
+                .world
+                .objects
+                .get_mut(object)?
+                .layers
+                .get_mut(layer)?
+                .slots
+                .get_mut(slot),
+            Loc::Field { .. } => None,
+        }
+    }
+
+    /// Writes a value, as the type of the place holds it. `false` when there is no such place.
+    pub fn write(&mut self, loc: Loc, elem: usize, value: Val) -> bool {
+        if let Loc::Field {
+            source,
+            table,
+            field,
+        } = loc
+        {
+            let Some(cell) = self
+                .world
+                .records
+                .get_mut(&(source, table))
+                .and_then(|record| record.get_mut(field))
+            else {
+                return false;
+            };
+            *cell = value;
+            return true;
+        }
+        let Some(slot) = self.slot_mut(loc) else {
+            return false;
+        };
+        let value = coerce(value, &slot.ty);
+        match slot.values.get_mut(elem) {
+            Some(cell) => {
+                *cell = value;
+                true
+            }
+            None => false,
+        }
+    }
+
+    // The name in the frame `ctx`: its locals, the members of its object, the variables of its
+    // program (a class has members and no program variables).
+    fn find_name(&self, name: &str, ctx: usize) -> Option<Loc> {
+        let frame = self.stack.get(ctx)?;
+        if let Some(slot) = frame
+            .locals
+            .iter()
+            .position(|slot| slot.name.eq_ignore_ascii_case(name))
+        {
+            return Some(Loc::Local { frame: ctx, slot });
+        }
+        if let Some(id) = frame.this {
+            return self.find_member(id, name);
+        }
+        let slots = self.world.programs.get(&frame.source)?;
+        let slot = slots
+            .iter()
+            .position(|slot| slot.name.eq_ignore_ascii_case(name))?;
+        Some(Loc::Program {
+            source: frame.source,
+            slot,
+        })
+    }
+
+    fn find_member(&self, id: u32, name: &str) -> Option<Loc> {
+        let object = self.world.object_index(id)?;
+        let layers = &self.world.objects[object].layers;
+        for (layer, entry) in layers.iter().enumerate().rev() {
+            if let Some(slot) = entry
+                .slots
+                .iter()
+                .position(|slot| slot.name.eq_ignore_ascii_case(name))
+            {
+                return Some(Loc::Member {
+                    object,
+                    layer,
+                    slot,
+                });
+            }
+        }
+        None
+    }
+
+    fn element(&self, text: Option<&str>, ctx: usize) -> Option<usize> {
+        let Some(text) = text else { return Some(0) };
+        match self.eval(text, ctx)? {
+            Val::Int(number) if number >= 1 => usize::try_from(number - 1).ok(),
+            _ => None,
+        }
+    }
+
+    /// The place that a path names in the frame `ctx`, and the element of an array.
+    pub fn locate(&self, path: &str, ctx: usize) -> Option<(Loc, usize)> {
+        let parts = segments(path.trim());
+        let (mut loc, mut elem, mut holder) = self.first_segment(parts.first()?, ctx)?;
+        for part in &parts[1..] {
+            let id = match holder.take() {
+                Some(id) => id,
+                None => match self.read(loc, elem)? {
+                    Val::Obj(id) => id,
+                    _ => return None,
+                },
+            };
+            let (name, index) = split_index(part);
+            loc = self.find_member(id, name)?;
+            elem = self.element(index, ctx)?;
+        }
+        if holder.is_some() {
+            return None;
+        }
+        Some((loc, elem))
+    }
+
+    // The first segment: `THIS-OBJECT` (no place, only the object), `table.field`, or a name.
+    fn first_segment(&self, part: &str, ctx: usize) -> Option<(Loc, usize, Option<u32>)> {
+        if part.eq_ignore_ascii_case("THIS-OBJECT") {
+            let id = self.stack.get(ctx)?.this?;
+            return Some((Loc::Program { source: 0, slot: 0 }, 0, Some(id)));
+        }
+        if let Some((table, field)) = part.split_once('.') {
+            let loc = self.find_field(table, field, ctx)?;
+            return Some((loc, 0, None));
+        }
+        let (name, index) = split_index(part);
+        let loc = self.find_name(name, ctx)?;
+        Some((loc, self.element(index, ctx)?, None))
+    }
+
+    fn find_field(&self, buffer: &str, field: &str, ctx: usize) -> Option<Loc> {
+        let source = self.stack.get(ctx)?.source;
+        let decls = &self.sources[source].decls;
+        let table = decls.table_of_buffer(buffer)?;
+        let table_index = decls
+            .tables
+            .iter()
+            .position(|entry| entry.name == table.name)?;
+        // An explicit buffer has no record of its own in the model.
+        decls.table(buffer)?;
+        let field = table
+            .fields
+            .iter()
+            .position(|(name, _)| name.eq_ignore_ascii_case(field))?;
+        Some(Loc::Field {
+            source,
+            table: table_index,
+            field,
+        })
+    }
+
+    /// `target = expression` in the frame `ctx`. `false` when the model cannot do it.
+    pub fn assign(&mut self, target: &str, expression: &str, ctx: usize) -> bool {
+        let Some(value) = self.eval(expression, ctx) else {
+            return false;
+        };
+        let Some((loc, elem)) = self.locate(target, ctx) else {
+            return false;
+        };
+        self.write(loc, elem, value)
+    }
+
+    /// `CREATE table`: a new current record with the default of each field.
+    pub fn create_record(&mut self, table: &str, ctx: usize) {
+        let Some(source) = self.stack.get(ctx).map(|frame| frame.source) else {
+            return;
+        };
+        let decls = &self.sources[source].decls;
+        let Some(index) = decls
+            .tables
+            .iter()
+            .position(|entry| entry.name.eq_ignore_ascii_case(table))
+        else {
+            return;
+        };
+        let record = decls.tables[index]
+            .fields
+            .iter()
+            .map(|(_, ty)| default_of(ty))
+            .collect();
+        self.world.records.insert((source, index), record);
+    }
+
+    /// The slots of a program: its variables outside every unit.
+    pub fn program_slots(source: &super::source::Source) -> Vec<Slot> {
+        source
+            .decls
+            .vars
+            .iter()
+            .filter(|var| var.unit == 0)
+            .map(Slot::from_var)
+            .collect()
+    }
+
+    /// The locals of a unit: its parameters, bound to the arguments by position, and its
+    /// variables.
+    pub fn unit_locals(&self, source: usize, unit: usize, args: &[Option<Val>]) -> Vec<Slot> {
+        let decls = &self.sources[source].decls;
+        let mut locals: Vec<Slot> = decls
+            .params
+            .iter()
+            .filter(|param| param.unit == unit)
+            .enumerate()
+            .map(|(at, param)| {
+                let input = param.mode.starts_with("INPUT");
+                let value = args.get(at).cloned().flatten().filter(|_| input);
+                Slot::from_param(param, value)
+            })
+            .collect();
+        locals.extend(
+            decls
+                .vars
+                .iter()
+                .filter(|var| var.unit == unit && unit != 0)
+                .map(Slot::from_var),
+        );
+        locals
+    }
+
+    /// A new object of a class, with the members of the class and of its bases. `None` when a
+    /// class file is not found.
+    pub fn create_object(&mut self, class: &str) -> Option<u32> {
+        let mut names = Vec::new();
+        let mut next = Some(class.to_string());
+        for _ in 0..16 {
+            let Some(name) = next.take() else { break };
+            let at = self.class_source(&name)?;
+            next = self.sources[at].base_class.clone();
+            names.push((name, at));
+        }
+        let mut layers = Vec::new();
+        for (name, at) in names.into_iter().rev() {
+            let slots = self.sources[at]
+                .decls
+                .vars
+                .iter()
+                .filter(|var| var.unit == 0)
+                .map(Slot::from_var)
+                .collect();
+            layers.push(Layer { class: name, slots });
+        }
+        let id = self.world.next_object_id();
+        self.world.objects.push(Object { id, layers });
+        Some(id)
+    }
+
+    /// The class of the object with an id.
+    pub fn object_class(&self, id: u32) -> Option<&str> {
+        let at = self.world.object_index(id)?;
+        Some(self.world.objects[at].class())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine(program: &str) -> Machine {
+        let dir = std::env::temp_dir().join(format!("fake-avm-data-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!(
+            "{:x}.p",
+            program.len() * 31 + program.bytes().map(usize::from).sum::<usize>()
+        ));
+        std::fs::write(&path, program).unwrap();
+        Machine::start(path.to_str().unwrap(), Vec::new()).unwrap()
+    }
+
+    fn run_all(machine: &mut Machine) {
+        for _ in 0..200 {
+            if machine.execute().ended {
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_variable_takes_literals_and_sums() {
+        let mut machine = machine(
+            "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nDEFINE VARIABLE c AS CHARACTER NO-UNDO.\nDEFINE VARIABLE a AS INTEGER NO-UNDO EXTENT 3.\ni = 1.\ni = i + 4.\nc = \"x\" + \"y\".\na[2] = 7.\n",
+        );
+        run_all(&mut machine);
+        assert_eq!(machine.eval("i", 0), None, "the stack is empty at the end");
+    }
+}

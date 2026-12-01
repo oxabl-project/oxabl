@@ -3,9 +3,13 @@
 use std::io::{self, BufReader, Read};
 
 use libfuzzer_sys::fuzz_target;
-use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
+use oxabl_dap::args::{
+    self, AttachArguments, EvaluateArguments, LaunchArguments, ScopesArguments,
+    SetBreakpointsArguments, VariablesArguments,
+};
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
 
 // A reader that gives at most `piece` bytes at a time, as a pipe cuts a stream anywhere.
 struct Pieces<'a> {
@@ -42,7 +46,7 @@ fn messages_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, Option<String>) {
 // The first byte picks the size of the pieces; the rest is the stream. The messages never depend
 // on where the stream is cut, a body is never over the limit, and a body that is not a request
 // is a `Malformed` with a reason, never a panic. A request's arguments are read as each request
-// type, and an error is text.
+// type, and an error is text. An expression of `evaluate` that passes is a reference.
 fuzz_target!(|data: &[u8]| {
     let Some((&control, stream)) = data.split_first() else {
         return;
@@ -63,6 +67,27 @@ fuzz_target!(|data: &[u8]| {
                 }
                 if let Err(text) = args::read::<SetBreakpointsArguments>(&request.arguments) {
                     assert!(!text.is_empty());
+                }
+                if let Err(text) = args::read::<ScopesArguments>(&request.arguments) {
+                    assert!(!text.is_empty());
+                }
+                if let Err(text) = args::read::<VariablesArguments>(&request.arguments) {
+                    assert!(!text.is_empty());
+                }
+                match args::read::<EvaluateArguments>(&request.arguments) {
+                    // An expression that the adapter would send to the AVM is a reference: no
+                    // blank, quote, parenthesis, operator or `;`.
+                    Ok(evaluate) => {
+                        if let Ok(checked) = validate(&evaluate.expression) {
+                            assert!(checked.chars().count() <= EXPRESSION_CHARS_MAX);
+                            assert!(
+                                checked
+                                    .chars()
+                                    .all(|c| { c.is_alphanumeric() || "_-$&%#:.[]".contains(c) })
+                            );
+                        }
+                    }
+                    Err(text) => assert!(!text.is_empty()),
                 }
             }
             Err(malformed) => assert!(!malformed.reason.is_empty()),

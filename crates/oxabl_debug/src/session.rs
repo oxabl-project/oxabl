@@ -25,6 +25,10 @@ use crate::reply::{
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
 
+// The statuses of a refused `up` and `down`.
+const REFUSED_UP_NUMBER: u32 = 3070;
+const REFUSED_DOWN_NUMBER: u32 = 3067;
+
 // A bound on the frames one wait reads, in addition to its time limit.
 const FRAMES_PER_WAIT_MAX: u32 = 1_000_000;
 
@@ -129,6 +133,11 @@ pub enum SessionError {
     },
     /// The AVM closed the connection before `MSG_EXIT`.
     Disconnected,
+    /// `select_frame` was asked for a frame that the stack does not have.
+    NoSuchFrame {
+        index: usize,
+        depth: usize,
+    },
 }
 
 /// The client of one AVM. It does not start the AVM: the caller runs it with `-debugReady`, a
@@ -370,6 +379,62 @@ impl<L: Link> Client<L> {
                 kind: StatusKind::EmptyStack,
                 ..
             }) => Ok(Vec::new()),
+            other => Err(other),
+        })
+    }
+
+    /// Selects a frame of the stack, counted from the newest (0, which is where a stop starts).
+    /// The questions that follow (`variables`, `parameters`, the buffers, `class_info`, `array`
+    /// and `watch`) are about that frame. The AVM selects the newest frame again at the next
+    /// stop, and a caller restores it with `select_frame(0)` when it wants the stop's own frame.
+    ///
+    /// The AVM answers each `up` and `down` with the `MSG_LISTING` of the file of the frame that
+    /// it selected, and with a status (3070 or 3067) when the move is refused. So the call reads
+    /// the stack, sends exactly the moves that reach `index`, takes the answer of each, and reads
+    /// the stack again to check them. The listing describes the file of the frame and is not a
+    /// stop: it changes nothing in the client.
+    ///
+    /// # Errors
+    ///
+    /// As `stack`; `NoSuchFrame` for an `index` beyond the stack; `Unexpected` when a move is
+    /// refused or the stack that follows the moves does not select `index`.
+    pub fn select_frame(&mut self, index: usize) -> Result<(), SessionError> {
+        let before = self.stack()?;
+        let depth = before.len();
+        if index >= depth {
+            return Err(SessionError::NoSuchFrame { index, depth });
+        }
+        let selected = selected_from_newest(&before);
+        if selected == Some(index) {
+            return Ok(());
+        }
+        let selected = selected.unwrap_or(0);
+        let (command, moves) = match index.cmp(&selected) {
+            std::cmp::Ordering::Greater => (Command::Up, index - selected),
+            _ => (Command::Down, selected - index),
+        };
+        assert!(moves <= depth);
+        for _ in 0..moves {
+            if self.move_frame(&command)?.is_none() {
+                let after = self.stack()?;
+                return Err(SessionError::Unexpected(Box::new(Reply::StackIde(after))));
+            }
+        }
+        let after = self.stack()?;
+        if selected_from_newest(&after) == Some(index) {
+            return Ok(());
+        }
+        Err(SessionError::Unexpected(Box::new(Reply::StackIde(after))))
+    }
+
+    // One `up` or `down`: the listing of the new frame's file, or `None` for a refused move.
+    fn move_frame(&mut self, command: &Command) -> Result<Option<Listing>, SessionError> {
+        self.request("select_frame", command, |reply| match reply {
+            Reply::Listing(listing) => Ok(Some(listing)),
+            Reply::Status(Status {
+                number: Some(REFUSED_UP_NUMBER | REFUSED_DOWN_NUMBER),
+                ..
+            }) => Ok(None),
             other => Err(other),
         })
     }
@@ -814,6 +879,11 @@ impl<L: Link> Client<L> {
     }
 }
 
+// The position of the selected row (`Y`) of a stack, counted from the newest row.
+fn selected_from_newest(rows: &[StackFrame]) -> Option<usize> {
+    rows.iter().rev().position(|row| row.current)
+}
+
 impl fmt::Display for SessionError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -832,6 +902,9 @@ impl fmt::Display for SessionError {
             SessionError::Timeout { waiting_for } => write!(out, "no answer for {waiting_for}"),
             SessionError::Exited => write!(out, "the program ended"),
             SessionError::Disconnected => write!(out, "the AVM closed the connection"),
+            SessionError::NoSuchFrame { index, depth } => {
+                write!(out, "frame {index} does not exist: the stack has {depth}")
+            }
         }
     }
 }

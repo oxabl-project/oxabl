@@ -15,6 +15,7 @@ use oxabl_debug::{Client, Config, Encoding, SessionError, Stop, TcpLink};
 use crate::book::Book;
 use crate::debuggee::Debuggee;
 use crate::inbound::Inbound;
+use crate::vars::{Handles, Watches};
 
 /// The key that the wrapper waits for.
 const KEY: &[u8] = b"\r";
@@ -181,6 +182,10 @@ pub struct Session {
     pub configured: bool,
     /// The streams of the AVM process that have not ended.
     pub outputs_open: u8,
+    /// The references that the editor holds for the current stop.
+    pub vars: Handles,
+    /// The expressions that were handed to `watch`.
+    pub watches: Watches,
 }
 
 impl Session {

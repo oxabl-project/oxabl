@@ -15,10 +15,14 @@
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
 //! it looks for files that the program runs.
 
+mod data;
+mod declare;
+mod inspect;
 mod machine;
 mod server;
 mod source;
 mod statement;
+mod val;
 mod wire;
 
 use std::path::PathBuf;

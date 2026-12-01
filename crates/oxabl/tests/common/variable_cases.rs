@@ -1,0 +1,439 @@
+//! The cases of the variables of a stopped program, which run against the fake AVM
+//! (`debug_variables_cli.rs`) and against a real one (`debug_openedge.rs`) with the same
+//! assertions: a fact that the fake states and the AVM does not give fails the real run. Each case
+//! starts with the program stopped where it says; the callers launch and stop.
+//!
+//! The program is `tests/fixtures/debug/values.p` with `Holder.cls` and `HolderBase.cls`.
+
+use serde_json::{Value, json};
+
+use super::dap::{Dap, frame};
+
+pub const VALUES: &str = "values.p";
+/// The line of `RUN sub1`: the variables of the main block, before `iCount = iCount + 1`.
+pub const RUN_SUB1_LINE: u32 = 37;
+/// The line after `iCount = iCount + 1`.
+pub const AFTER_COUNT_LINE: u32 = 39;
+/// `iLocal = 7.` in `sub1`.
+pub const IN_SUB1_LINE: u32 = 22;
+/// `cOut = pPrefix + Memo.` in `Holder:Describe`.
+pub const IN_DESCRIBE_LINE: u32 = 15;
+/// `iSeen = 1.` in `sub2`, which has a table parameter.
+pub const IN_SUB2_LINE: u32 = 45;
+
+pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
+    let body = dap.ok("scopes", json!({"frameId": frame_id}));
+    body["scopes"].as_array().expect("scopes").clone()
+}
+
+pub fn scope_names(scopes: &[Value]) -> Vec<&str> {
+    scopes
+        .iter()
+        .map(|scope| scope["name"].as_str().unwrap_or(""))
+        .collect()
+}
+
+pub fn reference_of(scopes: &[Value], name: &str) -> i64 {
+    scopes
+        .iter()
+        .find(|scope| scope["name"] == name)
+        .and_then(|scope| scope["variablesReference"].as_i64())
+        .unwrap_or_else(|| panic!("no scope {name} in {scopes:?}"))
+}
+
+pub fn variables_with(dap: &mut Dap, reference: i64, extra: Value) -> Vec<Value> {
+    let mut arguments = json!({"variablesReference": reference});
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        arguments[key] = value.clone();
+    }
+    let body = dap.ok("variables", arguments);
+    body["variables"].as_array().expect("variables").clone()
+}
+
+pub fn variables(dap: &mut Dap, reference: i64) -> Vec<Value> {
+    variables_with(dap, reference, json!({}))
+}
+
+pub fn named<'a>(list: &'a [Value], name: &str) -> &'a Value {
+    list.iter()
+        .find(|variable| variable["name"] == name)
+        .unwrap_or_else(|| panic!("no variable {name} in {list:?}"))
+}
+
+pub fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or("").to_string()
+}
+
+pub fn reference(value: &Value) -> i64 {
+    value["variablesReference"].as_i64().unwrap_or(-1)
+}
+
+pub fn read_only(variable: &Value) -> bool {
+    variable["presentationHint"]["attributes"]
+        .as_array()
+        .is_some_and(|attributes| attributes.contains(&json!("readOnly")))
+}
+
+pub fn evaluate(dap: &mut Dap, expression: &str) -> Value {
+    dap.ok(
+        "evaluate",
+        json!({"expression": expression, "context": "hover"}),
+    )
+}
+
+/// Stopped at `values.p` line 37.
+pub fn main_block(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    // No parameters and no object: those scopes are left out when they are empty.
+    assert_eq!(
+        scope_names(&scopes),
+        ["Locals", "Buffers", "Temp-tables", "Datasets"]
+    );
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    let count = named(&locals, "iCount");
+    assert_eq!(text(count, "value"), "1");
+    assert_eq!(text(count, "type"), "INTEGER");
+    assert_eq!(text(count, "evaluateName"), "iCount");
+    assert_eq!(reference(count), 0);
+    assert_eq!(text(named(&locals, "cText"), "value"), "\"alpha;beta\"");
+    assert_eq!(text(named(&locals, "lFlag"), "value"), "yes");
+    assert_eq!(text(named(&locals, "dRate"), "value"), "2.5");
+    let array = named(&locals, "aInt");
+    assert_eq!(text(array, "type"), "INTEGER[3]");
+    assert_eq!(array["indexedVariables"], 3);
+    assert!(reference(array) > 0);
+    assert!(read_only(array));
+    let object = named(&locals, "oHolder");
+    assert!(text(object, "value").starts_with("Holder (id "), "{object}");
+    assert_eq!(text(object, "type"), "Holder");
+    assert!(reference(object) > 0);
+}
+
+/// Stopped at `values.p` line 37.
+pub fn array_paging(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    let small = reference(named(&locals, "aInt"));
+    let items = variables_with(dap, small, json!({"filter": "indexed"}));
+    let shown: Vec<(String, String)> = items
+        .iter()
+        .map(|item| (text(item, "name"), text(item, "value")))
+        .collect();
+    assert_eq!(
+        shown,
+        [("[1]", "10"), ("[2]", "20"), ("[3]", "0")].map(|(a, b)| (a.to_string(), b.to_string()))
+    );
+    assert_eq!(text(&items[1], "evaluateName"), "aInt[2]");
+
+    let page = variables_with(dap, small, json!({"start": 1, "count": 1}));
+    assert_eq!(page.len(), 1);
+    assert_eq!(text(&page[0], "name"), "[2]");
+
+    let big = named(&locals, "aBig");
+    assert_eq!(big["indexedVariables"], 1500);
+    let middle = variables_with(
+        dap,
+        reference(big),
+        json!({"filter": "indexed", "start": 100, "count": 5}),
+    );
+    let names: Vec<String> = middle.iter().map(|item| text(item, "name")).collect();
+    assert_eq!(names, ["[101]", "[102]", "[103]", "[104]", "[105]"]);
+    // A scope has no indexed children, and an array has no named ones.
+    assert!(
+        variables_with(
+            dap,
+            reference_of(&scopes, "Locals"),
+            json!({"filter": "indexed"})
+        )
+        .is_empty()
+    );
+    // The array has no named children.
+    assert!(variables_with(dap, reference(big), json!({"filter": "named"})).is_empty());
+
+    // No count: the response holds 1000 variables and says how many it left out.
+    let all = variables(dap, reference(big));
+    assert_eq!(all.len(), 1001, "1000 items and the sign of the rest");
+    assert_eq!(text(&all[1000], "name"), "…");
+    assert!(text(&all[1000], "value").starts_with("500 more"));
+    // A client that asks for a count is not given the sign.
+    let counted = variables_with(dap, reference(big), json!({"start": 1400, "count": 500}));
+    assert_eq!(counted.len(), 100);
+    // A count over the bound is cut to it.
+    let wide = variables_with(dap, reference(big), json!({"count": 5000}));
+    assert_eq!(wide.len(), 1000);
+}
+
+/// Stopped at `values.p` line 37.
+pub fn tables_and_buffers(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let tables = variables(dap, reference_of(&scopes, "Temp-tables"));
+    assert_eq!(tables.len(), 1);
+    assert_eq!(text(&tables[0], "name"), "ttOrder");
+    let fields = variables(dap, reference(&tables[0]));
+    assert_eq!(text(named(&fields, "ordNum"), "value"), "2");
+    assert_eq!(text(named(&fields, "ordName"), "value"), "\"second\"");
+    assert_eq!(text(named(&fields, "ordAmt"), "value"), "20.25");
+    assert_eq!(text(named(&fields, "ordAmt"), "type"), "DECIMAL");
+    assert_eq!(
+        text(named(&fields, "ordName"), "evaluateName"),
+        "ttOrder.ordName"
+    );
+
+    let buffers = variables(dap, reference_of(&scopes, "Buffers"));
+    let kinds: Vec<(String, String)> = buffers
+        .iter()
+        .map(|buffer| (text(buffer, "name"), text(buffer, "value")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("ttOrder", "IMPLICIT TEMP-TABLE"),
+            ("bOrder", "EXPLICIT TEMP-TABLE (for ttOrder)")
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+    );
+    // A buffer that has no record shows no value, and its fields are read-only.
+    let explicit = variables(dap, reference(named(&buffers, "bOrder")));
+    assert_eq!(
+        text(named(&explicit, "ordNum"), "value"),
+        "** Unavailable **"
+    );
+    assert!(read_only(named(&explicit, "ordNum")));
+}
+
+/// Stopped at `values.p` line 37.
+pub fn dataset(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let datasets = variables(dap, reference_of(&scopes, "Datasets"));
+    assert_eq!(text(&datasets[0], "name"), "dsOrder");
+    assert_eq!(text(&datasets[0], "value"), "DATASET");
+    let attributes = variables(dap, reference(&datasets[0]));
+    assert_eq!(text(named(&attributes, "NUM-BUFFERS"), "value"), "1");
+    assert_eq!(text(named(&attributes, "NUM-RELATIONS"), "value"), "0");
+}
+
+/// Stopped at `values.p` line 37.
+pub fn object_hierarchy(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    let holder = variables(dap, reference(named(&locals, "oHolder")));
+    // The members that Holder declares, then the base class.
+    assert_eq!(text(named(&holder, "Tag"), "value"), "\"tag\"");
+    assert_eq!(text(named(&holder, "Tag"), "evaluateName"), "oHolder:Tag");
+    let sizes = named(&holder, "Sizes");
+    assert_eq!(text(sizes, "type"), "INTEGER[2]");
+    let items = variables(dap, reference(sizes));
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| text(item, "value"))
+            .collect::<Vec<_>>(),
+        ["11", "22"]
+    );
+    assert_eq!(text(&items[0], "evaluateName"), "oHolder:Sizes[1]");
+    let inner = named(&holder, "Inner");
+    assert!(text(inner, "value").starts_with("HolderBase (id "));
+    let inner_members = variables(dap, reference(inner));
+    assert_eq!(text(named(&inner_members, "Memo"), "value"), "\"nested\"");
+    assert_eq!(
+        text(named(&inner_members, "Memo"), "evaluateName"),
+        "oHolder:Inner:Memo"
+    );
+
+    let base = named(&holder, "<base>");
+    assert_eq!(text(base, "value"), "HolderBase");
+    assert_eq!(base["presentationHint"]["kind"], "baseClass");
+    let base_members = variables(dap, reference(base));
+    assert_eq!(text(named(&base_members, "Memo"), "value"), "\"holder\"");
+    assert_eq!(
+        named(&base_members, "Memo")["presentationHint"]["kind"],
+        "property"
+    );
+    let shared = named(&base_members, "iShared");
+    assert_eq!(shared["presentationHint"]["visibility"], "protected");
+    let secret = named(&base_members, "cSecret");
+    assert_eq!(secret["presentationHint"]["visibility"], "private");
+    // The class that every class has is the last one.
+    let root = variables(dap, reference(named(&base_members, "<base>")));
+    assert!(root.iter().any(|member| member["name"] == "Next-Sibling"));
+    assert!(root.iter().all(|member| member["name"] != "<base>"));
+}
+
+/// Stopped in `sub1` of `values.p`, line 22.
+pub fn procedure_parameters(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    assert_eq!(
+        scope_names(&scopes),
+        ["Parameters", "Locals", "Buffers", "Temp-tables", "Datasets"]
+    );
+    let parameters = variables(dap, reference_of(&scopes, "Parameters"));
+    assert_eq!(
+        text(named(&parameters, "ipName"), "type"),
+        "INPUT CHARACTER"
+    );
+    assert_eq!(text(named(&parameters, "ipName"), "value"), "\"abc\"");
+    assert_eq!(text(named(&parameters, "opNum"), "type"), "OUTPUT INTEGER");
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    assert_eq!(text(named(&locals, "iLocal"), "value"), "7");
+    // The variables of the program are seen from the procedure too.
+    assert_eq!(text(named(&locals, "iCount"), "value"), "1");
+}
+
+/// Stopped at `values.p` line 37.
+pub fn evaluate_references(dap: &mut Dap) {
+    assert_eq!(text(&evaluate(dap, "iCount"), "result"), "1");
+    assert_eq!(text(&evaluate(dap, "  cText "), "result"), "\"alpha;beta\"");
+    assert_eq!(text(&evaluate(dap, "aInt[2]"), "result"), "20");
+    assert_eq!(
+        text(&evaluate(dap, "ttOrder.ordName"), "result"),
+        "\"second\""
+    );
+    assert_eq!(text(&evaluate(dap, "oHolder:Tag"), "result"), "\"tag\"");
+    assert_eq!(
+        text(&evaluate(dap, "oHolder:Inner:Memo"), "result"),
+        "\"nested\""
+    );
+    assert_eq!(text(&evaluate(dap, "dsOrder:NUM-BUFFERS"), "result"), "1");
+
+    // A name that holds an array or an object opens, with its type.
+    let array = evaluate(dap, "aInt");
+    assert_eq!(text(&array, "type"), "INTEGER[3]");
+    assert_eq!(array["indexedVariables"], 3);
+    let items = variables(dap, reference(&array));
+    assert_eq!(text(&items[1], "value"), "20");
+    let object = evaluate(dap, "oHolder:Inner");
+    assert!(text(&object, "result").starts_with("HolderBase (id "));
+    let members = variables(dap, reference(&object));
+    assert_eq!(text(named(&members, "Memo"), "value"), "\"nested\"");
+
+    // A reference that has no value is an error with a reason, not an empty result.
+    let nothing = dap.request("evaluate", json!({"expression": "noSuchName:Member"}));
+    assert_eq!(nothing["success"], false);
+    assert!(text(&nothing, "message").contains("no value"), "{nothing}");
+}
+
+/// Stopped in `Holder:Describe`, line 15, with `values.p` below it.
+pub fn method_frames(dap: &mut Dap) {
+    assert_eq!(dap.frames()[0].0, "Holder:Describe");
+    let top = scopes(dap, 1);
+    assert_eq!(scope_names(&top), ["Parameters", "Locals", "THIS-OBJECT"]);
+    let parameters = variables(dap, reference_of(&top, "Parameters"));
+    assert_eq!(text(named(&parameters, "pPrefix"), "value"), "\"pre-\"");
+    let locals = variables(dap, reference_of(&top, "Locals"));
+    assert_eq!(locals.len(), 1, "the members of the object are not locals");
+    assert_eq!(text(&locals[0], "name"), "cOut");
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Memo"), "value"), "\"holder\"");
+    assert_eq!(
+        text(named(&members, "Memo"), "evaluateName"),
+        "THIS-OBJECT:Memo"
+    );
+    assert_eq!(text(named(&members, "Tag"), "value"), "\"tag\"");
+    assert!(
+        members
+            .iter()
+            .all(|member| member["name"] != "Next-Sibling")
+    );
+    // An array member of the object opens through THIS-OBJECT.
+    let sizes = variables(dap, reference(named(&members, "Sizes")));
+    assert_eq!(text(&sizes[1], "value"), "22");
+
+    // The caller is frame 2: its own program variables, and not the members of the object.
+    let caller = scopes(dap, 2);
+    assert_eq!(scope_names(&caller)[0], "Locals");
+    assert!(!scope_names(&caller).contains(&"THIS-OBJECT"));
+    let caller_locals = variables(dap, reference_of(&caller, "Locals"));
+    assert_eq!(text(named(&caller_locals, "iCount"), "value"), "1");
+    // The newest frame is selected again: its scopes are those of the method, and so is a step.
+    let again = scopes(dap, 1);
+    assert_eq!(scope_names(&again), ["Parameters", "Locals", "THIS-OBJECT"]);
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.frames()[0], frame("Holder:Describe", "Holder.cls", 16));
+}
+
+/// Stopped in `Holder:Describe`, line 15.
+pub fn evaluate_in_frames(dap: &mut Dap) {
+    for context in ["watch", "hover", "repl", "clipboard"] {
+        let result = dap.ok(
+            "evaluate",
+            json!({"expression": "Memo", "frameId": 1, "context": context}),
+        );
+        assert_eq!(text(&result, "result"), "\"holder\"", "{context}");
+    }
+    let member = dap.ok(
+        "evaluate",
+        json!({"expression": "THIS-OBJECT:Tag", "frameId": 1}),
+    );
+    assert_eq!(text(&member, "result"), "\"tag\"");
+    // A name of the caller is not seen from the method, and is from frame 2.
+    let missing = dap.request("evaluate", json!({"expression": "iCount", "frameId": 1}));
+    assert_eq!(missing["success"], false);
+    let caller = dap.ok("evaluate", json!({"expression": "iCount", "frameId": 2}));
+    assert_eq!(text(&caller, "result"), "1");
+    assert_eq!(text(&caller, "type"), "INTEGER");
+}
+
+/// Stopped at `values.p` line 37. The messages that say why an expression is refused.
+pub fn evaluate_refusals(dap: &mut Dap) {
+    let refused = [
+        "iCount = 5",
+        "iCount + 1",
+        "oHolder:Describe(\"x\")",
+        "RUN sub1",
+        "DYNAMIC-FUNCTION(\"f\")",
+        "h:DELETE-ME()",
+        "a;b",
+        "\"text\"",
+        "",
+        "   ",
+    ];
+    for expression in refused {
+        let response = dap.request("evaluate", json!({"expression": expression}));
+        assert_eq!(response["success"], false, "{expression:?}");
+        let message = text(&response, "message");
+        assert!(
+            message.contains("can be evaluated") || message.contains("empty"),
+            "{expression:?}: {message}"
+        );
+    }
+    // The program is as it was.
+    let value = dap.ok("evaluate", json!({"expression": "iCount"}));
+    assert_eq!(text(&value, "result"), "1");
+}
+
+/// Stopped at `values.p` line 37: each different reference that is not a name is a watch that
+/// the AVM keeps for good, so the adapter takes 64 and then refuses.
+pub fn watch_bound(dap: &mut Dap) {
+    let mut accepted = 0;
+    for index in 1..=70 {
+        let response = dap.request("evaluate", json!({"expression": format!("aBig[{index}]")}));
+        if response["success"] == true {
+            accepted += 1;
+        } else {
+            assert!(
+                text(&response, "message").contains("64 different"),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(accepted, 64);
+    // The same expression again costs no new watch.
+    let again = dap.ok("evaluate", json!({"expression": "aBig[1]"}));
+    assert_eq!(text(&again, "result"), "0");
+    // A name is still read after the limit.
+    let name = dap.ok("evaluate", json!({"expression": "iCount"}));
+    assert_eq!(text(&name, "result"), "1");
+}
+
+/// Stopped in `sub2`, whose parameter is a table.
+pub fn table_parameter(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let parameters = variables(dap, reference_of(&scopes, "Parameters"));
+    let table = named(&parameters, "ttOrder");
+    assert_eq!(text(table, "type"), "INPUT TABLE");
+    assert!(read_only(table));
+    // A table parameter opens as a buffer: the field names are those of the table.
+    let fields = variables(dap, reference(table));
+    let names: Vec<String> = fields.iter().map(|field| text(field, "name")).collect();
+    assert_eq!(names, ["ordNum", "ordName", "ordAmt"]);
+}
