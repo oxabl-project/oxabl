@@ -100,7 +100,11 @@ pub fn build(
 
     let pruning = Instant::now();
     let mut recorder = Recorder::new(store, root);
-    let identity = environment.identity();
+    // The plan's identity holds the files the startup program reads.
+    let identity = keys
+        .keyed
+        .environment
+        .unwrap_or_else(|| environment.identity());
     let environment_record = keys.keyed.environment_record.clone().unwrap_or_default();
     recorder.batch().environment = Some(StoredEnvironment {
         identity: *identity.as_bytes(),

@@ -35,7 +35,7 @@ VIEW req propath-id options-id stage kind unit
 
 The answer is the answer of `COMPILE`: `MSG` lines, one `DONE` and `END`. The shape of `COMPILE` does not change, so the protocol version stays `1`. The compile key does not change either, for two reasons:
 
-- The compile for a view is in its own part of the worker program, `resources/oxabl_worker_view.p` (the header, the compile part, the view part and the driver part are joined). The compile key hashes the compile part and not the view part, so a change of the view part moves no key. `crates/oxabl_build/tests/worker_program.rs` keeps the golden digest of the compile part and shows that the key still holds the released digest.
+- The compile for a view is in its own part of the worker program, `resources/oxabl_worker_view.p` (the header, the compile part, the view part, the startup part and the driver part are joined). The compile key hashes the compile part and not the view part, so a change of the view part moves no key. `crates/oxabl_build/tests/worker_program.rs` keeps the golden digest of the compile part and shows that the key still holds the released digest.
 - A view never stores anything in a cache and never records a result. It calls no code of the build: no plan, no key, no verification, no promotion.
 
 The view part writes one procedure for each shape (the options id and the kind) into the stage, as the compile part does, because the phrases of `COMPILE` are keywords. The statement is `COMPILE VALUE(pcName) [LISTING|DEBUG-LIST|XREF|XREF-XML|PREPROCESS VALUE(pcOut)] NO-ERROR`. It has no `SAVE`, so the compiler makes no r-code. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in the view part.

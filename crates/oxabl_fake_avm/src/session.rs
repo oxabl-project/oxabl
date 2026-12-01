@@ -1,7 +1,7 @@
 //! The request loop of one fake worker.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::compile::Compiler;
 use crate::faults::Faults;
@@ -10,6 +10,7 @@ use crate::hashing::{self, Hashed, Listed};
 use crate::log;
 use crate::model::Model;
 use crate::schema;
+use crate::startup::{self, Outcome};
 
 pub struct Session {
     pub model: Model,
@@ -88,7 +89,108 @@ impl Session {
         Ok(())
     }
 
-    fn handshake(&self, out: &mut impl Write, request: &Line) -> io::Result<()> {
+    /// Runs the startup program the `HELLO` names, with the PROPATH `entries`
+    /// when there are some. `None` ends the session: the program failed or
+    /// quit. Otherwise the aliases it made.
+    fn run_startup(
+        &self,
+        out: &mut impl Write,
+        path: &str,
+        dir: &str,
+        entries: &[String],
+    ) -> io::Result<Option<Vec<(String, String)>>> {
+        log::append(self.faults.log.as_deref(), &format!("startup {path}"));
+        if !entries.is_empty() {
+            let line = format!("startup propath {}", entries.join(","));
+            log::append(self.faults.log.as_deref(), &line);
+        }
+        fn begin(out: &mut impl Write, size: usize, sha256: &str) -> io::Result<()> {
+            let size = size.to_string();
+            emit(
+                out,
+                "STARTUP",
+                &[b"begin", size.as_bytes(), sha256.as_bytes()],
+            )
+        }
+        let session_path: Vec<String> = self
+            .field("propath")
+            .split(',')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect();
+        let log = self.faults.log.as_deref();
+        let mut copied = |copy: &Path| {
+            let name = copy.file_name().map(|n| n.to_string_lossy().into_owned());
+            log::append(
+                log,
+                &format!("startup copy {dir}/{}", name.unwrap_or_default()),
+            );
+        };
+        if dir.is_empty() {
+            let codepage = self.field("cpinternal");
+            let text = b"HELLO names no private directory for the program";
+            emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), text])?;
+            return Ok(None);
+        }
+        match startup::run(path, &session_path, Path::new(dir), &mut copied) {
+            Outcome::Done {
+                size,
+                sha256,
+                aliases,
+            } => {
+                begin(out, size, &sha256)?;
+                Ok(Some(aliases))
+            }
+            Outcome::Failed { size, sha256, text } => {
+                begin(out, size, &sha256)?;
+                let codepage = self.field("cpinternal");
+                emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), &text])?;
+                Ok(None)
+            }
+            Outcome::Quit { size, sha256 } => {
+                begin(out, size, &sha256)?;
+                std::process::exit(0);
+            }
+            Outcome::NotFound => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let text = format!(
+                    "the program is not below {} and not on the PROPATH",
+                    cwd.display()
+                );
+                let codepage = self.field("cpinternal");
+                emit(
+                    out,
+                    "STARTUP",
+                    &[b"failed", codepage.as_bytes(), text.as_bytes()],
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Answers `HELLO`; `false` when the session ends with it.
+    fn handshake(&self, out: &mut impl Write, request: &Line) -> io::Result<bool> {
+        let made = match request.fields.get(2) {
+            Some(path) => match self.run_startup(
+                out,
+                &String::from_utf8_lossy(path),
+                &request
+                    .fields
+                    .get(3)
+                    .map_or_else(String::new, |dir| String::from_utf8_lossy(dir).into_owned()),
+                &request
+                    .fields
+                    .get(4..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| String::from_utf8_lossy(entry).into_owned())
+                    .collect::<Vec<_>>(),
+            )? {
+                Some(aliases) => aliases,
+                None => return Ok(false),
+            },
+            None => Vec::new(),
+        };
         let token = request.fields.get(1).cloned().unwrap_or_default();
         let echoed = if self.faults.bad_token {
             b"0".repeat(32)
@@ -113,12 +215,24 @@ impl Session {
                     (index + 1).to_string().as_bytes(),
                     database.ldb.as_bytes(),
                     database.dbtype.as_bytes(),
-                    database.aliases.join(",").as_bytes(),
+                    database
+                        .aliases
+                        .iter()
+                        .chain(
+                            made.iter()
+                                .filter(|(_, ldb)| ldb.eq_ignore_ascii_case(&database.ldb))
+                                .map(|(alias, _)| alias),
+                        )
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                        .as_bytes(),
                 ],
             )?;
             count += 1;
         }
-        emit(out, "ENV-END", &[count.to_string().as_bytes()])
+        emit(out, "ENV-END", &[count.to_string().as_bytes()])?;
+        Ok(true)
     }
 
     fn text(line: &Line, index: usize) -> String {
@@ -169,7 +283,9 @@ impl Session {
                         let _ = std::fs::write(marker, b"");
                         std::process::exit(1);
                     }
-                    self.handshake(out, &line)?;
+                    if !self.handshake(out, &line)? {
+                        return Ok(());
+                    }
                     handshook = true;
                 }
                 "FINGERPRINT" if handshook => {
