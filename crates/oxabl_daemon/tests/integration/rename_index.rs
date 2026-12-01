@@ -81,12 +81,21 @@ fn a_rename_refuses_while_the_index_is_out_of_date_and_goes_through_when_it_is_c
         .expect("the rename of a routine with a current index");
     assert!(outcome.files.len() >= 2, "{outcome:?}");
 
-    let host = SessionHost::new();
+    // A write that lands between the end of a pass and the check that follows
+    // it dates the index. The writer never stops, but a write misses that
+    // window on some attempts, so ask until one is dated.
     let writer = DiskWriter::start(&root.join("widen-0.p"));
-    let refused = rename_place(&host, &root, ("lib.p", 1, 11), "doTask")
-        .expect("the analysis ran")
-        .expect_err("a rename over an index that each write dates");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut refused = None;
+    while refused.is_none() && std::time::Instant::now() < deadline {
+        let host = SessionHost::new();
+        refused = rename_place(&host, &root, ("lib.p", 1, 11), "doTask")
+            .expect("the analysis ran")
+            .err();
+    }
     drop(writer);
+    let refused =
+        refused.expect("no rename was refused in 60 s over an index that each write dates");
     assert!(
         refused
             .iter()
