@@ -3,8 +3,10 @@
 //!
 //! A completion request never waits for an analysis when a base exists. It
 //! reads the newest base, which can be of an older text (stale), and when it
-//! is stale it starts one refresh in the background for the next request. The
-//! first request of a document makes its base on the request's thread.
+//! is stale it starts one refresh in the background for the next request. A
+//! document that opens gets its first base in the background too (`prewarm`);
+//! a request that comes before it is ready makes its own base on the
+//! request's thread.
 //!
 //! No base is made under a database snapshot. Salsa checks for cancellation
 //! only at query boundaries, and an analysis has none inside it, so a snapshot
@@ -14,7 +16,9 @@
 //! with no snapshot either.
 
 mod listing;
+mod prewarm;
 pub use self::listing::WalkedCatalog;
+pub use self::prewarm::{PREWARM_SITE, PrewarmJob};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,6 +35,7 @@ use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
 use oxabl_workspace::FileSystem;
 
 use self::listing::{Catalog, ClassListings};
+use self::prewarm::Prewarm;
 use crate::db::{AnalysisConfig, OverlayFs, spelled_as_expanded};
 use crate::session::canonical_path;
 
@@ -120,6 +125,8 @@ pub struct Bases {
     /// Counts the changes of files on disk, which make the answers about
     /// classes of every base wrong.
     class_epoch: AtomicU64,
+    /// The first bases of the documents that opened, made in the background.
+    prewarm: Prewarm,
 }
 
 impl Bases {
@@ -134,6 +141,7 @@ impl Bases {
     /// Drop the bases of a closed document. A refresh that ends later keeps
     /// nothing.
     pub fn forget(&self, document: &str) {
+        self.prewarm.cancel(document);
         self.slots().retain(|key, _| key.document != document);
     }
 
@@ -184,6 +192,7 @@ impl Bases {
     /// bases of the document in another root context go: only the selected
     /// context asks.
     fn store_made(&self, key: &BaseKey, base: Arc<Base>) {
+        self.prewarm.cancel(&key.document);
         let mut slots = self.slots();
         slots.retain(|other, _| other.document != key.document || other == key);
         let slot = slots.entry(key.clone()).or_default();
@@ -495,21 +504,34 @@ fn refresh(
             let key = key.clone();
             move || {
                 oxabl_common::hold_if_injected(REFRESH_SITE, &text);
-                if let Ok(Some(base)) = oxabl_common::catch_panic(|| make(token)) {
-                    base.tokens();
-                    if callees {
-                        with_base(&base, |navigation| {
-                            base.callees(navigation);
-                        });
-                    }
-                    bases.store_refreshed(&key, Arc::new(base));
-                }
-                bases.end_refresh(&key, token);
+                build_and_store(&bases, &key, token, callees, make);
             }
         });
     if spawned.is_err() {
         bases.end_refresh(key, token);
     }
+}
+
+/// Make a base with `make`, give it what a request reads first, keep it as
+/// the newest of `key` when the slot is still there, and end the claim of
+/// `token`.
+fn build_and_store(
+    bases: &Arc<Bases>,
+    key: &BaseKey,
+    token: u64,
+    callees: bool,
+    make: impl FnOnce(u64) -> Option<Base>,
+) {
+    if let Ok(Some(base)) = oxabl_common::catch_panic(|| make(token)) {
+        base.tokens();
+        if callees {
+            with_base(&base, |navigation| {
+                base.callees(navigation);
+            });
+        }
+        bases.store_refreshed(key, Arc::new(base));
+    }
+    bases.end_refresh(key, token);
 }
 
 /// The base of an include in the selected root `root`, and whether it is

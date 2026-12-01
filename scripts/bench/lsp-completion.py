@@ -5,6 +5,10 @@ its daemon, on a large file of a generated workspace.
 Usage: scripts/bench/lsp-completion.py <oxabl binary> <workspace> <runtime dir>
                                        [<file> [<requests>]]
 
+Environment: COMPLETION_SETTLE is the seconds to wait after the document opens
+and before its first request (default 1.0, enough for the daemon's background
+base; 0 asks at once, as a person who types a character right after the open).
+
 The workspace is one that `scripts/bench/gen-workspace --preset erp` wrote. The
 runtime directory must be short (the daemon socket is in it) and is used only
 by this run. `<file>` is relative to the workspace (`src/app/m17/p1792.p`, a
@@ -105,11 +109,13 @@ def main():
     root = Path(root).resolve()
     path = root / (sys.argv[4] if len(sys.argv) > 4 else "src/app/m17/p1792.p")
     requests = int(sys.argv[5]) if len(sys.argv) > 5 else 30
+    settle = float(os.environ.get("COMPLETION_SETTLE", "1.0"))
     original = path.read_text()
     lines = original.count("\n") + 1
     client = Client(binary, str(root), runtime)
     uri = path.as_uri()
-    print(f"{path.relative_to(root)}: {lines} lines, {requests} requests per series")
+    print(f"{path.relative_to(root)}: {lines} lines, {requests} requests per series, "
+          f"first request {settle} s after the open")
     print(f"{'context':<12} {'items':>5} {'first':>8} {'fresh p50':>10} {'fresh p95':>10} "
           f"{'stale p50':>10} {'stale p95':>10}   (ms)")
     for version, (name, snippet) in enumerate(CONTEXTS, start=1):
@@ -128,6 +134,7 @@ def main():
             answer = client.request("textDocument/completion", params)
             return (time.monotonic() - started) * 1000, answer
 
+        time.sleep(settle)
         first, _ = ask()
         fresh = []
         for _ in range(requests):

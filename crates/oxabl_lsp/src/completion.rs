@@ -22,7 +22,7 @@ use lsp_types::{
 };
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::completion::{
-    BaseKey, CompletionQuery, ResolveQuery, compute_completion, compute_resolve,
+    BaseKey, CompletionQuery, PrewarmJob, ResolveQuery, compute_completion, compute_resolve,
 };
 use oxabl_pipeline::completion::{CallArguments, CompletionList, ItemAction, ItemData, ItemKind};
 use ropey::Rope;
@@ -48,6 +48,9 @@ pub(crate) fn capability() -> CompletionOptions {
 /// What the client takes in a completion item, and the completion settings.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Options {
+    /// The client declares `textDocument.completion`: it asks for completion,
+    /// so the server makes the first base of a document when it opens.
+    pub asks: bool,
     /// `snippetSupport`: snippet items.
     pub snippets: bool,
     /// `insertReplaceSupport`: an `InsertReplaceEdit`.
@@ -69,6 +72,10 @@ impl Options {
             .and_then(|c| c.completion.as_ref())
             .and_then(|c| c.completion_item.as_ref());
         Options {
+            asks: caps
+                .text_document
+                .as_ref()
+                .is_some_and(|c| c.completion.is_some()),
             snippets: item.and_then(|i| i.snippet_support).unwrap_or(false),
             insert_replace: item.and_then(|i| i.insert_replace_support).unwrap_or(false),
             call_arguments: initialization
@@ -207,6 +214,57 @@ impl Server<'_> {
             ));
         }
         Ok(())
+    }
+
+    /// Start the first base of a document that just opened, on a daemon
+    /// thread, so its first completion request finds one. A document in a
+    /// selected root context gets none: only a request knows that root. A
+    /// client that does not declare completion gets none.
+    pub(crate) fn prewarm_completion(&mut self, uri: &Uri) {
+        if !self.completion.asks {
+            return;
+        }
+        let Some(path) = uri_to_path(uri).map(|path| canonical_path(&path)) else {
+            return;
+        };
+        if self
+            .contexts
+            .selected(uri)
+            .is_some_and(|root| *root != path)
+        {
+            return;
+        }
+        let Some(document) = self.documents.get(uri) else {
+            return;
+        };
+        let text: std::sync::Arc<str> = std::sync::Arc::from(document.rope.to_string());
+        let options = self.completion;
+        let key = BaseKey {
+            document: uri.as_str().to_string(),
+            root: None,
+        };
+        self.host.with(|sessions| {
+            let Some(session) = sessions.get(&self.session_root) else {
+                return;
+            };
+            session.completion_bases().prewarm(PrewarmJob {
+                key,
+                path,
+                text,
+                config: session.database().config().clone(),
+                generation: (session.config_generation(), session.schema_revision()),
+                callees: options.snippets && options.call_arguments != CallArguments::None,
+            });
+        });
+    }
+
+    /// Drop the waiting prewarm of an edited document.
+    pub(crate) fn cancel_completion_prewarm(&mut self, uri: &Uri) {
+        self.host.with(|sessions| {
+            if let Some(session) = sessions.get(&self.session_root) {
+                session.completion_bases().cancel_prewarm(uri.as_str());
+            }
+        });
     }
 
     pub(crate) fn handle_completion_resolve(&mut self, req: Request) -> anyhow::Result<()> {

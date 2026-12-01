@@ -60,7 +60,7 @@ document highlights.
 | Crate | What it does for completion |
 | --- | --- |
 | `oxabl_lsp` | The capability, the request and resolve handlers, the gate that drops replaced requests, and the rendering of items, ranges and edits in the position encoding. It does no analysis. |
-| `oxabl_daemon` | The bases of each document (`completion` module), the background refresh, the answers about classes that each base keeps (`ClassMemo`), the class listing of the include paths, and `compute_completion` and `compute_resolve` on a worker thread. It is the only crate that knows salsa, but completion holds no salsa handle (see "No snapshot"). |
+| `oxabl_daemon` | The bases of each document (`completion` module), the background refresh, the first base of a document that opens (`prewarm`), the answers about classes that each base keeps (`ClassMemo`), the class listing of the include paths, and `compute_completion` and `compute_resolve` on a worker thread. It is the only crate that knows salsa, but completion holds no salsa handle (see "No snapshot"). |
 | `oxabl_pipeline` | The engine (`completion` module): the context finder, the collectors, keyword tables, keyword case, matching, ranking and the limit. It works on a base and the current text, with no salsa. |
 | `oxabl_semantic` | The span of each scope, and the class source with `class_surface`, the members a receiver reaches. |
 | `oxabl_workspace` | `FileSystem::list_dir`, to list the entries of a directory on the include path. |
@@ -94,7 +94,41 @@ text it read and the configuration it ran under.
 | --- | --- |
 | Fresh (its text is the current text) | Use it. |
 | Stale | Use it with the cursor mapped (below). Set `isIncomplete: true`. Start a refresh. |
-| Missing (first request after the document opened) | Make a fresh base now, on the request's worker thread. This request can take longer than the budget. |
+| Missing (a request that comes before the base of the open is ready, or a document in a root context) | Make a fresh base now, on the request's worker thread. This request can take longer than the budget. |
+
+### The first base
+
+A document that opens gets its base in the background, so its first request
+finds one (`oxabl_daemon::completion::Bases::prewarm`, called by `oxabl_lsp` on
+`textDocument/didOpen`). The request does not make it.
+
+- The queue holds at most 8 jobs and at most 2 jobs analyse at the same time.
+  The newest document runs first. A ninth job drops the oldest, and a job for
+  a document that is already queued replaces it. A client that opens many
+  files at once (restored tabs) therefore pays for the 2 running and the 8
+  newest, not for all of them.
+- An edit drops the job of the document if it still waits: a request then makes
+  the base of the text it reads. A job that runs already cannot be stopped (an
+  analysis has no checkpoint), so it ends as a base of the older text, which
+  the request maps its cursor into as for any stale base. A close drops the job
+  and the slot, so a running job keeps nothing.
+- A request never waits for a job. With no base yet, it makes its own, as
+  before; the job that ends later finds the base and makes nothing. This costs
+  one analysis twice when a request comes while a job runs, and it means a
+  request never waits longer than it would without the job. A job that is held
+  for any reason cannot delay an answer (`completion_prewarm_lsp.rs`).
+- A job starts only when the slot of its document is there, no other refresh
+  claims it, and no base of the current configuration and schema exists.
+- A client that does not declare `textDocument.completion` in its capabilities gets no job: it never asks, so the base would cost memory and CPU for nothing.
+- A document in a selected root context (an include) gets no job: only a
+  request knows the selected root, and it makes that base as before.
+- The base costs memory for each open document, whether the person asks for a
+  completion in it or not: about 10 MB for 10,000 lines (see "No snapshot").
+  The refresh after an edit already kept this for each document that had one
+  request.
+- LSP has no notification for the active editor, so the job runs for each open,
+  not for each switch of tab. A client that says which document is active
+  could use `prewarm` the same way.
 
 A refresh analyses the current text on a background thread and stores the
 result as the new base. One refresh runs for each document at a time. A
@@ -1206,21 +1240,38 @@ It is measured in two ways:
 
   | Context | First | Fresh p50 | Fresh p95 | Stale p50 | Stale p95 |
   | --- | --- | --- | --- | --- | --- |
-  | `FI` (statement) | 91.5 | 2.6 | 3.2 | 8.2 | 10.6 |
-  | `DEFINE ` | 92.8 | 2.3 | 2.8 | 7.1 | 9.1 |
-  | `x = g` (expression) | 87.6 | 11.5 | 17.1 | 16.7 | 21.0 |
-  | `FIND FIRST tbl00` (200 items) | 99.3 | 8.6 | 10.1 | 12.5 | 20.3 |
-  | `DISPLAY tbl0001.` | 88.9 | 2.4 | 2.8 | 7.6 | 8.8 |
-  | `WHERE tbl0001.fld01 = ` (200 items) | 108.0 | 9.8 | 12.2 | 15.0 | 21.0 |
-  | `RUN src/app/m1` | 79.5 | 2.1 | 2.9 | 7.2 | 9.5 |
-  | `AS cls.pk3.C1` (40 items) | 9.1 | 5.5 | 8.7 | 6.3 | 10.1 |
+  | `FI` (statement) | 3.8 | 2.1 | 3.3 | 6.9 | 11.0 |
+  | `DEFINE ` | 4.1 | 2.4 | 3.4 | 7.7 | 10.5 |
+  | `x = r-t` (expression) | 11.6 | 12.2 | 15.4 | 16.5 | 20.3 |
+  | `FIND FIRST tbl00` (200 items) | 17.9 | 8.4 | 11.5 | 12.1 | 13.9 |
+  | `DISPLAY tbl0001.` | 3.5 | 2.6 | 3.3 | 8.2 | 11.7 |
+  | `WHERE tbl0001.fld01 = ` (200 items) | 11.1 | 9.7 | 15.2 | 13.8 | 17.4 |
+  | `RUN src/app/m1` | 4.0 | 2.0 | 3.4 | 7.5 | 11.2 |
+  | `AS cls.pk3.C1` (40 items) | 6.0 | 3.9 | 4.8 | 7.3 | 10.9 |
 
-  With the file of 17,958 lines (`src/app/m17/p1792.p`) the worst p95 is 39 ms
-  (a `WHERE`, stale) and the first request takes 108 to 121 ms.
+  "First" is the first request 1 s after the open (`COMPLETION_SETTLE`, the
+  default), when the background base of "The first base" is ready. With
+  `COMPLETION_SETTLE=0` the request comes at once, makes its own base, and
+  takes 82 to 101 ms (9 to 10 ms for the type context, which needs no base),
+  as it did before the first base was made in the background.
 
-The first request after a document opens makes its base and can take longer:
-it is the analysis of the file, 80 to 110 ms for 9,400 lines in the table
-above. The limit of 100 ms is for each request after it.
+  With the file of 17,958 lines (`src/app/m17/p1792.p`, measured before the
+  first base) the worst p95 is 39 ms (a `WHERE`, stale).
+
+The first request after a document opens finds the base that the open
+started ("The first base"), so it is inside the limit too, when the open is
+older than the analysis (80 to 110 ms for 9,400 lines in a release build). A
+request that comes earlier than that makes its own base and takes as long as
+the analysis (`COMPLETION_SETTLE=0` of the script).
+`crates/oxabl/tests/completion_prewarm_lsp.rs` asks the first request of four
+files of 10,000 lines after their jobs ended and wants a median under 100 ms
+(a request that analyses takes over 200 ms in a test build); a second test
+holds the job with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows that a
+request does not wait for it, a third that at most two jobs run, and that an
+edit or a close drops one that waits, a fourth that a client with no
+`textDocument.completion` capability gets no job. A source with
+`OXABL-TEST-COUNT:completion.prewarm` makes a test build log
+`oxabl-test: completion base prewarm made` or `not needed` when a job ends.
 
 ## Out of scope, and the seams left
 

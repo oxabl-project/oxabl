@@ -2078,6 +2078,7 @@ impl<'c> Server<'c> {
                     if let Some(path) = uri_to_path(&doc.uri) {
                         self.schedule_context_users(&path);
                     }
+                    self.prewarm_completion(&doc.uri);
                     // Open shows diagnostics at once (no debounce window), but
                     // on a worker: the analysis of a large file takes seconds,
                     // and the main loop answers every other message meanwhile.
@@ -2119,6 +2120,7 @@ impl<'c> Server<'c> {
                         self.schedule_context_users(&path);
                     }
                     self.schedule_lens_refresh_for_edit(&uri);
+                    self.cancel_completion_prewarm(&uri);
                     self.debouncer.schedule(uri, std::time::Instant::now());
                 }
             }
