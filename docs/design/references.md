@@ -291,6 +291,8 @@ eight internal procedures):
 A real program is larger than these, so a search over 2,000 real files takes
 longer. The limit bounds the work of one request.
 
+Rename uses this search and refuses on any of its gaps (`docs/design/rename.md`).
+
 ## Reference-count lenses
 
 The code lenses with the count of references (`docs/design/reference-lenses.md`)
