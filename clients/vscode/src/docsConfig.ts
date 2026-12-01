@@ -49,3 +49,33 @@ export async function proversionFor(
     }
   }
 }
+
+/** The most directories that a `ProversionCache` keeps; a hover in a new directory past it starts the table again. */
+const MAX_DIRECTORIES = 256;
+
+/**
+ * `proversionFor` with the answer kept for each directory, so a hover reads
+ * no file after the first in a directory. The owner calls `clear` when an
+ * `oxabl.toml` is created, changed or deleted.
+ */
+export class ProversionCache {
+  private readonly kept = new Map<string, string | undefined>();
+
+  constructor(private readonly read: (file: string) => Promise<string | undefined>) {}
+
+  async get(dir: string): Promise<string | undefined> {
+    if (this.kept.has(dir)) {
+      return this.kept.get(dir);
+    }
+    const found = await proversionFor(dir, this.read);
+    if (this.kept.size >= MAX_DIRECTORIES) {
+      this.kept.clear();
+    }
+    this.kept.set(dir, found);
+    return found;
+  }
+
+  clear(): void {
+    this.kept.clear();
+  }
+}
