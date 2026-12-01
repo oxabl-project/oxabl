@@ -18,8 +18,11 @@ pub struct Slot {
     pub extent: usize,
     pub visibility: Visibility,
     pub property: bool,
-    /// The slot of the same layer that the getter of this property counts its reads in.
-    pub counter: Option<usize>,
+    /// The layer and slot of the variable that the getter of this property counts its reads in:
+    /// a variable of the class of the property or of one of its base classes.
+    pub counter: Option<(usize, usize)>,
+    /// The layer and slot of the variable that the setter of this property counts its runs in.
+    pub setter: Option<(usize, usize)>,
     pub values: Vec<Val>,
     /// The mode of a parameter.
     pub mode: Option<String>,
@@ -42,6 +45,7 @@ impl Slot {
             visibility: var.visibility,
             property: var.property,
             counter: None,
+            setter: None,
             values: vec![initial_of(var); var.extent.max(1)],
             mode: None,
         }
@@ -56,6 +60,7 @@ impl Slot {
             visibility: Visibility::Public,
             property: false,
             counter: None,
+            setter: None,
             values: vec![value.unwrap_or(default); param.extent.max(1)],
             mode: Some(param.mode.clone()),
         }
@@ -116,6 +121,7 @@ pub struct World {
     // The current record of a table, by source and table index.
     pub records: HashMap<(usize, usize), Vec<Val>>,
     pub watches: Vec<String>,
+    pub handle_objs: Vec<super::handle::HandleObj>,
     // The getters that the last answer ran: (object, layer, counter slot). `settle_getters`
     // counts them once the answer is built, so a row that lists the counter shows the value
     // from before the answer, as the AVM's rows do.
@@ -284,7 +290,7 @@ impl Machine {
             return Some(Loc::Local { frame: ctx, slot });
         }
         if let Some(id) = frame.this {
-            return self.find_member(id, name);
+            return self.find_lexical_member(id, name, frame.source);
         }
         let slots = self.world.programs.get(&frame.source)?;
         let slot = slots
@@ -297,9 +303,30 @@ impl Machine {
     }
 
     fn find_member(&self, id: u32, name: &str) -> Option<Loc> {
+        self.find_member_up_to(id, name, usize::MAX)
+    }
+
+    // A plain name in a method is read in the class of the method: the members of a derived
+    // class are not in its scope (observed on 12.8.9: in a method of a base class, `Tag` was the
+    // base class's own variable while `THIS-OBJECT:Tag` was the property of the derived class).
+    fn find_lexical_member(&self, id: u32, name: &str, source: usize) -> Option<Loc> {
+        let own = self.sources[source].class_name.as_deref().unwrap_or("");
+        let object = self.world.object_index(id)?;
+        let top = self.world.objects[object]
+            .layers
+            .iter()
+            .position(|layer| layer.class.eq_ignore_ascii_case(own))
+            .unwrap_or(usize::MAX);
+        self.find_member_up_to(id, name, top)
+    }
+
+    fn find_member_up_to(&self, id: u32, name: &str, top: usize) -> Option<Loc> {
         let object = self.world.object_index(id)?;
         let layers = &self.world.objects[object].layers;
         for (layer, entry) in layers.iter().enumerate().rev() {
+            if layer > top {
+                continue;
+            }
             if let Some(slot) = entry
                 .slots
                 .iter()
@@ -460,7 +487,10 @@ impl Machine {
             next = self.sources[at].base_class.clone();
             names.push((name, at));
         }
-        let mut layers = Vec::new();
+        let mut layers: Vec<Layer> = Vec::new();
+        // The variables of each class, to find the counter of a getter or a setter: the class
+        // of the property first, then its bases.
+        let mut declared: Vec<Vec<&Var>> = Vec::new();
         for (name, at) in names.into_iter().rev() {
             let vars: Vec<&Var> = self.sources[at]
                 .decls
@@ -468,14 +498,24 @@ impl Machine {
                 .iter()
                 .filter(|var| var.unit == 0)
                 .collect();
-            let mut slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
-            for (slot, var) in slots.iter_mut().zip(&vars) {
-                slot.counter = var.getter_counter.as_ref().and_then(|counter| {
-                    vars.iter()
-                        .position(|other| other.name.eq_ignore_ascii_case(counter))
-                });
-            }
+            let slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
+            declared.push(vars);
             layers.push(Layer { class: name, slots });
+        }
+        for (layer, vars) in declared.iter().enumerate() {
+            let place = |counter: &Option<String>| {
+                let counter = counter.as_ref()?;
+                (0..=layer).rev().find_map(|at| {
+                    declared[at]
+                        .iter()
+                        .position(|other| other.name.eq_ignore_ascii_case(counter))
+                        .map(|slot| (at, slot))
+                })
+            };
+            for (slot, var) in layers[layer].slots.iter_mut().zip(vars) {
+                slot.counter = place(&var.getter_counter);
+                slot.setter = place(&var.setter_counter);
+            }
         }
         let id = self.world.next_object_id();
         self.world.objects.push(Object { id, layers });
@@ -505,16 +545,17 @@ impl Machine {
     pub fn read_member(&self, object: usize, layer: usize, slot: usize) -> Option<Val> {
         let entry = self.world.objects.get(object)?.layers.get(layer)?;
         let slot = entry.slots.get(slot)?;
-        let Some(counter) = slot.counter else {
+        let Some((counter_layer, counter)) = slot.counter else {
             return slot.values.first().cloned();
         };
-        let Some(Val::Int(count)) = entry.slots.get(counter)?.values.first() else {
+        let held = self.world.objects.get(object)?.layers.get(counter_layer)?;
+        let Some(Val::Int(count)) = held.slots.get(counter)?.values.first() else {
             return None;
         };
         self.world
             .getter_runs
             .borrow_mut()
-            .push((object, layer, counter));
+            .push((object, counter_layer, counter));
         Some(Val::Int(count + 1))
     }
 

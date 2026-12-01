@@ -19,12 +19,16 @@ mod item;
 mod read;
 #[cfg(test)]
 mod scripted;
+mod set;
+mod setvar;
 
 pub use condition::FrameScope;
 pub use expr::{EXPRESSION_CHARS_MAX, validate};
 pub use item::{Element, Expand, Item, items_of_reply};
 pub use read::{FrameData, Watches};
+pub use setvar::{Kind, Setting};
 
+use oxabl_debug::AssignKind;
 use std::collections::{BTreeMap, VecDeque};
 
 /// The references that one stop can hand out.
@@ -67,6 +71,9 @@ pub struct Handles {
     // path in lower case, with the item that the view showed: `evaluate` answers from these and
     // never asks the AVM (`read::plan`).
     data_members: BTreeMap<(usize, String), Item>,
+    // The children of a lazy node that the view showed, by reference and name in lower case:
+    // `setVariable` names one of them. A lazy node is asked from the AVM, and asking again could run code.
+    shown: BTreeMap<(i64, String), (usize, Item)>,
     // The AVM index (newest is 0) of each frame that `stackTrace` shows, by position.
     visible: Option<Vec<usize>>,
     // The AVM indexes of the frames whose source is a class: listing one runs the getters of
@@ -82,6 +89,7 @@ impl Default for Handles {
             frames: BTreeMap::new(),
             frame_order: VecDeque::new(),
             data_members: BTreeMap::new(),
+            shown: BTreeMap::new(),
             visible: None,
             method_frames: Vec::new(),
         }
@@ -95,6 +103,7 @@ impl Handles {
         self.frames.clear();
         self.frame_order.clear();
         self.data_members.clear();
+        self.shown.clear();
         self.visible = None;
         self.method_frames.clear();
         self.generation = if self.generation >= GENERATION_MAX {
@@ -176,6 +185,83 @@ impl Handles {
     #[must_use]
     pub fn data_member(&self, frame: usize, path: &str) -> Option<&Item> {
         self.data_members.get(&(frame, path.to_ascii_lowercase()))
+    }
+
+    /// Notes a child of a lazy node that the view showed.
+    pub fn note_shown(&mut self, reference: i64, frame: usize, item: Item) {
+        let key = (reference, item.name.to_ascii_lowercase());
+        if self.shown.len() < HANDLES_MAX || self.shown.contains_key(&key) {
+            self.shown.insert(key, (frame, item));
+        }
+    }
+
+    /// The frame and the item that a `setVariable` request names: a child of a scope, or a child
+    /// of a lazy node that the view showed. Nothing for any other name.
+    #[must_use]
+    pub fn shown(&self, reference: i64, name: &str) -> Option<(usize, Item)> {
+        match self.get(reference)? {
+            Node::Items { frame, items } => items
+                .iter()
+                .find(|item| item.name == name)
+                .map(|item| (*frame, item.clone())),
+            Node::Lazy { .. } => self
+                .shown
+                .get(&(reference, name.to_ascii_lowercase()))
+                .cloned(),
+        }
+    }
+
+    /// The frames whose lists this stop kept.
+    #[must_use]
+    pub fn kept_frames(&self) -> Vec<usize> {
+        self.frames.keys().copied().collect()
+    }
+
+    /// Drops the lists of a frame and what was taken from them, so that the next question about
+    /// it reads them again (or is refused, for a method).
+    pub fn forget_frame(&mut self, frame: usize) {
+        self.frames.remove(&frame);
+        self.frame_order.retain(|kept| *kept != frame);
+        self.data_members.retain(|(of, _), _| *of != frame);
+    }
+
+    /// Writes a value that was set (or read back) into everything that this stop kept for the
+    /// target in the frame: the rows of its lists, the items of its scopes and of the nodes that
+    /// the view opened, and its data members. Lazy nodes are asked again by the editor.
+    pub fn patch_value(
+        &mut self,
+        frame: usize,
+        word: Option<AssignKind>,
+        target: &str,
+        value: &oxabl_debug::Value,
+    ) {
+        let shown = &format::display(value);
+        let hit = |item: &Item| {
+            matches!(&item.setting, Setting::Allowed { word: of, target: name, .. }
+                if *of == word && name.eq_ignore_ascii_case(target))
+        };
+        if let Some(data) = self.frames.get_mut(&frame) {
+            data.note_set(word, target, value);
+        }
+        for node in &mut self.nodes {
+            if let Node::Items { frame: of, items } = node
+                && *of == frame
+            {
+                for item in items.iter_mut().filter(|item| hit(item)) {
+                    item.value.clone_from(shown);
+                }
+            }
+        }
+        for (of, item) in self.shown.values_mut() {
+            if *of == frame && hit(item) {
+                item.value.clone_from(shown);
+            }
+        }
+        for ((of, _), item) in &mut self.data_members {
+            if *of == frame && hit(item) {
+                item.value.clone_from(shown);
+            }
+        }
     }
 
     /// The AVM indexes of the visible frames, in the order of the ids that `stackTrace` gave.
@@ -292,5 +378,58 @@ mod tests {
         }
         assert_eq!(handles.lazy(0, Expand::Buffer("t".into())), 0);
         assert_eq!(handles.len(), HANDLES_MAX);
+    }
+
+    fn settable(name: &str, word: Option<AssignKind>, value: &str) -> Item {
+        let mut item = Item::typed(
+            name,
+            name.to_string(),
+            "INTEGER",
+            None,
+            &oxabl_debug::Value::Bare(value.into()),
+        );
+        item.setting = Setting::Allowed {
+            word,
+            target: name.to_string(),
+            kind: Kind::Integer,
+        };
+        item
+    }
+
+    fn value_of(handles: &Handles, reference: i64, name: &str) -> String {
+        match handles.get(reference) {
+            Some(Node::Items { items, .. }) => items
+                .iter()
+                .find(|item| item.name == name)
+                .map(|item| item.value.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    #[test]
+    fn a_value_that_was_set_is_written_into_each_copy_of_its_frame_and_of_no_other() {
+        let variable = Some(AssignKind::Variable);
+        let mut handles = Handles::default();
+        let first = handles.items(0, vec![settable("iNum", variable, "1")]);
+        let other = handles.items(1, vec![settable("iNum", variable, "1")]);
+        let parameter = handles.items(0, vec![settable("iNum", Some(AssignKind::Parameter), "1")]);
+        handles.note_shown(first, 0, settable("[1]", variable, "1"));
+        handles.note_data_member(0, settable("iNum", variable, "1"));
+        handles.keep_frame(0, FrameData::default());
+        handles.patch_value(0, variable, "iNum", &oxabl_debug::Value::Bare("9".into()));
+        assert_eq!(value_of(&handles, first, "iNum"), "9");
+        // Another frame, and another word, name other storage.
+        assert_eq!(value_of(&handles, other, "iNum"), "1");
+        assert_eq!(value_of(&handles, parameter, "iNum"), "1");
+        assert_eq!(
+            handles.data_member(0, "iNum").map(|i| i.value.as_str()),
+            Some("9")
+        );
+        // A frame that gave no value loses its lists and its data members.
+        assert_eq!(handles.kept_frames(), vec![0]);
+        handles.forget_frame(0);
+        assert!(handles.kept_frames().is_empty());
+        assert!(handles.data_member(0, "iNum").is_none());
     }
 }

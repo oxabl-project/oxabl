@@ -228,6 +228,14 @@ pub struct VariablesArguments {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
+pub struct SetVariableArguments {
+    pub variables_reference: i64,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct EvaluateArguments {
     pub expression: String,
     pub frame_id: Option<i64>,

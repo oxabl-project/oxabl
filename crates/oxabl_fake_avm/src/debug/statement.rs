@@ -52,6 +52,15 @@ pub enum Effect {
     Create {
         table: String,
     },
+    /// `CREATE QUERY handle`.
+    CreateQuery {
+        variable: String,
+    },
+    /// `handle = BUFFER table:HANDLE`.
+    BufferHandle {
+        variable: String,
+        table: String,
+    },
     Apply {
         event: String,
     },
@@ -103,6 +112,11 @@ pub fn parse(text: &str) -> Effect {
         "QUIT" => Effect::Quit,
         "APPLY" => parse_apply(&words),
         "ON" => parse_on(&words),
+        "CREATE" if words.len() == 3 && words[1].eq_ignore_ascii_case("QUERY") => {
+            Effect::CreateQuery {
+                variable: words[2].to_string(),
+            }
+        }
         "CREATE" if words.len() == 2 => Effect::Create {
             table: words[1].to_string(),
         },
@@ -288,6 +302,22 @@ fn parse_expression(words: &[&str], text: &str) -> Effect {
         Some(sign) if *sign == "=" => words.first().map(|word| (*word).to_string()),
         _ => None,
     };
+    if let (Some(variable), Some(table)) = (
+        &variable,
+        words
+            .get(3)
+            .and_then(|word| word.strip_suffix(":HANDLE"))
+            .filter(|_| {
+                words
+                    .get(2)
+                    .is_some_and(|word| word.eq_ignore_ascii_case("BUFFER"))
+            }),
+    ) {
+        return Effect::BufferHandle {
+            variable: variable.clone(),
+            table: table.to_string(),
+        };
+    }
     if let Some(class) = word_after(words, "NEW") {
         return Effect::New {
             class: name_of(class),
