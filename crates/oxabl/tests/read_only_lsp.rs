@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const CONFIG: &str = "[workspace]\nname = \"diff\"\n\
     [workspace.sources]\ninclude_paths = [\".\"]\n\
@@ -544,6 +544,28 @@ fn the_server_says_in_initialize_that_it_takes_read_only_documents() {
     assert_eq!(
         session.initialized["result"]["capabilities"]["experimental"]["readOnlyDocuments"],
         json!(true),
+        "{}",
+        session.initialized
+    );
+}
+
+#[test]
+fn a_test_build_can_hide_the_capability_as_an_older_server_does() {
+    let ws = Workspace::new();
+    let launch = Launch {
+        env: &[("OXABL_TEST_HIDE_READ_ONLY", "1")],
+        ..Launch::default()
+    };
+    let (session, _) = Session::launch_with(
+        &ws.root,
+        json!({"capabilities": capabilities()}),
+        launch,
+        |_| {},
+    )
+    .await_initialize();
+    assert_eq!(
+        session.initialized["result"]["capabilities"]["experimental"]["readOnlyDocuments"],
+        Value::Null,
         "{}",
         session.initialized
     );

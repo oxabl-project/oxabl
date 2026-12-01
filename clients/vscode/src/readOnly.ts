@@ -37,6 +37,19 @@ export function serverTakesReadOnlyDocuments(capabilities: { experimental?: unkn
   );
 }
 
+/** The `textDocument.uri` of the params of a request, as the protocol writes it. */
+function documentUriOf(params: unknown): string | undefined {
+  if (typeof params !== "object" || params === null) {
+    return undefined;
+  }
+  const document = (params as { textDocument?: unknown }).textDocument;
+  if (typeof document !== "object" || document === null) {
+    return undefined;
+  }
+  const uri = (document as { uri?: unknown }).uri;
+  return typeof uri === "string" ? uri : undefined;
+}
+
 interface DocumentUri {
   scheme: string;
   fsPath: string;
@@ -70,6 +83,23 @@ export class ReadOnlySync {
   /** Whether the server has the document at `uri`: a file, or a document that was announced. */
   sent(uri: DocumentUri): boolean {
     return uri.scheme === "file" || this.announced.has(uri.toString());
+  }
+
+  /**
+   * Whether a request with these params goes to the server. A request about a document that is
+   * not a file and that the server does not have (an old server, a document outside the roots,
+   * an announcement the server refused) would fail there, and the library shows each failure as
+   * an error notification. Such a request gets no answer instead. A request that names no
+   * document, or a `file:` document, always goes.
+   */
+  takes(params: unknown): boolean {
+    const uri = documentUriOf(params);
+    return uri === undefined || uri.startsWith("file:") || this.announced.has(uri);
+  }
+
+  /** Forget every announcement: the library sends the open documents again when the client restarts. */
+  reset(): void {
+    this.announced.clear();
   }
 
   /** Forget a document that closes. Gives whether the server has it, so its `didClose` goes. */

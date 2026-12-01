@@ -92,4 +92,35 @@ describe("ReadOnlySync", () => {
     takes = true;
     expect(sync.open(git)).toBe(file);
   });
+
+  it("answers no request about a document that the server does not have", () => {
+    const ask = (sync: ReadOnlySync, uri: string) => sync.takes({ textDocument: { uri }, position: { line: 0, character: 0 } });
+    const taking = new ReadOnlySync(() => [root], () => true);
+    const old = new ReadOnlySync(() => [root], () => false);
+    taking.open(git);
+    old.open(git);
+    expect(ask(taking, git.toString())).toBe(true);
+    // An old server was never told about the document: any request about it fails there.
+    expect(ask(old, git.toString())).toBe(false);
+    expect(ask(taking, "git:/w/other/a.p?old")).toBe(false);
+    expect(ask(taking, "untitled:Untitled-1")).toBe(false);
+  });
+
+  it("lets through the requests about a file and the requests that name no document", () => {
+    const sync = new ReadOnlySync(() => [root], () => false);
+    expect(sync.takes({ textDocument: { uri: `file://${file}` } })).toBe(true);
+    expect(sync.takes({ query: "x" })).toBe(true);
+    expect(sync.takes(undefined)).toBe(true);
+    expect(sync.takes({ textDocument: {} })).toBe(true);
+    expect(sync.takes({ textDocument: { uri: 5 } })).toBe(true);
+  });
+
+  it("forgets every announcement when the client stops", () => {
+    const sync = new ReadOnlySync(() => [root], () => true);
+    sync.open(git);
+    sync.reset();
+    expect(sync.sent(git)).toBe(false);
+    expect(sync.takes({ textDocument: { uri: git.toString() } })).toBe(false);
+    expect(sync.close(git)).toBe(false);
+  });
 });

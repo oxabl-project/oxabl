@@ -45,7 +45,7 @@ import { includeContext } from "./scenarios/include-context.mjs";
 import { lmTools } from "./scenarios/lm-tools.mjs";
 import { inlayHints } from "./scenarios/inlay-hints.mjs";
 import { semanticTokens } from "./scenarios/semantic-tokens.mjs";
-import { diffView } from "./scenarios/diff-view.mjs";
+import { diffView, diffViewOldServer } from "./scenarios/diff-view.mjs";
 import { inactiveRegions } from "./scenarios/inactive-regions.mjs";
 import { outline } from "./scenarios/outline.mjs";
 import { schema, schemaConfigAbove } from "./scenarios/schema.mjs";
@@ -84,6 +84,7 @@ const SCENARIOS = [
   ["inlay-hints", inlayHints],
   ["semantic-tokens", semanticTokens],
   ["diff-view", diffView],
+  ["diff-view-old-server", diffViewOldServer],
   ["schema", schema],
   ["schema-config-above", schemaConfigAbove],
   ["document-highlight", documentHighlight],

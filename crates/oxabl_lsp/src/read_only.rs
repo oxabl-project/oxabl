@@ -28,10 +28,18 @@ pub(crate) const METHOD: &str = "oxabl/readOnlyDocument";
 
 /// The `experimental` server capability: the server takes `oxabl/readOnlyDocument`.
 /// A client that does not see it must send the document of another scheme to no
-/// one, because an older server would take it for a buffer.
+/// one, because an older server would take it for a buffer. A test build with
+/// [`HIDE_VARIABLE`] set says nothing, as an older server does.
 pub(crate) fn capability() -> serde_json::Value {
+    if oxabl_common::injected_env_flag(HIDE_VARIABLE) {
+        return serde_json::Value::Null;
+    }
     serde_json::json!({ "readOnlyDocuments": true })
 }
+
+/// The test-build variable that hides the capability, so an end-to-end test can
+/// run a client against a server that predates read-only documents.
+pub(crate) const HIDE_VARIABLE: &str = "OXABL_TEST_HIDE_READ_ONLY";
 
 /// The most read-only documents one client has served at once. A walk through
 /// the history of a file opens one old revision after another, and each holds its

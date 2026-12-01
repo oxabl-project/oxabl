@@ -8,6 +8,7 @@ import {
   LanguageClient,
   type LanguageClientOptions,
   type ServerOptions,
+  State,
 } from "vscode-languageclient/node";
 
 import { resolveBinary } from "./binary";
@@ -474,6 +475,10 @@ export class Clients implements vscode.Disposable {
             .catch((error: unknown) => this.log.warn(`could not announce ${document.uri.toString()}: ${String(error)}`));
           return next(document);
         },
+        // A request about a document that the server does not have gets no answer: with an old
+        // server (or a document it refused) it would fail, and the library shows each failure.
+        sendRequest: (type, param, token, next) =>
+          readOnly.takes(param) ? next(type, param, token) : Promise.resolve(null as never),
         didChange: (event, next) => (readOnly.sent(event.document.uri) ? next(event) : Promise.resolve()),
         didClose: (document, next) => (readOnly.close(document.uri) ? next(document) : Promise.resolve()),
       },
@@ -502,6 +507,13 @@ export class Clients implements vscode.Disposable {
     const name = folder ? `oxabl (${folder.name})` : "oxabl language server";
     const client = new LanguageClient("oxabl", name, serverOptions, clientOptions);
     current = client;
+    // The library sends the open documents again after a restart, and a document that closes while
+    // the client is stopped sends no event: start from an empty set.
+    client.onDidChangeState((change) => {
+      if (change.newState === State.Stopped) {
+        readOnly.reset();
+      }
+    });
     const entry: Entry = {
       folder,
       client,

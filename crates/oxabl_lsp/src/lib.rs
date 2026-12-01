@@ -1338,7 +1338,8 @@ fn finish_handshake(
     result["capabilities"]["inactiveRegionsProvider"] = serde_json::Value::Bool(true);
     // `lsp_types` has no field for it.
     result["capabilities"]["typeHierarchyProvider"] = serde_json::Value::Bool(true);
-    // The client sends the old side of a diff only to a server that says it takes it.
+    // The client sends the old side of a diff only to a server that says it takes it. This sets
+    // the whole object: a later experimental capability must merge into it, never replace it.
     result["capabilities"]["experimental"] = read_only::capability();
     // The options type has no `rangesSupport` field either.
     result["capabilities"]["documentRangeFormattingProvider"] = range_formatting::capability();
