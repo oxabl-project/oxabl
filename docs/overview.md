@@ -144,10 +144,10 @@ Current Work: continued dogfood-driven trust-hardening. Shipped: types of `:`-qu
 
 `oxabl build --plan` reads `oxabl.toml` and refreshes a graph of the working tree. It then lists the compile units that a change reaches. It compiles nothing. It starts no worker unless you add `--probe` (see [Compile keys](#compile-keys)). The command is listed in `oxabl --help`. The design is in `docs/design/build-tool.md`.
 
-Until a build has recorded results, a plan lists what changed since the last refresh. After that it compares each unit with its last result, see [What the plan compares](#oxabl-build---plan).
+A plan compares each unit with its last result, see [What the plan compares](#oxabl-build---plan). A unit that no build compiled is `new`, in every plan.
 
 ```sh
-oxabl build --plan                       # the units that changed since the last run
+oxabl build --plan                       # the units no build compiled, and those that changed since a build
 oxabl build --plan --all                 # also list the units that did not change
 oxabl build --plan --files inc/ledger.i  # treat these files as changed (paths are relative to the current directory)
 oxabl build --plan --since origin/main   # treat every file that differs from a git revision as changed
@@ -242,7 +242,7 @@ K3 sees only the class names that the analysis records. It records none from `Op
 
 The closure of a unit is every file the compiler can read for it: its includes at any depth, the classes it names and the includes and classes of those, including the ones in branches an `&IF` did not take.
 
-**What the plan compares.** Before a build has recorded results, a plan lists what changed since the last refresh that reached the store. A run that holds the workspace lock writes its refresh, so the next plan starts from it. Run `oxabl build --plan` again and the answer is "0 to rebuild" until a file changes. From the first build on, a plan compares every unit with its last result: a unit with no result is `new`, one that failed is `failed`, and a unit whose key, whose outputs or whose files differ from the result is in the set, so a build that was cancelled leaves its remaining units in the next plan. Without `--probe` there is no key, so the plan cannot see an environment, option or worker change; it says `environment from build at <time>` for the environment it did not probe. A plan that finds the lock taken (a build is running) reads a snapshot of the store and writes nothing. It ends with `(not committed)`.
+**What the plan compares.** A plan compares every unit with its last result: a unit with no result is `new`, one that failed is `failed`, and a unit whose key, whose outputs or whose files differ from the result is in the set, so a build that was cancelled leaves its remaining units in the next plan. A plan never records a result, so a unit that no build compiled is `new` in each plan until a build compiles it. A run that holds the workspace lock writes its refresh of the graph, so the next plan starts from it. Without `--probe` there is no key, so the plan cannot see an environment, option or worker change; it says `environment from build at <time>` for the environment it did not probe. A plan that finds the lock taken (a build is running) reads a snapshot of the store and writes nothing. It ends with `(not committed)`.
 
 **The store.** The state is in `[build].state` (default `.oxabl/build`), which must be under the workspace root: `state.db` (SQLite, WAL) and `build.lock`. Set `[build].store` to put `state.db` in another local directory when the root is on a network file system. SQLite WAL cannot run on NFS, SMB or FUSE, so oxabl stops with exit code 3 for a store there. A build writes a `.gitignore` that holds `*` in `.oxabl/`, so version control ignores it; see [Outputs and options](build-wrapper.md#outputs-and-options). The store is a cache of what the files say:
 

@@ -52,10 +52,6 @@ pub struct StoredInputs<'a> {
     pub layout: Option<&'a OutputLayout>,
     /// The record of the environment this plan probed.
     pub environment: Option<&'a str>,
-    /// Compare every unit with its stored result even before a build has
-    /// finished, so a unit with no result is `new`. A build sets it; a plan
-    /// before the first build lists what changed since the last refresh.
-    pub judge_all: bool,
 }
 
 /// The compile keys of a plan, by unit path.
@@ -155,17 +151,14 @@ pub fn decide(
     let touched_before = reverse_before.reaching(roots.iter().copied());
 
     let mut scratch = Scratch::new(outcome.names.len());
-    let judge = stored
-        .as_ref()
-        .filter(|s| s.judge_all || s.results.built)
-        .map(|s| Stored {
-            outcome,
-            results: s.results,
-            layout: s.layout,
-            root: paths.root(),
-            environment: s.environment,
-            after,
-        });
+    let judge = stored.as_ref().map(|s| Stored {
+        outcome,
+        results: s.results,
+        layout: s.layout,
+        root: paths.root(),
+        environment: s.environment,
+        after,
+    });
     let mut restat = Vec::new();
     let mut rebuild = Vec::new();
     let mut unchanged = Vec::new();
@@ -266,13 +259,16 @@ fn reasons_of(
     before: &Graph,
 ) -> Vec<Reason> {
     let delta = &outcome.delta;
-    if delta.new_units.contains(&unit) {
-        return vec![Reason::New];
-    }
+    let is_new = delta.new_units.contains(&unit);
     let mut reasons = Vec::new();
+    if is_new {
+        reasons.push(Reason::New);
+    }
     let named: Vec<Named> = targets
         .iter()
         .filter(|target| target.via.contains_key(&unit))
+        // `new` already says why a new unit that is itself named is listed.
+        .filter(|target| !(is_new && target.id == unit))
         .map(|target| Named {
             file: outcome.name(target.id).to_string(),
             via: path_to(outcome, &target.via, unit, target.id),
@@ -280,6 +276,11 @@ fn reasons_of(
         .collect();
     if !named.is_empty() {
         reasons.push(Reason::Named(named));
+    }
+    // A new unit has no earlier closure to compare with, and a plan that
+    // judges it against its stored result already says `new`.
+    if is_new {
+        return reasons;
     }
     if delta.changed.contains(&unit) {
         reasons.push(Reason::SourceChanged);

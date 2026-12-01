@@ -260,7 +260,7 @@ details:
 | Reason | Detail |
 | --- | --- |
 | `new` | No result in the store. |
-| `failed` | The last compile failed; the detail is the recorded failure reason (see [Failure reasons](#failure-reasons)). |
+| `failed` | The last compile failed; the detail is the recorded failure reason (see [Failure reasons](#failure-reasons)). A `closure-changed` that the refresh saw follows it, for example an include that appeared. |
 | `unkeyable` | The keyability reasons, for example `unresolved-include: inc/x.i`. See [compile-key.md](build-tool/compile-key.md#the-fail-closed-rule). Such a unit compiles on every build. |
 | `named` | `--files` or `--since` named a file in its closure; the detail names the file and the edge path from the unit to it. |
 | `source-changed` | The unit's own bytes changed. |
@@ -289,14 +289,18 @@ changed gives `closure-changed`. When the refresh did not see the change itself,
 closure component only says that it differs: the reason lists the closure files with a newer
 `changed_gen` (a new file counts as changed), or is an empty `closure-changed`.
 `environment-changed`, `options-changed`, `worker-changed` and `propath-changed` need the keys,
-so they need `--probe`, except where a stored component already differs. A store with no
-completed build yet plans "what changed since the last refresh", as slices 2 to 5 do.
+so they need `--probe`, except where a stored component already differs.
 
-**`oxabl build` always compares each unit with its stored result**, whatever the store
-holds. The "what changed since the last refresh" rule above applies to `--plan` only. A
-build that used it would skip every unit that has never been built once a `--plan` had
-refreshed the store, so a wrapper that plans first and then builds would compile nothing.
-A unit with no result is always `new` for a build.
+**Every plan and every build compares each unit with its stored result**, whatever the store
+holds. A unit with no result is `new`, in a plan before the first build and in each plan after
+it, until a build compiles the unit. A plan never says up to date for a unit that no build
+compiled. `--plan` refreshes the graph and commits that refresh, because the generations of
+the graph are what later plans compare with a result. It never records a result. Only a build
+does that. Two plans in a row with no build between them give the same rebuild set, and a
+build compiles the units that the plan listed (a unit that cannot compile where it is is
+`skip` in both). `--files` and `--since` add the `named` reason after `new` or `failed`, so a
+plan on a store with no build still shows which units a change reaches. The text output
+shows it too (`new; named: inc/a.i`). A new unit that is itself named gets no `named` reason.
 
 ### Probe output
 
@@ -346,12 +350,12 @@ name), `output-collision: <path>` (another unit compiles to the same `.r`),
 `package-mismatch` or `package-root-not-on-propath` (a class unit whose package root is not
 where its compile must start;
 [compile-key.md](build-tool/compile-key.md#the-unit-propath-and-the-compile-name)). These
-reasons come from the paths and the configuration only, so a plan without `--probe` reports
-them too once the store has a build: the worker's DLC default entries come after every
-workspace entry and cannot hold or shadow a unit under the root. Before the first build such
-a plan lists only what changed since the last refresh (see below), whatever the build would
-skip. The `format` number changes when the shape changes. The shape is unstable before
-1.0, like `analyze --json`.
+reasons come from the paths and the configuration only, so every plan reports them, with or
+without `--probe`, before and after a build: the worker's DLC default entries come after
+every workspace entry and cannot hold or shadow a unit under the root.
+
+The `format` number changes when the shape changes. The shape is unstable before 1.0, like
+`analyze --json`.
 
 ### Parity with the downstream tool
 

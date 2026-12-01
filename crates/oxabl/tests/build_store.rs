@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use build_support::Workspace;
 
 fn workspace() -> Workspace {
-    let workspace = Workspace::with_sources("include_paths = [\"inc\"]");
+    let workspace = Workspace::with_sources("include_paths = [\"inc\", \"src\"]");
     workspace.write("inc/a.i", "DEFINE VARIABLE fromA AS INTEGER NO-UNDO.\n");
     workspace.write("src/one.p", "{a.i}\nMESSAGE \"one\".\n");
     workspace.write("src/two.p", "MESSAGE \"two\".\n");
@@ -59,7 +59,8 @@ fn a_store_with_another_format_number_is_rebuilt() {
 
     let settled = workspace.plan();
     settled.succeeded();
-    assert_eq!(settled.rebuild(), Vec::<String>::new());
+    assert_eq!(settled.rebuild(), fresh.rebuild(), "{}", settled.stdout);
+    assert_eq!(settled.generation(), rebuilt.generation());
 }
 
 #[test]
@@ -92,7 +93,12 @@ fn a_truncated_store_file_is_moved_aside_and_rebuilt() {
 
     let settled = workspace.plan();
     settled.succeeded();
-    assert_eq!(settled.rebuild(), Vec::<String>::new());
+    assert!(
+        settled.rebuild() == rebuilt.rebuild(),
+        "{}",
+        settled.summary()
+    );
+    assert_eq!(settled.generation(), rebuilt.generation());
     assert_eq!(damaged_sets(&workspace).len(), 1);
 }
 
@@ -171,6 +177,7 @@ fn hold_lock(workspace: &Workspace) -> File {
 #[test]
 fn two_plans_during_one_locked_build_both_succeed() {
     let workspace = workspace();
+    workspace.baseline_build();
     let first = workspace.plan();
     first.succeeded();
 

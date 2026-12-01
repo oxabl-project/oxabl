@@ -90,6 +90,7 @@ fn the_document_has_the_documented_shape() {
 #[test]
 fn a_dependency_reason_lists_its_files() {
     let workspace = workspace();
+    workspace.baseline_build();
     workspace.plan().succeeded();
     workspace.write("inc/inner.i", "DEFINE VARIABLE other AS INTEGER NO-UNDO.\n");
     let doc = document(&workspace.run(&["--plan", "--json"]));
@@ -108,6 +109,7 @@ fn a_dependency_reason_lists_its_files() {
 #[test]
 fn all_lists_the_up_to_date_units() {
     let workspace = workspace();
+    workspace.baseline_build();
     workspace.plan().succeeded();
     workspace.write("src/alone.p", "MESSAGE \"b\".\n");
     let doc = document(&workspace.run(&["--plan", "--json", "--all"]));
@@ -128,6 +130,7 @@ fn all_lists_the_up_to_date_units() {
 #[test]
 fn named_reasons_carry_the_way_and_closure_changes_carry_both_sides() {
     let workspace = workspace();
+    workspace.baseline_build();
     workspace.plan().succeeded();
     let named = document(&workspace.run(&["--plan", "--json", "--files", "inc/inner.i", "nope.p"]));
     let reason = &named["units"][0]["reasons"][0];
@@ -164,6 +167,7 @@ fn removed_units_are_listed() {
 fn json_goes_with_since() {
     let workspace = workspace();
     workspace.commit_all("base");
+    workspace.baseline_build();
     workspace.plan().succeeded();
     workspace.write("src/alone.p", "MESSAGE \"c\".\n");
     let doc = document(&workspace.run(&["--plan", "--since", "HEAD", "--json"]));
