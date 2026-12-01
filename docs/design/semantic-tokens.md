@@ -111,6 +111,14 @@ program that includes it. An open include with a selected include context (see
 declares has a token in the include. An include that the root reads twice gives
 each name once.
 
+## Read-only documents
+
+The old side of a diff is a document of another URI scheme (`git:`). The client
+names the file it shows, and the server gives the tokens of its text as the
+unsaved text at that path, in the root of that path. It never uses the
+analysis that an open buffer keeps, and it keeps none for the document. See
+[read-only-documents.md](read-only-documents.md).
+
 ## Position encoding
 
 A token has a line, a column and a length. The column and the length are in the

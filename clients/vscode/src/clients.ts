@@ -8,6 +8,7 @@ import {
   LanguageClient,
   type LanguageClientOptions,
   type ServerOptions,
+  State,
 } from "vscode-languageclient/node";
 
 import { resolveBinary } from "./binary";
@@ -20,6 +21,7 @@ import {
   semanticTokenSettings,
 } from "./config";
 import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
+import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments } from "./readOnly";
 import { isInside } from "./roots";
 
 /** A workspace folder, with the fields the rules and the logs read. */
@@ -431,18 +433,55 @@ export class Clients implements vscode.Disposable {
       watchers.push(traceOutputChannel);
     }
 
+    // The pattern goes to `languages.match`, which takes a `RelativePattern` and tests it against
+    // the path of a document of any scheme; the protocol type only lists the string form.
+    const within = (owner: FolderInfo) => new vscode.RelativePattern(owner.folder, "**/*") as unknown as string;
+    // A window with one folder has no folder in `folder`: the one folder is the folder of its
+    // read-only documents, and with none there are none.
+    const holder = folder ?? this.folders()[0];
+    const documentSelector = [
+      folder ? { scheme: "file", language: "abl", pattern: within(folder) } : { scheme: "file", language: "abl" },
+      ...(holder ? READ_ONLY_SCHEMES.map((scheme) => ({ scheme, language: "abl", pattern: within(holder) })) : []),
+    ];
+    // The roots that a read-only document may be in: the server serves nothing outside them.
+    const roots = () => (folder ? [folder.fsPath] : this.owning().map((owner) => owner.fsPath));
+    let current: LanguageClient | undefined;
+    const readOnly = new ReadOnlySync(roots, () => serverTakesReadOnlyDocuments(current?.initializeResult?.capabilities));
+
     const clientOptions: LanguageClientOptions = {
-      documentSelector: folder
-        ? [
-            {
-              scheme: "file",
-              language: "abl",
-              // The client hands the pattern to `languages.match`, which takes a `RelativePattern`;
-              // the protocol type only lists the string form.
-              pattern: new vscode.RelativePattern(folder.folder, "**/*") as unknown as string,
-            },
-          ]
-        : [{ scheme: "file", language: "abl" }],
+      documentSelector,
+      middleware: {
+        // The old side of a diff is a document of another scheme. The server takes it only when
+        // the client has named the file it shows, so that message goes first, and only a server
+        // that said it takes the message gets the document. A document that shows no file in a
+        // root is not sent: the grammar colours it.
+        didOpen: (document, next) => {
+          if (document.uri.scheme === "file") {
+            return next(document);
+          }
+          const file = current === undefined ? undefined : readOnly.open(document.uri);
+          if (file === undefined || current === undefined) {
+            return Promise.resolve();
+          }
+          this.log.info(`announcing the read-only document ${document.uri.toString()}`);
+          // Not awaited: the write completes in a later turn of the event loop, and a request of
+          // the editor for the new model must not go out before the `didOpen` below. The two
+          // messages keep their order in the writer.
+          current
+            .sendNotification(READ_ONLY_METHOD, {
+              uri: current.code2ProtocolConverter.asUri(document.uri),
+              path: file,
+            })
+            .catch((error: unknown) => this.log.warn(`could not announce ${document.uri.toString()}: ${String(error)}`));
+          return next(document);
+        },
+        // A request about a document that the server does not have gets no answer: with an old
+        // server (or a document it refused) it would fail, and the library shows each failure.
+        sendRequest: (type, param, token, next) =>
+          readOnly.takes(param) ? next(type, param, token) : Promise.resolve(null as never),
+        didChange: (event, next) => (readOnly.sent(event.document.uri) ? next(event) : Promise.resolve()),
+        didClose: (document, next) => (readOnly.close(document.uri) ? next(document) : Promise.resolve()),
+      },
       // With a folder, the client sends only that folder as the root, so the
       // server reads that folder's `oxabl.toml`.
       workspaceFolder: folder?.folder,
@@ -467,6 +506,14 @@ export class Clients implements vscode.Disposable {
     // reads itself. Clients share no command or collection through the id.
     const name = folder ? `oxabl (${folder.name})` : "oxabl language server";
     const client = new LanguageClient("oxabl", name, serverOptions, clientOptions);
+    current = client;
+    // The library sends the open documents again after a restart, and a document that closes while
+    // the client is stopped sends no event: start from an empty set.
+    client.onDidChangeState((change) => {
+      if (change.newState === State.Stopped) {
+        readOnly.reset();
+      }
+    });
     const entry: Entry = {
       folder,
       client,

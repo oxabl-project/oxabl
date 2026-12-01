@@ -26,8 +26,8 @@ pub use panic_guard::{
     HOLD_TIME, INJECTION_ENABLED, InternalPanic, TEST_ABORT_MARKER, TEST_BOUND_MARKER,
     TEST_COUNT_MARKER, TEST_FAULT_MARKER, TEST_HOLD_MARKER, TEST_LIMIT_MARKER, TEST_PANIC_MARKER,
     abort_if_injected, catch_panic, count_requested, fault_injected, hold_if_injected,
-    hold_if_injected_unless, hold_if_injected_with, injected_bound, injected_limit,
-    injected_limit_at, panic_if_injected, panic_sites,
+    hold_if_injected_unless, hold_if_injected_with, injected_bound, injected_env_flag,
+    injected_limit, injected_limit_at, panic_if_injected, panic_sites,
 };
 pub use path_order::cmp_paths;
 pub use source_map::SourceMap;

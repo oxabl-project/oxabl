@@ -310,6 +310,22 @@ pub fn abort_if_injected(site: &str, source: &str) {
     let _ = (site, source);
 }
 
+/// Whether the environment variable `name` is set, in test builds only. A test that
+/// starts the real binary sets it to change what the server does at its start,
+/// where no source text exists to carry a marker. Always `false` unless the
+/// test-only `test-panics` feature is enabled.
+#[inline]
+pub fn injected_env_flag(name: &str) -> bool {
+    #[cfg(feature = "test-panics")]
+    return std::env::var_os(name).is_some();
+
+    #[cfg(not(feature = "test-panics"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
 /// The limit that `source` asks for with [`TEST_LIMIT_MARKER`], in test builds only.
 /// Always `None` unless the test-only `test-panics` feature is enabled.
 #[inline]
