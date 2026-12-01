@@ -3,7 +3,7 @@
 //! in the workflow; everything else is here.
 
 use crate::Context;
-use crate::changed::{Tests, Umbrella};
+use crate::changed::{Tests, Umbrella, UmbrellaTests};
 use crate::checks::{self, Outcome};
 use crate::tools::{Need, find_on_path};
 use std::path::PathBuf;
@@ -130,6 +130,10 @@ const PNPM: Need = Need::Tool {
     name: "pnpm",
     hint: "Install pnpm 11 on Node 22 (`mise use node@22 pnpm@11`).",
 };
+const PNPM_CMD: Need = Need::Tool {
+    name: "pnpm.cmd",
+    hint: "Install pnpm 11 on Node 22; on Windows pnpm is `pnpm.cmd`.",
+};
 const NODE: Need = Need::Tool {
     name: "node",
     hint: "Install Node 22 (`mise use node@22`).",
@@ -160,7 +164,7 @@ const NEXTEST: Need = Need::Tool {
 };
 
 /// The names of the jobs, in the order of `ci.yml`.
-pub const JOB_NAMES: [&str; 15] = [
+pub const JOB_NAMES: [&str; 18] = [
     "check",
     "test",
     "remote-cache",
@@ -168,6 +172,8 @@ pub const JOB_NAMES: [&str; 15] = [
     "install-script",
     "musl-binary",
     "windows-binary",
+    "windows-lsp",
+    "windows-build",
     "fmt",
     "clippy",
     "fuzz-targets",
@@ -176,6 +182,7 @@ pub const JOB_NAMES: [&str; 15] = [
     "grammar-drift",
     "vscode-client",
     "vscode-e2e",
+    "vscode-e2e-windows",
 ];
 
 /// Every job. The `test` job runs what `tests` selects.
@@ -188,6 +195,8 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
         install_script(),
         musl_binary(context),
         windows_binary(context),
+        windows_lsp(context),
+        windows_build(context),
         job(
             "fmt",
             vec![
@@ -222,6 +231,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
         grammar_drift(),
         vscode_client(),
         vscode_e2e(context),
+        vscode_e2e_windows(context),
     ];
     assert!(
         jobs.iter().all(|j| !j.steps.is_empty()),
@@ -629,6 +639,41 @@ fn install_script() -> Job {
     )
 }
 
+/// The system layer, the .NET catalog, the shared helpers and the wire types have tests that
+/// only a Windows host runs: named events, job objects, the private directory and its DACL,
+/// file ids, a UNC path.
+fn windows_system_crates() -> Step {
+    step(
+        "test the system layer and the wire types",
+        Command::cargo(&[
+            "test",
+            "--locked",
+            "--no-fail-fast",
+            "-p",
+            "oxabl_sys",
+            "-p",
+            "oxabl_dotnet",
+            "-p",
+            "oxabl_common",
+            "-p",
+            "oxabl_daemon_protocol",
+        ]),
+    )
+}
+
+/// The whole workspace is linted on Windows too, so a lint in `#[cfg(windows)]` code fails
+/// before a release. The remote cache is Unix-only (its client uses Unix file modes), so the
+/// Windows job leaves that crate out.
+fn windows_clippy() -> Step {
+    let mut args = vec!["clippy", "--workspace", "--all-targets", "--locked"];
+    if cfg!(windows) {
+        args.push("--exclude");
+        args.push("oxabl_build_remote");
+    }
+    args.extend(["--", "-D", "warnings"]);
+    step("cargo clippy the workspace", Command::cargo(&args)).needing(CLIPPY)
+}
+
 fn windows_binary(context: &Context) -> Job {
     let dist = context
         .root
@@ -676,6 +721,9 @@ fn windows_binary(context: &Context) -> Job {
                 ),
             )
             .needing(PWSH),
+            // Lints on Windows too: a `#[cfg(windows)]` lint fails here and not on Linux.
+            windows_clippy(),
+            windows_system_crates(),
             // One run for every test, so that one failure does not hide the others: the job
             // costs a quarter of an hour. The `install_ps1` tests are ignored in a plain run
             // and run here in `powershell` (5.1) and in `pwsh`.
@@ -692,30 +740,162 @@ fn windows_binary(context: &Context) -> Job {
                     "--test",
                     "check_cli",
                     "--test",
+                    "check_parity_cli",
+                    "--test",
                     "install_ps1",
                     "--",
                     "--include-ignored",
                 ]),
             )
             .needing(PWSH),
-            debugger_tests_build(),
         ],
     )
 }
 
-// The debugger crates have code for Unix only; their tests must still build on Windows.
-fn debugger_tests_build() -> Step {
-    step(
-        "build the tests of the debugger crates",
-        Command::cargo(&[
-            "test",
-            "-p",
-            "oxabl_dap",
-            "-p",
-            "oxabl_debug",
-            "--locked",
-            "--no-run",
-        ]),
+/// A directory for the temporary files of a Windows test run. The runner's own `%TEMP%` has
+/// an 8.3 name (`RUNNER~1`) that the daemon never reads back, so two spellings of one root
+/// would give two daemons. The checkout path is the long form.
+fn windows_temp(context: &Context, command: Command) -> Command {
+    let directory = context.root.join("target").join("xtask-ci").join("tmp");
+    let text = directory.display().to_string();
+    let mut command = command.with_env("TEMP", text.clone()).with_env("TMP", text);
+    command.make_directories.push(directory);
+    command
+}
+
+/// The tests of the daemon, the language server and the MCP server on Windows: the crates, then
+/// the binary driven through its stdio, its daemon registration and its named pipe.
+fn windows_lsp(context: &Context) -> Job {
+    let test = |what: &[&str]| {
+        let mut args = vec!["test", "--locked", "--no-fail-fast"];
+        args.extend_from_slice(what);
+        windows_temp(context, Command::cargo(&args))
+    };
+    job(
+        "windows-lsp",
+        vec![
+            step(
+                "test the daemon and the language server crates",
+                test(&["-p", "oxabl_daemon", "-p", "oxabl_lsp"]),
+            ),
+            // One binary holds the tests of the binary: they start `oxabl lsp`, `oxabl daemon`
+            // and `oxabl mcp`, put each in a job object that ends its daemon, and talk to them
+            // over the real named pipe. The feature tests of the language server are in it too.
+            step(
+                "test the binary: daemon, language server and MCP server",
+                test(&["-p", "oxabl", "--test", "lsp_tests"]),
+            ),
+        ],
+    )
+}
+
+/// Modules of `build_tests` that need a Unix shell, a signal or a script, and so do not run in
+/// the `windows-build` job. The real-AVM tests are not in that binary: a plain `cargo test`
+/// leaves them out.
+const WINDOWS_BUILD_EXCLUDED: [&str; 2] = ["build_plan_parity", "build_wrapper"];
+const BUILD_TARGET: &str = "build_tests";
+const CLI_TARGET: &str = "cli_tests";
+
+/// The modules of one consolidated test target, sorted.
+fn modules_of(tests: &UmbrellaTests, target: &str) -> Vec<String> {
+    assert!(!target.is_empty(), "a target has a name");
+    let mut names: Vec<String> = tests
+        .modules
+        .iter()
+        .filter(|(_, home)| home.as_str() == target)
+        .map(|(module, _)| module.clone())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// The modules of the `cli_tests` target that the `windows-build` job runs: the debug adapter
+/// on the fake AVM (`debug_*`).
+fn windows_debug_tests(tests: &UmbrellaTests) -> Vec<String> {
+    let mut names = modules_of(tests, CLI_TARGET);
+    names.retain(|name| name.starts_with("debug_"));
+    names
+}
+
+/// The modules of the `build_tests` target that the `windows-build` job runs: the fake-AVM
+/// tests of `oxabl build`, `oxabl run` and the compile views. The remote cache has no Windows
+/// build, so no `build_remote_*` module runs.
+fn windows_build_tests(tests: &UmbrellaTests) -> Vec<String> {
+    let mut names = modules_of(tests, BUILD_TARGET);
+    names.retain(|name| {
+        !name.starts_with("build_remote_") && !WINDOWS_BUILD_EXCLUDED.contains(&name.as_str())
+    });
+    names
+}
+
+fn no_build_tests(_: &Context) -> Outcome {
+    Err("crates/oxabl/tests lists no test of the build tool, so none would run".into())
+}
+
+fn no_debug_tests(_: &Context) -> Outcome {
+    Err("crates/oxabl/tests lists no test of the debug adapter, so none would run".into())
+}
+
+/// The tests of `oxabl build`, `oxabl run`, the compile views and the debug adapter on
+/// Windows, with the fake AVM as the runtime. A real OpenEdge install runs the opt-in suite.
+fn windows_build(context: &Context) -> Job {
+    let tests = UmbrellaTests::load(&context.root).unwrap_or_default();
+    // The `build_tests` binary, without the modules that the job leaves out. A skip and not a
+    // list of filters: a module that is new runs with no change here.
+    let build_names = windows_build_tests(&tests);
+    let mut build: Vec<String> = ["-p", "oxabl", "--test", BUILD_TARGET, "--"]
+        .map(str::to_owned)
+        .into();
+    for name in modules_of(&tests, BUILD_TARGET) {
+        if !build_names.contains(&name) {
+            build.push("--skip".into());
+            build.push(format!("{name}::"));
+        }
+    }
+    // The debug adapter modules of `cli_tests`, each by its module path.
+    let debug_names = windows_debug_tests(&tests);
+    let mut debug: Vec<String> = ["-p", "oxabl", "--test", CLI_TARGET, "--"]
+        .map(str::to_owned)
+        .into();
+    debug.extend(debug_names.iter().map(|name| format!("{name}::")));
+    let test = |what: &[&str]| {
+        let mut args = vec!["test", "--locked", "--no-fail-fast"];
+        args.extend_from_slice(what);
+        windows_temp(context, Command::cargo(&args))
+    };
+    let test_owned = |what: &[String]| {
+        let what: Vec<&str> = what.iter().map(String::as_str).collect();
+        test(&what)
+    };
+    job(
+        "windows-build",
+        vec![
+            step(
+                "test the build, the debug adapter and the fake AVM crates",
+                test(&[
+                    "-p",
+                    "oxabl_build",
+                    "-p",
+                    "oxabl_dap",
+                    "-p",
+                    "oxabl_debug",
+                    "-p",
+                    "oxabl_fake_avm",
+                ]),
+            ),
+            // A list that is empty (the tests directory could not be read) is a failed step,
+            // never a pass: a filter that names no module would run every test or none.
+            if build_names.is_empty() {
+                check("list the build tests", no_build_tests)
+            } else {
+                step("test the build and run commands", test_owned(&build))
+            },
+            if debug_names.is_empty() {
+                check("list the debug adapter tests", no_debug_tests)
+            } else {
+                step("test the debug adapter command", test_owned(&debug))
+            },
+        ],
     )
 }
 
@@ -879,6 +1059,64 @@ fn vscode_client() -> Job {
             .needing(BASH)
             .needing(NODE)
             .needing(PNPM),
+        ],
+    )
+}
+
+/// The scenarios of the end-to-end suite that use the real language server and no POSIX shell,
+/// `/proc` or fake program of a shell script. The others are not ported to Windows
+/// (`clients/vscode/test/e2e/README.md`).
+const WINDOWS_E2E_SCENARIOS: &str = "highlight,markdown,outline,definition,references,hierarchy,\
+folding,document-highlight,inactive-regions,semantic-tokens,snippets,schema";
+
+/// The VS Code extension packaged and run on Windows, in a real VS Code. Windows needs no
+/// display server, so the suite runs as it is.
+fn vscode_e2e_windows(context: &Context) -> Job {
+    let runtime = std::env::var("OXABL_E2E_RUNTIME")
+        .unwrap_or_else(|_| std::env::temp_dir().join("oxrt").display().to_string());
+    let binary = context
+        .root
+        .join("target/debug/oxabl.exe")
+        .display()
+        .to_string();
+    let pnpm = |name: &'static str, args: &[&str]| {
+        step(
+            name,
+            Command::new("pnpm.cmd", args).in_directory("clients/vscode"),
+        )
+        .needing(NODE)
+        .needing(PNPM_CMD)
+    };
+    let mut run = Command::new("pnpm.cmd", &["run", "test:e2e"])
+        .in_directory("clients/vscode")
+        .with_env("OXABL_E2E_OXABL", binary)
+        .with_env("OXABL_E2E_RUNTIME", runtime.clone())
+        .with_env("OXABL_E2E_SCENARIOS", WINDOWS_E2E_SCENARIOS);
+    run.make_directories.push(PathBuf::from(runtime));
+    job(
+        "vscode-e2e-windows",
+        vec![
+            // The test hooks are on in this binary, as in `vscode-e2e`.
+            step(
+                "build oxabl",
+                Command::cargo(&[
+                    "build",
+                    "-p",
+                    "oxabl",
+                    "--locked",
+                    "--features",
+                    "oxabl_common/test-panics",
+                ]),
+            ),
+            pnpm("install", &["install", "--frozen-lockfile"]),
+            // The unit tests and the type check run here as well: the extension reads Windows
+            // paths and the Windows install record.
+            pnpm("typecheck", &["run", "check"]),
+            pnpm("test", &["test"]),
+            // The packaged VSIX in a real VS Code. The suite downloads the pinned VS Code.
+            step("end-to-end suite", run)
+                .needing(NODE)
+                .needing(PNPM_CMD),
         ],
     )
 }
@@ -1206,6 +1444,246 @@ mod tests {
         assert!(
             musl.contains("cargo xtask ci musl-binary"),
             "the musl cache holds what the musl-binary job builds"
+        );
+    }
+
+    /// The Windows jobs run on a Windows runner with the time limits that their length needs, and
+    /// no other job does.
+    #[test]
+    fn the_windows_jobs_run_on_windows_and_no_other_job_does() {
+        let workflow = workflow("ci.yml");
+        let limits = [
+            ("windows-binary", 60),
+            ("windows-lsp", 45),
+            ("windows-build", 45),
+            ("vscode-e2e-windows", 35),
+        ];
+        for name in JOB_NAMES {
+            let block = job_block(&workflow, name).join("\n");
+            let on_windows = block.contains("runs-on: windows-latest");
+            let expected = limits.iter().find(|(job, _)| *job == name);
+            assert_eq!(on_windows, expected.is_some(), "{name}");
+            if let Some((_, minutes)) = expected {
+                assert!(
+                    block.contains(&format!("timeout-minutes: {minutes}\n")),
+                    "{name} has a limit of {minutes} minutes"
+                );
+            }
+        }
+    }
+
+    fn command_text(step: &Step) -> String {
+        match &step.action {
+            Action::Run(command) => format!("{} {}", command.program, command.args.join(" ")),
+            Action::Check(_) => String::new(),
+        }
+    }
+
+    fn job_by_name(name: &str) -> Job {
+        all(&context(), &Tests::Full)
+            .into_iter()
+            .find(|job| job.name == name)
+            .expect("the job exists")
+    }
+
+    /// The Windows binary job also tests the system layer, the .NET catalog, the shared helpers
+    /// and the wire types, where the Windows-only tests are.
+    #[test]
+    fn the_windows_binary_job_tests_the_system_crates() {
+        let job = job_by_name("windows-binary");
+        let text: Vec<String> = job.steps.iter().map(command_text).collect();
+        let crates = text
+            .iter()
+            .find(|line| line.contains("-p oxabl_sys"))
+            .expect("a step tests the system layer");
+        for name in [
+            "oxabl_sys",
+            "oxabl_dotnet",
+            "oxabl_common",
+            "oxabl_daemon_protocol",
+        ] {
+            assert!(crates.contains(&format!("-p {name}")), "{name}: {crates}");
+        }
+        assert!(crates.contains("--locked"), "{crates}");
+    }
+
+    /// The Windows binary job lints the whole workspace on Windows, so a lint in
+    /// `#[cfg(windows)]` code fails before a release.
+    #[test]
+    fn the_windows_binary_job_runs_clippy_on_the_workspace() {
+        let job = job_by_name("windows-binary");
+        let clippy = job
+            .steps
+            .iter()
+            .map(command_text)
+            .find(|line| line.starts_with("cargo clippy "))
+            .expect("a step runs cargo clippy");
+        for part in ["--workspace", "--all-targets", "--locked", "-- -D warnings"] {
+            assert!(clippy.contains(part), "{part}: {clippy}");
+        }
+    }
+
+    /// The modules of a consolidated test target that its `main.rs` compiles on every system:
+    /// a `mod` line with no `#[cfg(unix)]` before it.
+    fn portable_modules(target: &str) -> Vec<String> {
+        let path = context()
+            .root
+            .join("crates/oxabl/tests")
+            .join(target)
+            .join("main.rs");
+        let text = std::fs::read_to_string(&path).expect("the target has a main.rs");
+        let mut modules = Vec::new();
+        let mut gated = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("#[cfg(") {
+                gated = true;
+            } else if let Some(name) = line.strip_prefix("mod ") {
+                if !gated {
+                    modules.push(name.trim_end_matches(';').to_owned());
+                }
+                gated = false;
+            } else if !line.starts_with("#[") {
+                gated = false;
+            }
+        }
+        modules
+    }
+
+    #[test]
+    fn the_windows_lsp_job_runs_the_daemon_server_and_mcp_tests() {
+        let job = job_by_name("windows-lsp");
+        let text = job
+            .steps
+            .iter()
+            .map(command_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for part in ["-p oxabl_daemon", "-p oxabl_lsp", "--test lsp_tests"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // The job runs the whole binary, so a module runs on Windows when `main.rs` does not
+        // keep it for Unix.
+        let portable = portable_modules("lsp_tests");
+        for module in [
+            "session",
+            "daemon_cli_smoke",
+            "lsp_stdio_smoke",
+            "daemon_start_lsp",
+            "daemon_exit_lsp",
+            "connection_queue_daemon",
+            "open_burst_lsp",
+            "mcp_stdio",
+            "definition_lsp",
+            "hover_lsp",
+        ] {
+            assert!(
+                portable.iter().any(|name| name == module),
+                "{module} runs on Windows"
+            );
+        }
+    }
+
+    /// The build job runs the fake-AVM tests of the build tool and the adapter, and leaves out
+    /// what needs a shell, a script or an OpenEdge install.
+    #[test]
+    fn the_windows_build_job_runs_the_fake_avm_tests_only() {
+        let tests = UmbrellaTests::load(&context().root).expect("the tests directory is read");
+        let mut names = windows_build_tests(&tests);
+        names.extend(windows_debug_tests(&tests));
+        for wanted in [
+            "build_view_cli",
+            "build_run_cli",
+            "build_compile_basic",
+            "debug_adapter_cli",
+            "debug_paths_cli",
+        ] {
+            assert!(names.iter().any(|n| n == wanted), "{wanted} is run");
+        }
+        for left_out in [
+            "build_openedge",
+            "build_openedge_scratch",
+            "build_remote_cache",
+            "build_remote_absent",
+            "build_plan_parity",
+            "build_wrapper",
+            "debug_openedge",
+            "windows_paths",
+            "format_cli",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == left_out),
+                "{left_out} is not run"
+            );
+        }
+        let job = job_by_name("windows-build");
+        let text = job
+            .steps
+            .iter()
+            .map(command_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for part in [
+            "-p oxabl_build",
+            "-p oxabl_dap",
+            "-p oxabl_fake_avm",
+            "--test build_tests -- ",
+            "--skip build_plan_parity::",
+            "--skip build_wrapper::",
+            "--skip build_remote_absent::",
+            "--test cli_tests -- ",
+            " debug_adapter_cli::",
+            " debug_paths_cli::",
+            " debug_variables_cli::",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        // A module that the job runs is never skipped, and the adapter step names no other
+        // module of `cli_tests`.
+        assert!(!text.contains("--skip build_view_cli::"), "{text}");
+        assert!(!text.contains("format_cli::"), "{text}");
+        // The modules of the adapter run on Windows only when `main.rs` compiles them there.
+        let portable = portable_modules("cli_tests");
+        for module in windows_debug_tests(&tests) {
+            assert!(portable.contains(&module), "{module} runs on Windows");
+        }
+        let portable = portable_modules("build_tests");
+        for module in ["build_view_cli", "build_run_cli", "build_compile_basic"] {
+            assert!(
+                portable.iter().any(|name| name == module),
+                "{module} runs on Windows"
+            );
+        }
+    }
+
+    /// The end-to-end job on Windows runs the Windows binary and names a scenario list that
+    /// matches scenarios of the suite.
+    #[test]
+    fn the_windows_end_to_end_job_names_scenarios_of_the_suite() {
+        let runner =
+            std::fs::read_to_string(context().root.join("clients/vscode/test/e2e/run.mjs"))
+                .expect("the e2e runner exists");
+        for prefix in WINDOWS_E2E_SCENARIOS.split(',') {
+            assert!(
+                runner.contains(&format!("[\"{prefix}")),
+                "no scenario starts with {prefix}"
+            );
+        }
+        let job = job_by_name("vscode-e2e-windows");
+        let run = job
+            .steps
+            .iter()
+            .find_map(|step| match &step.action {
+                Action::Run(command) if command.args.contains(&"test:e2e".to_owned()) => {
+                    Some(command)
+                }
+                _ => None,
+            })
+            .expect("a step runs the suite");
+        assert!(
+            run.env.iter().any(|(name, value)| {
+                *name == "OXABL_E2E_OXABL" && value.ends_with("oxabl.exe")
+            })
         );
     }
 

@@ -26,7 +26,8 @@ use oxabl_daemon::references::ReferenceError;
 use oxabl_daemon::rename::{Ask, RenameEdits, rename_at};
 
 use crate::references::{Rendered, Ropes, invalid};
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 /// The `renameProvider` capability: the client asks `prepareRename` first.
 pub(crate) fn capability() -> OneOf<bool, RenameOptions> {
@@ -64,7 +65,7 @@ fn plan(
     edits: &RenameEdits,
     new_name: &str,
     versions: &HashMap<PathBuf, i32>,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Result<Planned, String> {
     let mut ropes = Ropes::new(&edits.texts);
     let mut planned = Planned {
@@ -73,8 +74,9 @@ fn plan(
     };
     for (path, spans) in &edits.files {
         let canonical = canonical_path(path);
-        let uri =
-            path_to_uri(&canonical).ok_or_else(|| format!("{} has no URI", path.display()))?;
+        let uri = uris
+            .uri_for_path(&canonical)
+            .ok_or_else(|| format!("{} has no URI", path.display()))?;
         let mut changes = Vec::with_capacity(spans.len());
         for span in spans {
             let range = ropes
@@ -189,7 +191,7 @@ impl Server<'_> {
                 }
             },
             |_| Vec::new(),
-            move |edits: RenameEdits, encoding| prepared(&edits, (&file, offset), encoding),
+            move |edits: RenameEdits, encoding, _| prepared(&edits, (&file, offset), encoding),
         )
     }
 
@@ -230,8 +232,8 @@ impl Server<'_> {
                 }
             },
             |_| Vec::new(),
-            move |edits: RenameEdits, encoding| {
-                let planned = plan(&edits, &new_name, &versions, encoding)
+            move |edits: RenameEdits, encoding, uris| {
+                let planned = plan(&edits, &new_name, &versions, (encoding, uris))
                     .map_err(serde::ser::Error::custom)?;
                 if !planned.includes.is_empty() {
                     notify_includes(&sender, &planned.includes);

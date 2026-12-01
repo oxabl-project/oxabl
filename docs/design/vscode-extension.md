@@ -277,6 +277,13 @@ From `clients/vscode`:
   `PATH` and sets `VSCODE_CLI=1` (otherwise VS Code reads the login shell's
   `PATH` and starts a real language server), and fails when a scenario leaves
   a process running.
+  The runner needs a display server only on Linux (`xvfb-run`); on Windows and
+  macOS it starts at once. It removes `oxabl.exe`, `oxabl.cmd` and `oxabl.bat`
+  from `Path` on Windows too, reads the VSIX with Node (no `unzip`), and stops a
+  daemon with `process.kill` where there is no `SIGTERM`. The check for leaked
+  processes reads `/proc`, so it runs on Linux only and reports none elsewhere.
+  The scenarios that use the fake `oxabl` (a shell script) or a Unix socket
+  runtime directory are not yet ported to Windows.
 
 ## Semantic tokens
 
@@ -523,12 +530,34 @@ person can set the value back in the settings.
 - A release of the extension alone also runs the `build` and `publish` jobs of
   the release workflow. `publish` skips crate versions that exist, so this
   costs runner time only.
-- `clients/vscode/scripts/package-vsix.sh <out-dir>` writes
-  `oxabl-vscode-<version>.vsix` and `oxabl-vscode-<version>.vsix.sha256`
-  (`sha256sum` format), and fails when the VSIX misses a file the extension
-  loads. CI runs it on every pull request and keeps the VSIX as an artifact.
-  The release job `vsix` runs it for the tagged commit, checks that the tag
-  names the packaged version, and uploads both files to the release.
+- `clients/vscode/scripts/package-vsix.sh` writes two kinds of VSIX, each with a
+  `.sha256` file (`sha256sum` format), and fails when the VSIX misses a file
+  the extension loads or ships a file it must not:
+  - **Universal**, `package-vsix.sh <out-dir>`: `oxabl-vscode-<version>.vsix`.
+    It has no binary. The extension finds `oxabl` as it did before.
+  - **Platform-specific**, `package-vsix.sh <out-dir> --target <linux-x64|win32-x64>
+    --binary <file> [--sha256 <file>]`: `oxabl-vscode-<version>-<target>.vsix`
+    (`vsce package --target`). It carries the binary as `server/oxabl`
+    (`linux-x64`) or `server/oxabl.exe` (`win32-x64`). `--binary` is the
+    binary, or for `win32-x64` the release zip
+    `oxabl-x86_64-pc-windows-msvc.zip`, from which the script takes `oxabl.exe`.
+    With `--sha256` the script checks the digest (and the file name in the
+    checksum file) of `--binary` before it builds, and stops on a difference.
+    The script stages the binary in `clients/vscode/server/` (git-ignored),
+    removes that directory on every exit and refuses to start when it exists.
+    `.vscodeignore` ships `server/oxabl` and `server/oxabl.exe` and nothing
+    else of `server/`. The script checks that the VSIX holds exactly the
+    binary of its target (and none in the universal VSIX).
+  The script reads the VSIX with Node (`scripts/zip-entries.mjs`), so it needs
+  no `unzip`.
+  CI runs the universal form on every pull request and keeps the VSIX as an
+  artifact. The release job `vsix` runs it for the tagged commit, checks that
+  the tag names the packaged version, and uploads both files to the release.
+  The release workflow does not build the platform-specific VSIXs yet: the
+  binary is a release asset of another tag (`oxabl-vX.Y.Z`), so the job needs a
+  rule for which binary version an extension version carries. Until then every
+  release has the universal VSIX only, and the self-update below handles both
+  kinds.
 
 ## Self-update
 
@@ -544,7 +573,13 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
    without both assets is no update.
 3. It downloads the VSIX and the `.sha256`, verifies the digest, and installs
    the VSIX with `workbench.extensions.installExtension`. The new version
-   runs after a window reload.
+   runs after a window reload. An extension that carries a binary
+   (`server/oxabl[.exe]` exists) takes the VSIX of its own target,
+   `oxabl-vscode-X.Y.Z-<target>.vsix`, so an update never swaps the binary for
+   the universal VSIX. A release without that asset is "not complete yet"
+   (fail closed). VS Code names the folder of a platform-specific install
+   `oxabl-project.oxabl-X.Y.Z-<target>`, and the check of the installed
+   versions (`highestInstalledVersion`) reads both forms.
 
 The check runs at activation and then every 6 hours. The 24-hour stamp in
 `globalState` keeps it to one check a day. Each automatic check reads the
@@ -630,14 +665,15 @@ code from the folder.
 
 ## Run and the OpenEdge tools
 
-Six commands start an OpenEdge session in a terminal: **oxabl: Run Program** (`oxabl.run`,
+Seven commands start an OpenEdge session in a terminal: **oxabl: Run Program** (`oxabl.run`,
 the active `.p` or `.w` file; a play button in the editor title bar), **oxabl: Run Startup
 Procedure** (`oxabl.runStartup`, the `[run].startup` of the project), and the tools **oxabl:
-Open Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** (`oxabl.open.<tool>`).
+Open Data Dictionary**, **Open Procedure Editor**, **Open ProEnv** and **Open AppBuilder
+(Windows)** (`oxabl.open.<tool>`).
 The settings are those of the workers, with a `[run]` table for what differs
-([config.md](build-tool/config.md#run)). `oxabl run` is for Unix systems and WSL, as `oxabl
-build` is. The graphical client (`gui` mode) and the AppBuilder are not available; they need
-work for Windows that does not exist yet.
+([config.md](build-tool/config.md#run)). The commands work in a native Windows window too, where
+`gui` mode (`prowin.exe`) and the AppBuilder exist. The AppBuilder needs Windows: `oxabl run
+--tool appbuilder` refuses it elsewhere, and the extension shows that message.
 
 **The CLI resolves the command, the extension starts it.** The extension runs `oxabl run
 --root <root> --print-command --json [--config-overlay <file>] [--tool <tool> | -- <file>]`
@@ -678,11 +714,17 @@ command that it showed and does not resolve it again, so a change of `oxabl.toml
 question changes nothing. A workspace that is not trusted runs nothing and says why (the
 command is code from the folder, as for a build); the play button is not shown there.
 
-**The terminal.** The terminal runs `/bin/sh -c <script> oxabl-run <command...>` (`runModel.ts`,
-`terminalOptions`), with the working directory and the variables of the launch. The command is
-the arguments of the script, so no shell reads a word of it. The script runs the command, prints
-`[oxabl] exited with code N. Press Enter to close the terminal.` and waits for Enter. Without
-that, VS Code closes a terminal whose process ended with code 0, and the output goes with it.
+**The terminal.** On Linux, macOS and WSL the terminal runs `/bin/sh -c <script> oxabl-run
+<command...>` (`runModel.ts`, `terminalOptions`), with the working directory and the variables of
+the launch. The command is the arguments of the script, so no shell reads a word of it. The script
+runs the command, prints `[oxabl] exited with code N. Press Enter to close the terminal.` and waits
+for Enter. Without that, VS Code closes a terminal whose process ended with code 0, and the output
+goes with it. On native Windows there is no `/bin/sh`, so the terminal runs `powershell.exe
+-NoLogo -NoProfile -EncodedCommand <script>` (`windowsScript`). The script is base64 of UTF-16LE,
+so no command line quoting reaches it, and each word of the command is a PowerShell single-quoted
+string, so PowerShell reads no word as code. It prints the same line and waits for Enter. A
+graphical client (`prowin.exe`) does not block PowerShell, so a `gui` launch pipes the command to
+`Out-Null`, which waits for the process.
 The character client and the tools need the real terminal that this gives, so the extension
 starts no Pseudoterminal.
 
@@ -896,7 +938,7 @@ thin layer holds the editor calls. Pure: `host.ts` (which hosts get a binary),
 self-update), `install.ts` (download, verify, install), `cli.ts` (calls to the
 binary), `scheduler.ts` (coalescing), `progress.ts` (events and status text),
 `roots.ts` (which root owns a path), `folders.ts` (which workspace folder
-serves a file). Editor layer: `binary.ts` (prompts and progress of the
+serves a file), `zip.ts` (the `oxabl.exe` of the Windows asset). Editor layer: `binary.ts` (prompts and progress of the
 install), `builds.ts` (processes, watchers, status bar, diagnostics),
 `clients.ts` (the language clients) and `extension.ts`.
 
@@ -905,17 +947,33 @@ install), `builds.ts` (processes, watchers, status bar, diagnostics),
 `extensionKind` is `["workspace"]`, so in a WSL, SSH or container window the
 extension runs on the remote host, where the files and the binary are.
 `host.ts` classifies the host from `process.platform`, `process.arch` and
-`vscode.env.remoteName`: Linux x86_64 (local or remote) is supported; a local
-Windows window gets the message "oxabl does not run on Windows. Open this file
-in a window connected to WSL for ABL language features." with the offer to
-reopen the folder in WSL (the WSL extension's `remote-wsl.reopenInWSL`, else a
-link to the README); any other platform or CPU gets a message to run
-`cargo install oxabl`. These messages show with or without an `oxabl.toml`,
-like the install prompt. The extension never
-downloads a Windows binary: the language server needs Unix sockets. The release has one
-(`oxabl-x86_64-pc-windows-msvc.zip`, for `scripts/install.ps1` and `oxabl self-update`), and the
-extension ignores it. The install record names the same asset contract on every platform; the
-extension finds and writes the record at `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`.
+`vscode.env.remoteName`: Linux x86_64 and Windows x86_64 (`win32-x64`) are
+supported, local or remote. A local Windows window of another architecture
+(for example `arm64`) gets the message "Released oxabl binaries exist only for
+Linux x86_64 and Windows x86_64 (this is win32 arm64). Open this file in a
+window connected to WSL for ABL language features." with the offer to reopen
+the folder in WSL (the WSL extension's `remote-wsl.reopenInWSL`, else a link to
+the README); any other platform or CPU gets the same first sentence and a
+message to run `cargo install oxabl`. These messages show with or without an
+`oxabl.toml`, like the install prompt.
+
+On Windows the extension installs the release asset
+`oxabl-x86_64-pc-windows-msvc.zip` (Linux: `oxabl-x86_64-unknown-linux-musl`).
+It checks the SHA-256 of the zip, takes `oxabl.exe` out of it with its own
+reader of a zip (`zip.ts`, Node's `zlib` only; it mirrors
+`crates/oxabl/src/self_update/unzip.rs`: the central directory is the truth,
+the methods "stored" and "deflate", and a refusal of encryption, zip64, a
+duplicate name, a size over the limit and a CRC that differs), writes it as
+`.oxabl-install-<id>.exe` (Windows runs a file by its extension), runs
+`--version` and replaces the target as `install.ps1` does: a running
+`oxabl.exe` cannot be overwritten but can be renamed, so the old file moves
+aside to `.oxabl-old-<id>.exe`, the new file moves in (a failure moves the old
+one back), and a later install removes the old file. The binary is
+`${OXABL_INSTALL_DIR:-%LOCALAPPDATA%\oxabl\bin}\oxabl.exe`. The install record
+has the same path on every platform: `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`,
+where the home directory is `HOME`, or `USERPROFILE` when `HOME` is not set
+(`crates/oxabl/src/paths.rs`, `scripts/install.ps1`). The install record names
+the same asset contract on every platform.
 
 `capabilities.untrustedWorkspaces` is `limited`. A build runs the worker
 command of `oxabl.toml`, which is code from the folder. Running a program or a tool
@@ -927,9 +985,41 @@ cannot name the program or its arguments before it is trusted.
 
 ### Finding and installing the binary
 
-The order is `oxabl.server.path`, `${OXABL_INSTALL_DIR:-~/.local/bin}/oxabl`,
-then `PATH`. The install path comes before `PATH` because it is where the
-installer and `oxabl self-update` write.
+The order (`resolveServerBinary`, `server.ts`) is:
+
+1. The `oxabl.server.path` setting, verbatim. A bad path fails when the
+   process starts.
+2. The binary bundled in the extension, `<extension>/server/oxabl` (`oxabl.exe`
+   on Windows): the binary of a platform-specific VSIX (`source: "bundled"`).
+3. The default install path (`source: "install"`): on Unix
+   `${OXABL_INSTALL_DIR:-~/.local/bin}/oxabl`, on Windows
+   `${OXABL_INSTALL_DIR:-%LOCALAPPDATA%\oxabl\bin}\oxabl.exe`.
+4. `oxabl` on `PATH` (`oxabl.exe`, `.cmd`, `.bat` or `oxabl` on Windows).
+
+The bundled binary comes before the install path, so the extension and its
+binary are always one version, and a binary that `install.sh` put in
+`~/.local/bin` cannot make an older or newer one run instead. The install path
+comes before `PATH` because it is where the installer and `oxabl self-update`
+write. The universal VSIX has no bundled binary and starts at step 3.
+
+A VSIX unpack can lose the executable bit of the bundled binary. On Unix,
+`binary.ts` calls `prepareBundledBinary` before it uses the file: it checks
+`X_OK`, runs `chmod 0755` when the bit is missing and checks again. When the
+`chmod` fails, or the file is still not executable, the extension does not start
+it. It logs the reason and shows one error that says to reinstall the extension
+or set `oxabl.server.path`, and the lookup goes on with steps 3 and 4. On
+Windows nothing is needed.
+
+**The update contract.** The bundled binary has the version of the extension.
+The extension never updates it and never offers to (`updatesWithExtension`):
+**oxabl: Install or Update the CLI** says that oxabl is bundled with the
+extension and updates with it, and the background and manual CLI update checks
+skip it (the manual one says so). Nothing writes inside the extension folder.
+A new extension version (the self-update above, with the VSIX of the same target)
+replaces the extension and its binary together. A CLI from `install.sh` or
+`install.ps1` (`source: "install"`, or `"path"` with an install record) keeps
+its own self-update as before. A person who wants a different CLI sets
+`oxabl.server.path`, which comes first.
 
 With no binary, one prompt offers the install when the extension starts, that
 is when an ABL file opens or the workspace has an `oxabl.toml` (`Don't Ask
@@ -941,8 +1031,8 @@ contract that `install.sh` and `oxabl self-update` share: newest plain
 `oxabl-vX.Y.Z` tag (`/git/matching-refs/tags/oxabl-v`; the extension's own tags
 start with `oxabl_vscode-v`, so they never match), a release that is not a
 draft or pre-release and has both assets, then download into a staged file in
-the target directory, SHA-256, `chmod`, `--version` must say the expected
-version, and one `rename`. The install record
+the target directory, SHA-256, `chmod` (Unix), `--version` must say the expected
+version, and one `rename` (on Windows, with the old file moved aside first). The install record
 `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json` is written the same way,
 with `installer: "vscode"`. Only a binary named by the record (compared after
 `realpath`) is *managed* and updated; the extension never touches another.

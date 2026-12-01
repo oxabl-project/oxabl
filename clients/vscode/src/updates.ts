@@ -7,7 +7,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
+import { vsixTarget } from "./host";
 import { apiBaseFrom, type UpdateEnv } from "./net";
+import { bundledBinaryPath } from "./server";
 import {
   NotReadyError,
   UpdateError,
@@ -120,6 +122,14 @@ async function checkForUpdates(
   }
 }
 
+/**
+ * The VSIX target of this extension when it carries a binary: an update must
+ * keep the binary, so it is the VSIX of the same target.
+ */
+function ownTarget(context: vscode.ExtensionContext): string | undefined {
+  return fs.existsSync(bundledBinaryPath(context.extensionPath)) ? vsixTarget(process.platform, process.arch) : undefined;
+}
+
 /** The extension's own release: find it, then install or offer it. Reports its own failure. */
 async function checkExtension(
   context: vscode.ExtensionContext,
@@ -140,7 +150,7 @@ async function checkExtension(
       await context.globalState.update(PENDING_KEY, undefined);
     }
     const onDisk = await highestInstalledVersion(dir);
-    const check = await findUpdate(installed, env, (m) => log.info(m), { record, dir, onDisk });
+    const check = await findUpdate(installed, env, (m) => log.info(m), { record, dir, onDisk }, ownTarget(context));
     if (check.kind === "current") {
       log.info("decision: up to date");
       if (manual) {

@@ -73,7 +73,7 @@ impl Drop for DiskWriter {
 #[test]
 fn a_rename_refuses_while_the_index_is_out_of_date_and_goes_through_when_it_is_current() {
     let dir = workspace();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
 
     let host = SessionHost::new();
     let outcome = rename_place(&host, &root, ("lib.p", 1, 11), "doTask")

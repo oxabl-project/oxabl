@@ -1147,7 +1147,10 @@ impl EditorRoot {
             .and_then(|name| name.to_str())
             .expect("a directory name");
         let link = setup.host.with_file_name(format!("{name}-editor"));
+        #[cfg(unix)]
         std::os::unix::fs::symlink(&setup.host, &link).expect("a link");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&setup.host, &link).expect("a link");
         EditorRoot { link }
     }
 

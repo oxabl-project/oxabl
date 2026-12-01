@@ -2,6 +2,7 @@
 //! run it.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -11,6 +12,7 @@ use crate::error::BuildError;
 use crate::key::layout::search;
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, base_directory};
+use crate::paths::windows::worker_text;
 use crate::run::worker_entry;
 
 /// What `HELLO` carries for the startup program.
@@ -91,17 +93,14 @@ impl StartupSpec {
     }
 
     /// Makes the private directory (mode 0700, whatever the umask and an
-    /// earlier mode) and removes what an earlier run left in it: a `QUIT`, a
+    /// earlier mode; on Windows a DACL that gives the current user alone
+    /// access, and an error for an existing directory that is not so) and removes what an earlier run left in it: a `QUIT`, a
     /// timeout or an interrupt leaves the copy of the program there. Only a
     /// file older than [`STALE_AFTER`] and `start_timeout` goes, because a
     /// view and a build of one workspace each have their own pool, and a
     /// copy that a worker runs now is younger than its start timeout.
     pub fn prepare_directory(&self, start_timeout: Duration) -> std::io::Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(PRIVATE)
-            .create(&self.host_dir)?;
-        fs::set_permissions(&self.host_dir, fs::Permissions::from_mode(PRIVATE))?;
+        make_private(&self.host_dir)?;
         let limit = STALE_AFTER + start_timeout;
         let now = SystemTime::now();
         for entry in fs::read_dir(&self.host_dir)?.flatten() {
@@ -127,7 +126,41 @@ pub const PREFIX: &str = "oxstartup";
 /// A copy older than this and the start timeout is a leftover.
 pub const STALE_AFTER: Duration = Duration::from_secs(3600);
 
+#[cfg(unix)]
 const PRIVATE: u32 = 0o700;
+
+#[cfg(unix)]
+fn make_private(directory: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE)
+        .create(directory)?;
+    fs::set_permissions(directory, fs::Permissions::from_mode(PRIVATE))
+}
+
+/// The parents are made as usual. The directory itself is made private, or is
+/// checked to be private when it exists: a directory that another user may
+/// write could swap the copy of the program that a worker is about to run.
+#[cfg(windows)]
+fn make_private(directory: &Path) -> std::io::Result<()> {
+    use oxabl_sys::security::{create_private_dir, is_private_dir_owned_by_current_user};
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match create_private_dir(directory) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            match is_private_dir_owned_by_current_user(directory)? {
+                true => Ok(()),
+                false => Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("{} is not private to the current user", directory.display()),
+                )),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
 
 /// `<state>/startup` as the worker names it: below its root when the state
 /// directory is, and absolute otherwise.
@@ -137,8 +170,8 @@ fn worker_directory(settings: &crate::config::BuildSettings, worker_root: &str) 
         Ok(relative) => format!(
             "{}/{}/{DIRECTORY}",
             worker_root.trim_end_matches('/'),
-            relative.to_string_lossy()
+            worker_text(relative)
         ),
-        Err(_) => format!("{}/{DIRECTORY}", settings.state_dir.to_string_lossy()),
+        Err(_) => format!("{}/{DIRECTORY}", worker_text(&settings.state_dir)),
     }
 }

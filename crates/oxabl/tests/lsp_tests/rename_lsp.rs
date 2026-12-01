@@ -26,7 +26,7 @@ impl Workspace {
 
     fn configured(config: &str, files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         std::fs::write(root.join("oxabl.toml"), config).unwrap();
         for (name, text) in files {
             let path = root.join(name);
@@ -124,21 +124,13 @@ fn apply(answer: &Value, files: &mut BTreeMap<PathBuf, String>) -> usize {
     let mut by_file: Vec<(PathBuf, Vec<Value>)> = Vec::new();
     if let Some(changes) = result["changes"].as_object() {
         for (uri, edits) in changes {
-            by_file.push((
-                PathBuf::from(uri.trim_start_matches("file://")),
-                edits.as_array().unwrap().clone(),
-            ));
+            by_file.push((session::uri_path(uri), edits.as_array().unwrap().clone()));
         }
     }
     if let Some(changes) = result["documentChanges"].as_array() {
         for change in changes {
             by_file.push((
-                PathBuf::from(
-                    change["textDocument"]["uri"]
-                        .as_str()
-                        .unwrap()
-                        .trim_start_matches("file://"),
-                ),
+                session::uri_path(change["textDocument"]["uri"].as_str().unwrap()),
                 change["edits"].as_array().unwrap().clone(),
             ));
         }

@@ -83,7 +83,7 @@ fn start(root: &Path) -> Session {
 impl Run {
     fn new(script: &Script) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         write(&root, "oxabl.toml", script.config);
         let mut disk = BTreeMap::new();
         for &(name, text) in &script.files {
@@ -632,7 +632,7 @@ fn the_kept_paths_do_not_grow_with_the_paths_that_were_read_once() {
 #[test]
 fn a_schema_from_the_cache_and_a_parsed_one_do_not_make_a_pass_full() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let cache_dir = cache.path().join("schema");
     write(

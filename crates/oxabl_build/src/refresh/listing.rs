@@ -1,4 +1,3 @@
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use rustc_hash::FxHashMap;
@@ -42,7 +41,7 @@ fn digest_directory(path: &Path) -> [u8; 32] {
     };
     let mut names: Vec<Vec<u8>> = entries
         .filter_map(Result::ok)
-        .map(|entry| entry.file_name().as_bytes().to_vec())
+        .map(|entry| entry.file_name().as_encoded_bytes().to_vec())
         .filter(|name| !is_build_output(name))
         .collect();
     names.sort_unstable();
@@ -65,22 +64,14 @@ fn current(
 ) -> (ListingRow, bool) {
     let (stat, present) = match probe(path) {
         Probe::Present { stat, .. } => (stat, true),
-        Probe::Absent => (
-            Stat {
-                size: 0,
-                mtime_ns: 0,
-                ctime_ns: 0,
-                ino: 0,
-                dev: 0,
-            },
-            false,
-        ),
+        Probe::Absent => (Stat::ABSENT, false),
     };
     let holds = old.is_some_and(|row| {
         present
             && row.mtime_ns == stat.mtime_ns
             && row.ctime_ns == stat.ctime_ns
             && row.ino == stat.ino
+            && row.ino_high == stat.ino_high
             && !is_racy(row.observed_ns, row.mtime_ns)
     });
     if let (true, Some(row)) = (holds, old) {
@@ -101,6 +92,7 @@ fn current(
             mtime_ns: stat.mtime_ns,
             ctime_ns: stat.ctime_ns,
             ino: stat.ino,
+            ino_high: stat.ino_high,
             observed_ns,
             digest,
             changed_gen,
@@ -176,5 +168,36 @@ impl Listings {
             .copied()
             .collect();
         (upsert, deleted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stored row of a directory whose stat is equal stands for the directory. One whose
+    /// file id differs in the high half only does not: the directory was replaced.
+    #[test]
+    fn a_listing_with_another_high_half_of_the_file_id_is_read_again() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.p"), "x").unwrap();
+        let (first, _) = current(dir.path(), None, 0, 1);
+        let later = first.mtime_ns.max(first.ctime_ns) + 10 * super::super::probe::RACY_NS;
+        let mut stored = first.clone();
+        stored.observed_ns = later;
+
+        let (kept, changed) = current(dir.path(), Some(&stored), later + 1, 2);
+        assert!(!changed);
+        assert_eq!(kept.observed_ns, later, "the stored row was not trusted");
+
+        stored.ino_high ^= 1;
+        let (read, changed) = current(dir.path(), Some(&stored), later + 1, 2);
+        assert!(!changed, "the entries are the same");
+        assert_eq!(
+            read.observed_ns,
+            later + 1,
+            "the directory was not read again"
+        );
+        assert_eq!(read.ino_high, first.ino_high);
     }
 }

@@ -2,23 +2,25 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::layout::Expected;
+use crate::files::{remove_file_retrying, rename_replacing};
+use crate::refresh::Stat;
 use crate::store::OutputRow;
 
 /// The stat and the hash of the file at `path`, as an output row for `dest`.
 pub fn describe(path: &Path, dest: &str) -> io::Result<OutputRow> {
     let observed_ns = crate::refresh::now_ns();
-    let meta = fs::metadata(path)?;
+    let stat = Stat::of_path(path)?;
     let bytes = fs::read(path)?;
     Ok(OutputRow {
         path: dest.to_string(),
-        size: meta.len(),
-        mtime_ns: meta.mtime() * 1_000_000_000 + meta.mtime_nsec(),
-        ctime_ns: meta.ctime() * 1_000_000_000 + meta.ctime_nsec(),
-        ino: meta.ino(),
+        size: stat.size,
+        mtime_ns: stat.mtime_ns,
+        ctime_ns: stat.ctime_ns,
+        ino: stat.ino,
+        ino_high: stat.ino_high,
         hash: *blake3::hash(&bytes).as_bytes(),
         observed_ns,
     })
@@ -30,7 +32,7 @@ pub const TEMP_INFIX: &str = ".oxabl-tmp-";
 /// Moves `from` to `to` with `rename`; across file systems it copies to a
 /// temporary name beside `to`, calls `fsync` and renames that.
 fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::rename(from, to) {
+    match rename_replacing(from, to) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
             let temp = to.with_file_name(format!(
@@ -44,13 +46,13 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
                 io::copy(&mut source, &mut target)?;
                 target.flush()?;
                 target.sync_all()?;
-                fs::rename(&temp, to)
+                rename_replacing(&temp, to)
             })();
             if result.is_err() {
                 let _ = fs::remove_file(&temp);
             }
             result?;
-            fs::remove_file(from)
+            remove_file_retrying(from)
         }
         Err(error) => Err(error),
     }
@@ -108,7 +110,7 @@ fn remove_where(
 ) -> Result<(), String> {
     let mut failed = None;
     for file in expected.iter().filter(|file| which(file)) {
-        match fs::remove_file(root.join(&file.dest)) {
+        match remove_file_retrying(&root.join(&file.dest)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
                 failed.get_or_insert_with(|| format!("cannot delete {}: {error}", file.dest));
             }

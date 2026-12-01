@@ -6,9 +6,13 @@
 use crate::common;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
+#[cfg(unix)]
 use std::process::Command;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::{Instant, SystemTime};
 
 use common::built::Built;
 use common::fake_runtime;
@@ -57,6 +61,7 @@ fn manifest(workspace: &Built) -> Vec<(String, bool)> {
         .collect()
 }
 
+#[cfg(unix)]
 /// Every file below `directory` whose name holds the temporary infix of an
 /// install.
 fn temporaries(workspace: &Built, directory: &str) -> Vec<String> {
@@ -311,6 +316,7 @@ fn a_temporary_file_of_a_stopped_install_is_removed() {
     assert!(workspace.exists("src/sub/notes.oxabl-tmp-txt"));
 }
 
+#[cfg(unix)]
 /// Kills the build and checks that the kill, not the end of the build,
 /// stopped it.
 fn kill(child: std::process::Child) {
@@ -328,6 +334,7 @@ fn kill(child: std::process::Child) {
     );
 }
 
+#[cfg(unix)]
 /// Waits until `ready` holds, for up to 30 seconds.
 fn wait_until(what: &str, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -337,6 +344,7 @@ fn wait_until(what: &str, ready: impl Fn() -> bool) {
     }
 }
 
+#[cfg(unix)]
 /// A kill after a unit's r-code is installed and before the store records
 /// it: the manifest holds the path, so when the source is gone the next build
 /// deletes the r-code, also with no store.
@@ -369,6 +377,7 @@ fn a_kill_after_an_install_leaves_no_rcode_that_runs() {
     assert_eq!(manifest(&workspace), [("src/b.r".to_string(), true)]);
 }
 
+#[cfg(unix)]
 /// A kill after the intents and before any install, with the project's own
 /// r-code beside each unit: after the next build each program and class runs
 /// this build's code, a unit whose source went in between leaves no r-code,

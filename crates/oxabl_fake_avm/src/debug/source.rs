@@ -557,12 +557,16 @@ fn rcode_marker(path: &str, text: &str) -> Option<RCode> {
     let beside = |name: &str| -> String {
         match Path::new(name).is_absolute() {
             true => name.to_string(),
-            false => Path::new(path)
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(name)
-                .to_string_lossy()
-                .into_owned(),
+            false => {
+                let directory = Path::new(path).parent().unwrap_or(Path::new("."));
+                let shown = directory.to_string_lossy();
+                // A Unix-style program path keeps `/`, though a Windows host
+                // joins with `\`.
+                match shown.is_empty() || shown.contains('\\') {
+                    true => directory.join(name).to_string_lossy().into_owned(),
+                    false => format!("{}/{name}", shown.trim_end_matches('/')),
+                }
+            }
         }
     };
     Some(RCode {

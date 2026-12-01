@@ -1,5 +1,5 @@
 // End-to-end test of the packaged extension in a real VS Code.
-//   xvfb-run -a pnpm run test:e2e
+//   xvfb-run -a pnpm run test:e2e     (Linux; macOS and Windows need no display server)
 // OXABL_E2E_SCENARIOS=highlight,markdown runs a subset (name prefixes);
 // OXABL_E2E_SHARD=1/4 runs shard 1 of 4 (balanced by scenario weight);
 // OXABL_E2E_JOBS=4 runs 4 parallel workers locally (each with its own xvfb-run);
@@ -189,7 +189,8 @@ if (rawJobs > 1 && !shardSpec) {
 
   const workers = Math.min(rawJobs, filtered.length);
   const hasXvfb = cp.spawnSync("which", ["xvfb-run"], { stdio: "ignore" }).status === 0;
-  if (!hasXvfb && !process.env.DISPLAY) {
+  // Only an X11 or Wayland host needs a display server.
+  if (process.platform === "linux" && !hasXvfb && !process.env.DISPLAY) {
     console.error("test:e2e needs xvfb-run or DISPLAY. Run it as: xvfb-run -a pnpm run test:e2e");
     process.exit(2);
   }
@@ -241,7 +242,8 @@ if (rawJobs > 1 && !shardSpec) {
   process.exit(failedWorkers ? 1 : 0);
 }
 
-if (!process.env.DISPLAY) {
+// Only an X11 or Wayland host needs a display server; Windows and macOS have their own windowing.
+if (process.platform === "linux" && !process.env.DISPLAY) {
   console.error("test:e2e needs a display. Run it as: xvfb-run -a pnpm run test:e2e");
   process.exit(2);
 }

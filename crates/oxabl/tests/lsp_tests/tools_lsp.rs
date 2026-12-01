@@ -160,7 +160,7 @@ fn cancel(session: &mut Session, id: u64) {
 #[test]
 fn a_cancelled_call_answers_request_cancelled_and_the_place_is_free_again() {
     // One place: a place that the cancelled call kept would refuse the next call.
-    let dir = tree_named("ws-OXABL-TEST-BOUND:lsp.tool-calls@1-");
+    let dir = tree_named("ws-OXABL-TEST-BOUND=lsp.tool-calls@1-");
     let mut session = Session::start(dir.path());
     let id = send_call(&mut session, held(1500));
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -177,7 +177,7 @@ fn a_cancelled_call_answers_request_cancelled_and_the_place_is_free_again() {
 
 #[test]
 fn a_call_over_the_limit_of_the_workspace_is_refused_until_one_ends() {
-    let dir = tree_named("ws-OXABL-TEST-BOUND:lsp.tool-calls@1-");
+    let dir = tree_named("ws-OXABL-TEST-BOUND=lsp.tool-calls@1-");
     let mut session = Session::start(dir.path());
     let first = send_call(&mut session, held(1500));
     std::thread::sleep(std::time::Duration::from_millis(300));

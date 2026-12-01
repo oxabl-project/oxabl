@@ -89,3 +89,49 @@ fn finish(
     let _ = noise.write_all(&text);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    /// Reads `bytes` as the stdout of a worker and gives the protocol lines
+    /// and the noise that the reader kept.
+    fn read(bytes: &[u8]) -> (Vec<Vec<u8>>, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("noise.log");
+        let noise = File::create(&path).unwrap();
+        let (sender, events) = channel();
+        spawn(Cursor::new(bytes.to_vec()), noise, sender)
+            .join()
+            .unwrap();
+        let mut lines = Vec::new();
+        for event in events {
+            match event {
+                Event::Line(line) => lines.push(line),
+                Event::Eof => break,
+                Event::TooLong | Event::Failed(_) => panic!("the read failed"),
+            }
+        }
+        (lines, std::fs::read_to_string(path).unwrap())
+    }
+
+    /// ABL on Windows ends each `SKIP` with CR LF. A line that ends with CR
+    /// is the same line, and a protocol line holds no CR at its end.
+    #[test]
+    fn a_line_that_ends_with_cr_lf_is_the_same_line_as_one_that_ends_with_lf() {
+        let unix = read(b"OXW1\tPONG\t1\nnoise\nOXW1\tBYE\n");
+        let windows = read(b"OXW1\tPONG\t1\r\nnoise\r\nOXW1\tBYE\r\n");
+        assert_eq!(windows, unix);
+        assert_eq!(unix.0, [b"OXW1\tPONG\t1".to_vec(), b"OXW1\tBYE".to_vec()]);
+        assert_eq!(unix.1, "noise\n");
+    }
+
+    #[test]
+    fn a_last_line_with_no_line_end_is_still_read() {
+        let (lines, _) = read(b"OXW1\tBYE\r");
+        assert_eq!(lines, [b"OXW1\tBYE".to_vec()]);
+    }
+}

@@ -6,7 +6,7 @@
 //! AVM, and then runs the target. The adapter connects, sends its first commands, and then
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -400,13 +400,7 @@ pub(crate) fn directory_name() -> String {
 }
 
 fn make_private_directory(directory: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(directory)
+    oxabl_sys::security::create_private_dir(directory)
 }
 
 // Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
@@ -421,12 +415,10 @@ pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+// A link or reparse point is refused. A FIFO does not exist on Windows.
 #[cfg(not(unix))]
 pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::other("a link"));
-    }
-    File::open(path)
+    oxabl_sys::security::open_no_reparse(path)
 }
 
 // Removes the file at a path that the caller named, only when it is an old wrapper of this
@@ -511,6 +503,7 @@ fn lock_own(_file: &File) -> io::Result<()> {
 
 // Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
 // writes it, so another user who can write the directory could replace it in between.
+#[cfg(unix)]
 fn unsafe_directory(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
     if owner != user {
         Some("is not owned by you")
@@ -539,8 +532,18 @@ fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_wrapper_directory(_directory: &Path) -> io::Result<()> {
-    Ok(())
+fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
+    if oxabl_sys::security::is_private_dir_owned_by_current_user(directory)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the directory {} of wrapperPath is not owned by you or can be used by others: use a directory that only you can use",
+                directory.display()
+            ),
+        ))
+    }
 }
 
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
@@ -922,6 +925,21 @@ fn process_id_of(line: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    // `Path::is_absolute` wants a drive on Windows.
+    #[cfg(unix)]
+    const HOST_DIR: &str = "/host/w";
+    #[cfg(windows)]
+    const HOST_DIR: &str = "C:/host/w";
+
+    // A command that starts, ends with success and reads nothing.
+    fn quick_command() -> Vec<String> {
+        if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "exit 0".into()]
+        } else {
+            vec!["true".into()]
+        }
+    }
+
     fn launch() -> LaunchArguments {
         LaunchArguments {
             command: vec![
@@ -933,10 +951,10 @@ mod tests {
                 "{root}".into(),
             ],
             program: Some("/w/a.p".into()),
-            cwd: Some("/host/w".into()),
+            cwd: Some(HOST_DIR.into()),
             root: Some("/avm/w".into()),
             propath: vec!["/avm/w".into(), "/avm/lib".into()],
-            wrapper_path: Some("/host/w/oxabl_debug_wrapper.p".into()),
+            wrapper_path: Some(format!("{HOST_DIR}/oxabl_debug_wrapper.p")),
             wrapper_avm_path: Some("/avm/w/oxabl_debug_wrapper.p".into()),
             port: Some(4321),
             ..LaunchArguments::default()
@@ -1042,6 +1060,7 @@ mod tests {
         assert!(plan(&arguments).unwrap_err().contains("absolute"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_directory_is_safe_only_when_the_user_owns_it_and_no_one_else_writes_it() {
         assert_eq!(unsafe_directory(1000, 1000, 0o40755), None);
@@ -1123,6 +1142,50 @@ mod tests {
             wrapper_name("C:\\w\\oxabl_debug_wrapper.p"),
             WRAPPER_FILE_NAME
         );
+    }
+
+    #[test]
+    fn a_windows_path_of_the_avm_is_passed_as_it_is() {
+        let mut arguments = launch();
+        arguments.root = Some("C:\\w".into());
+        arguments.wrapper_avm_path = Some("C:\\w\\oxabl_debug_wrapper.p".into());
+        arguments.propath = vec!["C:\\w".into(), "D:/lib".into()];
+        arguments.program = Some("C:/w/a.p".into());
+        let plan = plan(&arguments).unwrap();
+        assert_eq!(plan.argv[3], "C:\\w\\oxabl_debug_wrapper.p");
+        assert_eq!(plan.argv[5], "C:\\w");
+        assert_eq!(plan.argv.last().map(String::as_str), Some("C:/w/a.p"));
+        assert_eq!(
+            plan.env,
+            vec![("PROPATH".to_string(), "C:\\w,D:/lib".to_string())]
+        );
+        assert_eq!(plan.wrapper_name, WRAPPER_FILE_NAME);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wrapper_path_on_windows_needs_a_drive() {
+        let mut arguments = launch();
+        arguments.wrapper_path = Some("\\w\\oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).unwrap_err().contains("absolute"));
+        arguments.wrapper_path = Some("C:\\w\\oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_wrapper_directory_is_private_and_unique_on_windows() {
+        let mut arguments = launch();
+        arguments.wrapper_path = None;
+        arguments.wrapper_avm_path = None;
+        let first = plan(&arguments).unwrap();
+        let second = plan(&arguments).unwrap();
+        let directory = first.wrapper_dir_made.clone().unwrap();
+        assert_ne!(first.wrapper_file, second.wrapper_file);
+        assert!(oxabl_sys::security::is_private_dir_owned_by_current_user(&directory).unwrap());
+        first.discard();
+        second.discard();
+        assert!(!directory.exists());
     }
 
     fn argv(text: &[&str]) -> Vec<String> {
@@ -1251,7 +1314,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::os::unix::fs::symlink(&victim, &wrapper).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1271,7 +1334,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();

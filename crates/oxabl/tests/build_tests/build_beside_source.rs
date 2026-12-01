@@ -6,6 +6,7 @@
 use crate::common;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use common::built::{Built, unit};
@@ -231,6 +232,7 @@ fn a_second_build_compiles_and_analyses_nothing() {
     assert_eq!(plan["summary"]["rebuild"], 0, "{plan}");
 }
 
+#[cfg(unix)]
 /// A directory linked into the sources is one place: a unit reached through
 /// both spellings is one unit with one r-code file, so no build sees the
 /// other spelling's compile as a change.
@@ -471,6 +473,7 @@ fn a_cycle_with_incompatible_old_rcode_compiles_from_the_sources() {
     }
 }
 
+#[cfg(unix)]
 /// A source directory the build cannot write stops the build before any
 /// compile, once, with the directory's name.
 #[test]

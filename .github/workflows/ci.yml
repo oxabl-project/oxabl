@@ -244,9 +244,41 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
+          # `windows-binary` runs clippy on the workspace (xtask/src/jobs.rs).
+          components: clippy
       # The release workflow publishes the archive that this job builds. The steps
       # are in xtask/src/jobs.rs.
       - run: cargo xtask ci windows-binary
+
+  windows-lsp:
+    name: Windows daemon and language server
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'windows-lsp'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      # The tests start `oxabl lsp`, `oxabl daemon` and `oxabl mcp` on real named pipes. The
+      # steps, and the temporary directory that they use, are in xtask/src/jobs.rs.
+      - run: cargo xtask ci windows-lsp
+
+  windows-build:
+    name: Windows build and debug adapter
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'windows-build'))
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      # The runtime is the fake AVM: no OpenEdge install is on the runner. The steps are in
+      # xtask/src/jobs.rs.
+      - run: cargo xtask ci windows-build
 
   fmt:
     name: Format
@@ -445,6 +477,39 @@ jobs:
           path: clients/vscode/test/e2e/screenshots/
           if-no-files-found: ignore
 
+  vscode-e2e-windows:
+    name: VS Code end-to-end (Windows)
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'vscode-e2e-windows'))
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      # As in `vscode-e2e`: Node first, then pnpm.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/cache@v6
+        with:
+          path: clients/vscode/.vscode-test
+          key: vscode-test-${{ runner.os }}-${{ hashFiles('clients/vscode/test/e2e/lib/vscode.mjs') }}
+      # The scenarios that run on Windows are listed in xtask/src/jobs.rs.
+      - run: cargo xtask ci vscode-e2e-windows
+        env:
+          OXABL_E2E_RUNTIME: ${{ runner.temp }}\oxrt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vscode-e2e-windows-screenshots
+          path: clients/vscode/test/e2e/screenshots/
+          if-no-files-found: ignore
+
   # The one required check. It passes when `changes` succeeded, the selection is not empty,
   # every selected job succeeded and no other job failed or was cancelled. A job that `changes`
   # did not select is skipped, and a skipped job passes only then. A merge group or a run on
@@ -452,7 +517,7 @@ jobs:
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e]
+    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

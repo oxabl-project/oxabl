@@ -3,10 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { EXT_DIR, WORK_DIR } from "./paths.mjs";
+import { readEntry } from "../../../scripts/zip-entries.mjs";
 
 export function manifestVersion(vsix) {
-  const json = cp.execFileSync("unzip", ["-p", vsix, "extension/package.json"], { encoding: "utf8" });
-  return JSON.parse(json).version;
+  return JSON.parse(readEntry(fs.readFileSync(vsix), "extension/package.json").toString("utf8")).version;
 }
 
 /**
@@ -21,6 +21,7 @@ export function packagedVsix() {
     cwd: EXT_DIR,
     stdio: ["ignore", "inherit", "inherit"],
   });
+  // The script writes one universal VSIX; a platform-specific one would carry a binary this run did not ask for.
   const vsix = fs.readdirSync(out).find((f) => f.endsWith(".vsix"));
   return path.join(out, vsix);
 }
@@ -31,9 +32,9 @@ export function newerVsix(version) {
   const file = path.join(WORK_DIR, "vsix-newer", `oxabl-vscode-${version}.vsix`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   cp.execFileSync(
-    "pnpm",
+    process.platform === "win32" ? "pnpm.cmd" : "pnpm",
     ["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--out", file],
-    { cwd: EXT_DIR, stdio: ["ignore", "ignore", "inherit"] },
+    { cwd: EXT_DIR, stdio: ["ignore", "ignore", "inherit"], shell: process.platform === "win32" },
   );
   return file;
 }

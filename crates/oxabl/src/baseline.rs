@@ -400,7 +400,7 @@ fn absolute(path: &Path) -> PathBuf {
 /// existing ancestor canonicalized plus the lexical rest.
 fn canonical(path: &Path) -> PathBuf {
     let raw = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Ok(found) = std::fs::canonicalize(&raw) {
+    if let Ok(found) = oxabl_common::canonical_path(&raw) {
         return found;
     }
     let lexical = lexical(&raw);
@@ -409,7 +409,7 @@ fn canonical(path: &Path) -> PathBuf {
     while let (Some(name), Some(parent)) = (at.file_name(), at.parent()) {
         rest.push(name);
         at = parent;
-        if let Ok(mut found) = std::fs::canonicalize(at) {
+        if let Ok(mut found) = oxabl_common::canonical_path(at) {
             found.extend(rest.iter().rev());
             return found;
         }

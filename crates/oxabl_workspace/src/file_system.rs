@@ -17,6 +17,19 @@ pub trait FileSystem: Send + Sync {
     /// Check whether a path exists.
     fn exists(&self, path: &Path) -> bool;
 
+    /// Check whether `dir.join(relative)` exists and return its actual on-disk
+    /// spelling. On a case-insensitive filesystem (Windows), `exists` succeeds
+    /// for a path whose casing differs from the directory entry; resolving the
+    /// `relative` tail to its on-disk casing keeps cross-file references keyed
+    /// to the same `PathBuf` as workspace discovery.
+    ///
+    /// The default returns `self.exists(&candidate).then_some(candidate)`,
+    /// which is exact on case-sensitive filesystems and in-memory maps.
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        self.exists(&candidate).then_some(candidate)
+    }
+
     /// Search `include_paths` in order for a file named `name`, returning the
     /// first match or `None` if not found.
     ///
@@ -170,6 +183,10 @@ impl FileSystem for RealFileSystem {
         path.exists()
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        resolve_on_disk_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         find_on_disk_ignoring_case(dir, relative, None)
     }
@@ -216,6 +233,10 @@ impl FileSystem for EncodedFileSystem {
         path.exists()
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        resolve_on_disk_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         find_on_disk_ignoring_case(dir, relative, None)
     }
@@ -235,6 +256,30 @@ impl FileSystem for EncodedFileSystem {
 
     fn with_decoding(&self, decoding: SourceDecoding) -> Option<Arc<dyn FileSystem>> {
         Some(Arc::new(EncodedFileSystem::new(decoding)))
+    }
+}
+
+fn resolve_on_disk_in(dir: &Path, relative: &Path) -> Option<PathBuf> {
+    let candidate = dir.join(relative);
+    if !candidate.exists() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let Ok(canon_cand) = oxabl_common::canonical_path(&candidate) else {
+            return Some(candidate);
+        };
+        let Ok(canon_dir) = oxabl_common::canonical_path(dir) else {
+            return Some(canon_cand);
+        };
+        match canon_cand.strip_prefix(&canon_dir) {
+            Ok(tail) => Some(dir.join(tail)),
+            Err(_) => Some(candidate),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Some(candidate)
     }
 }
 
@@ -447,6 +492,18 @@ mod tests {
         );
         assert_eq!(RealFileSystem.list_dir(&dir.path().join("missing")), None);
         assert_eq!(RealFileSystem.list_dir(&dir.path().join("top.p")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_existing_in_returns_on_disk_casing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Pkg")).unwrap();
+        std::fs::write(dir.path().join("Pkg").join("Foo.cls"), "").unwrap();
+        assert_eq!(
+            RealFileSystem.resolve_existing_in(dir.path(), Path::new("pkg\\foo.cls")),
+            Some(dir.path().join("Pkg").join("Foo.cls"))
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ mod builtins;
 mod check;
 mod coercion;
 mod diagnostics;
+mod dotnet;
 mod index;
 mod index_vec;
 mod inherited;
@@ -50,7 +51,8 @@ pub use check::check_pass;
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
-pub use diagnostics::{SEM0001, SEM0002, SEM0003};
+pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
+pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
     ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
     IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberRecord, MemberType,
@@ -188,6 +190,10 @@ pub struct AnalysisContext<'a> {
     /// (`oxabl_parser::Program::unclosed_blocks`). Their scopes run to the end
     /// of the text.
     pub unclosed_blocks: &'a [NodeId],
+    /// The catalog of .NET types, when the project configured one. With none,
+    /// a .NET type name resolves as it did before the catalog existed: it is
+    /// never reported as undefined, and its members are never judged.
+    pub dotnet: Option<&'a oxabl_dotnet::DotnetCatalog>,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
 }
@@ -221,6 +227,7 @@ impl<'a> AnalysisContext<'a> {
             elided_includes: &[],
             record_sites: false,
             unclosed_blocks: &[],
+            dotnet: None,
             pools,
         }
     }
@@ -326,6 +333,14 @@ impl<'a> AnalysisContext<'a> {
         self.index = index;
         self.index_loaded = index.revision() != IndexRevision::ABSENT;
         self.index_searches_paths = index.searches_any_path();
+        self.dotnet = self.dotnet.or_else(|| index.dotnet());
+        self
+    }
+
+    /// Attach the catalog of .NET types (builder-style). It outranks the one
+    /// the index offers, so a caller that holds a catalog of its own wins.
+    pub fn with_dotnet(mut self, catalog: Option<&'a oxabl_dotnet::DotnetCatalog>) -> Self {
+        self.dotnet = catalog.or(self.dotnet);
         self
     }
 }

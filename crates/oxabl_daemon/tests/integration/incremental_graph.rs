@@ -133,7 +133,7 @@ fn fresh_impact(root: &Path, text: &str) -> Vec<(String, String)> {
 #[test]
 fn a_file_that_starts_to_produce_a_shared_name_gets_its_consumer_as_a_dependent() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     fs::write(
         root.join("oxabl.toml"),
         "[workspace]\nname = \"shared\"\n[workspace.sources]\ninclude_paths = [\".\"]\n",
@@ -174,7 +174,7 @@ struct Workspace {
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         fs::write(
             root.join("oxabl.toml"),
             "[workspace]\nname = \"paths\"\n\

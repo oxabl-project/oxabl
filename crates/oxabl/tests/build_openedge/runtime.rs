@@ -10,7 +10,6 @@
 //! start the same way.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -180,8 +179,11 @@ impl Runtime {
             .unwrap();
     }
 
+    /// The file id: the inode on Unix, the low part of the file index on Windows.
     fn inode(&self, relative: &str) -> u64 {
-        fs::metadata(self.workspace.path(relative)).unwrap().ino()
+        oxabl_sys::file_facts_at(&self.workspace.path(relative))
+            .unwrap()
+            .file_id_low
     }
 
     /// The r-code oracle for `file` compiled on `propath` into `into`: four

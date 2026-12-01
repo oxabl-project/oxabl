@@ -204,7 +204,7 @@ fn hash_with_workers(
     let mut asks: Vec<(String, String)> = Vec::new();
     for entry in entries
         .iter()
-        .filter(|entry| **entry != OUT && !entry.starts_with('/'))
+        .filter(|entry| **entry != OUT && !crate::paths::windows::is_absolute(entry))
     {
         if resolved.contains_key(*entry) {
             continue;
@@ -1220,7 +1220,9 @@ fn observed_files<'a>(
             continue;
         }
         match outcome.content_of(*id) {
-            Content::Hash(hash) if !path.is_empty() && !path.starts_with('/') => {
+            Content::Hash(hash)
+                if !path.is_empty() && !crate::paths::windows::is_absolute(path) =>
+            {
                 files.push(ClosureFile {
                     path,
                     algorithm: Algorithm::Blake3,
@@ -1243,7 +1245,7 @@ fn observed_files<'a>(
     Ok((files, ids))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

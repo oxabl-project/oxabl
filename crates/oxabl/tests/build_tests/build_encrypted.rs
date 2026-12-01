@@ -5,6 +5,7 @@
 
 use crate::common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -532,6 +533,7 @@ fn a_plan_that_lists_other_directories_keeps_the_rows_of_the_first() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -553,6 +555,7 @@ fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_w
     assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_startup_library_that_the_worker_cannot_read_gives_no_key_and_is_not_an_absent_entry() {
     if rustix::process::geteuid().is_root() {
@@ -583,6 +586,7 @@ fn a_startup_library_that_the_worker_cannot_read_gives_no_key_and_is_not_an_abse
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and_not_the_build() {
     use std::os::unix::ffi::OsStrExt;
@@ -605,7 +609,7 @@ fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and
 #[test]
 fn a_dlc_directory_with_more_files_than_the_limit_gives_no_key_and_says_why() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@50");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@50");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     workspace.write("src/enc.p", &encrypted("inc/seen.i"));
@@ -629,6 +633,7 @@ fn a_dlc_directory_with_more_files_than_the_limit_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_loop_under_a_dlc_directory_is_bounded_by_depth_and_gives_no_key() {
     let (workspace, dlc) = with_dlc();
@@ -644,10 +649,11 @@ fn a_link_loop_under_a_dlc_directory_is_bounded_by_depth_and_gives_no_key() {
     assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
+#[cfg(unix)]
 #[test]
 fn links_that_branch_back_under_a_dlc_directory_are_bounded_by_the_count() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@50");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@50");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     workspace.write("src/enc.p", &encrypted("inc/seen.i"));
@@ -749,7 +755,7 @@ fn a_library_file_on_the_propath_is_covered_by_its_bytes_in_the_key() {
 #[test]
 fn a_walk_that_a_limit_cuts_gives_no_key_and_says_why() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@3");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@3");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     for name in ["a", "b", "c", "d"] {
@@ -767,6 +773,7 @@ fn a_walk_that_a_limit_cuts_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_directory_the_build_cannot_list_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -790,6 +797,7 @@ fn a_directory_the_build_cannot_list_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_the_build_cannot_read_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -812,6 +820,7 @@ fn a_file_the_build_cannot_read_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_link_is_no_file_and_does_not_take_the_key_away() {
     let workspace = workspace();

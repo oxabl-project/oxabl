@@ -6,6 +6,7 @@
 use crate::common;
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, SystemTime};
 
@@ -498,6 +499,7 @@ fn the_copy_of_the_startup_program_keeps_the_extension_of_the_file() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_copy_is_in_a_private_directory_below_the_state_directory() {
     let workspace = workspace(1);
@@ -523,6 +525,7 @@ fn the_copy_is_in_a_private_directory_below_the_state_directory() {
     assert_eq!(outside, Vec::<String>::new(), "no private file in the root");
 }
 
+#[cfg(unix)]
 /// Every file below `root`, as a path text.
 fn walkdir_files(root: &std::path::Path) -> Vec<String> {
     let mut found = Vec::new();

@@ -5,8 +5,11 @@
 
 mod cancellation;
 mod context_canonical;
+#[cfg(windows)]
+mod daemon_stop;
 mod dst;
 mod incremental_graph;
+mod ipc;
 mod methods;
 mod parity_daemon;
 mod rename_index;

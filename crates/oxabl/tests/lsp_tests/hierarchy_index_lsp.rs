@@ -49,7 +49,7 @@ struct Workspace {
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         let mut all = vec![("oxabl.toml", CONFIG)];
         all.extend_from_slice(files);
         for (name, text) in all {

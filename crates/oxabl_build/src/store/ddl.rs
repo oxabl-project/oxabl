@@ -24,6 +24,7 @@ CREATE TABLE files (
     mtime_ns    INTEGER,
     ctime_ns    INTEGER,
     ino         INTEGER,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     dev         INTEGER,
     hash        BLOB,
     observed_ns INTEGER NOT NULL,
@@ -36,6 +37,7 @@ CREATE TABLE listings (
     mtime_ns    INTEGER NOT NULL,
     ctime_ns    INTEGER NOT NULL,
     ino         INTEGER NOT NULL,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     observed_ns INTEGER NOT NULL,
     digest      BLOB NOT NULL,
     changed_gen INTEGER NOT NULL
@@ -71,6 +73,7 @@ CREATE TABLE outputs (
     mtime_ns INTEGER NOT NULL,
     ctime_ns INTEGER NOT NULL,
     ino      INTEGER NOT NULL,
+    ino_high INTEGER NOT NULL DEFAULT 0,
     hash     BLOB NOT NULL,
     observed_ns INTEGER NOT NULL,
     PRIMARY KEY (unit_id, path)

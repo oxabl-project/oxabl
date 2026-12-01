@@ -40,7 +40,7 @@ export interface AvailableUpdate {
   sha256Url: string;
 }
 
-const EXTENSION_DIR = /^oxabl-project\.oxabl-(\d+\.\d+\.\d+)$/;
+const EXTENSION_DIR = /^oxabl-project\.oxabl-(\d+\.\d+\.\d+)(?:-(?:linux|win32|darwin|alpine)-[a-z0-9]+)?$/;
 
 /**
  * The highest version of this extension installed in `dir` (VS Code's
@@ -177,6 +177,11 @@ export function parseChecksum(text: string, vsixName: string): string {
   return m[1].toLowerCase();
 }
 
+/** `oxabl-vscode-<version>.vsix`, or `oxabl-vscode-<version>-<target>.vsix` for a platform-specific VSIX. */
+export function vsixAssetName(version: string, target?: string): string {
+  return target ? `oxabl-vscode-${version}-${target}.vsix` : `oxabl-vscode-${version}.vsix`;
+}
+
 /** The outcome of a check that reached a verdict. Anything else throws an `UpdateError`. */
 export type UpdateCheck =
   | { kind: "current" }
@@ -188,12 +193,16 @@ export type UpdateCheck =
  * not newer. `pending-reload` means this profile installed a version that waits
  * for a reload (see `pendingReloadVersion`). A missing tag or an incomplete
  * newest release throws: that is "not established", not "up to date".
+ * An extension that carries its own binary (a platform-specific VSIX) passes
+ * its `target`, so the update is the VSIX of the same target and keeps the
+ * binary; any other extension gets the universal VSIX.
  */
 export async function findUpdate(
   installed: string,
   env: UpdateEnv,
   log: (message: string) => void,
   pending?: PendingState,
+  target?: string,
 ): Promise<UpdateCheck> {
   const current = installedVersion(installed);
   if (!current) {
@@ -228,7 +237,7 @@ export async function findUpdate(
     throw notComplete;
   }
 
-  const vsixName = `oxabl-vscode-${newest}.vsix`;
+  const vsixName = vsixAssetName(newest, target);
   const urlOf = (name: string): string | undefined => {
     const asset = (r.assets as { name?: unknown; browser_download_url?: unknown }[]).find(
       (a) => a?.name === name,

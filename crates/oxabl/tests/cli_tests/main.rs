@@ -10,6 +10,8 @@ mod project;
 #[cfg(unix)]
 #[path = "../lsp/session.rs"]
 mod session;
+// Only `class_members_cli` reads it, and that module is for Unix.
+#[cfg(unix)]
 #[path = "../class_members_ws/mod.rs"]
 mod ws;
 
@@ -38,6 +40,7 @@ mod debug_sessions_cli;
 mod debug_variables_cli;
 #[cfg(unix)]
 mod deep_nesting;
+mod dotnet_catalog_cli;
 mod encrypted_source_cli;
 mod exit_codes;
 mod explain_cli;

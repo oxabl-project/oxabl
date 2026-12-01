@@ -313,6 +313,21 @@ pub const TEST_BOUND_MARKER: &str = "OXABL-TEST-BOUND";
 /// and no panic guard can stop: `OXABL-TEST-ABORT:<site>` in the source.
 pub const TEST_ABORT_MARKER: &str = "OXABL-TEST-ABORT";
 
+/// Where the marker `kind` for `site` ends in `source`, followed by `suffix`: the
+/// byte after it. The marker is `<kind>:<site>`, or `<kind>=<site>`, which a path
+/// can hold on Windows, where a file name has no `:`. A test that puts a marker in
+/// the name of a directory writes the second form.
+#[cfg(feature = "test-panics")]
+fn marker_end(source: &str, kind: &str, site: &str, suffix: &str) -> Option<usize> {
+    [':', '=']
+        .into_iter()
+        .filter_map(|separator| {
+            let marker = format!("{kind}{separator}{site}{suffix}");
+            source.find(&marker).map(|at| at + marker.len())
+        })
+        .min()
+}
+
 /// Write 512 KiB of filler and then a line to stderr, and abort the process, when
 /// `source` carries this `site`'s [`TEST_ABORT_MARKER`]. The filler fills the pipes
 /// on the way to a slow reader, so a copy that is behind loses the last line. A
@@ -320,7 +335,7 @@ pub const TEST_ABORT_MARKER: &str = "OXABL-TEST-ABORT";
 #[inline]
 pub fn abort_if_injected(site: &str, source: &str) {
     #[cfg(feature = "test-panics")]
-    if source.contains(&format!("{TEST_ABORT_MARKER}:{site}")) {
+    if marker_end(source, TEST_ABORT_MARKER, site, "").is_some() {
         let filler = format!("{}\n", "-".repeat(1023));
         for _ in 0..512 {
             eprint!("{filler}");
@@ -379,9 +394,8 @@ pub fn injected_limit(source: &str) -> Option<std::time::Duration> {
 pub fn injected_limit_at(site: &str, source: &str) -> Option<std::time::Duration> {
     #[cfg(feature = "test-panics")]
     {
-        let marker = format!("{TEST_LIMIT_MARKER}:{site}@");
-        let at = source.find(&marker)?;
-        let rest = &source[at + marker.len()..];
+        let end = marker_end(source, TEST_LIMIT_MARKER, site, "@")?;
+        let rest = &source[end..];
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         rest[..digits]
             .parse::<u64>()
@@ -403,9 +417,8 @@ pub fn injected_limit_at(site: &str, source: &str) -> Option<std::time::Duration
 pub fn injected_bound(site: &str, source: &str) -> Option<usize> {
     #[cfg(feature = "test-panics")]
     {
-        let marker = format!("{TEST_BOUND_MARKER}:{site}@");
-        let at = source.find(&marker)?;
-        let rest = &source[at + marker.len()..];
+        let end = marker_end(source, TEST_BOUND_MARKER, site, "@")?;
+        let rest = &source[end..];
         let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
         rest[..digits].parse::<usize>().ok()
     }
@@ -437,8 +450,8 @@ pub fn hold_if_injected(site: &str, source: &str) {
 #[inline]
 pub fn hold_if_injected_with(site: &str, source: &str, started: impl FnOnce()) {
     #[cfg(feature = "test-panics")]
-    if let Some(at) = source.find(&format!("{TEST_HOLD_MARKER}:{site}")) {
-        let rest = &source[at + TEST_HOLD_MARKER.len() + 1 + site.len()..];
+    if let Some(end) = marker_end(source, TEST_HOLD_MARKER, site, "") {
+        let rest = &source[end..];
         let millis = rest.strip_prefix('@').and_then(|rest| {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             rest[..digits].parse::<u64>().ok()
@@ -463,8 +476,8 @@ pub fn hold_if_injected_unless(
     interrupted: impl Fn() -> bool,
 ) {
     #[cfg(feature = "test-panics")]
-    if let Some(at) = source.find(&format!("{TEST_HOLD_MARKER}:{site}")) {
-        let rest = &source[at + TEST_HOLD_MARKER.len() + 1 + site.len()..];
+    if let Some(end) = marker_end(source, TEST_HOLD_MARKER, site, "") {
+        let rest = &source[end..];
         let millis = rest.strip_prefix('@').and_then(|rest| {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             rest[..digits].parse::<u64>().ok()
@@ -492,7 +505,7 @@ pub const TEST_COUNT_MARKER: &str = "OXABL-TEST-COUNT";
 #[inline]
 pub fn count_requested(site: &str, source: &str) -> bool {
     #[cfg(feature = "test-panics")]
-    return source.contains(&format!("{TEST_COUNT_MARKER}:{site}"));
+    return marker_end(source, TEST_COUNT_MARKER, site, "").is_some();
 
     #[cfg(not(feature = "test-panics"))]
     {
@@ -511,7 +524,7 @@ pub const TEST_FAULT_MARKER: &str = "OXABL-TEST-FAULT";
 #[inline]
 pub fn fault_injected(site: &str, source: &str) -> bool {
     #[cfg(feature = "test-panics")]
-    return source.contains(&format!("{TEST_FAULT_MARKER}:{site}"));
+    return marker_end(source, TEST_FAULT_MARKER, site, "").is_some();
 
     #[cfg(not(feature = "test-panics"))]
     {
@@ -528,7 +541,7 @@ pub fn fault_injected(site: &str, source: &str) -> bool {
 #[inline]
 pub fn panic_if_injected(site: &str, source: &str) {
     #[cfg(feature = "test-panics")]
-    if source.contains(&format!("{TEST_PANIC_MARKER}:{site}")) {
+    if marker_end(source, TEST_PANIC_MARKER, site, "").is_some() {
         panic!("injected test panic at {site}");
     }
 
@@ -598,5 +611,45 @@ mod tests {
     fn is_std_error() {
         fn assert_error<E: std::error::Error>(_: &E) {}
         assert_error(&InternalPanic::new("x"));
+    }
+
+    /// A marker in the name of a directory uses `=` in place of `:`, because a
+    /// Windows file name has no colon. Both spellings act, for every kind.
+    #[cfg(feature = "test-panics")]
+    #[test]
+    fn a_marker_may_use_an_equals_sign_where_a_path_cannot_hold_a_colon() {
+        for separator in [':', '='] {
+            let path = |kind: &str, tail: &str| format!("ws-{kind}{separator}the.site{tail}");
+
+            assert!(count_requested("the.site", &path("OXABL-TEST-COUNT", "")));
+            assert!(fault_injected("the.site", &path("OXABL-TEST-FAULT", "")));
+            assert_eq!(
+                injected_limit_at("the.site", &path("OXABL-TEST-LIMIT", "@250")),
+                Some(std::time::Duration::from_millis(250)),
+                "{separator}"
+            );
+            assert_eq!(
+                injected_bound("the.site", &path("OXABL-TEST-BOUND", "@3")),
+                Some(3),
+                "{separator}"
+            );
+            let held = std::time::Instant::now();
+            hold_if_injected("the.site", &path("OXABL-TEST-HOLD", "@40"));
+            assert!(
+                held.elapsed() >= std::time::Duration::from_millis(40),
+                "{separator}"
+            );
+            let panicked = quietly(|| {
+                catch_panic(|| panic_if_injected("the.site", &path("OXABL-TEST-PANIC", "")))
+            });
+            assert!(panicked.is_err(), "{separator}");
+        }
+        // Another site, or another spelling of the separator, acts on nothing.
+        assert!(!count_requested("the.site", "OXABL-TEST-COUNT-the.site"));
+        assert!(!count_requested("other.site", "OXABL-TEST-COUNT=the.site"));
+        assert_eq!(
+            injected_limit_at("the.site", "OXABL-TEST-LIMIT=the.site-250"),
+            None
+        );
     }
 }

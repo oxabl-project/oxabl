@@ -2,6 +2,7 @@
 // download and the checks are in `install.ts`; this module holds the settings,
 // the prompts and the progress.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
@@ -9,7 +10,16 @@ import { parseUpdateCheck, runCli, supportsSelfUpdate } from "./cli";
 import { WSL_DOCS_URL, classifyHost, hostMessage, type HostClass } from "./host";
 import { installCli, findCliRelease, installRecordPath, isManaged } from "./install";
 import { apiBaseFrom } from "./net";
-import { defaultInstallPath, resolveServerBinary, splitPath, type DiscoveryResult } from "./server";
+import {
+  BUNDLED_UPDATE_MESSAGE,
+  bundledBinaryPath,
+  defaultInstallPath,
+  prepareBundledBinary,
+  resolveServerBinary,
+  splitPath,
+  updatesWithExtension,
+  type DiscoveryResult,
+} from "./server";
 
 const DONT_ASK_KEY = "oxabl.install.dontAsk";
 const CLI_SKIPPED_KEY = "oxabl.updates.cliSkipped";
@@ -18,10 +28,43 @@ const CHECK_TIMEOUT_MS = 60_000;
 const REOPEN_IN_WSL = "remote-wsl.reopenInWSL";
 const SELF_UPDATE_TIMEOUT_MS = 180_000;
 
-/** The binary by the setting, then the install path, then `PATH`. */
+const EXTENSION_ID = "oxabl-project.oxabl";
+
+/** Tells the person about a bundled binary that cannot run; set by the `CliManager`. */
+let reportBundledProblem: (reason: string) => void = () => undefined;
+let bundledProblemReported = false;
+
+/**
+ * The bundled binary of this extension (`<extension>/server/oxabl[.exe]`), made
+ * executable when the VSIX unpack lost the bit. `undefined` when the extension
+ * has none (the universal VSIX) or when it cannot run: that is reported once
+ * and the lookup goes on with the install path and `PATH`.
+ */
+function usableBundledPath(): string | undefined {
+  const extensionPath = vscode.extensions.getExtension(EXTENSION_ID)?.extensionPath;
+  if (!extensionPath) {
+    return undefined;
+  }
+  const file = bundledBinaryPath(extensionPath);
+  if (!fs.existsSync(file)) {
+    return undefined;
+  }
+  const prepared = prepareBundledBinary(file);
+  if (prepared.ok) {
+    return file;
+  }
+  if (!bundledProblemReported) {
+    bundledProblemReported = true;
+    reportBundledProblem(prepared.reason);
+  }
+  return undefined;
+}
+
+/** The binary by the setting, then the one bundled in the extension, then the install path, then `PATH`. */
 export function resolveBinary(): DiscoveryResult {
   return resolveServerBinary({
     configuredPath: vscode.workspace.getConfiguration("oxabl").get<string>("server.path"),
+    bundledPath: usableBundledPath(),
     installPath: defaultInstallPath(),
     pathDirs: splitPath(process.env.PATH),
   });
@@ -40,7 +83,14 @@ export class CliManager {
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.LogOutputChannel,
     private readonly onChanged: () => Promise<void>,
-  ) {}
+  ) {
+    reportBundledProblem = (reason) => {
+      this.log.error(reason);
+      void vscode.window.showErrorMessage(
+        `oxabl: ${reason}. The extension does not start it. Reinstall the extension, or set oxabl.server.path.`,
+      );
+    };
+  }
 
   /**
    * The one prompt at open: no binary. The outline needs no `oxabl.toml`, so it
@@ -86,6 +136,10 @@ export class CliManager {
   async installOrUpdate(): Promise<void> {
     const found = resolveBinary();
     if (found.kind === "found") {
+      if (updatesWithExtension(found.source)) {
+        void vscode.window.showInformationMessage(BUNDLED_UPDATE_MESSAGE);
+        return;
+      }
       if (await isManaged(found.command, installRecordPath())) {
         await this.updateManaged(found.command, true);
       } else {
@@ -158,6 +212,13 @@ export class CliManager {
       return;
     }
     const binary = found.command;
+    if (updatesWithExtension(found.source)) {
+      this.log.info(`CLI update check: ${binary} is bundled with the extension and updates with it`);
+      if (manual) {
+        void vscode.window.showInformationMessage(BUNDLED_UPDATE_MESSAGE);
+      }
+      return;
+    }
     if (!(await isManaged(binary, installRecordPath()))) {
       this.log.info(`CLI update check: ${binary} is not managed by an oxabl installer; the extension does not update it`);
       return;

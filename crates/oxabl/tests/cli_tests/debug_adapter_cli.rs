@@ -342,10 +342,12 @@ fn terminate_ends_a_launched_program() {
 
 /// An AVM behind a shell that a kill of the shell does not reach, as `docker exec` is: the shell
 /// starts the fake in the background and writes its process id to `pidfile`.
+#[cfg(unix)]
 struct Behind {
     pidfile: String,
 }
 
+#[cfg(unix)]
 impl Behind {
     fn new(project: &Project) -> Behind {
         Behind {
@@ -390,8 +392,10 @@ impl Behind {
     }
 }
 
+#[cfg(unix)]
 struct Avm(u32);
 
+#[cfg(unix)]
 impl Avm {
     // A zombie that nobody has reaped yet has ended.
     fn runs(&self) -> bool {
@@ -415,6 +419,7 @@ impl Avm {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Avm {
     fn drop(&mut self) {
         let status = Command::new("kill")
@@ -427,6 +432,7 @@ impl Drop for Avm {
 
 // A stop must stop: the program runs no more statement after it, also when a kill of the process
 // that was started does not reach the AVM. The `stop` command of the debug protocol ends it.
+#[cfg(unix)]
 #[test]
 fn terminate_at_a_breakpoint_ends_the_avm_before_its_next_statement() {
     let project = Project::new();
@@ -453,6 +459,7 @@ fn terminate_at_a_breakpoint_ends_the_avm_before_its_next_statement() {
 
 // A program in a statement that does not read the debug connection cannot be stopped by the
 // protocol. The adapter then kills the AVM by its process id, with the terminate command.
+#[cfg(unix)]
 #[test]
 fn terminate_in_a_long_statement_kills_the_avm_with_the_terminate_command() {
     let project = Project::new();
@@ -476,6 +483,7 @@ fn terminate_in_a_long_statement_kills_the_avm_with_the_terminate_command() {
     dap.disconnect();
 }
 
+#[cfg(unix)]
 #[test]
 fn terminate_that_cannot_end_the_avm_says_so_in_an_important_output_and_the_response() {
     let project = Project::new();
@@ -507,6 +515,7 @@ fn terminate_that_cannot_end_the_avm_says_so_in_an_important_output_and_the_resp
     dap.disconnect();
 }
 
+#[cfg(unix)]
 #[test]
 fn terminate_during_the_start_fails_the_launch_and_reports_the_end() {
     let project = Project::new();
@@ -549,8 +558,10 @@ fn terminate_during_the_start_fails_the_launch_and_reports_the_end() {
 }
 
 /// A process that the adapter must never kill. It ends with the test.
+#[cfg(unix)]
 struct Bystander(std::process::Child);
 
+#[cfg(unix)]
 impl Bystander {
     fn start() -> Bystander {
         Bystander(
@@ -566,6 +577,7 @@ impl Bystander {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Bystander {
     fn drop(&mut self) {
         if self.0.kill().is_err() {
@@ -579,6 +591,7 @@ impl Drop for Bystander {
 
 // The wrapper writes the process id of the AVM as its first line. The same text later in the
 // output is the program's own: it is shown, and it never names the process that is killed.
+#[cfg(unix)]
 #[test]
 fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill() {
     let project = Project::new();
@@ -622,6 +635,7 @@ fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill(
 
 // The terminate command is for an AVM that runs. After the program has ended, its process id may
 // be another process: the command does not run, and the process that was started is stopped.
+#[cfg(unix)]
 #[test]
 fn no_terminate_command_runs_after_the_program_has_ended() {
     let project = Project::new();
@@ -659,6 +673,7 @@ fn no_terminate_command_runs_after_the_program_has_ended() {
 }
 
 // A terminate command that runs but does not end the AVM is reported as that.
+#[cfg(unix)]
 #[test]
 fn a_terminate_command_that_runs_and_does_not_end_the_avm_is_reported_as_that() {
     let project = Project::new();
@@ -685,6 +700,7 @@ fn a_terminate_command_that_runs_and_does_not_end_the_avm_is_reported_as_that() 
 
 // The id that the wrapper writes is in the namespace of the AVM; the id of the process that was
 // started is in ours. When a command carries the kill to the AVM, equal numbers prove nothing.
+#[cfg(unix)]
 #[test]
 fn equal_process_ids_do_not_confirm_an_end_when_a_terminate_command_is_set() {
     let project = Project::new();
@@ -785,6 +801,7 @@ fn the_message_of_an_attach_that_cannot_be_stopped_names_the_failed_step() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running() {
     let project = Project::new();
@@ -1050,7 +1067,11 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     let mut dap = Dap::spawn();
     dap.ok("initialize", json!({}));
     let mut arguments = project.launch_arguments("main.p");
-    arguments["command"] = json!(["sh", "-c", "echo bad >&2; exit 3"]);
+    arguments["command"] = if cfg!(windows) {
+        json!(["cmd", "/C", "echo bad 1>&2 & exit 3"])
+    } else {
+        json!(["sh", "-c", "echo bad >&2; exit 3"])
+    };
     arguments["startTimeoutSeconds"] = json!(60);
     let started = std::time::Instant::now();
     let response = dap.request("launch", arguments);
@@ -1070,6 +1091,7 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
     dap.disconnect();
 }
 
+#[cfg(unix)]
 #[test]
 fn the_output_of_the_avm_is_decoded_in_the_encoding_of_the_launch() {
     let project = Project::new();

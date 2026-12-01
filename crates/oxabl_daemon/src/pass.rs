@@ -89,6 +89,14 @@ impl FileSystem for OverlayFileSystem {
         self.overlay.contains_key(path) || self.disk.exists(path)
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        if self.overlay.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        self.disk.resolve_existing_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         self.disk.find_ignoring_case(dir, relative)
     }
@@ -197,6 +205,10 @@ impl FileSystem for Stamping {
 
     fn exists(&self, path: &Path) -> bool {
         self.fs.exists(path)
+    }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        self.fs.resolve_existing_in(dir, relative)
     }
 
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {

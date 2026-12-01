@@ -114,7 +114,7 @@ pub fn builtin_class_named(imports: &ImportContext, raw: &str) -> Option<&'stati
         .candidates(raw)
         .find_map(|candidate| match candidate {
             ImportCandidate::Name(name) => builtin_class(name.as_written()),
-            ImportCandidate::Assembly => None,
+            ImportCandidate::Assembly(_) => None,
         })
 }
 

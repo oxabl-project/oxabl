@@ -54,19 +54,26 @@ export function downloadVSCode() {
   return downloadAndUnzipVSCode({ version: VSCODE_VERSION, cachePath: VSCODE_CACHE });
 }
 
-// PATH without any directory that holds an `oxabl` executable, so the run
+// PATH without any directory that holds an `oxabl` executable (`oxabl.exe` on
+// Windows, where the variable is `Path` and any case reaches it), so the run
 // behaves like a machine with no language server.
-function pathWithoutOxabl() {
-  return (process.env.PATH ?? "")
+const WINDOWS = process.platform === "win32";
+const OXABL_NAMES = WINDOWS ? ["oxabl.exe", "oxabl.cmd", "oxabl.bat"] : ["oxabl"];
+
+export function pathWithoutOxabl(rawPath = process.env.PATH ?? process.env.Path ?? "") {
+  return rawPath
     .split(path.delimiter)
     .filter((dir) => {
       if (!dir) return false;
-      try {
-        fs.accessSync(path.join(dir, "oxabl"), fs.constants.X_OK);
-        return false;
-      } catch {
-        return true;
-      }
+      return !OXABL_NAMES.some((name) => {
+        try {
+          // `X_OK` is the existence test on Windows, where every file is executable.
+          fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      });
     })
     .join(path.delimiter);
 }
@@ -74,13 +81,17 @@ function pathWithoutOxabl() {
 // VSCODE_CLI=1 stops VS Code from loading the login shell's environment,
 // which would put `oxabl` back on PATH.
 function cleanEnv(extra = {}) {
-  const env = { ...process.env, PATH: pathWithoutOxabl(), VSCODE_CLI: "1" };
+  const env = { ...process.env, VSCODE_CLI: "1" };
+  // Windows keeps one variable whatever its case; set the one that process.env resolves.
+  env[WINDOWS && !("PATH" in env) ? "Path" : "PATH"] = pathWithoutOxabl();
   delete env.ELECTRON_RUN_AS_NODE;
-  // The run is under xvfb-run: a Wayland session of the person must not take the window.
-  delete env.WAYLAND_DISPLAY;
-  env.OZONE_PLATFORM = "x11";
-  env.ELECTRON_OZONE_PLATFORM_HINT = "x11";
-  env.XDG_SESSION_TYPE = "x11";
+  if (process.platform === "linux") {
+    // The run is under xvfb-run: a Wayland session of the person must not take the window.
+    delete env.WAYLAND_DISPLAY;
+    env.OZONE_PLATFORM = "x11";
+    env.ELECTRON_OZONE_PLATFORM_HINT = "x11";
+    env.XDG_SESSION_TYPE = "x11";
+  }
   delete env.OXABL_UPDATE_API_URL;
   return { ...env, ...extra };
 }
@@ -91,6 +102,8 @@ export const takeProfiles = () => madeProfiles.splice(0);
 
 /** Kills (by PID) and returns the processes whose command line holds one of `dirs`. */
 export async function leakedProcesses(dirs) {
+  // The scan reads /proc. Without it (Windows, macOS) no leak can be established, so it reports none.
+  if (!fs.existsSync("/proc")) return [];
   const find = () => {
     const found = [];
     for (const pid of fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {

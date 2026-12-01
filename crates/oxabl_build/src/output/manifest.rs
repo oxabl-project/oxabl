@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::files::{remove_file_retrying, rename_replacing, sync_directory};
+
 /// The name of the file in the state directory.
 pub const FILE: &str = "installed";
 
@@ -56,12 +58,6 @@ fn parse(text: &str) -> Option<(String, Installed)> {
         _ => return None,
     };
     Some((path, installed))
-}
-
-/// Calls `fsync` on a directory, so that a name created or renamed in it
-/// stays.
-fn sync_directory(directory: &Path) -> io::Result<()> {
-    File::open(directory)?.sync_all()
 }
 
 impl Manifest {
@@ -131,7 +127,7 @@ impl Manifest {
         self.unreadable = 0;
         let directory = self.file.parent().unwrap_or(Path::new("."));
         if self.lines.is_empty() {
-            return match fs::remove_file(&self.file) {
+            return match remove_file_retrying(&self.file) {
                 Ok(()) => sync_directory(directory),
                 Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
@@ -145,7 +141,7 @@ impl Manifest {
         }
         file.sync_all()?;
         drop(file);
-        fs::rename(&temporary, &self.file)?;
+        rename_replacing(&temporary, &self.file)?;
         sync_directory(directory)
     }
 }

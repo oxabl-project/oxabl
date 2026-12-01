@@ -17,3 +17,8 @@ test/**
 dist/**
 .vscode-test/**
 *.vsix
+# Only the bundled binary of a platform-specific VSIX ships from server/
+# (scripts/package-vsix.sh stages it there).
+server/**
+!server/oxabl
+!server/oxabl.exe

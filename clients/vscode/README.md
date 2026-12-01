@@ -27,7 +27,10 @@ The extension is not on the Marketplace. Install it from a GitHub release:
 
 1. Open the newest release whose tag starts with `oxabl_vscode-v` on the
    [releases page](https://github.com/oxabl-project/oxabl/releases).
-2. Download `oxabl-vscode-<version>.vsix`.
+2. Download `oxabl-vscode-<version>.vsix` (no binary; see
+   [Install the oxabl CLI](#install-the-oxabl-cli)), or the VSIX of your
+   platform that carries the `oxabl` binary,
+   `oxabl-vscode-<version>-linux-x64.vsix` or `oxabl-vscode-<version>-win32-x64.vsix`.
 3. Run `code --install-extension oxabl-vscode-<version>.vsix`. Or open the
    Extensions view, choose `…` and **Install from VSIX…**.
 
@@ -472,9 +475,12 @@ Without an `oxabl.toml`, the language server does not format and does not
 report diagnostics, and it shows no message about it. Add an `oxabl.toml` to
 turn them on.
 
-The extension does not bundle the `oxabl` binary. It looks for it in this
-order: the `oxabl.server.path` setting, `~/.local/bin/oxabl` (the directory in
-`OXABL_INSTALL_DIR` when that is set), then your `PATH`. To get the binary, see
+It looks for the `oxabl` binary in this order: the `oxabl.server.path` setting,
+the binary bundled in a platform-specific VSIX (`server/oxabl` in the extension
+folder, `server/oxabl.exe` on Windows), `~/.local/bin/oxabl` (on Windows
+`%LOCALAPPDATA%\oxabl\bin\oxabl.exe`; the directory in `OXABL_INSTALL_DIR`
+when that is set), then your `PATH`. The universal VSIX has no bundled binary.
+To get the binary, see
 [Install the oxabl CLI](#install-the-oxabl-cli). The `oxabl` output channel
 (**Output** panel) says when the binary was not found. Install the binary later,
 then run **oxabl: Restart Server**.
@@ -503,9 +509,11 @@ outline, breadcrumbs and Go to Symbol in ABL files." The buttons are
 **Install**, **Not Now** and **Don't Ask Again**. The prompt shows with or
 without an `oxabl.toml`.
 
-**Install** downloads the newest release from GitHub, checks its SHA-256, runs
-`oxabl --version` on the downloaded file, and only then replaces
-`~/.local/bin/oxabl` (the directory in `OXABL_INSTALL_DIR`, when set). It writes
+**Install** downloads the newest release from GitHub (on Windows the zip
+`oxabl-x86_64-pc-windows-msvc.zip`, from which it takes `oxabl.exe`), checks its
+SHA-256, runs `oxabl --version` on the downloaded file, and only then replaces
+`~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`; the
+directory in `OXABL_INSTALL_DIR`, when set). It writes
 `~/.local/share/oxabl/install.json`, which tells `oxabl self-update` that this
 binary is its own. Then it starts the language server, and in a project the
 build. Any
@@ -563,18 +571,19 @@ A `path` is absolute or relative to the workspace folder. When a tool reads the 
 
 ## Windows and WSL
 
-The language server needs Unix sockets, so it does not run on Windows. The
-extension runs where the folder is: in a WSL window, it runs in WSL, so the
-CLI is the Linux binary there. In a local Windows window, no binary can be
-installed. When you open an ABL file there, the extension says "oxabl does
-not run on Windows. Open this file in a window connected to WSL for ABL
-language features." It offers **Reopen Folder in WSL** (with the WSL extension; else
-**Open Docs**) and **Don't Ask Again**, and does not download a Windows
-binary. Highlighting still works in the Windows window. The release has a
-Windows binary of the command line (`scripts/install.ps1`): `oxabl check` and
-`oxabl format` run natively in a terminal, but the extension does not use it
-until the daemon has a named-pipe transport. On macOS and on other CPUs, run
-`cargo install oxabl`.
+oxabl runs natively on Windows x86_64 (`win32-x64`) and on Linux x86_64. In a
+local Windows window the extension installs the Windows binary
+(`oxabl.exe`, in `%LOCALAPPDATA%\oxabl\bin`), or uses the one bundled in the
+`win32-x64` VSIX. The extension runs where the folder is: in a WSL window, it
+runs in WSL, so the CLI is the Linux binary there.
+
+A local Windows window of another architecture (for example `arm64`) has no
+binary. When you open an ABL file there, the extension says "Released oxabl
+binaries exist only for Linux x86_64 and Windows x86_64 (this is win32 arm64).
+Open this file in a window connected to WSL for ABL language features." It
+offers **Reopen Folder in WSL** (with the WSL extension; else **Open Docs**) and
+**Don't Ask Again**. Highlighting still works there. On macOS and on other
+CPUs, run `cargo install oxabl`.
 
 ## Build on open and on save
 
@@ -678,10 +687,13 @@ so the databases must accept that many more connections.
 **oxabl: Run Program** (also the play button in the title bar of a `.p` or `.w`
 file) runs the active program in a new OpenEdge session in a terminal. **oxabl:
 Run Startup Procedure** runs the `startup` of the `[run]` table. **oxabl: Open
-Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** open the
-OpenEdge tools with the same settings. The terminal keeps the output and says
-the exit code, then waits for Enter. `oxabl run` is for Linux, macOS and WSL. The
-graphical client (`gui` mode) and the AppBuilder are not available.
+Data Dictionary**, **Open Procedure Editor**, **Open ProEnv** and **Open
+AppBuilder (Windows)** open the OpenEdge tools with the same settings. The
+terminal keeps the output and says the exit code, then waits for Enter. `oxabl
+run` works in a Linux, macOS, WSL or native Windows window. On Windows the
+terminal is PowerShell, `gui` mode starts `prowin.exe`, the Data Dictionary and
+the Procedure Editor are the graphical tools, and the AppBuilder (`_ab.p`) is
+available. The AppBuilder needs Windows: elsewhere the command says so.
 
 The session uses the settings of the workers: the command of
 `[build.workers]` (its `.pf` connects the databases), its `env`, and a PROPATH
@@ -904,7 +916,9 @@ vX.Y.Z" in the status bar and restarts the language server on the new binary.
 With `notify` it asks first, with the same three buttons. A manual check also
 says when the CLI is up to date. A binary from somewhere else (`cargo install`,
 a path in `oxabl.server.path` that the installer did not write) is never
-touched; the output channel says so. `OXABL_NO_SELF_UPDATE` stops the
+touched; the output channel says so. The binary bundled in a platform-specific
+VSIX is never updated on its own either: it updates with the extension, and
+**oxabl: Install or Update the CLI** says so. `OXABL_NO_SELF_UPDATE` stops the
 automatic CLI check too. Outside VS Code, a managed binary still checks by
 itself once a day when you run it.
 
@@ -913,7 +927,7 @@ itself once a day when you run it.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `oxabl.enable` | `true` | Enable the language server. A change applies at once. |
-| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means `~/.local/bin/oxabl`, then `PATH`. |
+| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means the binary bundled in the extension, then `~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`), then `PATH`. |
 | `oxabl.build.enable` | `true` | Build when the folder opens and when files change. The commands work in either case. A change applies at once. |
 | `oxabl.build.debounce` | `500` | Milliseconds of quiet before a build starts. |
 | `oxabl.build.args` | `[]` | Arguments added to `oxabl build`, for example `["--config-overlay", "/path/overlay.toml"]`. They also go to the call that reads the build setup. |
@@ -958,3 +972,14 @@ bash clients/vscode/scripts/build-vsix.sh --install
 
 This script regenerates the `oxabl.toml` schema, bundles the extension with
 esbuild, packages a `.vsix` with `vsce`, and installs it into VS Code.
+
+To package a VSIX that carries a binary, name its target and the binary (and
+the checksum file, which the script checks before it packages):
+
+```bash
+bash clients/vscode/scripts/package-vsix.sh dist \
+  --target linux-x64 --binary path/to/oxabl --sha256 path/to/oxabl.sha256
+```
+
+The result is `dist/oxabl-vscode-<version>-linux-x64.vsix`. `--target win32-x64`
+takes `oxabl.exe` or the release zip.

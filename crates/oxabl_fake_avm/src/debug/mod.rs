@@ -13,7 +13,7 @@
 //! `cont` that comes before it with error 11823. It moves a breakpoint on a line with no
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
-//! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
+//! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,`, `;` and `:`, but not at the colon of a drive letter) is where
 //! it looks for the program, when it is a name and not a file, and for the files that it runs.
 //!
 //! The fake expands includes (`{name}`, `{name 5}`, `{name &key=value}`, alone on a line, nested)
@@ -52,12 +52,11 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .map_err(|_| format!("-debugReady needs a port, not {port}"))?;
     let target = value_of(args, "-param").ok_or("-param <program> is missing")?;
     let wrapper = value_of(args, "-p").ok_or("-p <wrapper> is missing")?;
-    let propath: Vec<PathBuf> = std::env::var("PROPATH")
-        .unwrap_or_default()
-        .split([',', ':'])
-        .filter(|entry| !entry.is_empty())
-        .map(PathBuf::from)
-        .collect();
+    let propath: Vec<PathBuf> =
+        crate::propath::entries(&std::env::var("PROPATH").unwrap_or_default())
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
     // The paths that the AVM is given are in the form that it shows, so a test can name a file
     // as a container or Windows would.
     let propath: Vec<PathBuf> = propath

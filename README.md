@@ -6,7 +6,7 @@ oxabl is high-performance tooling for ABL. Build, check, format and edit with no
 
 ## Install
 
-> Currently, oxabl targets Linux x86_64 and Windows x86_64. On Windows, `check`, `format` and `explain` run natively. `build`, the language server and the MCP server need WSL for now. It has not been tested on Mac or any ARM hardware.
+> Currently, oxabl targets Linux x86_64 and Windows x86_64. On both, every command runs natively: `check`, `format`, `explain`, the daemon, the language server, the MCP server, `build`, `run`, the debug adapter and `dotnet-catalog`. The remote build cache is the one exception: it needs a Unix system for now, so the Windows binary has no `remote-cache` until its client supports Windows. It has not been tested on Mac or any ARM hardware.
 
 On Linux x86_64, this installs the release binary in `~/.local/bin`. It updates itself later (oxabl self-update):
 
@@ -36,7 +36,7 @@ oxabl format path/to/src    # format in place
 
 Download the latest VSIX file from the [releases page](https://github.com/oxabl-project/oxabl/releases) and install in VSCode via *Extensions -> Three dot menu -> Install from VSIX -> Select the file*. You will be prompted to install the latest version of the CLI as well, if you don't already have it.
 
-On Windows, install the VSIX while your WSL window is open, as the extension runs inside WSL.
+The extension runs natively on Windows x86_64. In a WSL, SSH or container window it runs where the folder is, so install it in that window.
 
 ### Try it
 

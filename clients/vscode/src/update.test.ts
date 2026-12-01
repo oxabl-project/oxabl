@@ -13,6 +13,7 @@ import {
   isPendingReloadSpent,
   newestVersion,
   parseChecksum,
+  vsixAssetName,
   parseVersion,
   pendingReloadVersion,
   type AvailableUpdate,
@@ -41,15 +42,17 @@ function env(): UpdateEnv {
   return { apiBase: base, allowHttp: true, installedVersion: "0.1.0", timeoutMs: 2000 };
 }
 
-function release(version: string, extra: Record<string, unknown> = {}) {
-  const name = `oxabl-vscode-${version}.vsix`;
+function release(version: string, extra: Record<string, unknown> = {}, targets: (string | undefined)[] = [undefined]) {
   return {
     draft: false,
     prerelease: false,
-    assets: [
-      { name, browser_download_url: `${base}/dl/${name}` },
-      { name: `${name}.sha256`, browser_download_url: `${base}/redirect/${name}.sha256` },
-    ],
+    assets: targets.flatMap((target) => {
+      const name = vsixAssetName(version, target);
+      return [
+        { name, browser_download_url: `${base}/dl/${name}` },
+        { name: `${name}.sha256`, browser_download_url: `${base}/redirect/${name}.sha256` },
+      ];
+    }),
     ...extra,
   };
 }
@@ -149,6 +152,29 @@ describe("findUpdate", () => {
     const update = await updateOf("0.1.0");
     expect(update?.version).toBe("0.2.0");
     expect(update?.vsixName).toBe("oxabl-vscode-0.2.0.vsix");
+  });
+
+  it("picks the universal VSIX for an extension with no binary, even when platform VSIXs exist", async () => {
+    fake.tags = ["oxabl_vscode-v0.2.0"];
+    fake.release = release("0.2.0", {}, [undefined, "linux-x64", "win32-x64"]);
+    expect((await updateOf("0.1.0"))?.vsixName).toBe("oxabl-vscode-0.2.0.vsix");
+  });
+
+  it("picks the VSIX of its own target for an extension that carries a binary", async () => {
+    fake.tags = ["oxabl_vscode-v0.2.0"];
+    fake.release = release("0.2.0", {}, [undefined, "linux-x64", "win32-x64"]);
+    for (const target of ["linux-x64", "win32-x64"]) {
+      const check = await findUpdate("0.1.0", env(), log, undefined, target);
+      expect(check.kind === "available" && check.update.vsixName).toBe(`oxabl-vscode-0.2.0-${target}.vsix`);
+    }
+  });
+
+  it("never swaps a bundled binary for the universal VSIX: a release with no VSIX of its target is not complete", async () => {
+    fake.tags = ["oxabl_vscode-v0.2.0"];
+    fake.release = release("0.2.0");
+    await expect(findUpdate("0.1.0", env(), log, undefined, "win32-x64")).rejects.toThrow(
+      "release v0.2.0 is not complete yet",
+    );
   });
 
   it("reports current when the installed version is the newest", async () => {
@@ -258,6 +284,15 @@ describe("highestInstalledVersion", () => {
     fs.mkdirSync(path.join(tmp, "someone.else-9.9.9"));
     fs.mkdirSync(path.join(tmp, "oxabl-project.oxabl-1.0.0-beta"));
     expect(await highestInstalledVersion(tmp)).toBe("0.10.0");
+  });
+
+  it("reads the folder of a platform-specific install, which VS Code names with the target", async () => {
+    fs.mkdirSync(path.join(tmp, "oxabl-project.oxabl-0.3.0-linux-x64"));
+    fs.mkdirSync(path.join(tmp, "oxabl-project.oxabl-0.4.0-win32-x64"));
+    fs.mkdirSync(path.join(tmp, "oxabl-project.oxabl-0.9.0-beta"));
+    expect(await highestInstalledVersion(tmp)).toBe("0.4.0");
+    fs.writeFileSync(path.join(tmp, ".obsolete"), JSON.stringify({ "oxabl-project.oxabl-0.4.0-win32-x64": true }));
+    expect(await highestInstalledVersion(tmp)).toBe("0.3.0");
   });
 
   it("skips a version marked obsolete", async () => {

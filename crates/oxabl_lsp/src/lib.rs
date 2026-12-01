@@ -38,10 +38,6 @@ mod call_fill;
 pub mod capabilities;
 mod code_action;
 mod code_lens;
-#[cfg(unix)]
-mod compile_view;
-#[cfg(not(unix))]
-#[path = "compile_view_stub.rs"]
 mod compile_view;
 mod completion;
 pub mod debounce;
@@ -70,15 +66,13 @@ mod schema;
 mod semantic_tokens;
 mod signature_help;
 mod tools;
+pub mod uri;
 mod watch_scope;
 mod work_progress;
 mod workspace_symbol;
 
 use std::collections::HashMap;
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result};
@@ -112,6 +106,7 @@ use crate::capabilities::{negotiate_position_encoding, server_capabilities};
 // own a second copy of either.
 use crate::diagnostics::to_lsp_diagnostics;
 use crate::document::DocumentStore;
+pub(crate) use crate::uri::{path_to_uri, uri_to_path};
 use oxabl_daemon::{CompletedWork, Disposition, SessionHost, analyze_guarded, dispose};
 
 /// Entry point invoked by the `oxabl lsp` subcommand. Owns the stdio
@@ -133,7 +128,6 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn proxy_to_daemon(connection: &Connection) -> Result<()> {
     let first = connection
         .receiver
@@ -203,8 +197,8 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
                 if !wait_for_departure(&workspace_root, registration.pid) {
                     anyhow::bail!(
                         "{refusal}, and it still serves the root, so it is not exiting. \
-                         Its stderr may say why; stop it with `kill {}`",
-                        registration.pid
+                         Its stderr may say why; stop it with `{}`",
+                        stop_command(registration.pid, false)
                     );
                 }
                 eprintln!(
@@ -227,7 +221,6 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
 }
 
 /// Why a daemon did not take this client at `initialize`.
-#[cfg(unix)]
 enum InitializeFailure {
     /// It refused: the connect failed or the connection closed before an answer. A
     /// daemon that is exiting does this, so the client may look again.
@@ -239,7 +232,6 @@ enum InitializeFailure {
 /// Connect to the daemon a registration names, forward the editor's `initialize` and
 /// wait for the daemon's first frame, for `limit` at most. An error means the daemon
 /// did not take this client.
-#[cfg(unix)]
 fn initialize_daemon(
     registration: &oxabl_daemon_protocol::Registration,
     initialize: &Message,
@@ -250,7 +242,8 @@ fn initialize_daemon(
 > {
     use crossbeam_channel::RecvTimeoutError;
 
-    let stream = UnixStream::connect(&registration.socket_path).map_err(|error| {
+    let endpoint = oxabl_daemon::ipc::Endpoint::from_path(Path::new(&registration.socket_path));
+    let stream = oxabl_daemon::ipc::Stream::connect(&endpoint).map_err(|error| {
         InitializeFailure::Refused(format!(
             "could not connect to the oxabl daemon (pid {}) at {}: {error}",
             registration.pid, registration.socket_path
@@ -276,10 +269,10 @@ fn initialize_daemon(
                 )),
                 RecvTimeoutError::Timeout => InitializeFailure::Silent(format!(
                     "the oxabl daemon (pid {}) did not answer `initialize` within {} s. \
-                     It accepted the connection and is left running; stop it with `kill {}`",
+                     It accepted the connection and is left running; stop it with `{}`",
                     registration.pid,
                     limit.as_secs(),
-                    registration.pid
+                    stop_command(registration.pid, false)
                 )),
             })
         }
@@ -289,7 +282,6 @@ fn initialize_daemon(
 /// Wait, for two seconds at most, until the daemon `pid` no longer serves `root`: a
 /// daemon that refused a client because it is exiting is still found until its
 /// registration is gone. Returns whether it went.
-#[cfg(unix)]
 fn wait_for_departure(root: &Path, pid: u32) -> bool {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -306,7 +298,6 @@ fn wait_for_departure(root: &Path, pid: u32) -> bool {
 }
 
 /// Forward one frame from the daemon to the editor.
-#[cfg(unix)]
 fn editor_send(editor: &Connection, message: Message) -> Result<()> {
     editor
         .sender
@@ -319,7 +310,6 @@ fn editor_send(editor: &Connection, message: Message) -> Result<()> {
 /// The stdio writer takes the next frame only after it has written the one before, so
 /// the second frame, a copy in the editor's log, returns once the warning is out. The
 /// process may exit right after this.
-#[cfg(unix)]
 fn notify_editor(connection: &Connection, typ: lsp_types::MessageType, message: &str) {
     let show = Notification::new(
         "window/showMessage".to_string(),
@@ -340,30 +330,19 @@ fn notify_editor(connection: &Connection, typ: lsp_types::MessageType, message: 
 }
 
 /// A daemon of another version serves the root and this client could not replace it.
-#[cfg(unix)]
 #[derive(Debug)]
 struct VersionMismatch(String);
 
-#[cfg(unix)]
 impl std::fmt::Display for VersionMismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-#[cfg(unix)]
 impl std::error::Error for VersionMismatch {}
 
-#[cfg(unix)]
 fn mismatch(message: String) -> anyhow::Error {
     anyhow::Error::new(VersionMismatch(message))
-}
-
-#[cfg(not(unix))]
-fn proxy_to_daemon(_connection: &Connection) -> Result<()> {
-    anyhow::bail!(
-        "the language server needs Unix sockets and is not available on Windows yet; run oxabl in WSL"
-    )
 }
 
 /// Find the daemon serving `root`, starting one if discovery says there is none.
@@ -394,7 +373,6 @@ fn proxy_to_daemon(_connection: &Connection) -> Result<()> {
 /// waits for the process that holds the lock. Without such a daemon it stops
 /// [`START_QUIET`] after the last poll that showed one. At `progress.deadline` it stops
 /// in every case: the deadline is the same for every call of one start.
-#[cfg(unix)]
 fn find_or_start_daemon(
     root: &Path,
     notices: &mut Vec<String>,
@@ -449,10 +427,10 @@ fn find_or_start_daemon(
                 None if !older_than_this_build(&registration) => {
                     return Err(mismatch(format!(
                         "{}. That daemon is not older than this client: update this oxabl, \
-                         or stop it with `kill {}`. The next oxabl command then starts a \
+                         or stop it with `{}`. The next oxabl command then starts a \
                          daemon of this version",
                         mismatch_message(&registration, root),
-                        registration.pid
+                        stop_command(registration.pid, false)
                     )));
                 }
                 None => {
@@ -503,22 +481,11 @@ fn find_or_start_daemon(
         }
         if absent && child.is_none() && last_start.is_none_or(|at| at.elapsed() >= restart_interval)
         {
-            let executable = std::env::current_exe().context("locating the oxabl executable")?;
-            // Every daemon writes to the editor's log, never to a pipe of this process,
-            // because it may outlive this process. A restart does not repeat the first
-            // start's refusal of the start lock.
-            let mut command = Command::new(executable);
-            command
-                .arg("daemon")
-                .arg(root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit());
+            // A restart does not repeat the first start's refusal of the start lock.
             if started {
-                command.arg("--quiet-if-locked");
                 restart_interval = (restart_interval * 2).min(RESTART_MAX);
             }
-            child = Some(command.spawn().context("starting the oxabl daemon")?);
+            child = Some(spawn_daemon(root, started, progress.client)?);
             started = true;
             starts += 1;
             last_start = Some(Instant::now());
@@ -544,9 +511,9 @@ fn find_or_start_daemon(
     // a slow machine when the answer is a directory mode.
     if let Some(stale) = stopping.filter(|_| !started) {
         return Err(mismatch(format!(
-            "{}, and it did not stop. Stop it with `kill -9 {}`",
+            "{}, and it did not stop. Stop it with `{}`",
             mismatch_message(&stale.registration, root),
-            stale.registration.pid
+            stop_command(stale.registration.pid, true)
         )));
     }
     if let Some(busy) = busy {
@@ -567,11 +534,11 @@ fn find_or_start_daemon(
                     "the oxabl daemon did not become ready in time: the daemon this client \
                      started for {} (pid {}) still runs after {} s and does not serve the \
                      root.{probe} It is left running, and the next start finds it when it is \
-                     ready; stop it with `kill {}`. What it wrote is above",
+                     ready; stop it with `{}`. What it wrote is above",
                     root.display(),
                     child.id(),
                     progress.limit.as_secs(),
-                    child.id()
+                    stop_command(child.id(), false)
                 )
             }
             Err(_) => {}
@@ -589,12 +556,94 @@ fn find_or_start_daemon(
     }
 }
 
+/// Start `oxabl daemon` for `root`.
+///
+/// Every daemon writes to the editor's log, never to a pipe of this process, because it
+/// may outlive this process.
+///
+/// On Windows the daemon also leaves this process: it has no console window, a Ctrl+C in
+/// this console does not reach it, and it leaves the job of this process (an editor ends
+/// the job of an extension host when it closes), so it can serve the next client. A job
+/// that forbids this makes the spawn fail with `ERROR_ACCESS_DENIED`, and the daemon is
+/// then started again in the job, where it may end with it: a daemon that ends with its
+/// editor is a smaller defect than no daemon. Its working directory is the registration
+/// directory, so that it never holds the root of the user's project, which Windows would
+/// refuse to rename or delete.
+fn spawn_daemon(root: &Path, quiet_if_locked: bool, client: &str) -> Result<std::process::Child> {
+    let executable = std::env::current_exe().context("locating the oxabl executable")?;
+    let mut command = Command::new(executable);
+    command
+        .arg("daemon")
+        .arg(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    if quiet_if_locked {
+        command.arg("--quiet-if-locked");
+    }
+    detach(&mut command, client).context("starting the oxabl daemon")
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command, _client: &str) -> std::io::Result<std::process::Child> {
+    command.spawn()
+}
+
+#[cfg(windows)]
+fn detach(command: &mut Command, client: &str) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+    command.current_dir(oxabl_daemon::registry::ensure_registration_dir()?);
+    let (child, broke_away) = spawn_with_breakaway(|breakaway| {
+        let breakaway = if breakaway {
+            CREATE_BREAKAWAY_FROM_JOB
+        } else {
+            0
+        };
+        command
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | breakaway)
+            .spawn()
+    })?;
+    if !broke_away {
+        eprintln!(
+            "{client}: the job that this process runs in does not let a process leave it, so \
+             the oxabl daemon may end when that job ends"
+        );
+    }
+    Ok(child)
+}
+
+/// `ERROR_ACCESS_DENIED`: what `CreateProcess` gives for `CREATE_BREAKAWAY_FROM_JOB` when
+/// the job does not allow it.
+#[cfg(any(windows, test))]
+const ERROR_ACCESS_DENIED: i32 = 5;
+
+/// Call `spawn(true)`, which asks to leave the job, and when the system refuses with
+/// `ERROR_ACCESS_DENIED` call `spawn(false)` once. The flag says which one made the
+/// process. Any other error is the answer as it is: a missing executable does not
+/// change with a flag.
+#[cfg(any(windows, test))]
+fn spawn_with_breakaway<T>(
+    mut spawn: impl FnMut(bool) -> std::io::Result<T>,
+) -> std::io::Result<(T, bool)> {
+    match spawn(true) {
+        Ok(process) => Ok((process, true)),
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+            spawn(false).map(|process| (process, false))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Find the daemon serving `root` for a client that is not an editor, such as
 /// `oxabl mcp`, and start one if there is none. The rules are those of `oxabl lsp`:
 /// a daemon of an older build is replaced, a newer one is an error, and all
 /// attempts share one limit of 60 s. What the editor would see goes to stderr,
 /// under the name `client`.
-#[cfg(unix)]
 pub fn locate_daemon(
     root: &Path,
     client: &'static str,
@@ -609,13 +658,11 @@ pub fn locate_daemon(
 }
 
 /// Whether a daemon exited because another process holds the start lock of its root.
-#[cfg(unix)]
 fn lost_start_lock(status: std::process::ExitStatus) -> bool {
     status.code() == Some(i32::from(oxabl_daemon::listener::EXIT_START_LOCK_HELD))
 }
 
 /// The error for a started daemon that exited for another reason than the start lock.
-#[cfg(unix)]
 fn exited_before_serving(
     root: &Path,
     status: std::process::ExitStatus,
@@ -633,12 +680,10 @@ fn exited_before_serving(
 
 /// The longest wait for a daemon to serve the root, from the first look for it,
 /// over every attempt.
-#[cfg(unix)]
 const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// [`START_LIMIT`], or the shorter limit that a test build reads from the root's path
 /// (`OXABL-TEST-LIMIT@<ms>`).
-#[cfg(unix)]
 fn start_limit(root: &Path) -> std::time::Duration {
     oxabl_common::injected_limit(&root.to_string_lossy()).unwrap_or(START_LIMIT)
 }
@@ -646,12 +691,10 @@ fn start_limit(root: &Path) -> std::time::Duration {
 /// The longest wait for a daemon's answer to `initialize`, from the moment the
 /// request is sent. It is not the rest of [`START_LIMIT`]: a start that used most of
 /// that limit must not leave the answer no time.
-#[cfg(unix)]
 const INITIALIZE_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// [`INITIALIZE_LIMIT`], or the shorter limit that a test build reads from the root's
 /// path (`OXABL-TEST-LIMIT:lsp.initialize@<ms>`).
-#[cfg(unix)]
 fn initialize_limit(root: &Path) -> std::time::Duration {
     oxabl_common::injected_limit_at(
         oxabl_common::panic_sites::LSP_INITIALIZE_LIMIT,
@@ -661,17 +704,14 @@ fn initialize_limit(root: &Path) -> std::time::Duration {
 }
 
 /// How long the wait goes on after the last sign that a daemon is starting.
-#[cfg(unix)]
 const START_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A start that takes longer than this is shown to the editor.
-#[cfg(unix)]
 const SLOW_START: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// What the editor sees of a slow daemon start: a log message and, when the editor
 /// sent a `workDoneToken` with `initialize`, a progress report on it. Both are among
 /// the few messages a server may send before it answers `initialize`.
-#[cfg(unix)]
 struct StartProgress<'a> {
     /// The editor's connection, or none for a client that is not an editor.
     connection: Option<&'a Connection>,
@@ -685,7 +725,6 @@ struct StartProgress<'a> {
     shown: bool,
 }
 
-#[cfg(unix)]
 impl<'a> StartProgress<'a> {
     fn new(
         connection: &'a Connection,
@@ -769,7 +808,6 @@ impl<'a> StartProgress<'a> {
     }
 }
 
-#[cfg(unix)]
 impl Drop for StartProgress<'_> {
     fn drop(&mut self) {
         if self.shown {
@@ -781,11 +819,9 @@ impl Drop for StartProgress<'_> {
 }
 
 /// How long a daemon of another build has to exit on `SIGTERM` before `SIGKILL`.
-#[cfg(unix)]
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// A daemon of another build this client has signalled to exit.
-#[cfg(unix)]
 struct StaleDaemon {
     registration: oxabl_daemon_protocol::Registration,
     since: std::time::Instant,
@@ -793,7 +829,6 @@ struct StaleDaemon {
 }
 
 /// Signal a daemon of another build to exit, or fail naming both builds.
-#[cfg(unix)]
 fn stop(
     registration: &oxabl_daemon_protocol::Registration,
     root: &Path,
@@ -804,17 +839,28 @@ fn stop(
 }
 
 /// A daemon of another build that could not be signalled, with the way to stop it.
-#[cfg(unix)]
 fn not_stopped(
     registration: &oxabl_daemon_protocol::Registration,
     root: &Path,
     error: &std::io::Error,
 ) -> String {
     format!(
-        "{}, and it could not be stopped: {error}. Stop it with `kill {}`",
+        "{}, and it could not be stopped: {error}. Stop it with `{}`",
         mismatch_message(registration, root),
-        registration.pid
+        stop_command(registration.pid, false)
     )
+}
+
+/// The command that ends the process `pid`, for a message that tells a person how to
+/// stop a daemon this client could not stop. `force` is the one that cannot be caught.
+fn stop_command(pid: u32, force: bool) -> String {
+    if cfg!(windows) {
+        format!("taskkill /PID {pid} /F")
+    } else if force {
+        format!("kill -9 {pid}")
+    } else {
+        format!("kill {pid}")
+    }
 }
 
 /// Whether the daemon a registration names is of an older build than this client.
@@ -827,7 +873,6 @@ fn not_stopped(
 /// does not order (equal, or unknown on this side) proves nothing, so the daemon stays.
 /// Two editors on two builds of one version then leave each other's daemon alone, or
 /// the newer build's daemon alone, and do not replace each other's daemon in turn.
-#[cfg(unix)]
 fn older_than_this_build(registration: &oxabl_daemon_protocol::Registration) -> bool {
     fn numbers(version: &str) -> Option<(u64, u64, u64)> {
         let core = version.split(['-', '+']).next()?;
@@ -857,7 +902,6 @@ fn older_than_this_build(registration: &oxabl_daemon_protocol::Registration) -> 
 
 /// A daemon of another build that appeared after this client stopped one or
 /// started its own.
-#[cfg(unix)]
 fn keeps_starting(registration: &oxabl_daemon_protocol::Registration, root: &Path) -> String {
     format!(
         "{}; another oxabl of that build keeps starting a daemon for this root",
@@ -866,7 +910,6 @@ fn keeps_starting(registration: &oxabl_daemon_protocol::Registration, root: &Pat
 }
 
 /// A daemon of another build, with both builds named.
-#[cfg(unix)]
 fn mismatch_message(registration: &oxabl_daemon_protocol::Registration, root: &Path) -> String {
     let version = if registration.daemon_version.is_empty() {
         // A registration without the field predates it, so the daemon is older, but
@@ -895,7 +938,6 @@ fn mismatch_message(registration: &oxabl_daemon_protocol::Registration, root: &P
 }
 
 /// ` (build <id>)`, or nothing when the build is not known.
-#[cfg(unix)]
 fn build_suffix(build: &str) -> String {
     if build.is_empty() {
         String::new()
@@ -914,7 +956,6 @@ fn build_suffix(build: &str) -> String {
 ///
 /// The daemon is dropped before the function returns, so its writer ends; the caller
 /// then shuts the socket down, which ends the daemon-to-editor thread.
-#[cfg(unix)]
 fn proxy_messages(
     editor: &Connection,
     daemon: Connection,
@@ -966,7 +1007,6 @@ fn proxy_messages(
 ///
 /// A daemon that exits closes its sockets before the process is gone, so the process
 /// gets a short time to go. A zombie (an exited child not yet reaped) has exited.
-#[cfg(unix)]
 fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::Error {
     if over_limit.load(std::sync::atomic::Ordering::SeqCst) {
         return anyhow::anyhow!(
@@ -974,16 +1014,7 @@ fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::
              waited too long in a queue; the line above on stderr says which"
         );
     }
-    let running = || {
-        oxabl_daemon::registry::process_is_alive(pid)
-            && !std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|stat| {
-                    stat.rsplit_once(')')
-                        .map(|(_, rest)| rest.trim_start().starts_with('Z'))
-                })
-                .unwrap_or(false)
-    };
+    let running = || !oxabl_daemon::process_has_ended(pid);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
     let mut alive = running();
     while alive && std::time::Instant::now() < deadline {
@@ -1005,7 +1036,6 @@ fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::
 /// `lsp_server` reads `"result": null` as no result and then writes the response
 /// with neither `result` nor `error`, which a client rejects. A response without
 /// an error always had a result, so the missing one was `null`.
-#[cfg(unix)]
 fn with_null_result(message: Message) -> Message {
     match message {
         Message::Response(mut response)
@@ -1194,6 +1224,9 @@ struct Negotiated {
     /// Whether the client takes a dynamic registration of
     /// `workspace/didChangeWatchedFiles`.
     watches_files: bool,
+    /// The workspace root as the client wrote its URI, which the way back from a
+    /// canonical path to a client URI needs (see [`uri::ClientUriMap`]).
+    client_root: Option<Uri>,
 }
 
 fn serve_initialized(
@@ -1248,6 +1281,7 @@ fn finish_handshake(
 
     let encoding = negotiate_position_encoding(&init.capabilities);
     let workspace_root = declared_workspace_root(&init);
+    let client_root = declared_workspace_uri(&init);
     let options = code_lens::Options::from_client(
         &init.capabilities,
         encoding.clone(),
@@ -1367,6 +1401,7 @@ fn finish_handshake(
             folding_range_limit,
             work_done_progress,
             watches_files,
+            client_root,
         },
         workspace_root,
     ))
@@ -1385,13 +1420,16 @@ fn finish_handshake(
 /// folder and sends only that folder, so each server gets its own root. Another
 /// editor that sends several folders still gets only the first.
 fn declared_workspace_root(init: &InitializeParams) -> Option<PathBuf> {
+    declared_workspace_uri(init).as_ref().and_then(uri_to_path)
+}
+
+/// The URI of [`declared_workspace_root`], as the client wrote it.
+fn declared_workspace_uri(init: &InitializeParams) -> Option<Uri> {
     #[allow(deprecated)] // `root_uri` is how a large share of clients still speak.
     init.workspace_folders
         .as_ref()
         .and_then(|folders| folders.first().map(|folder| folder.uri.clone()))
         .or_else(|| init.root_uri.clone())
-        .as_ref()
-        .and_then(uri_to_path)
 }
 
 /// A request that only a test build answers: what this process lexed and
@@ -1494,6 +1532,9 @@ struct Server<'c> {
     folding_range_limit: Option<usize>,
     /// Open buffers, keyed by URI (R4).
     documents: DocumentStore,
+    /// How the client spells the paths of this session, for every URI the server
+    /// builds from a path of the daemon.
+    client_uris: uri::ClientUriMap,
     /// The read-only documents of a diff view. Never open buffers.
     read_only: read_only::ReadOnly,
     /// The daemon's one session map. No analysis state lives in this client.
@@ -1640,6 +1681,7 @@ impl<'c> Server<'c> {
             folding_range_limit,
             work_done_progress,
             watches_files,
+            client_root,
         } = negotiated;
         let formatter = FormatPipeline::new(oxabl_style::StyleGuide::default_base());
         let (context_events, context_results) = crossbeam_channel::unbounded();
@@ -1655,6 +1697,7 @@ impl<'c> Server<'c> {
             quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
             documents: DocumentStore::new(),
+            client_uris: uri::ClientUriMap::for_root(&session_root, client_root.as_ref()),
             read_only: read_only::ReadOnly::default(),
             host,
             session_root,
@@ -1841,7 +1884,7 @@ impl<'c> Server<'c> {
                                     req,
                                     self.host.clone(),
                                     self.session_root.clone(),
-                                    self.encoding.clone(),
+                                    (self.encoding.clone(), self.client_uris.clone()),
                                     self.connection.sender.clone(),
                                 );
                             } else {
@@ -2023,7 +2066,9 @@ impl<'c> Server<'c> {
                 let Some(doc) = self.documents.get(&res.uri) else {
                     return;
                 };
-                let related = self.related_information.then_some(&res.uri);
+                let related = self
+                    .related_information
+                    .then_some((&res.uri, &self.client_uris));
                 let lsp_diags = to_lsp_diagnostics(&collected, &doc.rope, &self.encoding, related);
                 let kept = quick_fix::keep(
                     &collected,
@@ -2102,6 +2147,10 @@ impl<'c> Server<'c> {
                     self.note_semantic_version(&doc.uri, Some(doc.version));
                     self.syntax.invalidate(&doc.uri);
                     self.documents.open(doc.uri.clone(), doc.version, &doc.text);
+                    if let Some(path) = uri_to_path(&doc.uri) {
+                        let canonical = oxabl_daemon::canonical_path(&path);
+                        self.client_uris.open(&doc.uri, &canonical);
+                    }
                     // The path travels with the buffer because the *query* needs
                     // it: cross-file resolution must exclude this file from its
                     // own lookups, since the buffer is the unsaved text while
@@ -2202,6 +2251,7 @@ impl<'c> Server<'c> {
                 {
                     let uri = params.text_document.uri;
                     self.documents.close(&uri);
+                    self.client_uris.close(&uri);
                     self.quick_fixes.forget(&uri);
                     self.contexts.forget(&uri);
                     self.listing_waits.forget(&uri);
@@ -2648,7 +2698,7 @@ impl<'c> Server<'c> {
     fn read_paths(&self) -> std::collections::HashSet<PathBuf> {
         let mut paths = std::collections::HashSet::new();
         let mut add = |path: PathBuf| {
-            if let Ok(real) = std::fs::canonicalize(&path) {
+            if let Ok(real) = oxabl_common::canonical_path(&path) {
                 paths.insert(real);
             }
             paths.insert(path);
@@ -2705,7 +2755,7 @@ impl<'c> Server<'c> {
                 // search resolved need not agree on symlinks or `.` components — the
                 // same reason `buffers_depending_on` canonicalizes.
                 any |= index.bump(session.database_mut(), path);
-                if let Ok(canonical) = std::fs::canonicalize(path)
+                if let Ok(canonical) = oxabl_common::canonical_path(path)
                     && canonical != *path
                 {
                     any |= index.bump(session.database_mut(), &canonical);
@@ -2752,12 +2802,13 @@ impl<'c> Server<'c> {
     /// `include` (R17). Compared by canonical path so `.`/symlink components in
     /// a resolved include path don't defeat the match.
     fn buffers_depending_on(&self, include: &Path) -> Vec<Uri> {
-        let target = std::fs::canonicalize(include).unwrap_or_else(|_| include.to_path_buf());
+        let target =
+            oxabl_common::canonical_path(include).unwrap_or_else(|_| include.to_path_buf());
         self.dependencies
             .iter()
             .filter(|(_, deps)| {
                 deps.iter().any(|p| {
-                    std::fs::canonicalize(p)
+                    oxabl_common::canonical_path(p)
                         .map(|c| c == target)
                         .unwrap_or_else(|_| p == include)
                 })
@@ -3103,78 +3154,6 @@ fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec
     (gone, changed)
 }
 
-/// Best-effort conversion of a `file:` URI to a filesystem path. Returns `None`
-/// for non-`file` schemes (the server simply skips workspace config for those).
-///
-/// `pub(crate)` so the formatting handler resolves URIs the same way the
-/// watcher/`didOpen` code does, rather than hand-rolling a second decoder
-/// (KTD2).
-///
-/// The path component is percent-**decoded**: every real client escapes a space
-/// as `%20`, and a path with a space in it is ordinary. Leaving it encoded made
-/// such a document fail to convert, which cost the whole session its
-/// configuration anchor (see [`Server::ensure_config`]) and made
-/// `buffers_depending_on` unable to match a watched include under such a
-/// directory.
-pub(crate) fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
-    let s = uri.as_str();
-    let rest = s.strip_prefix("file://")?;
-    // `file:///abs/path` → the authority is empty, leaving a leading `/abs`.
-    Some(PathBuf::from(percent_decode(rest)?))
-}
-
-/// A `file:` URI for an absolute path, percent-encoding every byte a URI path
-/// cannot hold. The inverse of [`uri_to_path`].
-pub(crate) fn path_to_uri(path: &Path) -> Option<Uri> {
-    let path = path.to_str()?.replace('\\', "/");
-    let mut uri = String::with_capacity(path.len() + 8);
-    uri.push_str("file://");
-    if !path.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in path.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                uri.push(byte as char)
-            }
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri.parse().ok()
-}
-
-/// Percent-decode a URI path component.
-///
-/// A `%` not followed by two hex digits is kept literally rather than rejected:
-/// the caller wants a best-effort path, and a lone `%` is a legal character in a
-/// filename. `None` only when the decoded bytes are not valid UTF-8 — there is no
-/// path to hand back in that case, and the callers all treat an unconvertible URI
-/// as "no workspace here".
-fn percent_decode(s: &str) -> Option<String> {
-    if !s.contains('%') {
-        // The overwhelmingly common case: no allocation beyond the copy.
-        return Some(s.to_string());
-    }
-    let bytes = s.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let (Some(hi), Some(lo)) = (
-                bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16)),
-                bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16)),
-            )
-        {
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).ok()
-}
-
 /// What the analysis of one buffer reads (see [`Server::analysis_inputs`]).
 struct AnalysisInputs {
     buffer: oxabl_daemon::db::Buffer,
@@ -3257,6 +3236,71 @@ mod tests {
 
     use super::*;
 
+    /// A job that allows no breakaway refuses the first spawn with `ERROR_ACCESS_DENIED`.
+    /// The daemon is then started inside the job, and the flag says so.
+    #[test]
+    fn a_spawn_that_the_job_refuses_is_made_again_without_breakaway() {
+        let mut asked = Vec::new();
+        let (made, broke_away) = spawn_with_breakaway(|breakaway| {
+            asked.push(breakaway);
+            if breakaway {
+                Err(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+            } else {
+                Ok("process")
+            }
+        })
+        .unwrap();
+
+        assert_eq!((made, broke_away), ("process", false));
+        assert_eq!(asked, [true, false]);
+    }
+
+    #[test]
+    fn a_spawn_that_succeeds_is_made_once_with_breakaway() {
+        let mut asked = Vec::new();
+        let (_, broke_away) = spawn_with_breakaway(|breakaway| {
+            asked.push(breakaway);
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(broke_away);
+        assert_eq!(asked, [true]);
+    }
+
+    /// Only the refusal of the job is retried. A missing executable fails the same way
+    /// without the flag, so the error is the first one, after one try.
+    #[test]
+    fn any_other_spawn_error_is_returned_after_one_try() {
+        let mut tries = 0;
+        let error = spawn_with_breakaway(|_| {
+            tries += 1;
+            Err::<(), _>(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(tries, 1);
+    }
+
+    /// The refusal that the retry made is the second error too: it is not hidden.
+    #[test]
+    fn a_second_refusal_is_returned() {
+        let error = spawn_with_breakaway(|_| {
+            Err::<(), _>(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_commands_that_stop_a_daemon_are_kill() {
+        assert_eq!(stop_command(7, false), "kill 7");
+        assert_eq!(stop_command(7, true), "kill -9 7");
+    }
+
     fn server(connection: &Connection) -> Server<'_> {
         Server::new(
             connection,
@@ -3280,6 +3324,7 @@ mod tests {
                 folding_range_limit: None,
                 work_done_progress: false,
                 watches_files: false,
+                client_root: None,
             },
             std::time::Duration::from_millis(10),
             None,
@@ -3512,46 +3557,6 @@ mod tests {
         match message {
             Message::Notification(n) => assert_eq!(n.method, "textDocument/publishDiagnostics"),
             other => panic!("expected a publish, got {other:?}"),
-        }
-    }
-
-    /// Percent-escapes are how every real client spells a path with a space, and
-    /// the decoded path is the one that exists on disk. An undecoded one anchored
-    /// nothing: no `oxabl.toml` discovery, and no watcher match for an include
-    /// under such a directory.
-    #[test]
-    fn uri_to_path_decodes_percent_escapes() {
-        let uri = Uri::from_str("file:///home/dev/my%20project/main.p").unwrap();
-        assert_eq!(
-            uri_to_path(&uri),
-            Some(PathBuf::from("/home/dev/my project/main.p"))
-        );
-
-        // A literal `%` in a filename round-trips through its own escape.
-        let uri = Uri::from_str("file:///w/100%25.p").unwrap();
-        assert_eq!(uri_to_path(&uri), Some(PathBuf::from("/w/100%.p")));
-
-        // A `%` that is not an escape is kept, not rejected: best-effort, and a
-        // bare `%` is a legal filename character. (Asserted on the decoder
-        // directly — `Uri` will not parse an invalid octet in the first place.)
-        assert_eq!(percent_decode("/w/a%zz.p").as_deref(), Some("/w/a%zz.p"));
-        assert_eq!(
-            percent_decode("/w/trailing%").as_deref(),
-            Some("/w/trailing%")
-        );
-
-        // Unescaped paths are unaffected.
-        let uri = Uri::from_str("file:///w/plain.p").unwrap();
-        assert_eq!(uri_to_path(&uri), Some(PathBuf::from("/w/plain.p")));
-    }
-
-    /// A document with no filesystem path yields no anchor, which is what makes
-    /// leaving `config_resolved` unset the right behavior for it.
-    #[test]
-    fn uri_to_path_rejects_non_file_schemes() {
-        for s in ["untitled:Untitled-1", "git:/w/main.p?ref%3Dhead"] {
-            let uri = Uri::from_str(s).unwrap();
-            assert_eq!(uri_to_path(&uri), None, "{s} must not yield a path");
         }
     }
 

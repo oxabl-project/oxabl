@@ -13,6 +13,7 @@ use crate::key::predefined::{self, Disagreement};
 use crate::key::{
     DatabaseInfo, Facts, FileDigest, Library, Parameter, Profile, Startup, parameters,
 };
+use crate::paths::windows::{below, forward, is_windows_path, same_place, trim_separators};
 
 /// What the handshake checks the worker against.
 pub struct Context<'a> {
@@ -228,7 +229,7 @@ fn check_facts(facts: &Facts, context: &Context<'_>) -> Result<(), Failure> {
     } else {
         cwd.trim_end_matches('/')
     };
-    if cwd != context.worker_root {
+    if !same_place(cwd, context.worker_root) {
         return Err(Failure::Config(format!(
             "the worker runs in `{cwd}`, not in the worker root `{}`; start the command in the root (for a container, `-w {{root}}`)",
             context.worker_root
@@ -270,6 +271,39 @@ fn canonical_parameters(
     Ok(parameters)
 }
 
+/// Where one entry of the worker's startup PROPATH sits.
+#[derive(Debug, PartialEq, Eq)]
+enum StartupEntry {
+    /// At or below `$DLC`, in the form `$DLC/<rest>` with forward slashes.
+    Under(String),
+    /// `.`, the directory the worker runs in. It is the worker root, which
+    /// the handshake checked and which the compile PROPATH starts from.
+    WorkerRoot,
+    Outside,
+}
+
+/// Classifies `entry` against `dlc`. A Windows worker reports backslashes and
+/// its own case, while `dlc` may be written with slashes, so a Windows `dlc`
+/// matches by case and by separator.
+fn startup_entry(dlc: &str, entry: &str) -> StartupEntry {
+    if entry == "." {
+        return StartupEntry::WorkerRoot;
+    }
+    if dlc.is_empty() {
+        return StartupEntry::Outside;
+    }
+    if same_place(trim_separators(entry), dlc) {
+        return StartupEntry::Under("$DLC".to_string());
+    }
+    match below(entry, dlc) {
+        Some(rest) if is_windows_path(dlc) => {
+            StartupEntry::Under(format!("$DLC/{}", forward(rest)))
+        }
+        Some(rest) => StartupEntry::Under(format!("$DLC/{rest}")),
+        None => StartupEntry::Outside,
+    }
+}
+
 /// The library entries of the worker's own startup PROPATH that sit under
 /// `$DLC`, hashed; the others are named in `warnings` and dropped.
 fn dlc_libraries(
@@ -278,7 +312,7 @@ fn dlc_libraries(
     deadline: Instant,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Library>, Failure> {
-    let dlc = facts.get("dlc").trim_end_matches('/');
+    let dlc = trim_separators(facts.get("dlc"));
     let mut libraries = Vec::new();
     let mut outside = Vec::new();
     for entry in facts
@@ -286,21 +320,13 @@ fn dlc_libraries(
         .split(',')
         .filter(|entry| !entry.is_empty())
     {
-        let under = if dlc.is_empty() {
-            None
-        } else if entry == dlc {
-            Some("$DLC".to_string())
-        } else {
-            entry
-                .strip_prefix(&format!("{dlc}/"))
-                .map(|rest| format!("$DLC/{rest}"))
-        };
-        match under {
-            Some(entry) => {
+        match startup_entry(dlc, entry) {
+            StartupEntry::Under(entry) => {
                 let digest = session.hash(&entry, deadline)?;
                 libraries.push(Library { entry, digest });
             }
-            None => outside.push(entry.to_string()),
+            StartupEntry::WorkerRoot => {}
+            StartupEntry::Outside => outside.push(entry.to_string()),
         }
     }
     if !outside.is_empty() {
@@ -359,4 +385,65 @@ pub fn run(
         startup,
     };
     Ok((profile, warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StartupEntry, startup_entry};
+
+    fn under(text: &str) -> StartupEntry {
+        StartupEntry::Under(text.to_string())
+    }
+
+    #[test]
+    fn a_windows_startup_entry_matches_a_dlc_written_with_slashes() {
+        let dlc = "C:/Progress/OpenEdge";
+        assert_eq!(startup_entry(dlc, r"C:\Progress\OpenEdge"), under("$DLC"));
+        assert_eq!(
+            startup_entry(dlc, r"C:\Progress\OpenEdge\tty"),
+            under("$DLC/tty")
+        );
+        assert_eq!(
+            startup_entry(dlc, r"c:\progress\openedge\tty\ablunit.apl"),
+            under("$DLC/tty/ablunit.apl")
+        );
+        assert_eq!(
+            startup_entry(dlc, r"C:\Progress\OpenEdge\bin"),
+            under("$DLC/bin")
+        );
+    }
+
+    #[test]
+    fn a_windows_entry_outside_dlc_stays_outside() {
+        let dlc = "C:/Progress/OpenEdge";
+        assert_eq!(
+            startup_entry(dlc, r"C:\Progress\OpenEdge2\tty"),
+            StartupEntry::Outside
+        );
+        assert_eq!(startup_entry(dlc, r"D:\work"), StartupEntry::Outside);
+    }
+
+    #[test]
+    fn the_current_directory_is_the_worker_root_and_is_not_outside() {
+        assert_eq!(
+            startup_entry("C:/Progress/OpenEdge", "."),
+            StartupEntry::WorkerRoot
+        );
+        assert_eq!(startup_entry("/opt/dlc", "."), StartupEntry::WorkerRoot);
+    }
+
+    #[test]
+    fn a_unix_dlc_matches_as_written() {
+        assert_eq!(startup_entry("/opt/dlc", "/opt/dlc"), under("$DLC"));
+        assert_eq!(startup_entry("/opt/dlc", "/opt/dlc/tty"), under("$DLC/tty"));
+        assert_eq!(
+            startup_entry("/opt/dlc", "/opt/DLC/tty"),
+            StartupEntry::Outside
+        );
+        assert_eq!(
+            startup_entry("/opt/dlc", "/opt/dlc2"),
+            StartupEntry::Outside
+        );
+        assert_eq!(startup_entry("", "/opt/dlc"), StartupEntry::Outside);
+    }
 }

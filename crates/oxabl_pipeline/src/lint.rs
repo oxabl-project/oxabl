@@ -739,6 +739,7 @@ fn batch_index<'a>(config: &'a PipelineConfig, fs: &'a dyn FileSystem) -> BatchI
         .with_run_extensions(&config.run_extensions)
         .with_case_insensitive_lookup(config.case_insensitive_lookup)
         .with_preprocessor(&config.preprocessor)
+        .with_dotnet(config.dotnet.as_ref().map(|types| types.catalog()))
 }
 
 /// What conditional include targets read, and the class and program names
@@ -865,6 +866,10 @@ impl WorkspaceIndex for Recording<'_> {
 
     fn searches_any_path(&self) -> bool {
         self.inner.searches_any_path()
+    }
+
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        self.inner.dotnet()
     }
 }
 

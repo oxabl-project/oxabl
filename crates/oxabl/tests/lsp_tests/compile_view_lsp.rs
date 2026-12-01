@@ -47,7 +47,7 @@ fn tree(command: bool) -> tempfile::TempDir {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap()
+    oxabl_common::canonical_path(path).unwrap()
 }
 
 #[track_caller]
@@ -246,6 +246,7 @@ fn a_message_of_an_open_buffer_that_quotes_the_file_names_it_exactly() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_workspace_reached_through_a_symlink_answers_for_its_files() {
     let dir = tree(true);
@@ -414,6 +415,7 @@ fn a_client_that_leaves_stops_its_compile_and_the_worker() {
     session::stop_processes(&daemon.into_iter().collect::<Vec<_>>());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_is_a_link_keeps_its_place_in_the_workspace() {
     let dir = tree(true);

@@ -54,6 +54,10 @@ struct Shard {
     /// both, so a hash collision costs a search and never a wrong answer.
     resolved: FxHashMap<u64, Vec<Resolved>>,
     ignoring_case: FxHashMap<(PathBuf, PathBuf), Arc<IgnoringCase>>,
+    /// The on-disk spelling of `dir.join(relative)`, including a miss. Only
+    /// Windows lists a directory to resolve one, so only Windows keeps it.
+    #[cfg(windows)]
+    resolved_in: FxHashMap<(PathBuf, PathBuf), Option<PathBuf>>,
 }
 
 /// Reads before a file's text is kept.
@@ -210,6 +214,26 @@ impl<F: FileSystem + ?Sized> FileSystem for CachedFileSystem<F> {
         let exists = self.inner.exists(path);
         write_lock(shard).exists.insert(path.to_path_buf(), exists);
         exists
+    }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            let candidate = dir.join(relative);
+            let shard = self.shard_of(&candidate);
+            let key = (dir.to_path_buf(), relative.to_path_buf());
+            if let Some(known) = read_lock(shard).resolved_in.get(&key) {
+                return known.clone();
+            }
+            let found = self.inner.resolve_existing_in(dir, relative);
+            write_lock(shard).resolved_in.insert(key, found.clone());
+            found
+        }
+        #[cfg(not(windows))]
+        {
+            let candidate = dir.join(relative);
+            self.exists(&candidate).then_some(candidate)
+        }
     }
 
     fn resolve_include(&self, include_paths: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -484,6 +508,60 @@ mod tests {
         }
         assert_eq!(fs.inner().calls("exists"), 1);
         assert_eq!(fs.inner().calls("ignoring_case"), 1);
+    }
+
+    /// Answers a case-insensitive resolution with a path of its own and counts
+    /// the calls that reach it.
+    struct OnDiskCasing {
+        found: PathBuf,
+        calls: Mutex<usize>,
+    }
+
+    impl FileSystem for OnDiskCasing {
+        fn read(&self, _: &Path) -> Result<Arc<str>, io::Error> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+
+        fn exists(&self, _: &Path) -> bool {
+            true
+        }
+
+        fn resolve_existing_in(&self, _: &Path, _: &Path) -> Option<PathBuf> {
+            *self.calls.lock().unwrap() += 1;
+            Some(self.found.clone())
+        }
+    }
+
+    #[test]
+    fn a_resolved_path_is_forwarded_and_kept() {
+        let found = PathBuf::from("/resolved/Pkg/Foo.cls");
+        let fs = CachedFileSystem::new(OnDiskCasing {
+            found: found.clone(),
+            calls: Mutex::default(),
+        });
+        let dir = Path::new("/dir");
+        let relative = Path::new("pkg/foo.cls");
+        for _ in 0..3 {
+            #[cfg(windows)]
+            assert_eq!(fs.resolve_existing_in(dir, relative), Some(found.clone()));
+            #[cfg(not(windows))]
+            assert_eq!(
+                fs.resolve_existing_in(dir, relative),
+                Some(dir.join(relative))
+            );
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            *fs.inner().calls.lock().unwrap(),
+            1,
+            "the first resolution is kept"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            *fs.inner().calls.lock().unwrap(),
+            0,
+            "a case-sensitive filesystem answers from `exists` alone"
+        );
     }
 
     #[test]

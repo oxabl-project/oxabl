@@ -18,7 +18,6 @@
 //! each test refuses to accept.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
@@ -71,7 +70,7 @@ END CLASS.";
 // ---------------------------------------------------------------------------
 
 fn file_uri(path: &Path) -> Uri {
-    Uri::from_str(&format!("file://{}", path.display())).unwrap()
+    crate::file_uri::file_uri(path)
 }
 
 /// Handshake declaring `root` as the workspace root (the live-editor shape).

@@ -340,9 +340,10 @@ PROCEDURE hello:
 
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
-    IF cDlc BEGINS "/" THEN DO:
+    cDlc = slashed(cDlc).
+    IF isAbsPath(cDlc) THEN DO:
         FILE-INFO:FILE-NAME = cDlc.
-        IF FILE-INFO:FULL-PATHNAME <> ? THEN cReal = FILE-INFO:FULL-PATHNAME.
+        IF FILE-INFO:FULL-PATHNAME <> ? THEN cReal = slashed(FILE-INFO:FULL-PATHNAME).
     END.
     FILE-INFO:FILE-NAME = cDlc + "/version".
     IF cDlc <> "" AND FILE-INFO:FULL-PATHNAME <> ? THEN DO:
@@ -371,7 +372,7 @@ PROCEDURE hello:
     RUN putEnv("numeric_separator", SESSION:NUMERIC-SEPARATOR).
     RUN putEnv("startup_parameters", SESSION:STARTUP-PARAMETERS).
     RUN putEnv("propath", gcStartPath).
-    RUN putEnv("cwd", gcCwd).
+    RUN putEnv("cwd", slashed(gcCwd)).
 
     DO i = 1 TO NUM-DBS:
         cAliases = "".
@@ -1107,11 +1108,12 @@ PROCEDURE hashPath:
     ASSIGN pcKind = "none" pcSize = "-" pcSha = "-".
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
-    cPath = pcPath.
+    cDlc = slashed(cDlc).
+    cPath = slashed(pcPath).
     IF cPath = "$DLC" THEN cPath = cDlc.
     ELSE IF cPath BEGINS "$DLC/" THEN cPath = RIGHT-TRIM(cDlc, "/") + "/" + SUBSTRING(cPath, 6).
     /* An absolute name, so that FILE-INFO does not search the PROPATH. */
-    IF NOT cPath BEGINS "/" THEN cPath = gcCwd + "/" + cPath.
+    IF NOT isAbsPath(cPath) THEN cPath = slashed(gcCwd) + "/" + cPath.
 
     FILE-INFO:FILE-NAME = cPath.
     IF FILE-INFO:FULL-PATHNAME = ? THEN RETURN.
@@ -1170,7 +1172,8 @@ PROCEDURE hashSet:
     DEFINE VARIABLE i      AS INTEGER   NO-UNDO.
 
     DO i = 1 TO piCount:
-        IMPORT STREAM sIn UNFORMATTED cLine.
+        IF OPSYS = "WIN32" THEN IMPORT UNFORMATTED cLine.
+        ELSE IMPORT STREAM sIn UNFORMATTED cLine.
         cLine = RIGHT-TRIM(cLine, CHR(13)).
         IF ENTRY(1, cLine, gcTab) <> "OXW1" OR ENTRY(2, cLine, gcTab) <> "PATH" THEN DO:
             RUN failWith("expected PATH").
@@ -1227,17 +1230,18 @@ PROCEDURE hashTree:
     iNow = INT64(TODAY - DATE(1, 1, 1970)) * 86400 + TIME - TIMEZONE * 60.
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
-    cRoot = pcPath.
+    cDlc = slashed(cDlc).
+    cRoot = slashed(pcPath).
     IF cRoot = "$DLC" THEN cRoot = cDlc.
     ELSE IF cRoot BEGINS "$DLC/" THEN cRoot = RIGHT-TRIM(cDlc, "/") + "/" + SUBSTRING(cRoot, 6).
     /* An absolute name, so that FILE-INFO does not search the PROPATH. */
-    IF NOT cRoot BEGINS "/" THEN cRoot = gcCwd + "/" + cRoot.
+    IF NOT isAbsPath(cRoot) THEN cRoot = slashed(gcCwd) + "/" + cRoot.
     FILE-INFO:FILE-NAME = cRoot.
     IF FILE-INFO:FULL-PATHNAME = ? OR INDEX(FILE-INFO:FILE-TYPE, "D") = 0 THEN DO:
         RUN sendLine("TREE" + gcTab + toWire(pcId) + gcTab + "none" + gcTab + "0" + gcTab + intText(iNow)).
         RETURN.
     END.
-    cRoot = FILE-INFO:FULL-PATHNAME.
+    cRoot = slashed(FILE-INFO:FULL-PATHNAME).
 
     CREATE ttDir.
     ASSIGN ttDir.iSeq = 1 ttDir.cRel = "" ttDir.iDepth = 0.
@@ -1443,7 +1447,8 @@ PROCEDURE compileRequest:
 
     EMPTY TEMP-TABLE ttUnit.
     DO i = 1 TO iCount:
-        IMPORT STREAM sIn UNFORMATTED cRead.
+        IF OPSYS = "WIN32" THEN IMPORT UNFORMATTED cRead.
+        ELSE IMPORT STREAM sIn UNFORMATTED cRead.
         cRead = RIGHT-TRIM(cRead, CHR(13)).
         IF ENTRY(1, cRead, gcTab) <> "OXW1" OR ENTRY(2, cRead, gcTab) <> "UNIT" THEN DO:
             RUN failWith("expected UNIT").
@@ -1566,12 +1571,17 @@ gcTab = CHR(9).
 gcStartPath = PROPATH.
 RUN setupCompile.
 
-INPUT STREAM sIn FROM VALUE("/dev/stdin").
+/* Standard input. Another system reads it as the file /dev/stdin. OpenEdge
+   12.8 on Windows gives the lines of standard input to the unnamed input
+   stream of a batch session, and has no such file, so each IMPORT below reads
+   that stream there. */
+IF OPSYS <> "WIN32" THEN INPUT STREAM sIn FROM VALUE("/dev/stdin").
 
 mainLoop:
 REPEAT ON ENDKEY UNDO mainLoop, LEAVE mainLoop
        ON ERROR UNDO mainLoop, LEAVE mainLoop:
-    IMPORT STREAM sIn UNFORMATTED cLine.
+    IF OPSYS = "WIN32" THEN IMPORT UNFORMATTED cLine.
+    ELSE IMPORT STREAM sIn UNFORMATTED cLine.
     cLine = RIGHT-TRIM(cLine, CHR(13)).
     RUN dispatch(cLine) NO-ERROR.
     IF ERROR-STATUS:ERROR THEN DO:

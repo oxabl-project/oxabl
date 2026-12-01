@@ -2,6 +2,7 @@
 
 use oxabl_workspace::RunMode;
 
+use super::platform::{Platform, program_stem};
 use crate::worker::command::expand_values;
 
 const PROGRAM: &str = "{program}";
@@ -14,6 +15,11 @@ pub struct Session<'a> {
     /// The procedure to start, as the runtime finds it.
     pub program: Option<&'a str>,
     pub parameters: &'a [String],
+    pub platform: Platform,
+    /// The ini file that gives a Windows client its PROPATH. It is put in
+    /// the command when the command starts an OpenEdge client and names no
+    /// ini file itself.
+    pub ini: Option<&'a str>,
 }
 
 /// The worker command with the worker program taken out: `-p {program}`, or a
@@ -39,7 +45,7 @@ fn without_program(command: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// Sets the kind of session in `args`: `-b` for batch, none for the
-/// character client.
+/// character client and the graphical client.
 fn set_mode(args: &mut Vec<String>, mode: RunMode) {
     match mode {
         RunMode::Batch => {
@@ -47,8 +53,33 @@ fn set_mode(args: &mut Vec<String>, mode: RunMode) {
                 args.push("-b".to_string());
             }
         }
-        RunMode::Character => args.retain(|arg| arg != "-b"),
+        RunMode::Character | RunMode::Gui => args.retain(|arg| arg != "-b"),
     }
+}
+
+/// The programs of an OpenEdge installation that start a session.
+fn is_client(program: &str) -> bool {
+    matches!(
+        program_stem(program).as_str(),
+        "_progres" | "prowin" | "prowin32"
+    )
+}
+
+/// `program` with the file name of the graphical client in place of
+/// `_progres`, keeping the directory and the `.exe`. Any other program stays:
+/// it is a wrapper or a client that the project chose.
+fn graphical(program: &str) -> String {
+    if program_stem(program) != "_progres" {
+        return program.to_string();
+    }
+    let split = program.rfind(['/', '\\']).map_or(0, |at| at + 1);
+    let (directory, name) = program.split_at(split);
+    let extension = if name.to_ascii_lowercase().ends_with(".exe") {
+        ".exe"
+    } else {
+        ""
+    };
+    format!("{directory}prowin{extension}")
 }
 
 impl Session<'_> {
@@ -63,7 +94,20 @@ impl Session<'_> {
             ("build", "run".to_string()),
         ];
         let mut args = expand_values(&stripped, &values)?;
+        if self.platform.is_windows()
+            && self.mode == RunMode::Gui
+            && let Some(first) = args.first_mut()
+        {
+            *first = graphical(first);
+        }
         set_mode(&mut args, self.mode);
+        if let Some(ini) = self.ini
+            && args.first().is_some_and(|program| is_client(program))
+            && !args.iter().any(|arg| arg.eq_ignore_ascii_case("-ininame"))
+        {
+            let named = ["-basekey", "INI", "-ininame", ini].map(str::to_string);
+            args.splice(1..1, named);
+        }
         let mut program_at = Vec::new();
         if let Some(program) = self.program {
             args.push("-p".to_string());
@@ -93,6 +137,8 @@ mod tests {
                 RunMode::Character => &parameters,
                 _ => &[],
             },
+            platform: Platform::Unix,
+            ini: None,
         };
         session.command_from(&words(base)).map(|(args, _)| args)
     }
@@ -130,6 +176,8 @@ mod tests {
             mode: RunMode::Batch,
             program: Some("a.p"),
             parameters: &["a.p".to_string()],
+            platform: Platform::Unix,
+            ini: None,
         };
         let (args, at) = session
             .command_from(&words("_progres -p {program}"))
@@ -149,5 +197,84 @@ mod tests {
         let base = "_progres -pf /w/pf-{worker}-{build}.pf -p {program}";
         let got = made(base, RunMode::Batch, None).unwrap();
         assert_eq!(got, words("_progres -pf /w/pf-1-run.pf -b"));
+    }
+
+    fn windows(base: &str, mode: RunMode, ini: Option<&str>) -> Vec<String> {
+        let session = Session {
+            root: "C:/w",
+            mode,
+            program: Some("a.p"),
+            parameters: &[],
+            platform: Platform::Windows,
+            ini,
+        };
+        session.command_from(&words(base)).unwrap().0
+    }
+
+    #[test]
+    fn the_graphical_client_is_prowin_with_no_batch_flag() {
+        let got = windows(
+            r"C:\dlcin\_progres.exe -b -q -p {program}",
+            RunMode::Gui,
+            None,
+        );
+        assert_eq!(got, words(r"C:\dlcin\prowin.exe -q -p a.p"));
+        let bare = windows("_progres -b -p {program}", RunMode::Gui, None);
+        assert_eq!(bare, words("prowin -p a.p"));
+    }
+
+    #[test]
+    fn a_wrapper_or_another_client_is_not_swapped_for_the_graphical_one() {
+        let got = windows("wsl.exe -e _progres -b -p {program}", RunMode::Gui, None);
+        assert_eq!(got[0], "wsl.exe");
+        assert!(got.contains(&"_progres".to_string()));
+        let chosen = windows("prowin32.exe -p {program}", RunMode::Gui, None);
+        assert_eq!(chosen, words("prowin32.exe -p a.p"));
+    }
+
+    #[test]
+    fn the_character_and_batch_clients_stay_progres_on_windows() {
+        let batch = windows("_progres.exe -p {program}", RunMode::Batch, None);
+        assert_eq!(batch, words("_progres.exe -b -p a.p"));
+        let character = windows("_progres.exe -b -p {program}", RunMode::Character, None);
+        assert_eq!(character, words("_progres.exe -p a.p"));
+    }
+
+    #[test]
+    fn the_ini_file_follows_the_program_and_moves_the_place_of_the_program() {
+        let session = Session {
+            root: "C:/w",
+            mode: RunMode::Batch,
+            program: Some("a.p"),
+            parameters: &[],
+            platform: Platform::Windows,
+            ini: Some(r"C:\w\.oxabl\run\oxabl-run-1.ini"),
+        };
+        let (args, at) = session
+            .command_from(&words("_progres.exe -q -p {program}"))
+            .unwrap();
+        assert_eq!(
+            args,
+            words(
+                r"_progres.exe -basekey INI -ininame C:\w\.oxabl\run\oxabl-run-1.ini -q -b -p a.p"
+            )
+        );
+        assert_eq!(args[at[0]], "a.p");
+    }
+
+    #[test]
+    fn a_command_that_names_an_ini_file_or_starts_no_client_gets_none() {
+        let own = windows(
+            "_progres.exe -ininame my.ini -p {program}",
+            RunMode::Batch,
+            Some("x.ini"),
+        );
+        assert!(!own.contains(&"x.ini".to_string()), "{own:?}");
+        let wrapper = windows(
+            "wsl.exe -e _progres -p {program}",
+            RunMode::Batch,
+            Some("x.ini"),
+        );
+        assert!(!wrapper.contains(&"x.ini".to_string()), "{wrapper:?}");
     }
 }

@@ -21,7 +21,7 @@ use serde_json::json;
 
 use crate::diagnostics::context_to_lsp_diagnostics;
 use crate::listing_gate::{Pending, Session, gate_context};
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::{Server, uri_to_path};
 
 pub(crate) const LIST_METHOD: &str = "oxabl/includerContexts";
 pub(crate) const SELECT_METHOD: &str = "oxabl/selectIncluderContext";
@@ -135,6 +135,7 @@ impl Server<'_> {
         let selected = self.contexts.selected(&uri).cloned();
         let host = self.host.clone();
         let root = self.session_root.clone();
+        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let id = req.id;
         spawn_worker(sender.clone(), id.clone(), move || {
@@ -164,7 +165,7 @@ impl Server<'_> {
                         .roots
                         .into_iter()
                         .map(|(root, direct)| ContextRow {
-                            uri: path_to_uri(&root).map(|uri| uri.as_str().to_string()),
+                            uri: uris.uri_for_path(&root).map(|uri| uri.as_str().to_string()),
                             root,
                             direct,
                         })
@@ -379,7 +380,8 @@ impl Server<'_> {
                     &res.root,
                     &doc.rope,
                     &self.encoding,
-                    self.related_information.then_some(&res.uri),
+                    self.related_information
+                        .then_some((&res.uri, &self.client_uris)),
                 );
                 let regions = outcome
                     .inactive_regions

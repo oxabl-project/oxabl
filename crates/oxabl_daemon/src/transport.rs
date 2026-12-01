@@ -256,7 +256,7 @@ where
 /// Write a log line of the daemon. The daemon's stderr may be a pipe whose reader
 /// has gone (see `crate::stderr`), so a failed write is ignored.
 fn log(line: std::fmt::Arguments<'_>) {
-    let _ = writeln!(io::stderr(), "oxabl: {line}");
+    crate::stderr::log(&format!("oxabl: {line}"));
 }
 
 /// Read frames into `queue` until the peer closes, sends `exit`, sends a frame the
@@ -418,10 +418,11 @@ impl<R: BufRead> BufRead for Counting<R> {
 ///
 /// It replaces `Connection::stdio`, whose reader waits on the consumer for each
 /// frame. When the inbound queue passes the high-water mark, stdin becomes
-/// `/dev/null`: the peer's next write fails, and the consumer sees the input end.
+/// `/dev/null` (`NUL` on Windows): the peer's next write fails, and the consumer sees
+/// the input end.
+#[cfg(unix)]
 pub fn stdio() -> io::Result<(Connection, Threads)> {
     let close: Close = Arc::new(|| {
-        #[cfg(unix)]
         if let Ok(null) = std::fs::File::open("/dev/null") {
             let _ = rustix::stdio::dup2_stdin(&null);
         }
@@ -433,4 +434,137 @@ pub fn stdio() -> io::Result<(Connection, Threads)> {
         close,
         "the peer on stdin".to_string(),
     )
+}
+
+/// The Windows form of [`stdio`]. A read of stdin that waits blocks its thread in the
+/// system, and no other thread can end it by closing the handle. So the reader records
+/// a handle to its own thread at its first read, and a close sets a flag, cancels the
+/// blocked read through that handle (`CancelSynchronousIo`) and points stdin at `NUL`.
+/// The cancelled read, and every read after it, is the end of the input.
+#[cfg(windows)]
+pub fn stdio() -> io::Result<(Connection, Threads)> {
+    use std::sync::OnceLock;
+
+    let ended = Arc::new(AtomicBool::new(false));
+    let reader_thread = Arc::new(OnceLock::new());
+    let close: Close = {
+        let ended = Arc::clone(&ended);
+        let reader_thread = Arc::clone(&reader_thread);
+        Arc::new(move || {
+            ended.store(true, Ordering::SeqCst);
+            if let Some(thread) = reader_thread.get() {
+                let thread: &oxabl_sys::filesystem::ThreadHandle = thread;
+                let _ = thread.cancel_synchronous_io();
+            }
+            let _ = oxabl_sys::console::redirect_stdin_to_null();
+        })
+    };
+    let input = RecordThread {
+        inner: Endable::new(io::stdin(), ended),
+        thread: reader_thread,
+        recorded: false,
+    };
+    spawn(
+        input,
+        io::stdout(),
+        Outbound::Rendezvous,
+        close,
+        "the peer on stdin".to_string(),
+    )
+}
+
+/// A reader that another thread can end: once `ended` is set, a read is the end of the
+/// input, and so is a read that fails because that thread cancelled it.
+#[cfg(any(windows, test))]
+struct Endable<R> {
+    inner: R,
+    ended: Arc<AtomicBool>,
+}
+
+#[cfg(any(windows, test))]
+impl<R> Endable<R> {
+    fn new(inner: R, ended: Arc<AtomicBool>) -> Self {
+        Endable { inner, ended }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<R: Read> Read for Endable<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.ended.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        match self.inner.read(buf) {
+            Err(_) if self.ended.load(Ordering::SeqCst) => Ok(0),
+            other => other,
+        }
+    }
+}
+
+/// An [`Endable`] input that records, at its first read, a handle to the thread that
+/// reads it.
+#[cfg(windows)]
+struct RecordThread<R> {
+    inner: Endable<R>,
+    thread: Arc<std::sync::OnceLock<oxabl_sys::filesystem::ThreadHandle>>,
+    recorded: bool,
+}
+
+#[cfg(windows)]
+impl<R: Read> Read for RecordThread<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.recorded {
+            self.recorded = true;
+            if let Ok(handle) = oxabl_sys::filesystem::ThreadHandle::of_current_thread() {
+                let _ = self.thread.set(handle);
+            }
+        }
+        self.inner.read(buf)
+    }
+}
+
+#[cfg(test)]
+mod endable_tests {
+    use super::*;
+
+    /// What a blocked read of a pipe gives when its thread's I/O is cancelled: an error.
+    struct Fails;
+
+    impl Read for Fails {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        }
+    }
+
+    #[test]
+    fn a_read_gives_the_data_until_the_input_is_ended() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut input = Endable::new(&b"frame"[..], Arc::clone(&ended));
+        let mut buffer = [0_u8; 8];
+        assert_eq!(input.read(&mut buffer).unwrap(), 5);
+
+        ended.store(true, Ordering::SeqCst);
+
+        assert_eq!(input.read(&mut buffer).unwrap(), 0);
+    }
+
+    #[test]
+    fn ended_input_does_not_read_what_is_left() {
+        let ended = Arc::new(AtomicBool::new(true));
+        let mut input = Endable::new(&b"frame"[..], ended);
+        assert_eq!(input.read(&mut [0_u8; 8]).unwrap(), 0);
+    }
+
+    /// A failure is an error until the thread that ends the input says so: only then is
+    /// it the cancelled read that the end causes.
+    #[test]
+    fn a_failed_read_is_the_end_only_after_an_end() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let mut input = Endable::new(Fails, Arc::clone(&ended));
+        assert!(input.read(&mut [0_u8; 8]).is_err());
+
+        ended.store(true, Ordering::SeqCst);
+
+        assert_eq!(input.read(&mut [0_u8; 8]).unwrap(), 0);
+    }
 }

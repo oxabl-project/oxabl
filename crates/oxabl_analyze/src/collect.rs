@@ -1643,6 +1643,10 @@ impl FileSystem for RecordingFileSystem<'_> {
     fn exists(&self, path: &Path) -> bool {
         self.inner.exists(path)
     }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        self.inner.resolve_existing_in(dir, relative)
+    }
 }
 
 /// Where [`flatten_tree`] records root-origin include regions, and whether the

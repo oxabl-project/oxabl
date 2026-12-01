@@ -275,13 +275,8 @@ pub fn assert_gone(pids: &[u32], within: std::time::Duration) {
                 .filter(|pid| process_exists(*pid))
                 .collect();
             for pid in &alive {
-                let is_fake = fs::read(format!("/proc/{pid}/cmdline"))
-                    .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("oxabl_fake_avm"));
-                if is_fake {
-                    std::process::Command::new("kill")
-                        .args(["-9", &pid.to_string()])
-                        .status()
-                        .ok();
+                if is_fake_worker(*pid) {
+                    oxabl_sys::process::terminate_process(*pid, true).ok();
                 }
             }
             panic!("a worker is still alive after {within:?}: {alive:?}");
@@ -290,6 +285,23 @@ pub fn assert_gone(pids: &[u32], within: std::time::Duration) {
     }
 }
 
+/// Whether the process `pid` exists. A process that ended and waits for its parent
+/// still exists, on Unix as in `/proc`.
 pub fn process_exists(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    oxabl_sys::process::process_alive(pid)
+}
+
+/// Whether `pid` is a fake worker. A process id can be reused, so a test that kills
+/// a worker that outlived it checks the program first.
+pub fn is_fake_worker(pid: u32) -> bool {
+    let by_image = oxabl_sys::process::process_image(pid)
+        .and_then(|image| image.file_name().map(std::ffi::OsStr::to_owned))
+        .is_some_and(|name| name.to_string_lossy().contains("oxabl_fake_avm"));
+    // The command line also names a fake that a shell or a copy started.
+    #[cfg(target_os = "linux")]
+    let by_command = fs::read(format!("/proc/{pid}/cmdline"))
+        .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("oxabl_fake_avm"));
+    #[cfg(not(target_os = "linux"))]
+    let by_command = false;
+    by_image || by_command
 }

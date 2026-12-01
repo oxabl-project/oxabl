@@ -12,6 +12,8 @@
 #   3. With --install, sideload the built VSIX via `code --install-extension`.
 #
 # Usage: bash clients/vscode/scripts/build-vsix.sh [--install]
+#          [--target <linux-x64|win32-x64> --binary <file> [--sha256 <file>]]
+# The last three go to package-vsix.sh and make a VSIX that carries the binary.
 
 set -euo pipefail
 
@@ -20,10 +22,14 @@ EXT_DIR="$(dirname "$SCRIPT_DIR")"
 REPO_ROOT="$(cd "$EXT_DIR/../.." && pwd)"
 
 INSTALL=0
-for arg in "$@"; do
-  case "$arg" in
-    --install) INSTALL=1 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+PACKAGE_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install) INSTALL=1; shift ;;
+    --target|--binary|--sha256)
+      [[ $# -ge 2 ]] || { echo "$1 needs a value" >&2; exit 2; }
+      PACKAGE_ARGS+=("$1" "$2"); shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -34,7 +40,7 @@ mkdir -p schemas
 ( cd "$REPO_ROOT" && cargo run --quiet -p oxabl -- schema ) > schemas/oxabl.schema.json
 
 echo "==> Packaging VSIX (scripts/package-vsix.sh dist)"
-bash "$SCRIPT_DIR/package-vsix.sh" dist
+bash "$SCRIPT_DIR/package-vsix.sh" dist ${PACKAGE_ARGS[@]+"${PACKAGE_ARGS[@]}"}
 
 VSIX="$(ls -t dist/*.vsix | head -n1)"
 echo "==> Built: $VSIX"

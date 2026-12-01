@@ -45,16 +45,32 @@
 //! replaced with a symlink, it tightened *their* directory and then served the
 //! socket out of it.
 //!
-//! # Why `rustix` here, rather than the hand-rolled `extern "C"` block below
+//! # Why `rustix` for the directory walk, and `oxabl_sys` for the rest
 //!
-//! Every other syscall in this module is declared by hand. The directory setup is
-//! not, and the exception is deliberate (KTD7): it is the one path where owning
-//! errno mapping and descriptor lifetimes by hand is exactly where the bug lives.
-//! `rustix` takes `AsFd` and returns `OwnedFd`, so no descriptor can be closed
-//! twice or used after close, and on Linux it exposes `openat2` with
-//! `RESOLVE_NO_SYMLINKS`, which refuses a symlink at *any* component instead of
-//! only the last one. There is no way to ask for that through a single hand-written
-//! declaration.
+//! The directory setup is the one security-sensitive syscall path in this module, and
+//! it uses `rustix` on purpose (KTD7): `rustix` takes `AsFd` and returns `OwnedFd`, so no
+//! descriptor can be closed twice or used after close, and on Linux it exposes `openat2`
+//! with `RESOLVE_NO_SYMLINKS`, which refuses a symlink at *any* component instead of only
+//! the last one. Every other call into the operating system (the liveness of a process,
+//! ending one, the identity of a file, the pipe, the private directory on Windows) goes
+//! through `oxabl_sys`, so this crate has no production `unsafe` and no hand-written
+//! `extern` block.
+//! The lock is `File::try_lock` of `std`, which is `flock` on Unix and `LockFileEx` on
+//! Windows.
+//!
+//! # Windows
+//!
+//! The registration directory is `%LOCALAPPDATA%\oxabl\daemon`, and its leaf comes from
+//! `oxabl_sys::security::create_private_dir`: a protected DACL with one allow entry for
+//! this user. The file stem is a hash of the root (`oxabl_daemon_protocol::
+//! registration_path_in`). There is no socket file: the registration names a named pipe,
+//! `\\.\pipe\oxabl-<user hash>-<dir hash>-<root hash>`, and a client refuses a registration that
+//! names another pipe (`ipc::validate_endpoint_location`). The probe, the lock and the
+//! check of a process are the same code as on Unix. The staging file of a registration
+//! gets the default DACL of the process token, and that DACL is what makes it private: on
+//! Windows `SeChangeNotifyPrivilege` bypasses the traverse checks of a parent directory,
+//! so a private directory alone would not keep another user out of a file that its own
+//! DACL lets them read. The ACE of the directory is not inherited.
 //!
 //! # The residual window, stated plainly
 //!
@@ -145,11 +161,12 @@ use rustix::fs::{Mode, OFlags};
 #[cfg(unix)]
 use rustix::io::Errno;
 
-#[cfg(test)]
+use crate::ipc::{self, ProbeResult};
+
+#[cfg(all(test, unix))]
 use oxabl_daemon_protocol::BaseDirSource;
 use oxabl_daemon_protocol::{
-    CONTRACT_VERSION, Registration, canonical_root, check_socket_path_fits, registration_dir,
-    registration_path_in,
+    CONTRACT_VERSION, Registration, check_socket_path_fits, registration_dir, registration_path_in,
 };
 
 /// The registration directory for this process, with the fallback warning emitted at
@@ -190,6 +207,26 @@ pub fn registration_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
     let dir = registration_dir_now()?;
     let root = canonical_root(workspace_root)?;
     Ok(registration_path_in(&dir, &root))
+}
+
+/// The spelling of a workspace root that every name of the daemon is keyed on: the
+/// canonical path, with no `\\?\` prefix on Windows (`oxabl_common::canonical_path`).
+///
+/// The handshake resolves a root with the same function, so a registration and a session
+/// agree on one spelling. Fails when the root is not on disk: a tree that is not there has
+/// no canonical name.
+fn canonical_root(workspace_root: &Path) -> io::Result<PathBuf> {
+    oxabl_common::canonical_path(workspace_root).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "cannot resolve the workspace root {}: {error}. The daemon keys its \
+                 socket, lock and registration on a root's canonical path, so a root \
+                 that is not on disk has no name to key on.",
+                workspace_root.display()
+            ),
+        )
+    })
 }
 
 /// How many trailing components of [`registration_dir`] this daemon creates, and
@@ -240,8 +277,8 @@ pub fn ensure_registration_dir() -> io::Result<PathBuf> {
         // path, for the reason the module doc gives.
         let _verified = create_and_verify_dir(&dir)?;
     }
-    #[cfg(not(unix))]
-    fs::create_dir_all(&dir)?;
+    #[cfg(windows)]
+    walk_registration_dir_windows(&dir, Missing::Create)?;
 
     Ok(dir)
 }
@@ -252,7 +289,7 @@ pub fn ensure_registration_dir() -> io::Result<PathBuf> {
 /// answers a question, and answering it by making a directory would mean every
 /// `oxabl` invocation in a tree with no daemon left one behind — and, worse, that the
 /// only ownership check on the registration lived on the daemon's write path.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Missing {
     /// Create each owned component that is not there yet.
@@ -270,6 +307,130 @@ enum Missing {
 #[cfg(unix)]
 fn verify_existing_dir(dir: &Path) -> io::Result<OwnedFd> {
     walk_registration_dir(dir, Missing::Refuse)
+}
+
+/// [`verify_existing_dir`] where there is no descriptor to return. A directory that is
+/// not there is `NotFound`.
+#[cfg(windows)]
+fn verify_existing_dir(dir: &Path) -> io::Result<()> {
+    walk_registration_dir_windows(dir, Missing::Refuse)
+}
+
+/// The walk of [`walk_registration_dir`] on Windows, with the checks that Windows has.
+///
+/// The prefix above the owned components is the location the user named, and a missing
+/// part of it is made by path when `missing` allows. The two owned components are
+/// `oxabl` and `daemon`. Both are made with a protected DACL for this user
+/// (`create_private_dir`) and must be real directories with no reparse point, so nothing
+/// above the leaf can be a link that sends the daemon somewhere else. The leaf is
+/// checked strictly whether it was made or found: a real directory, owned by this user,
+/// closed to everybody else, on a local volume. A leaf that exists is used or refused,
+/// and never repaired.
+#[cfg(windows)]
+fn walk_registration_dir_windows(dir: &Path, missing: Missing) -> io::Result<()> {
+    let intermediate = dir.parent().ok_or_else(|| shape_refusal(dir))?;
+    let prefix = intermediate.parent().ok_or_else(|| shape_refusal(dir))?;
+    if missing == Missing::Create {
+        fs::create_dir_all(prefix)?;
+        match oxabl_sys::security::create_private_dir(intermediate) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(refuse_windows(
+                    intermediate,
+                    "it could not be created",
+                    &error,
+                ));
+            }
+        }
+    }
+    verify_plain_directory(intermediate)?;
+    if !oxabl_sys::security::is_private_dir_owned_by_current_user(intermediate)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it is not owned by this user, or another user may \
+                 use it, and the daemon requires a directory that only this user can use.",
+                intermediate.display()
+            ),
+        ));
+    }
+    if missing == Missing::Create {
+        match oxabl_sys::security::create_private_dir(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(refuse_windows(dir, "it could not be created", &error)),
+        }
+    }
+    verify_plain_directory(dir)?;
+    if !oxabl_sys::security::is_private_dir_owned_by_current_user(dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it is not owned by this user, or another user may \
+                 use it, and the daemon requires a directory that only this user can use.",
+                dir.display()
+            ),
+        ));
+    }
+    if oxabl_sys::filesystem::is_remote_filesystem(dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to use {}: it is on a remote file system, and the daemon keeps \
+                 its registration and its lock on a local one. Set XDG_RUNTIME_DIR to a \
+                 local directory you own.",
+                dir.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The directory exists, is a directory, and is no link. A missing one is `NotFound`.
+#[cfg(windows)]
+fn verify_plain_directory(path: &Path) -> io::Result<()> {
+    if oxabl_sys::security::is_reparse_point(path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to use {}: it is a link, and the daemon will not follow one on \
+                 this path.",
+                path.display()
+            ),
+        ));
+    }
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to use {}: it exists and is not a directory.",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn shape_refusal(dir: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "refusing to use {}: it is not the <base>\\oxabl\\daemon shape the daemon knows \
+             how to create safely. Set XDG_RUNTIME_DIR or LOCALAPPDATA.",
+            dir.display()
+        ),
+    )
+}
+
+/// A refusal with the path named, the reason given, and the kind of the cause kept.
+#[cfg(windows)]
+fn refuse_windows(path: &Path, why: &str, source: &io::Error) -> io::Error {
+    io::Error::new(
+        source.kind(),
+        format!("refusing to use {}: {why} ({source})", path.display()),
+    )
 }
 
 /// Walk down to the registration directory, creating what is missing and verifying
@@ -697,49 +858,41 @@ pub fn daemon_state(workspace_root: &Path) -> DaemonState {
         RegistrationRead::Absent => return DaemonState::Absent,
     };
 
-    #[cfg(unix)]
-    {
-        // A socket that answers proves something is listening. It does not prove that
-        // the something wrote the registration just read, and the two come apart in an
-        // ordinary upgrade: a `SIGKILL`ed daemon leaves a file naming a dead pid and an
-        // older contract, its replacement binds the socket *before* it registers, and a
-        // poll landing in that window would pair the new socket with the old body. That
-        // pairing reported `Running`, which a client turns into a contract mismatch and
-        // exits on — a live daemon of the right version killing the editor's server. So
-        // a registration whose writer is gone is never `Running`, whatever the socket
-        // says: it is a start in progress, and the client polls until the fresh
-        // registration lands. Where the kernel names the listener, a listener that is
-        // not the registered pid is the same case, whatever else holds that pid now.
-        let answered = probe_socket(Path::new(&registration.socket_path));
-        match answered {
-            Liveness::Answering(Some(listener)) if listener != registration.pid => {
+    // A socket that answers proves something is listening. It does not prove that
+    // the something wrote the registration just read, and the two come apart in an
+    // ordinary upgrade: a `SIGKILL`ed daemon leaves a file naming a dead pid and an
+    // older contract, its replacement binds the socket *before* it registers, and a
+    // poll landing in that window would pair the new socket with the old body. That
+    // pairing reported `Running`, which a client turns into a contract mismatch and
+    // exits on — a live daemon of the right version killing the editor's server. So
+    // a registration whose writer is gone is never `Running`, whatever the socket
+    // says: it is a start in progress, and the client polls until the fresh
+    // registration lands. Where the system names the listener, a listener that is
+    // not the registered pid is the same case, whatever else holds that pid now.
+    // (The same on Windows: the server of a pipe is named by its pid.)
+    let endpoint = ipc::Endpoint::from_path(Path::new(&registration.socket_path));
+    match ipc::probe(&endpoint) {
+        ProbeResult::Alive {
+            pid: Some(listener),
+        } if listener != registration.pid => DaemonState::Starting(registration),
+        ProbeResult::Alive { .. } | ProbeResult::Saturated
+            if !process_is_alive(registration.pid) =>
+        {
+            DaemonState::Starting(registration)
+        }
+        ProbeResult::Alive { .. } => DaemonState::Running(registration),
+        ProbeResult::Saturated => DaemonState::Saturated(registration),
+        ProbeResult::Undecided(_) => DaemonState::Undecided(registration),
+        // Nothing is listening. Whether that is a crash or a start in progress
+        // is decided by the same pid question as above — it chooses which sentence
+        // a refusal prints, and nothing else.
+        ProbeResult::Gone | ProbeResult::Unanswered => {
+            if process_is_alive(registration.pid) {
                 DaemonState::Starting(registration)
-            }
-            Liveness::Answering(_) | Liveness::Saturated if !process_is_alive(registration.pid) => {
-                DaemonState::Starting(registration)
-            }
-            Liveness::Answering(_) => DaemonState::Running(registration),
-            Liveness::Saturated => DaemonState::Saturated(registration),
-            Liveness::Undecided(_) => DaemonState::Undecided(registration),
-            // Nothing is listening. Whether that is a crash or a start in progress
-            // is decided by the same pid question as above — it chooses which sentence
-            // a refusal prints, and nothing else.
-            Liveness::Gone | Liveness::Unanswered => {
-                if process_is_alive(registration.pid) {
-                    DaemonState::Starting(registration)
-                } else {
-                    DaemonState::Crashed(registration)
-                }
+            } else {
+                DaemonState::Crashed(registration)
             }
         }
-    }
-    // Windows named pipes are deferred and `Listener` is Unix-only, so there is no
-    // socket to probe and no daemon to find. Deliberate degradation: a client
-    // reports no daemon rather than guessing one is there.
-    #[cfg(not(unix))]
-    {
-        let _ = &registration;
-        DaemonState::Absent
     }
 }
 
@@ -791,7 +944,7 @@ fn read_registration(workspace_root: &Path) -> RegistrationRead {
         }
     };
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Err(error) = verify_existing_dir(&dir) {
         // A directory that is not there is the ordinary case — no daemon has ever
         // run under this base directory — and saying so on every poll would bury the
@@ -804,14 +957,15 @@ fn read_registration(workspace_root: &Path) -> RegistrationRead {
         return RegistrationRead::Refused(refusal);
     }
 
-    let path = match registration_path_for(workspace_root) {
-        Ok(path) => path,
+    let root = match canonical_root(workspace_root) {
+        Ok(root) => root,
         Err(error) => {
             let refusal = format!("ignoring any daemon registration: {error}");
             report_once(&refusal);
             return RegistrationRead::Refused(refusal);
         }
     };
+    let path = registration_path_in(&dir, &root);
     let body = match fs::read_to_string(&path) {
         Ok(body) => body,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -845,11 +999,11 @@ fn read_registration(workspace_root: &Path) -> RegistrationRead {
     }
 
     let socket = Path::new(&registration.socket_path);
-    if socket.parent() != Some(dir.as_path()) {
+    if !ipc::validate_endpoint_location(&dir, socket, &root) {
         report_once(&format!(
             "refusing the daemon registration {}: it names the socket {}, which is not \
-             inside {}. Not connecting to it. Remove the file, or set XDG_RUNTIME_DIR to \
-             a directory you own.",
+             this user's endpoint for the workspace (on Unix: inside {}). Not connecting to \
+             it. Remove the file, or set XDG_RUNTIME_DIR to a directory you own.",
             path.display(),
             socket.display(),
             dir.display()
@@ -890,100 +1044,9 @@ fn report_once(message: &str) -> bool {
     false
 }
 
-/// What a connect to a registered socket said about its owner (KTD6).
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Liveness {
-    /// The connection was accepted, or queued for a listener that exists. Carries the
-    /// listener's pid where the kernel reports it (`SO_PEERCRED`, Linux only).
-    Answering(Option<u32>),
-    /// A live listener that could not take it now.
-    Saturated,
-    /// There is no socket at the path.
-    Gone,
-    /// The socket file is there and nobody is listening on it.
-    Unanswered,
-    /// The attempt failed for a reason that is about this process, not the owner. The
-    /// errno is carried because it is the only thing a caller can tell the user: the
-    /// refusal it prints has to name a descriptor limit as a descriptor limit rather
-    /// than as a claim about the socket.
-    Undecided(Errno),
-}
-
-/// Ask the socket itself whether a daemon is behind it.
-///
-/// Non-blocking, and that is the whole reason this is not `UnixStream::connect`: a
-/// listener whose backlog is full makes a blocking connect wait, so the probe that
-/// exists to avoid stalling a client would stall it. Non-blocking turns that case
-/// into `EAGAIN`, which is a *statement about the server* — alive and busy.
-///
-/// The connection is dropped immediately. It reaches the daemon as a real accepted
-/// client that disconnects at once, which is why `accept_loop_with` reaps finished
-/// client threads on every pass.
-#[cfg(unix)]
-fn probe_socket(path: &Path) -> Liveness {
-    let Ok(address) = rustix::net::SocketAddrUnix::new(path) else {
-        // Too long for `sun_path`, or holding a NUL. Nothing could have bound it.
-        return Liveness::Gone;
-    };
-    let socket = match rustix::net::socket_with(
-        rustix::net::AddressFamily::UNIX,
-        rustix::net::SocketType::STREAM,
-        rustix::net::SocketFlags::CLOEXEC | rustix::net::SocketFlags::NONBLOCK,
-        None,
-    ) {
-        Ok(socket) => socket,
-        // We could not even make a socket, which says nothing about the daemon — and
-        // in particular says nothing about whether anything exists at `path`.
-        Err(errno) => return Liveness::Undecided(errno),
-    };
-    match rustix::net::connect(&socket, &address) {
-        Ok(()) => Liveness::Answering(listener_pid(&socket)),
-        Err(errno) => classify_connect_failure(errno),
-    }
-}
-
-/// The pid of the process listening on the other end of a connected socket.
-#[cfg(target_os = "linux")]
-fn listener_pid(socket: &rustix::fd::OwnedFd) -> Option<u32> {
-    let credentials = rustix::net::sockopt::socket_peercred(socket).ok()?;
-    u32::try_from(credentials.pid.as_raw_pid()).ok()
-}
-
-/// No portable call names the listener, so there is no pid to compare.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn listener_pid(_socket: &rustix::fd::OwnedFd) -> Option<u32> {
-    None
-}
-
-/// Read a failed connect as a statement about the owner of the socket.
-///
-/// The arms are the whole correctness of the probe, so they are separate from the
-/// syscall and named one by one.
-#[cfg(unix)]
-fn classify_connect_failure(errno: Errno) -> Liveness {
-    match errno {
-        // Nothing at the path at all.
-        Errno::NOENT => Liveness::Gone,
-        // The one arm that means "stale artifact": the file exists, and the kernel
-        // has no listener to hand the connection to.
-        Errno::CONNREFUSED => Liveness::Unanswered,
-        // `EAGAIN` (`EWOULDBLOCK` is the same value) is a full accept queue and
-        // `ETIMEDOUT` is a server too slow to answer — both are live servers.
-        // `EINPROGRESS` means the connection is being set up, which needs a listener
-        // to be set up with, and `EINTR` left it in progress too.
-        Errno::AGAIN | Errno::TIMEDOUT | Errno::INPROGRESS | Errno::INTR => Liveness::Saturated,
-        // Everything else — `EACCES`, `EMFILE`, `ENOMEM` — is about this process.
-        // Reported as undecided, never as absent: absent is what starts a rival
-        // daemon, and a descriptor limit is no reason to do that.
-        _ => Liveness::Undecided(errno),
-    }
-}
-
 /// What the start path found at a registered socket path, for the one decision that
 /// needs more than "leave it alone or not".
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum SocketOwner {
     /// Something is listening, or is live enough to be listening. Refuse; do not
     /// unlink.
@@ -994,7 +1057,7 @@ pub enum SocketOwner {
     /// The probe never reached a verdict, because making the socket or the connect
     /// failed for a reason about this process. Leave the path alone, and say so with
     /// the errno rather than claiming anything about what is there.
-    Unprobeable(Errno),
+    Unprobeable(io::Error),
 }
 
 /// Ask what owns `socket_path` before the start path decides whether to unlink it.
@@ -1007,66 +1070,39 @@ pub enum SocketOwner {
 /// Three answers rather than a boolean, and that is the fix for a real refusal. The
 /// old `socket_is_answering` folded "could not probe" in with "is answering", which is
 /// the right generosity for the *delete* — the conservative direction for a delete is
-/// to leave the file alone — but it made the caller's refusal a lie: `probe_socket`
+/// to leave the file alone — but it made the caller's refusal a lie: `ipc::probe`
 /// reports `Undecided` when socket *creation* fails, before any connect, so a low
 /// `RLIMIT_NOFILE` made the daemon refuse to start with "something is already listening
 /// on this path" for a path that may not exist at all. The generosity is kept, in
 /// [`SocketOwner::Unprobeable`]; only the sentence is now the one the caller can
 /// defend.
-#[cfg(unix)]
 pub fn socket_owner(socket_path: &Path) -> SocketOwner {
-    match probe_socket(socket_path) {
-        Liveness::Answering(_) | Liveness::Saturated => SocketOwner::Answering,
-        Liveness::Gone | Liveness::Unanswered => SocketOwner::Debris,
-        Liveness::Undecided(errno) => SocketOwner::Unprobeable(errno),
+    match ipc::probe(&ipc::Endpoint::from_path(socket_path)) {
+        ProbeResult::Alive { .. } | ProbeResult::Saturated => SocketOwner::Answering,
+        ProbeResult::Gone | ProbeResult::Unanswered => SocketOwner::Debris,
+        ProbeResult::Undecided(error) => SocketOwner::Unprobeable(error),
     }
 }
 
 /// Remove a socket file whose owner is gone, and refuse to remove anything else.
 ///
-/// Cleanup is a delete, which makes it the operation worth steering, so the unlink is
-/// fenced three ways: the path must sit directly inside the verified registration
-/// directory, the entry is looked up **relative to that directory's descriptor**
-/// rather than by path again, and it must be a socket — not a file, not a directory,
-/// and not a symlink to somebody's data.
+/// Cleanup is a delete, which makes it the operation worth steering. This function
+/// verifies the registration directory down its path; [`ipc::remove_stale`] then fences
+/// the unlink itself: the path must sit directly inside that directory, the entry is
+/// looked up **relative to the directory's descriptor** rather than by path again, and
+/// it must be a socket — not a file, not a directory, and not a symlink to somebody's
+/// data.
 ///
-/// A path that is already gone is success: the goal is "no stale socket remains".
-#[cfg(unix)]
+/// A path that is already gone is success: the goal is "no stale socket remains". On
+/// Windows a pipe leaves no file, so there is nothing to remove.
 pub fn remove_stale_socket(socket_path: &Path) -> io::Result<()> {
     let dir = registration_dir_now()?;
-    let name = match (socket_path.parent(), socket_path.file_name()) {
-        (Some(parent), Some(name)) if parent == dir.as_path() => name,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "refusing to remove {}: only a socket directly inside {} is the \
-                     daemon's to clean up.",
-                    socket_path.display(),
-                    dir.display()
-                ),
-            ));
-        }
-    };
-    let parent = verify_existing_dir(&dir)?;
-
-    let stat = match rustix::fs::statat(&parent, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(Errno::NOENT) => return Ok(()),
-        Err(errno) => return Err(refuse(socket_path, "it could not be inspected", errno)),
-    };
-    if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Socket {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "refusing to remove {}: it is not a socket, and the daemon only \
-                 cleans up a socket left by a daemon that died. Move it aside.",
-                socket_path.display()
-            ),
-        ));
+    // A path outside the directory is refused by `ipc::remove_stale` before anything is
+    // inspected, so the walk below is for a path that can reach the delete.
+    if socket_path.parent() == Some(dir.as_path()) {
+        verify_existing_dir(&dir)?;
     }
-    rustix::fs::unlinkat(&parent, name, rustix::fs::AtFlags::empty())
-        .map_err(|errno| refuse(socket_path, "it could not be removed", errno))
+    ipc::remove_stale(&dir, &ipc::Endpoint::from_path(socket_path))
 }
 
 /// Write the registration for a daemon now serving `workspace_root`.
@@ -1140,13 +1176,45 @@ pub fn register(workspace_root: &Path, socket_path: &Path, pid: u32) -> io::Resu
     // Renaming onto the destination replaces it atomically; the staging file is
     // removed by the rename itself, so a failure before this point is what leaves
     // one behind.
-    match fs::rename(&staged, &path) {
+    match rename_over(&staged, &path) {
         Ok(()) => Ok(path),
         Err(error) => {
             let _ = fs::remove_file(&staged);
             Err(error)
         }
     }
+}
+
+/// Renames `from` over `to`. On Windows a reader that holds the target open without
+/// delete sharing (an indexer, a virus scanner) makes the rename fail for a few
+/// milliseconds with `ERROR_SHARING_VIOLATION` or `ERROR_ACCESS_DENIED`, so those two
+/// errors are retried: 10 times, 20 ms apart, and the last error is returned.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const ATTEMPTS: u32 = 10;
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(20);
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let mut attempt = 1;
+        loop {
+            match fs::rename(from, to) {
+                Err(error)
+                    if attempt < ATTEMPTS
+                        && matches!(
+                            error.raw_os_error(),
+                            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                        ) =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(PAUSE);
+                }
+                other => return other,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    fs::rename(from, to)
 }
 
 /// A path as a client will read it, or a refusal naming what could not be published.
@@ -1244,6 +1312,10 @@ fn write_private(path: &Path, body: &[u8]) -> io::Result<()> {
 
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
+    // On Windows the file has the default DACL of the process token, and that DACL is
+    // what makes it private: `SeChangeNotifyPrivilege` bypasses the traverse checks of
+    // the directory, so the directory alone would not keep another user out of a file
+    // that its own DACL lets them read.
     #[cfg(unix)]
     options.mode(0o600);
 
@@ -1285,11 +1357,25 @@ pub fn unregister(workspace_root: &Path) -> io::Result<()> {
     }
 }
 
+/// Remove the registration file at `path`, as [`register`] returned it. A missing file
+/// is success.
+///
+/// Like [`unregister_beside_socket`] it needs no root on disk. It is for a target
+/// whose endpoint is not a file beside the registration (a named pipe).
+pub fn unregister_at(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Remove the registration that sits beside `socket_path`.
 ///
 /// Unlike [`unregister`] it needs no root on disk: the name of a registration is the
 /// canonical root of the time it was written, and a daemon whose root has since been
 /// deleted can no longer compute it.
+#[cfg(unix)]
 pub fn unregister_beside_socket(socket_path: &Path) -> io::Result<()> {
     let name = socket_path
         .file_name()
@@ -1321,8 +1407,25 @@ pub fn unregister_beside_socket(socket_path: &Path) -> io::Result<()> {
 /// `.json` — an invariant spread across three functions and stated by none of
 /// them. The naming rule also budgets the socket path against `sun_path`, so the
 /// two spellings must stay in step.
+///
+/// On Windows there is no socket file. The address is the name of the named pipe of this
+/// user for the root in this registration directory
+/// (`oxabl_daemon_protocol::pipe_name_for`), which the registration advertises as its
+/// `socket_path`.
 pub fn socket_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
-    sibling_of_registration(&registration_path_for(workspace_root)?, ".sock")
+    #[cfg(unix)]
+    {
+        sibling_of_registration(&registration_path_for(workspace_root)?, ".sock")
+    }
+    #[cfg(windows)]
+    {
+        let user = oxabl_sys::security::current_user_sid()?;
+        let dir = registration_dir_now()?;
+        let root = canonical_root(workspace_root)?;
+        Ok(PathBuf::from(oxabl_daemon_protocol::pipe_name_for(
+            &user, &dir, &root,
+        )))
+    }
 }
 
 /// The path beside a registration that ends in `extension` instead of `.json`.
@@ -1362,71 +1465,103 @@ fn sibling_of_registration(registration: &Path, extension: &str) -> io::Result<P
     Ok(registration.with_file_name(format!("{stem}{extension}")))
 }
 
-/// Signal the daemon a registration names to exit: `SIGTERM`, or `SIGKILL` when
-/// `force` is set.
+/// Ask the daemon a registration names to exit: `SIGTERM`, or `SIGKILL` when `force` is
+/// set. On Windows a process has no signal, so the daemon is asked through its stop event
+/// and `force` ends it with `TerminateProcess` (`docs/design/windows.md`, "The lifecycle
+/// of the daemon").
 ///
 /// For a client that discovered a daemon of another build
 /// ([`Discovery::VersionMismatch`]). A pid read from a file is not proof: it may
-/// belong to a process that reused it. So the socket is probed again, and the signal
-/// goes only to the pid the kernel names as its listener. Nothing listening is
-/// success, as is a process that is already gone. Where the listener cannot be named
-/// (a busy socket, a Unix other than Linux), nothing is signalled and the error says
-/// so. The daemon's lock and socket are left for the next daemon to take over, as
-/// after a crash.
-#[cfg(unix)]
+/// belong to a process that reused it. So the endpoint is probed again, and the daemon
+/// is stopped only when the system names the pid of the listener and it is the registered
+/// one. Nothing listening is success, as is a process that is already gone. Where the
+/// listener cannot be named (a busy endpoint, a Unix other than Linux), nothing is
+/// stopped and the error says so. The daemon's lock and endpoint are left for the next
+/// daemon to take over, as after a crash.
+///
+/// On Windows the graceful stop waits up to `STOP_GRACE` (one second) for the daemon to exit, and
+/// then ends it. A daemon with no stop event (it did not create one) is ended at once,
+/// as `SIGTERM` ends a Unix daemon that handles no signal.
 pub fn stop_daemon(registration: &Registration, force: bool) -> io::Result<()> {
-    const SIGKILL: i32 = 9;
-    const SIGTERM: i32 = 15;
-    const ESRCH: i32 = 3;
-    let pid = checked_pid(registration.pid).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{} is not a process id", registration.pid),
-        )
-    })?;
-    match probe_socket(Path::new(&registration.socket_path)) {
-        Liveness::Answering(Some(listener)) if listener == registration.pid => {}
-        Liveness::Gone | Liveness::Unanswered => return Ok(()),
-        Liveness::Answering(Some(listener)) => {
+    let pid = checked_pid(registration.pid)
+        .and_then(|pid| u32::try_from(pid).ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} is not a process id", registration.pid),
+            )
+        })?;
+    let endpoint = ipc::Endpoint::from_path(Path::new(&registration.socket_path));
+    match ipc::probe(&endpoint) {
+        ProbeResult::Alive {
+            pid: Some(listener),
+        } if listener == registration.pid => {}
+        ProbeResult::Gone | ProbeResult::Unanswered => return Ok(()),
+        ProbeResult::Alive {
+            pid: Some(listener),
+        } => {
             return Err(io::Error::other(format!(
                 "pid {listener}, not the registered pid {}, listens on {}",
                 registration.pid, registration.socket_path
             )));
         }
-        Liveness::Answering(None) => {
+        ProbeResult::Alive { pid: None } => {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "this platform does not name the process listening on the socket",
             ));
         }
-        Liveness::Saturated => {
+        ProbeResult::Saturated => {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "the daemon is too busy to name itself on its socket",
             ));
         }
-        Liveness::Undecided(errno) => return Err(io::Error::from(errno)),
+        ProbeResult::Undecided(error) => return Err(error),
     }
-    // SAFETY: `pid` is range-checked strictly positive, so this signals one process
-    // and never a process group.
-    let result = unsafe { libc_kill(pid, if force { SIGKILL } else { SIGTERM }) };
-    if result == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(ESRCH) {
-        return Ok(());
-    }
-    Err(error)
+    end_process(pid, force)
 }
 
-/// Windows named pipes are deferred, so discovery never finds a daemon to stop.
-#[cfg(not(unix))]
-pub fn stop_daemon(_registration: &Registration, _force: bool) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "the oxabl daemon needs Unix sockets and is not available on Windows yet",
-    ))
+/// How long the graceful stop of a Windows daemon waits for it to exit.
+#[cfg(windows)]
+pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Ends the process of a daemon whose identity is checked. A process that is already
+/// gone is success.
+#[cfg(unix)]
+fn end_process(pid: u32, force: bool) -> io::Result<()> {
+    match oxabl_sys::process::terminate_process(pid, force) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// The Windows stop: the daemon's stop event, a wait for the exit, then
+/// `TerminateProcess`. `force` skips the event.
+#[cfg(windows)]
+fn end_process(pid: u32, force: bool) -> io::Result<()> {
+    const POLL: std::time::Duration = std::time::Duration::from_millis(20);
+    let terminate = || match oxabl_sys::process::terminate_process(pid, true) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    if force {
+        return terminate();
+    }
+    match oxabl_sys::named_event::NamedEvent::open(&format!("Local\\oxabl-daemon-stop-{pid}")) {
+        Ok(event) => event.signal()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return terminate(),
+        Err(error) => return Err(error),
+    }
+    let deadline = std::time::Instant::now() + STOP_GRACE;
+    while std::time::Instant::now() < deadline {
+        // `None` is "cannot tell", which is not "gone": it waits out the grace.
+        if oxabl_sys::process::wait_process_exited(pid) == Some(true) {
+            return Ok(());
+        }
+        std::thread::sleep(POLL);
+    }
+    terminate()
 }
 
 /// A process id read from disk, or `None` when the number cannot be one (R15).
@@ -1437,7 +1572,8 @@ pub fn stop_daemon(_registration: &Registration, _force: bool) -> io::Result<()>
 /// signal and therefore succeeds — so an unchecked `u32::MAX` reported a daemon alive
 /// unconditionally. The range check is what keeps the sign out of the syscall: the
 /// value must be strictly positive and must fit the signed type `kill` actually
-/// takes.
+/// takes. `oxabl_sys` checks the same again, so the sign cannot reach a call that
+/// way from any other caller either.
 fn checked_pid(pid: u32) -> Option<i32> {
     match i32::try_from(pid) {
         Ok(pid) if pid > 0 => Some(pid),
@@ -1445,54 +1581,20 @@ fn checked_pid(pid: u32) -> Option<i32> {
     }
 }
 
-/// Whether a process with `pid` exists.
-///
-/// `kill(pid, 0)` is the portable question on Unix: it performs the permission check
-/// and the existence check and sends nothing.
+/// Whether a process with `pid` exists (`oxabl_sys::process::process_alive`).
 ///
 /// **Never the liveness answer.** Liveness is the connect (KTD6); this decides only
 /// whether a registration nobody answers belongs to a daemon that is still starting
 /// or to one that crashed, which is a difference in the sentence a refusal prints,
 /// and whether a daemon that closed a connection exited, for the same reason.
-/// `EPERM` counts as alive because a process owned by another user is a process.
-#[cfg(unix)]
+/// A process owned by another user is a process, and an error that is not "no such
+/// process" is "alive".
 pub fn process_is_alive(pid: u32) -> bool {
-    let Some(pid) = checked_pid(pid) else {
+    if checked_pid(pid).is_none() {
         return false;
-    };
-    // SAFETY: `kill` with signal 0 sends no signal. It only reports whether the
-    // process exists and whether we could signal it, and cannot affect it. `pid` is
-    // range-checked strictly positive above, so this cannot address a process group.
-    let result = unsafe { libc_kill(pid, 0) };
-    if result == 0 {
-        return true;
     }
-    // `EPERM` (1) means it exists and is not ours.
-    std::io::Error::last_os_error().raw_os_error() == Some(1)
+    oxabl_sys::process::process_alive(pid)
 }
-
-/// Windows named pipes are deferred; the desktop app targets Linux first. Reporting
-/// every registration as dead would make a client start a second daemon on every
-/// launch, so this refuses to guess and says nothing is alive — which at least keeps
-/// the failure to "no daemon found" rather than "connect to a socket nobody holds".
-#[cfg(not(unix))]
-pub fn process_is_alive(_pid: u32) -> bool {
-    false
-}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    #[link_name = "kill"]
-    fn libc_kill(pid: i32, sig: i32) -> i32;
-
-    #[link_name = "flock"]
-    fn libc_flock(fd: i32, operation: i32) -> i32;
-}
-
-#[cfg(unix)]
-const LOCK_EX: i32 = 2;
-#[cfg(unix)]
-const LOCK_NB: i32 = 4;
 
 /// The lock file that says a daemon owns this root.
 ///
@@ -1507,15 +1609,14 @@ pub fn lock_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
 /// Exclusive ownership of one workspace root, held for a daemon's lifetime.
 ///
 /// The lock is what makes "a daemon serves this root" a fact rather than an
-/// inference. The kernel releases it when the holding process dies **by any
-/// means**, including `SIGKILL`, where no cleanup code runs — so liveness stops
-/// depending on a pid that the operating system is free to hand to somebody else.
+/// inference. The system releases it when the holding process dies **by any
+/// means**, including `SIGKILL` and `TerminateProcess`, where no cleanup code runs — so
+/// liveness stops depending on a pid that the operating system is free to hand to
+/// somebody else. It is `File::try_lock`: `flock` on Unix and `LockFileEx` on Windows.
 #[derive(Debug)]
 pub struct RootLock {
-    /// Closing this descriptor is what releases the lock.
-    #[cfg(unix)]
+    /// Closing this file is what releases the lock.
     file: fs::File,
-    #[cfg(unix)]
     path: PathBuf,
 }
 
@@ -1523,25 +1624,68 @@ impl RootLock {
     /// Remove the lock file while the lock is still held, then release it.
     ///
     /// A daemon that opened the file before the removal gets the lock on the removed
-    /// inode only after this release, and then sees that the path no longer names it,
+    /// file only after this release, and then sees that the path no longer names it,
     /// so it opens the path again. One that opens the path after the removal makes a
     /// new file. Either way one lock decides.
     pub fn remove(self) {
-        #[cfg(unix)]
         if self.still_at_path() {
             let _ = fs::remove_file(&self.path);
         }
     }
 
-    /// Whether the locked file is the one at the lock path.
-    #[cfg(unix)]
+    /// Whether the locked file is the one at the lock path: the same volume and the same
+    /// file id, and the path is no link.
     fn still_at_path(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        match (self.file.metadata(), fs::symlink_metadata(&self.path)) {
-            (Ok(held), Ok(named)) => held.dev() == named.dev() && held.ino() == named.ino(),
+        let named_is_link = fs::symlink_metadata(&self.path)
+            .map(|metadata| metadata.file_type().is_symlink())
+            .unwrap_or(true);
+        if named_is_link {
+            return false;
+        }
+        match (
+            oxabl_sys::file_facts(&self.file),
+            oxabl_sys::file_facts_at(&self.path),
+        ) {
+            (Ok(held), Ok(named)) => {
+                held.volume == named.volume
+                    && held.file_id_high == named.file_id_high
+                    && held.file_id_low == named.file_id_low
+            }
             _ => false,
         }
     }
+}
+
+/// How often a Windows open of a lock file that is being deleted is tried.
+#[cfg(windows)]
+const DELETE_PENDING_TRIES: u32 = 50;
+/// The wait between two such tries. The two bounds give about 100 ms: a handle
+/// of the removing daemon closes within microseconds, so a longer wait means
+/// the access is really denied.
+#[cfg(windows)]
+const DELETE_PENDING_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Opens, and makes if it is absent, the lock file at `path`.
+///
+/// On Windows a file that is deleted while another handle is open stays in the
+/// directory in a delete-pending state until that handle closes, and an open of
+/// it fails with `ERROR_ACCESS_DENIED`. That is the same event as the removal
+/// that the caller already handles, so the open is tried again for a short time.
+fn open_lock_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    for _ in 1..DELETE_PENDING_TRIES {
+        match options.open(path) {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(DELETE_PENDING_WAIT);
+            }
+            other => return other,
+        }
+    }
+    options.open(path)
 }
 
 /// Take the lock for `workspace_root`, or report that a daemon already holds it.
@@ -1552,49 +1696,29 @@ pub fn acquire_root_lock(workspace_root: &Path) -> io::Result<Option<RootLock>> 
     ensure_registration_dir()?;
     let path = lock_path_for(workspace_root)?;
 
-    #[cfg(unix)]
-    {
-        // A daemon that exits removes the file while it holds the lock. A lock taken on
-        // the file it removed guards nothing, so the path is opened again. Each retry
-        // needs another exit between the open and the check, so a few are plenty.
-        for _ in 0..8 {
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(&path)?;
-            // SAFETY: `flock` takes a valid descriptor this function owns and an
-            // operation constant. It mutates no memory and the descriptor outlives the
-            // call.
-            let taken =
-                unsafe { libc_flock(std::os::fd::AsRawFd::as_raw_fd(&file), LOCK_EX | LOCK_NB) };
-            if taken != 0 {
-                let error = io::Error::last_os_error();
-                // `EWOULDBLOCK`/`EAGAIN` is the answer we asked for: somebody holds it.
-                return match error.raw_os_error() {
-                    Some(11) | Some(35) => Ok(None),
-                    _ => Err(error),
-                };
-            }
-            let lock = RootLock {
-                file,
-                path: path.clone(),
-            };
-            if lock.still_at_path() {
-                return Ok(Some(lock));
-            }
+    // A daemon that exits removes the file while it holds the lock. A lock taken on
+    // the file it removed guards nothing, so the path is opened again. Each retry
+    // needs another exit between the open and the check, so a few are plenty.
+    for _ in 0..8 {
+        let file = open_lock_file(&path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            // The answer we asked for: somebody holds it.
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
         }
-        Err(io::Error::other(format!(
-            "the lock file {} kept being removed while this daemon took it",
-            path.display()
-        )))
+        let lock = RootLock {
+            file,
+            path: path.clone(),
+        };
+        if lock.still_at_path() {
+            return Ok(Some(lock));
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok(Some(RootLock {}))
-    }
+    Err(io::Error::other(format!(
+        "the lock file {} kept being removed while this daemon took it",
+        path.display()
+    )))
 }
 
 #[cfg(test)]
@@ -1675,7 +1799,7 @@ mod tests {
     fn root_in(tree: &Path, name: &str) -> PathBuf {
         let root = tree.join(name);
         fs::create_dir_all(&root).expect("a workspace root on disk");
-        std::fs::canonicalize(&root).expect("a canonical workspace root")
+        oxabl_common::canonical_path(&root).expect("a canonical workspace root")
     }
 
     /// The socket path for `root`, for the tests that are not about the naming rule.
@@ -2176,12 +2300,13 @@ mod tests {
     /// A listener with nothing accepting still answers: the kernel completes the
     /// connection into the backlog, which is exactly the state a daemon is in between
     /// `bind` and its first `accept`.
-    #[cfg(unix)]
-    fn serving(root: &Path) -> std::os::unix::net::UnixListener {
+    fn serving(root: &Path) -> ipc::Listener {
         ensure_registration_dir().expect("the registration directory");
         let socket = socket_for(root);
+        // A pipe leaves no file, so there is no stale one to remove.
+        #[cfg(unix)]
         let _ = fs::remove_file(&socket);
-        std::os::unix::net::UnixListener::bind(&socket).expect("a listening socket")
+        ipc::Listener::bind(&ipc::Endpoint::from_path(&socket)).expect("a listening socket")
     }
 
     #[test]
@@ -2205,7 +2330,13 @@ mod tests {
                         root.display().to_string(),
                         "a registration advertises the canonical root it was keyed on"
                     );
-                    assert!(registration.socket_path.ends_with(".sock"));
+                    let socket_path = &registration.socket_path;
+                    match cfg!(windows) {
+                        true => {
+                            assert!(socket_path.starts_with(r"\\.\pipe\oxabl-"), "{socket_path}")
+                        }
+                        false => assert!(socket_path.ends_with(".sock"), "{socket_path}"),
+                    }
                 }
                 other => panic!("expected a live registration, got {other:?}"),
             }
@@ -2235,7 +2366,6 @@ mod tests {
     /// value reported a daemon alive. The old dead-pid sentinel `u32::MAX - 1` passed
     /// only by luck, because it wraps to `-2` and process group 2 happens not to
     /// exist on this machine.
-    #[cfg(unix)]
     #[test]
     fn a_number_that_cannot_be_a_process_id_is_never_reported_alive() {
         for pid in [0, u32::MAX, u32::MAX - 1, i32::MAX as u32 + 1] {
@@ -2258,7 +2388,6 @@ mod tests {
     /// The range check runs before the registration is believed, so a pid no process
     /// can have makes the whole file untrustworthy — even with a live socket behind
     /// it.
-    #[cfg(unix)]
     #[test]
     fn a_registration_whose_process_id_is_out_of_range_is_absent() {
         with_base_dir(|_, _tree| {
@@ -2276,17 +2405,19 @@ mod tests {
 
     /// A socket path outside the verified directory is a planted registration: a local
     /// attacker's socket, which a client would otherwise hand its buffers to.
-    #[cfg(unix)]
     #[test]
     fn a_registration_naming_a_socket_outside_the_directory_is_refused() {
         with_base_dir(|_, _tree| {
+            // On Windows the planted endpoint is a pipe that is not this user's pipe for
+            // this root.
+            #[cfg(unix)]
             let elsewhere = tempfile::tempdir().expect("somebody else's directory");
+            #[cfg(unix)]
             let planted = elsewhere.path().join("theirs.sock");
-            let listening = std::os::unix::net::UnixListener::bind(&planted)
+            #[cfg(windows)]
+            let planted = PathBuf::from(format!(r"\\.\pipe\oxabl-planted-{}", std::process::id()));
+            let listening = ipc::Listener::bind(&ipc::Endpoint::from_path(&planted))
                 .expect("the attacker's listening socket");
-            listening
-                .set_nonblocking(true)
-                .expect("so the accept below cannot block");
 
             let root = &root_in(_tree, "planted");
             register(root, &planted, std::process::id()).expect("the planted registration");
@@ -2296,9 +2427,11 @@ mod tests {
                 Discovery::Absent,
                 "a socket outside the verified directory must not be trusted"
             );
-            assert_eq!(
-                listening.accept().map(|_| ()).map_err(|e| e.kind()),
-                Err(io::ErrorKind::WouldBlock),
+            assert!(
+                matches!(
+                    listening.accept_timeout(std::time::Duration::ZERO),
+                    Ok(None)
+                ),
                 "the refusal must come before any connection is attempted"
             );
         });
@@ -2312,13 +2445,13 @@ mod tests {
         with_base_dir(|_, _tree| {
             let root = &root_in(_tree, "left-behind");
             let socket = socket_for(root);
-            // Dropping a `UnixListener` closes it and leaves the file, which is what a
+            let endpoint = ipc::Endpoint::from_path(&socket);
+            // Dropping an `ipc::Listener` closes it and leaves the file, which is what a
             // killed daemon leaves behind.
             drop(serving(root));
             assert!(socket.exists(), "the socket file outlives its listener");
-            assert_eq!(
-                probe_socket(&socket),
-                Liveness::Unanswered,
+            assert!(
+                matches!(ipc::probe(&endpoint), ProbeResult::Unanswered),
                 "a socket with no listener refuses the connection"
             );
 
@@ -2327,9 +2460,8 @@ mod tests {
 
             remove_stale_socket(&socket).expect("debris is removable");
             assert!(!socket.exists(), "the stale socket is cleaned up");
-            assert_eq!(
-                probe_socket(&socket),
-                Liveness::Gone,
+            assert!(
+                matches!(ipc::probe(&endpoint), ProbeResult::Gone),
                 "and then there is nothing at the path at all"
             );
         });
@@ -2367,7 +2499,8 @@ mod tests {
         with_base_dir(|_, _tree| {
             let elsewhere = tempfile::tempdir().expect("somebody else's directory");
             let target = elsewhere.path().join("theirs.sock");
-            let _listening = std::os::unix::net::UnixListener::bind(&target).expect("their socket");
+            let _listening =
+                ipc::Listener::bind(&ipc::Endpoint::from_path(&target)).expect("their socket");
 
             let error =
                 remove_stale_socket(&target).expect_err("a foreign path is not ours to remove");
@@ -2403,9 +2536,9 @@ mod tests {
             // queue is filled. Nothing accepts, so it never drains.
             let mut saturated = false;
             for _ in 0..256 {
-                match probe_socket(&socket) {
-                    Liveness::Answering(_) => continue,
-                    Liveness::Saturated => {
+                match ipc::probe(&ipc::Endpoint::from_path(&socket)) {
+                    ProbeResult::Alive { .. } => continue,
+                    ProbeResult::Saturated => {
                         saturated = true;
                         break;
                     }
@@ -2601,21 +2734,18 @@ mod tests {
             let socket = socket_for(root);
             ensure_registration_dir().expect("the directory");
 
-            assert_eq!(
-                socket_owner(&socket),
-                SocketOwner::Debris,
+            assert!(
+                matches!(socket_owner(&socket), SocketOwner::Debris),
                 "nothing at the path is nothing to preserve"
             );
             let listening = serving(root);
-            assert_eq!(
-                socket_owner(&socket),
-                SocketOwner::Answering,
+            assert!(
+                matches!(socket_owner(&socket), SocketOwner::Answering),
                 "a bound socket must be refused rather than unlinked"
             );
             drop(listening);
-            assert_eq!(
-                socket_owner(&socket),
-                SocketOwner::Debris,
+            assert!(
+                matches!(socket_owner(&socket), SocketOwner::Debris),
                 "and a file its listener left behind is debris again"
             );
         });
@@ -2656,7 +2786,6 @@ mod tests {
     /// because the failure this guards against is a probe with *any* side effect: the
     /// old lock-based liveness check created the directory and an empty lock file per
     /// root, so every `oxabl` invocation in a tree with no daemon left artifacts.
-    #[cfg(unix)]
     #[test]
     fn discovery_creates_nothing() {
         with_base_dir(|cache, _tree| {
@@ -2675,12 +2804,19 @@ mod tests {
                  no directory, no lock file, nothing"
             );
             // Named individually too, so a failure says which artifact came back.
+            // A pipe is not a file: its name is no path to look at.
+            #[cfg(unix)]
+            let socket = Some(socket_for(root));
+            #[cfg(not(unix))]
+            let socket: Option<PathBuf> = None;
             for artifact in [
                 registration_dir_now().expect("a base directory"),
                 registration_path_for(root).expect("a registration path"),
                 lock_path_for(root).expect("a lock path"),
-                socket_for(root),
-            ] {
+            ]
+            .into_iter()
+            .chain(socket)
+            {
                 assert!(
                     !artifact.exists(),
                     "a probe must not create {}",
@@ -2807,7 +2943,6 @@ mod tests {
     /// Both spellings name the same socket, because the socket has to live inside the
     /// verified registration directory — a registration naming anything else is
     /// refused. The pid is what tells the two apart.
-    #[cfg(unix)]
     #[test]
     fn registering_replaces_a_previous_registration() {
         with_base_dir(|_, _tree| {
@@ -3008,5 +3143,232 @@ mod tests {
             unregister(root).expect("removal");
             assert_eq!(discover(root), Discovery::Absent);
         });
+    }
+
+    // ---- The lock, the liveness of a process, and the stop of a daemon -----------------
+
+    /// The lock is exclusive, and a daemon that exits removes the file it holds and
+    /// nothing else.
+    #[test]
+    fn a_root_lock_is_exclusive_and_its_removal_spares_a_file_it_does_not_hold() {
+        with_base_dir(|_, tree| {
+            let root = &root_in(tree, "locked");
+            let first = acquire_root_lock(root)
+                .expect("the lock file opens")
+                .expect("nothing holds the root");
+            assert!(
+                acquire_root_lock(root).expect("opens").is_none(),
+                "a second holder is refused while the first holds the root"
+            );
+            let path = lock_path_for(root).expect("a lock path");
+            first.remove();
+            assert!(!path.exists(), "the holder removes its own file");
+
+            // A file that took the place of the one that is held is not the holder's to
+            // remove: the lock is on the old file, and the path names another one.
+            let held = acquire_root_lock(root).expect("opens").expect("free again");
+            fs::remove_file(&path).expect("the file goes while it is held");
+            fs::write(&path, b"another daemon's file").expect("a new file at the path");
+            held.remove();
+            assert_eq!(
+                fs::read(&path).expect("the new file is still there"),
+                b"another daemon's file"
+            );
+        });
+    }
+
+    /// A registration names a process and an endpoint, and a pid read from a file is not
+    /// proof. With nothing listening, the stop reports success and signals nobody. This
+    /// test would end its own process if it did.
+    #[test]
+    fn stopping_a_daemon_that_is_not_listening_touches_no_process() {
+        with_base_dir(|_, tree| {
+            let root = &root_in(tree, "not-listening");
+            let registration = Registration {
+                pid: std::process::id(),
+                socket_path: advertisable(&socket_for(root), "a socket").expect("text"),
+                contract_version: CONTRACT_VERSION,
+                workspace_root: advertisable(root, "a root").expect("text"),
+                daemon_version: String::new(),
+                build: String::new(),
+                build_modified_ms: 0,
+            };
+            stop_daemon(&registration, true).expect("nothing listens, so nothing is stopped");
+            stop_daemon(&registration, false).expect("and the same without force");
+            assert!(process_is_alive(std::process::id()));
+        });
+    }
+
+    /// The process that listens must be the process that registered. A registration
+    /// whose pid is another one is refused with the pid that listens, and nobody is
+    /// stopped. This test would end its own process if it did.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn stopping_a_daemon_whose_listener_is_another_process_is_refused() {
+        with_base_dir(|_, tree| {
+            let root = &root_in(tree, "someone-else");
+            let _listening = serving(root);
+            let registration = Registration {
+                pid: std::process::id() + 1,
+                socket_path: advertisable(&socket_for(root), "a socket").expect("text"),
+                contract_version: CONTRACT_VERSION,
+                workspace_root: advertisable(root, "a root").expect("text"),
+                daemon_version: String::new(),
+                build: String::new(),
+                build_modified_ms: 0,
+            };
+            let error = stop_daemon(&registration, true).expect_err("another process listens");
+            assert!(
+                error.to_string().contains(&std::process::id().to_string()),
+                "the refusal names the pid that listens: {error}"
+            );
+            assert!(process_is_alive(std::process::id()));
+        });
+    }
+
+    /// A pid that is not a process is refused before it reaches a system call.
+    #[test]
+    fn stopping_a_registration_with_an_impossible_pid_is_refused() {
+        let registration = Registration {
+            pid: u32::MAX,
+            socket_path: String::new(),
+            contract_version: CONTRACT_VERSION,
+            workspace_root: String::new(),
+            daemon_version: String::new(),
+            build: String::new(),
+            build_modified_ms: 0,
+        };
+        let error = stop_daemon(&registration, true).expect_err("not a process id");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+/// What only a Windows host runs: the private directory, the stop of a process by its
+/// event, and the pipe name in a registration.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use oxabl_sys::named_event::NamedEvent;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    /// A child that runs until it is ended.
+    fn long_running_child() -> Child {
+        Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("a child process")
+    }
+
+    #[test]
+    fn a_daemon_with_no_stop_event_is_ended_at_once() {
+        let mut child = long_running_child();
+        end_process(child.id(), false).expect("the process is ended");
+        let status = child.wait().expect("the child is gone");
+        assert!(!status.success(), "the child did not finish by itself");
+    }
+
+    #[test]
+    fn a_daemon_with_a_stop_event_is_asked_first_and_ended_after_the_grace() {
+        let mut child = long_running_child();
+        let event = NamedEvent::create(&format!("Local\\oxabl-daemon-stop-{}", child.id()))
+            .expect("the stop event of the child");
+        let started = std::time::Instant::now();
+        end_process(child.id(), false).expect("the process is ended");
+        assert!(
+            event.wait(Some(Duration::ZERO)).expect("a wait"),
+            "the daemon was asked through its event"
+        );
+        assert!(
+            started.elapsed() >= STOP_GRACE,
+            "the daemon had its grace before it was ended"
+        );
+        child.wait().expect("the child is gone");
+    }
+
+    #[test]
+    fn a_forced_stop_does_not_wait_for_the_event() {
+        let mut child = long_running_child();
+        let event = NamedEvent::create(&format!("Local\\oxabl-daemon-stop-{}", child.id()))
+            .expect("the stop event of the child");
+        end_process(child.id(), true).expect("the process is ended");
+        assert!(
+            !event.wait(Some(Duration::ZERO)).expect("a wait"),
+            "a forced stop does not ask"
+        );
+        child.wait().expect("the child is gone");
+    }
+
+    #[test]
+    fn the_registration_directory_is_private_to_this_user_and_is_used_again() {
+        let base = tempfile::tempdir().expect("a base directory");
+        let dir = base.path().join("oxabl").join("daemon");
+        walk_registration_dir_windows(&dir, Missing::Create).expect("the directory is made");
+        assert!(
+            oxabl_sys::security::is_private_dir_owned_by_current_user(&dir).expect("readable"),
+            "the leaf is closed to every other user"
+        );
+        // Found, verified and used: never repaired.
+        walk_registration_dir_windows(&dir, Missing::Create).expect("used again");
+        walk_registration_dir_windows(&dir, Missing::Refuse).expect("read without creating");
+    }
+
+    #[test]
+    fn the_read_path_creates_nothing_and_a_missing_directory_is_not_found() {
+        let base = tempfile::tempdir().expect("a base directory");
+        let dir = base.path().join("oxabl").join("daemon");
+        let error = walk_registration_dir_windows(&dir, Missing::Refuse).expect_err("missing");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+        assert!(!base.path().join("oxabl").exists());
+    }
+
+    #[test]
+    fn a_leaf_that_is_a_file_is_refused() {
+        let base = tempfile::tempdir().expect("a base directory");
+        let parent = base.path().join("oxabl");
+        fs::create_dir(&parent).expect("the parent");
+        let dir = parent.join("daemon");
+        fs::write(&dir, b"not a directory").expect("a file in the place of the leaf");
+        let error = walk_registration_dir_windows(&dir, Missing::Create).expect_err("a file");
+        assert!(error.to_string().contains("not a directory"), "{error}");
+        assert_eq!(fs::read(&dir).expect("untouched"), b"not a directory");
+    }
+
+    #[test]
+    fn a_directory_that_another_user_may_use_is_refused_and_not_repaired() {
+        // A directory made the ordinary way inherits the DACL of its parent, which
+        // names the Administrators group and SYSTEM besides the user. The check accepts
+        // those. What it must refuse is a directory that grants everyone access.
+        let base = tempfile::tempdir().expect("a base directory");
+        let dir = base.path().join("oxabl").join("daemon");
+        fs::create_dir_all(&dir).expect("an ordinary directory");
+        let everyone = Command::new("icacls")
+            .arg(&dir)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+            .stdout(Stdio::null())
+            .status()
+            .expect("icacls runs");
+        assert!(
+            everyone.success(),
+            "the test directory is opened to everyone"
+        );
+        let error = walk_registration_dir_windows(&dir, Missing::Refuse)
+            .expect_err("a directory open to everyone");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+    }
+
+    #[test]
+    fn the_registration_names_the_pipe_of_this_user_for_this_root() {
+        let tree = tempfile::tempdir().expect("a tree");
+        let root = oxabl_common::canonical_path(tree.path()).expect("a root");
+        let user = oxabl_sys::security::current_user_sid().expect("a user");
+        let dir = registration_dir_now().expect("a registration directory");
+        let socket = socket_path_for(&root).expect("a socket path");
+        assert_eq!(
+            socket.to_str(),
+            Some(oxabl_daemon_protocol::pipe_name_for(&user, &dir, &root).as_str())
+        );
+        assert!(socket.starts_with(r"\\.\pipe\"));
     }
 }

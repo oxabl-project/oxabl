@@ -233,7 +233,9 @@ fn walk_matching_detailed(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Discove
     // file is the lexicographically first one, not whichever the walk happened
     // to reach first.
     let mut seen: HashSet<PathBuf> = HashSet::new();
-    files.retain(|path| seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())));
+    files.retain(|path| {
+        seen.insert(oxabl_common::canonical_path(path).unwrap_or_else(|_| path.clone()))
+    });
     DiscoveredPath {
         files,
         reached_by_link: true,

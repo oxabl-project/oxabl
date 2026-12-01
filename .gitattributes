@@ -9,3 +9,9 @@ crates/oxabl_schema/resources/*.df linguist-vendored
 
 # XCODE output: keep the bytes exact on every checkout
 crates/oxabl_workspace/tests/fixtures/xcode/enc-*/** binary
+
+# The bytes of these files are hashed (the compile key of `oxabl build` holds the
+# digest of the worker programs) or are compared byte for byte, so a checkout with
+# `core.autocrlf` must not change their line ends.
+crates/oxabl_build/resources/*.p text eol=lf
+crates/oxabl_schema/resources/metaschema.df text eol=lf

@@ -2514,6 +2514,7 @@ dependencies = [
  "oxabl_daemon",
  "oxabl_daemon_protocol",
  "oxabl_dap",
+ "oxabl_dotnet",
  "oxabl_effects",
  "oxabl_flow",
  "oxabl_formatter",
@@ -2530,6 +2531,7 @@ dependencies = [
  "oxabl_scope",
  "oxabl_semantic",
  "oxabl_style",
+ "oxabl_sys",
  "oxabl_workspace",
  "reqwest",
  "rusqlite",
@@ -2650,6 +2652,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_pipeline",
  "oxabl_semantic",
+ "oxabl_sys",
  "oxabl_workspace",
  "rusqlite",
  "rustc-hash",
@@ -2687,6 +2690,7 @@ name = "oxabl_common"
 version = "3.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "dunce",
  "glob",
  "memchr",
  "oxabl_ast",
@@ -2708,10 +2712,12 @@ dependencies = [
  "oxabl_bench",
  "oxabl_common",
  "oxabl_daemon_protocol",
+ "oxabl_dotnet",
  "oxabl_index",
  "oxabl_pipeline",
  "oxabl_schema",
  "oxabl_semantic",
+ "oxabl_sys",
  "oxabl_workspace",
  "rustix",
  "salsa",
@@ -2724,6 +2730,7 @@ dependencies = [
 name = "oxabl_daemon_protocol"
 version = "0.6.0"
 dependencies = [
+ "dunce",
  "serde",
  "serde_json",
  "tempfile",
@@ -2734,6 +2741,7 @@ name = "oxabl_dap"
 version = "0.2.0"
 dependencies = [
  "oxabl_debug",
+ "oxabl_sys",
  "rustix",
  "serde",
  "serde_json",
@@ -2743,6 +2751,15 @@ dependencies = [
 [[package]]
 name = "oxabl_debug"
 version = "0.2.0"
+
+[[package]]
+name = "oxabl_dotnet"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "oxabl_effects"
@@ -2809,6 +2826,7 @@ version = "9.0.0"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_preprocessor",
@@ -2916,6 +2934,7 @@ dependencies = [
  "oxabl_analyze",
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_effects",
  "oxabl_flow",
  "oxabl_formatter",
@@ -2981,6 +3000,7 @@ dependencies = [
  "codspeed-criterion-compat",
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_schema",
@@ -2997,6 +3017,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "oxabl_sys"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

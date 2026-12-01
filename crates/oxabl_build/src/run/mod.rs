@@ -16,6 +16,7 @@ mod shared;
 mod slot;
 mod types;
 mod upload;
+mod yielding;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -80,6 +81,7 @@ pub fn build(
         mut notes,
         mut setup,
         _locks,
+        _yield,
     } = prepared;
     let crate::plan::run::Committed {
         outcome,

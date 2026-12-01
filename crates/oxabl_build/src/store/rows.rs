@@ -35,6 +35,8 @@ pub struct FileRow {
     pub mtime_ns: i64,
     pub ctime_ns: i64,
     pub ino: u64,
+    /// The high half of a 128-bit file id (NTFS, ReFS); 0 where the file id has 64 bits.
+    pub ino_high: u64,
     pub dev: u64,
     pub hash: Option<[u8; 32]>,
     pub observed_ns: i64,
@@ -51,19 +53,24 @@ pub struct BinaryRow {
     pub mtime_ns: i64,
     pub ctime_ns: i64,
     pub ino: u64,
+    pub ino_high: u64,
     pub dev: u64,
     pub observed_ns: i64,
     pub hash: [u8; 32],
 }
 
+/// The bytes of an encoded [`BinaryRow`] before its path: seven 8-byte fields and the hash.
+const BINARY_FIXED: usize = 7 * 8 + 32;
+
 impl BinaryRow {
-    /// Six 8-byte fields, the hash, then the path.
+    /// Seven 8-byte fields, the hash, then the path.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(80 + self.path.len());
+        let mut out = Vec::with_capacity(BINARY_FIXED + self.path.len());
         out.extend_from_slice(&self.size.to_le_bytes());
         out.extend_from_slice(&self.mtime_ns.to_le_bytes());
         out.extend_from_slice(&self.ctime_ns.to_le_bytes());
         out.extend_from_slice(&self.ino.to_le_bytes());
+        out.extend_from_slice(&self.ino_high.to_le_bytes());
         out.extend_from_slice(&self.dev.to_le_bytes());
         out.extend_from_slice(&self.observed_ns.to_le_bytes());
         out.extend_from_slice(&self.hash);
@@ -73,7 +80,7 @@ impl BinaryRow {
 
     /// `None` for bytes that are not an encoded row.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 80 {
+        if bytes.len() < BINARY_FIXED {
             return None;
         }
         let word = |at: usize| <[u8; 8]>::try_from(&bytes[at..at + 8]).ok();
@@ -82,10 +89,11 @@ impl BinaryRow {
             mtime_ns: i64::from_le_bytes(word(8)?),
             ctime_ns: i64::from_le_bytes(word(16)?),
             ino: u64::from_le_bytes(word(24)?),
-            dev: u64::from_le_bytes(word(32)?),
-            observed_ns: i64::from_le_bytes(word(40)?),
-            hash: <[u8; 32]>::try_from(&bytes[48..80]).ok()?,
-            path: String::from_utf8(bytes[80..].to_vec()).ok()?,
+            ino_high: u64::from_le_bytes(word(32)?),
+            dev: u64::from_le_bytes(word(40)?),
+            observed_ns: i64::from_le_bytes(word(48)?),
+            hash: <[u8; 32]>::try_from(&bytes[56..BINARY_FIXED]).ok()?,
+            path: String::from_utf8(bytes[BINARY_FIXED..].to_vec()).ok()?,
         })
     }
 }
@@ -119,6 +127,7 @@ pub struct ListingRow {
     pub mtime_ns: i64,
     pub ctime_ns: i64,
     pub ino: u64,
+    pub ino_high: u64,
     pub observed_ns: i64,
     pub digest: [u8; 32],
     pub changed_gen: u64,

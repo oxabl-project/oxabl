@@ -51,7 +51,7 @@ pub fn canonical_entry(
         });
     }
     let canonical = paths.canonical(&paths.root().join(entry));
-    match canonical.starts_with('/') {
+    match super::windows::is_absolute(&canonical) {
         true => Err(format!(
             "`{text}` is not under the workspace root or the DLC sources, so it has no portable form"
         )),

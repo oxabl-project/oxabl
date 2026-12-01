@@ -16,7 +16,7 @@ mod walk;
 
 pub(crate) use listing::{is_rcode_name, is_temp_name};
 pub use outcome::{Content, Delta, Observed, Outcome};
-pub(crate) use probe::{RACY_NS, now_ns};
+pub(crate) use probe::{RACY_NS, Stat, now_ns};
 pub use session::{Request, run};
 pub use settle::Analyses;
 

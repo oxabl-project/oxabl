@@ -318,7 +318,7 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     let mut existing = joined.as_path();
     let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
     let real = loop {
-        match std::fs::canonicalize(existing) {
+        match oxabl_common::canonical_path(existing) {
             Ok(real) => break real,
             Err(_) => match (existing.file_name(), existing.parent()) {
                 (Some(name), Some(parent)) if name != ".." => {
@@ -429,8 +429,8 @@ fn wait(child: &mut Child, control: &Control<'_>, stop_grace: Duration) -> Waite
     }
 }
 
-/// The steps after the first `SIGINT`: a second one after [`STOP_GRACE`], and
-/// `SIGKILL` [`KILL_AFTER`] after that.
+/// The steps after the first stop: the second one after [`STOP_GRACE`], and a
+/// kill [`KILL_AFTER`] after that.
 fn stop_further(
     child: &mut Child,
     stopped_at: Option<Instant>,
@@ -443,7 +443,7 @@ fn stop_further(
     match *second_at {
         None if stopped_at.elapsed() >= stop_grace => {
             *second_at = Some(Instant::now());
-            interrupt(child);
+            interrupt_again(child);
         }
         Some(at) if at.elapsed() >= KILL_AFTER => {
             child.kill().ok();
@@ -452,9 +452,12 @@ fn stop_further(
     }
 }
 
-/// `SIGINT` to `child`: `oxabl build` then lets its busy workers finish their
-/// unit and stops them.
-fn interrupt(child: &Child) {
+/// The stop of `child` that `oxabl build` answers by letting its busy workers
+/// finish their unit and then stopping them. On Unix it is `SIGINT`. Windows
+/// cannot send one to another process, so the pipe on the child's standard input
+/// closes: the child watches it for the same stop (`--stop-on-stdin-eof`).
+#[cfg(unix)]
+fn interrupt(child: &mut Child) {
     let stopped = i32::try_from(child.id())
         .ok()
         .and_then(rustix::process::Pid::from_raw)
@@ -467,6 +470,25 @@ fn interrupt(child: &Child) {
             child.id()
         );
     }
+}
+
+#[cfg(windows)]
+fn interrupt(child: &mut Child) {
+    drop(child.stdin.take());
+}
+
+/// The second stop, which makes `oxabl build` stop its workers at once. On Unix it
+/// is a second `SIGINT`. On Windows a second close has no effect, so the build
+/// ends here. Each worker is in a job of its own that ends with the build, so no
+/// worker is left behind.
+#[cfg(unix)]
+fn interrupt_again(child: &mut Child) {
+    interrupt(child);
+}
+
+#[cfg(windows)]
+fn interrupt_again(child: &mut Child) {
+    child.kill().ok();
 }
 
 /// The JSON of a `ToolResult`.

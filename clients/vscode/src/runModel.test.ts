@@ -14,8 +14,11 @@ import {
   notRunnable,
   overlayArgs,
   parseLaunch,
+  RUN_SCRIPT,
   runArgs,
+  powershellWord,
   terminalOptions,
+  windowsScript,
   type Launch,
   visible,
 } from "./runModel";
@@ -233,7 +236,7 @@ describe("notRunnable", () => {
 });
 
 describe("the terminal", () => {
-  const options = terminalOptions(launch, "oxabl: a.p");
+  const options = terminalOptions(launch, "oxabl: a.p", "linux");
 
   it("starts a shell that gets the command as its arguments, in the directory and with the variables", () => {
     expect(options).toMatchObject({ name: "oxabl: a.p", shellPath: "/bin/sh", cwd: "/w", env: launch.env });
@@ -241,7 +244,7 @@ describe("the terminal", () => {
   });
 
   const runScript = (command: string[], input: string) => {
-    const shaped = terminalOptions({ ...launch, command, env: {} }, "x");
+    const shaped = terminalOptions({ ...launch, command, env: {} }, "x", "linux");
     return spawnSync(shaped.shellPath, shaped.shellArgs, { input, encoding: "utf8" });
   };
 
@@ -262,7 +265,7 @@ describe("the terminal", () => {
   });
 
   it("waits for Enter before it closes", async () => {
-    const shaped = terminalOptions({ ...launch, command: ["true"], env: {} }, "x");
+    const shaped = terminalOptions({ ...launch, command: ["true"], env: {} }, "x", "linux");
     const child = spawn(shaped.shellPath, shaped.shellArgs, { stdio: ["pipe", "pipe", "pipe"] });
     let ended = false;
     const exit = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
@@ -271,5 +274,57 @@ describe("the terminal", () => {
     expect(ended).toBe(false);
     child.stdin.write("\n");
     expect(await exit).toBe(0);
+  });
+});
+
+describe("the terminal on Windows", () => {
+  const windows: Launch = {
+    ...launch,
+    command: ["C:\\Progress\\OpenEdge\\bin\\prowin.exe", "-basekey", "INI", "-ininame", "C:\\w\\my dir\\run.ini", "-p", "a.p"],
+    env: { PROPATH: "C:\\w\\src,C:\\Progress\\OpenEdge" },
+    cwd: "C:\\w",
+    mode: "gui",
+  };
+
+  /** The script that PowerShell is given: the base64 of its UTF-16LE text. */
+  const scriptOf = (options: ReturnType<typeof terminalOptions>): string => {
+    const at = options.shellArgs.indexOf("-EncodedCommand");
+    expect(at).toBeGreaterThan(-1);
+    return Buffer.from(options.shellArgs[at + 1], "base64").toString("utf16le");
+  };
+
+  it("starts PowerShell, not /bin/sh, with the directory and the variables of the launch", () => {
+    const options = terminalOptions(windows, "oxabl: a.p", "win32");
+    expect(options).toMatchObject({ name: "oxabl: a.p", shellPath: "powershell.exe", cwd: "C:\\w", env: windows.env });
+    expect(options.shellArgs.slice(0, 3)).toEqual(["-NoLogo", "-NoProfile", "-EncodedCommand"]);
+    expect(options.shellArgs.join(" ")).not.toContain("prowin.exe");
+  });
+
+  it("runs the command as quoted words, says the exit code and waits for Enter", () => {
+    const script = scriptOf(terminalOptions(windows, "x", "win32"));
+    expect(script).toContain("& 'C:\\Progress\\OpenEdge\\bin\\prowin.exe' '-basekey' 'INI' '-ininame' 'C:\\w\\my dir\\run.ini' '-p' 'a.p'");
+    expect(script).toContain("[oxabl] exited with code $code. Press Enter to close the terminal.");
+    expect(script).toContain("[Console]::ReadLine()");
+    expect(script.trimEnd().endsWith("exit $code")).toBe(true);
+  });
+
+  it("waits for a graphical client, which does not block PowerShell, and not for the others", () => {
+    expect(windowsScript(windows)).toContain("'a.p' | Out-Null;");
+    expect(windowsScript({ ...windows, mode: "character" })).not.toContain("Out-Null");
+    expect(windowsScript({ ...windows, mode: "batch" })).not.toContain("Out-Null");
+  });
+
+  it("makes every word a string literal, so no word is read as code", () => {
+    expect(powershellWord("a b")).toBe("'a b'");
+    expect(powershellWord("it's")).toBe("'it''s'");
+    expect(powershellWord("\u2019x\u2018")).toBe("'\u2019\u2019x\u2018\u2018'");
+    const hostile = ["x", "$(calc)", "a'; calc; '", "`n", "line\none"];
+    const script = windowsScript({ command: hostile, mode: "character" });
+    expect(script).toContain("& 'x' '$(calc)' 'a''; calc; ''' '`n' 'line\none'");
+  });
+
+  it("keeps the shell of a Unix window, whatever the command holds", () => {
+    expect(terminalOptions(windows, "x", "linux").shellPath).toBe("/bin/sh");
+    expect(terminalOptions(windows, "x", "darwin").shellArgs.slice(0, 3)).toEqual(["-c", RUN_SCRIPT, "oxabl-run"]);
   });
 });

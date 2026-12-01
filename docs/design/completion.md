@@ -799,7 +799,9 @@ after the lists of the include paths: a class of the workspace with the same
 qualified name hides the built-in one. The package `Progress.Lang` is imported
 by every file, so its types keep their simple name and add no `USING`. The
 table says which classes are final and which are enums, and not which are
-abstract, so a `NEW` can offer an abstract built-in class. A .NET type is not
+abstract, so a `NEW` can offer an abstract built-in class. The types of the
+catalog of .NET types (`[dotnet] catalog`, `dotnet-catalog.md`) are one more
+list, after the built-in classes. A .NET type that the catalog lacks is not
 listed, so every type list gets `isIncomplete: true`.
 
 **As built.**
@@ -1361,9 +1363,10 @@ numbers of the table above hold them, and only a manual run of
   type completion. The members a user class inherits from a built-in class
   plug into `ClassSource` (see "The class source"). Until then, the member
   lists of a user class have `isIncomplete: true`.
-- **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
-  types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
-  .NET type gives `null`.
+- **.NET types (#465).** Done: `dotnet-catalog.md`. The types of the catalog are
+  one more list of type completion, and the members of a value or a type name
+  come from the catalog in `completion/handles.rs`, beside the handles and the
+  built-in classes. Without a catalog, a receiver of a .NET type gives `null`.
 - **Signature help and parameter names (#438).** A procedure, a function or
   a program, a method or a constructor item writes its call with one
   placeholder for each parameter (`docs/design/call-fill.md`). The built-in

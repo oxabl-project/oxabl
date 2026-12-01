@@ -197,7 +197,7 @@ fn an_untitled_first_document_leaves_the_config_resolvable() {
     let _ = await_publish_for(&client, &scratch);
 
     // Then the real file, which is the session's first genuine anchor.
-    let uri = Uri::from_str(&format!("file://{}", file.display())).unwrap();
+    let uri = crate::file_uri::file_uri(&file);
     did_open(&client, &uri, SOURCE);
     assert_config_applies(&client, &uri);
 
@@ -219,8 +219,9 @@ fn a_percent_escaped_path_anchors_the_config() {
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, Duration::from_millis(50)));
     handshake(&client);
 
-    let escaped = file.display().to_string().replace(' ', "%20");
-    let uri = Uri::from_str(&format!("file://{escaped}")).unwrap();
+    // The URI of a path with a space holds the escape `%20`.
+    let uri = crate::file_uri::file_uri(&file);
+    assert!(uri.as_str().contains("%20"), "{}", uri.as_str());
     did_open(&client, &uri, SOURCE);
     assert_config_applies(&client, &uri);
 

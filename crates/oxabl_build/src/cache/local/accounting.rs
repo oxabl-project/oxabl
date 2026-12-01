@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use super::layout::{LAST_USED, Layout, MANIFEST};
 use super::manifest::Manifest;
+use crate::files::rename_replacing;
 use crate::worker::random;
 
 /// Eviction stops at this share of the limit.
@@ -43,7 +44,9 @@ fn read_size(layout: &Layout) -> Option<u64> {
 
 fn write_size(layout: &Layout, size: u64) {
     let temp = layout.tmp().join(format!("size-{}", random::token()));
-    if fs::write(&temp, size.to_string()).is_ok() && fs::rename(&temp, layout.size()).is_err() {
+    if fs::write(&temp, size.to_string()).is_ok()
+        && rename_replacing(&temp, &layout.size()).is_err()
+    {
         let _ = fs::remove_file(&temp);
     }
 }
@@ -92,7 +95,7 @@ fn entries(layout: &Layout) -> Vec<Held> {
 
 fn remove(layout: &Layout, path: &Path) {
     let away = layout.tmp().join(format!("gone-{}", random::token()));
-    if fs::rename(path, &away).is_ok() {
+    if rename_replacing(path, &away).is_ok() {
         let _ = fs::remove_dir_all(&away);
     }
 }

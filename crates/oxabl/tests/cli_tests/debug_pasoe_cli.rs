@@ -797,6 +797,7 @@ fn a_launch_with_no_agent_ends_the_arguments_with_the_wrapper_the_port_and_the_t
 
 // A stand-in for `docker exec`: it takes the options of `exec`, drops the container name and runs
 // the rest, so a command that starts with it has the shape of a container command.
+#[cfg(unix)]
 fn fake_docker(project: &Project) -> String {
     use std::os::unix::fs::PermissionsExt;
     let dir = project.dir.path().join("bin");
@@ -812,6 +813,7 @@ fn fake_docker(project: &Project) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_words_of_a_container_command_before_its_name_are_not_listed_and_a_value_less_prostartup_is_told()
  {
     let project = Project::new();

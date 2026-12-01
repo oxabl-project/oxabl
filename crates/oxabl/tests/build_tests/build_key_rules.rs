@@ -446,6 +446,7 @@ fn a_closure_file_outside_the_workspace_gives_no_key_k5() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_unit_that_cannot_be_read_gives_no_key_k5() {
     use std::os::unix::fs::PermissionsExt;

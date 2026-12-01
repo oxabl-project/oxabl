@@ -319,6 +319,7 @@ fn a_second_build_in_one_workspace_stops_with_the_pid_of_the_first() {
     first.wait_with_output().unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn two_workspaces_that_share_an_output_directory_cannot_build_at_once() {
     let first = Built::new();

@@ -25,7 +25,7 @@ oxabl_bench clippy::undocumented_unsafe_blocks 4
 oxabl_bench clippy::unwrap_used 33
 oxabl_bench unsafe_code 9
 oxabl_build clippy::cast_possible_truncation 43
-oxabl_build clippy::cast_possible_wrap 18
+oxabl_build clippy::cast_possible_wrap 17
 oxabl_build clippy::cast_sign_loss 24
 oxabl_build clippy::disallowed_methods 10
 oxabl_build clippy::expect_used 27
@@ -44,10 +44,9 @@ oxabl_daemon clippy::cast_possible_truncation 12
 oxabl_daemon clippy::cast_possible_wrap 1
 oxabl_daemon clippy::disallowed_methods 2
 oxabl_daemon clippy::expect_used 5
-oxabl_daemon clippy::let_underscore_must_use 38
+oxabl_daemon clippy::let_underscore_must_use 31
 oxabl_daemon clippy::too_many_arguments 10
 oxabl_daemon clippy::too_many_lines 12
-oxabl_daemon unsafe_code 4
 oxabl_effects allow:clippy::too_many_arguments 2
 oxabl_effects clippy::cast_possible_truncation 6
 oxabl_effects clippy::expect_used 1
@@ -82,7 +81,7 @@ oxabl_lint clippy::cast_possible_truncation 3
 oxabl_lint clippy::expect_used 1
 oxabl_lint clippy::too_many_arguments 10
 oxabl_lint clippy::too_many_lines 13
-oxabl_lsp clippy::cast_possible_truncation 25
+oxabl_lsp clippy::cast_possible_truncation 24
 oxabl_lsp clippy::disallowed_methods 1
 oxabl_lsp clippy::expect_used 2
 oxabl_lsp clippy::let_underscore_must_use 49

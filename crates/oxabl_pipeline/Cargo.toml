@@ -35,6 +35,7 @@ oxabl_scope = { path = "../oxabl_scope", version = "0.5.0" }
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
 oxabl_analyze = { path = "../oxabl_analyze", version = "7.0.0" }
 oxabl_common = { path = "../oxabl_common", version = "3.0.0" }
+oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.1.0" }
 oxabl_formatter = { path = "../oxabl_formatter", version = "5.0.0" }
 oxabl_index = { path = "../oxabl_index", version = "9.0.0" }
 oxabl_lint = { path = "../oxabl_lint", version = "9.0.0" }

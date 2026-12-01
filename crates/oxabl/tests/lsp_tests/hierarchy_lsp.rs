@@ -143,7 +143,7 @@ struct Workspace {
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1063,6 +1063,7 @@ fn the_item_is_the_class_that_holds_the_cursor_when_the_name_is_no_class() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_can_no_longer_be_read_is_a_standing_gap() {
     let ws = Workspace::standard();
@@ -1711,7 +1712,7 @@ enum Means {
 #[test]
 fn a_supertype_name_means_what_go_to_definition_says_it_means() {
     // (file, text, the written name at the cursor, what it means)
-    let cases: [(&str, &str, &str, Means); 8] = [
+    let mut cases: Vec<(&str, &str, &str, Means)> = vec![
         (
             "par/A.cls",
             "CLASS par.A INHERITS app.Shape:\nEND CLASS.\n",
@@ -1754,13 +1755,17 @@ fn a_supertype_name_means_what_go_to_definition_says_it_means() {
             "Gone:",
             Means::Nothing,
         ),
-        (
+    ];
+    // The package and the class name are read as the file system reads them: `APP.shape`
+    // is `app/Shape.cls` only on a file system that ignores case, as the one of Windows.
+    if cfg!(unix) {
+        cases.push((
             "par/H.cls",
             "CLASS par.H INHERITS APP.shape:\nEND CLASS.\n",
             "shape:",
             Means::Nothing,
-        ),
-    ];
+        ));
+    }
     let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG), ("app/Shape.cls", SHAPE)];
     files.extend(cases.iter().map(|(file, text, ..)| (*file, *text)));
     let ws = Workspace::new(&files);

@@ -852,7 +852,15 @@ fn unresolved_from(row: &ExpectedUnresolvedEdge) -> ObservedUnresolvedEdge {
 fn relative_target(target: &str, root: &Path) -> String {
     Path::new(target)
         .strip_prefix(root)
-        .map(|relative| relative.to_string_lossy().into_owned())
+        .map(|relative| {
+            let shown = relative.to_string_lossy();
+            // The expectations of a fixture are written with `/`, and a Windows
+            // path has `\`.
+            match cfg!(windows) {
+                true => shown.replace('\\', "/"),
+                false => shown.into_owned(),
+            }
+        })
         .unwrap_or_else(|_| target.to_string())
 }
 

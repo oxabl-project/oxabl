@@ -50,6 +50,7 @@
     "onCommand:oxabl.open.editor",
     "onCommand:oxabl.clearRunApprovals",
     "onCommand:oxabl.open.proenv",
+    "onCommand:oxabl.open.appbuilder",
     "onDebugResolve:oxabl",
     "onCommand:oxabl.build",
     "onCommand:oxabl.selectIncluderContext",
@@ -130,6 +131,10 @@
       {
         "command": "oxabl.open.proenv",
         "title": "oxabl: Open ProEnv"
+      },
+      {
+        "command": "oxabl.open.appbuilder",
+        "title": "oxabl: Open AppBuilder (Windows)"
       },
       {
         "command": "oxabl.build",
