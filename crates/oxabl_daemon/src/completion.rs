@@ -247,11 +247,19 @@ impl Bases {
         newer >= prewarm::MAX_UNREAD
     }
 
-    /// A request reads the newest base of `key`: it stays as any other.
-    fn mark_read(&self, key: &BaseKey) {
-        if let Some(slot) = self.slots().get_mut(key) {
-            slot.unread = false;
-        }
+    /// The newest base of `key` that was made under `generation`, read by a
+    /// request: it stays as any other base. One lock does both, so a job that
+    /// stores another unread base cannot evict the base between the read and
+    /// the mark.
+    fn newest_read(&self, key: &BaseKey, generation: (u64, u32)) -> Option<Arc<Base>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(key)?;
+        let base = slot
+            .newest
+            .clone()
+            .filter(|base| base.generation == generation)?;
+        slot.unread = false;
+        Some(base)
     }
 
     fn keep(slot: &mut Slot, base: Arc<Base>) {
@@ -525,8 +533,7 @@ pub fn compute_completion(
 /// when there is none. A stale one starts a refresh. `None` when the
 /// preprocessing of the document failed.
 fn own_base(bases: &Arc<Bases>, query: &CompletionQuery) -> Option<(Arc<Base>, bool)> {
-    if let Some(base) = bases.newest(&query.key, query.generation) {
-        bases.mark_read(&query.key);
+    if let Some(base) = bases.newest_read(&query.key, query.generation) {
         if base.text != query.text
             && let Some(token) = bases.claim_refresh(&query.key)
         {
@@ -918,8 +925,57 @@ mod tests {
         assert!(bases.outranked(&key_of(0)), "four newer unread bases");
         assert!(!bases.outranked(&key_of(1)), "three newer unread bases");
         // A base that a request read holds no place.
-        bases.mark_read(&key_of(4));
+        bases.slots().get_mut(&key_of(4)).unwrap().unread = false;
         assert!(!bases.outranked(&key_of(0)));
         assert!(bases.outranked(&key_of(99)), "no slot: nothing to make");
+    }
+
+    fn made(id: u64) -> Arc<Base> {
+        let config = AnalysisConfig::default();
+        let path = PathBuf::from("/nowhere/a.p");
+        let text: Arc<str> = Arc::from("DEFINE VARIABLE x AS INTEGER NO-UNDO.\n");
+        Arc::new(make_own_base(&config, &path, text, id, (0, 0)).expect("a base"))
+    }
+
+    #[test]
+    fn a_base_that_a_request_read_holds_no_place_even_when_a_job_stores_next() {
+        let bases = Bases::default();
+        let key_of = |n: u64| BaseKey {
+            document: format!("file:///d{n}.p"),
+            root: None,
+        };
+        // Five unread bases, d0 the oldest opened.
+        for n in 0..5 {
+            let slot = Slot {
+                opened: n + 1,
+                unread: true,
+                newest: Some(made(n + 1)),
+                ..Slot::default()
+            };
+            bases.slots().insert(key_of(n), slot);
+        }
+        assert!(bases.newest_read(&key_of(0), (0, 0)).is_some());
+        assert!(
+            bases.newest_read(&key_of(0), (9, 9)).is_none(),
+            "other generation"
+        );
+        // A sixth job stores: the oldest unread base goes, and not d0's.
+        bases.slots().insert(
+            key_of(5),
+            Slot {
+                opened: 6,
+                prewarming: Some(77),
+                ..Slot::default()
+            },
+        );
+        bases.store_refreshed(&key_of(5), 77, made(9));
+        assert!(
+            bases.newest(&key_of(0), (0, 0)).is_some(),
+            "the base that a request read was evicted"
+        );
+        assert!(
+            bases.newest(&key_of(1), (0, 0)).is_none(),
+            "the oldest unread base stays"
+        );
     }
 }

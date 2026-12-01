@@ -2370,7 +2370,6 @@ impl<'c> Server<'c> {
                 .for_root(&self.session_root)
                 .install_config(resolved);
         });
-        self.prewarm_open_completion();
     }
 
     /// Surface configuration warnings on the client's log (R7).
@@ -2674,6 +2673,8 @@ impl<'c> Server<'c> {
         self.host.with(|sessions| {
             sessions.for_root(&self.session_root).bump_schema();
         });
+        // The last drop of the bases of the event, and the only requeue: a job
+        // that an earlier requeue started would analyse for nothing.
         self.prewarm_open_completion();
     }
 

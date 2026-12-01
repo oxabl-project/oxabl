@@ -104,6 +104,7 @@ impl Server<'_> {
             return self.respond(invalid(req.id, &format!("{} is not open", uri.as_str())));
         };
         let rope = document.rope.clone();
+        self.documents.touch(&uri);
         let offset = position_to_byte(&rope, position.position, &self.encoding) as u32;
         let path = canonical_path(&path);
         let root = self
@@ -264,8 +265,10 @@ impl Server<'_> {
 
     /// Queue the first base of every open document again, after a change of
     /// the configuration or the schema dropped the bases and the waiting jobs.
+    /// The document used last goes last: it is the newest, so it runs first
+    /// and keeps its base when more than a few documents are open.
     pub(crate) fn prewarm_open_completion(&mut self) {
-        for uri in self.open_uris() {
+        for uri in self.documents.uris_by_activity() {
             self.prewarm_completion(&uri);
         }
     }

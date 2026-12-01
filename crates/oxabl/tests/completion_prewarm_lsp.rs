@@ -367,23 +367,102 @@ fn a_running_job_does_not_stop_the_refresh_of_a_request() {
     );
 }
 
+/// Switch the keyword case of `oxabl.toml` and tell the server the file
+/// changed on disk.
+fn change_configuration(ws: &mut Ws, from: &str, to: &str) {
+    let toml = ws.path("oxabl.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains(from), "{text}");
+    std::fs::write(&toml, text.replace(from, to)).unwrap();
+    ws.session.send(json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&toml), "type": 2}]}
+    }));
+}
+
 #[test]
 fn a_change_of_the_configuration_queues_the_open_documents_again() {
     let mut ws = Files::config_a(Case::Upper).start();
     open(&mut ws, "a.p", &held_file(0));
     wait_for_lines(&ws, MADE, 1);
 
-    let toml = ws.path("oxabl.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    std::fs::write(&toml, text.replace("Uppercase", "Lowercase")).unwrap();
-    ws.session.send(json!({
-        "jsonrpc": "2.0",
-        "method": "workspace/didChangeWatchedFiles",
-        "params": {"changes": [{"uri": file_uri(&toml), "type": 2}]}
-    }));
+    change_configuration(&mut ws, "Uppercase", "Lowercase");
     assert!(
         wait_within(&ws, MADE, 2, 10),
         "the open document got no base after the configuration changed: {}",
+        ws.session.stderr()
+    );
+}
+
+#[test]
+fn after_a_change_of_the_configuration_the_document_used_last_keeps_its_base() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let names = ["d0", "d1", "d2", "d3", "d4", "d5"];
+    for name in names {
+        open(&mut ws, &format!("{name}.p"), &held_file(0));
+    }
+    // Six unread bases: two go, and the settled state is four.
+    wait_for_lines(&ws, EVICTED, 2);
+    sleep(Duration::from_millis(500));
+    // Each document is the last one used once, and its base must stay while
+    // the others queue behind it; the order of a map would drop it for two
+    // rounds in six.
+    let mut seen = lines_with(&ws, "prewarm");
+    let mut case = ("Uppercase", "Lowercase");
+    for name in names {
+        change(&mut ws, &format!("{name}.p"));
+        change_configuration(&mut ws, case.0, case.1);
+        case = (case.1, case.0);
+        // Each document gets a line: made, or not needed behind four newer ones.
+        assert!(
+            wait_within(&ws, "prewarm", seen + 6, 20),
+            "{name}: the jobs did not end: {}",
+            ws.session.stderr()
+        );
+        sleep(Duration::from_millis(500));
+        let stderr = ws.session.stderr();
+        let round: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("prewarm"))
+            .skip(seen)
+            .collect();
+        seen += round.len();
+        assert!(
+            round
+                .iter()
+                .any(|line| line.contains(MADE) && line.ends_with(&format!("/{name}.p"))),
+            "{name} was used last and got no base: {round:#?}"
+        );
+        assert!(
+            !round
+                .iter()
+                .any(|line| line.contains(EVICTED) && line.ends_with(&format!("/{name}.p"))),
+            "{name} was used last and lost its base: {round:#?}"
+        );
+    }
+}
+
+#[test]
+fn one_change_of_the_configuration_queues_the_open_documents_once() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    // Large texts, so the requeue of the four takes long enough for the first
+    // job to claim its slot, and a hold that keeps two jobs running across it.
+    let marker = format!("/* OXABL-TEST-HOLD:completion.prewarm@800 */\n{COUNT}");
+    for name in ["a", "b", "c", "d"] {
+        open(&mut ws, &format!("{name}.p"), &large(&marker, ""));
+    }
+    wait_for_lines(&ws, MADE, 4);
+
+    // A requeue before the last drop of the bases starts jobs that analyse
+    // for nothing: they log a base as well.
+    change_configuration(&mut ws, "Uppercase", "Lowercase");
+    wait_for_lines(&ws, MADE, 8);
+    sleep(Duration::from_millis(4000));
+    assert_eq!(
+        lines_with(&ws, MADE),
+        8,
+        "a job ran for nothing: {}",
         ws.session.stderr()
     );
 }

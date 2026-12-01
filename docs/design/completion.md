@@ -135,8 +135,12 @@ finds one (`oxabl_daemon::completion::Bases::prewarm`, called by `oxabl_lsp` on
   the claim of the slot that it started in, and the new slot belongs to another
   claim (`completion_prewarm_lsp.rs`).
 - A change of the configuration or of the schema drops the bases and the
-  waiting jobs. `oxabl_lsp` then queues the open documents again with the new
-  generation, so the first request after the change finds a base too.
+  waiting jobs. `oxabl_lsp` then queues the open documents again, once for
+  each event and after the last drop of the bases, with the new generation. It
+  queues them in the order of their last use (open, edit or completion
+  request), the newest last, so the document the person works in runs first and
+  keeps its base when more than 4 are open. The first request in it after the
+  change finds a base; the first request in an older one may make its own.
 - A request never waits for a job. With no base yet, it makes its own, as
   before; the job that ends later finds the base and makes nothing. This costs
   one analysis twice when a request comes while a job runs, and it means a
@@ -1300,7 +1304,14 @@ to refresh, that a job of a closed document keeps nothing in the document that
 opens again, that a running job does not stop a refresh, that a change of the
 configuration queues the open documents again, that a text over the limit gets
 no job, and, with 12 documents opened at once, that only the newest 4 unread
-bases stay (and that a base a request read is not dropped). A source with
+bases stay (and that a base a request read is not dropped). A request reads a
+base and marks it read under one lock (`Bases::newest_read`), so a job that
+stores another unread base meanwhile cannot evict it (a unit test of the
+daemon: the race needs two threads at one instant). Another test changes the
+configuration with 6 documents open, each last used once, and wants the base
+of the last used one to stay; another shows that one event makes one queue (a
+watched `oxabl.toml` change with held jobs makes one analysis for each
+document, none for nothing). A source with
 `OXABL-TEST-COUNT:completion.prewarm` makes a test build log
 `oxabl-test: completion base prewarm made <uri>`, `not needed` or `evicted`
 when a job ends or a base is dropped; `OXABL-TEST-PANIC:completion.prewarm` and
