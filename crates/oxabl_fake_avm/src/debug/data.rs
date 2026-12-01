@@ -280,13 +280,15 @@ impl Machine {
 
     // The name in the frame `ctx`: its locals, the members of its object, the variables of its
     // program (a class has members and no program variables).
-    fn find_name(&self, name: &str, ctx: usize) -> Option<Loc> {
+    // `skip_parameters` is the word `VARIABLE` of `assign`, which finds a local or a variable of
+    // the program and never a parameter (observed on 12.8.9: with a parameter and a variable of
+    // the program named `p`, `assign VARIABLE p` set the variable, and `display p` read the
+    // parameter).
+    fn find_name(&self, name: &str, ctx: usize, skip_parameters: bool) -> Option<Loc> {
         let frame = self.stack.get(ctx)?;
-        if let Some(slot) = frame
-            .locals
-            .iter()
-            .position(|slot| slot.name.eq_ignore_ascii_case(name))
-        {
+        if let Some(slot) = frame.locals.iter().position(|slot| {
+            slot.name.eq_ignore_ascii_case(name) && !(skip_parameters && slot.mode.is_some())
+        }) {
             return Some(Loc::Local { frame: ctx, slot });
         }
         if let Some(id) = frame.this {
@@ -352,8 +354,18 @@ impl Machine {
 
     /// The place that a path names in the frame `ctx`, and the element of an array.
     pub fn locate(&self, path: &str, ctx: usize) -> Option<(Loc, usize)> {
+        self.locate_with(path, ctx, false)
+    }
+
+    /// The place that `assign VARIABLE` names: a parameter is not a match.
+    pub fn locate_variable(&self, path: &str, ctx: usize) -> Option<(Loc, usize)> {
+        self.locate_with(path, ctx, true)
+    }
+
+    fn locate_with(&self, path: &str, ctx: usize, skip_parameters: bool) -> Option<(Loc, usize)> {
         let parts = segments(path.trim());
-        let (mut loc, mut elem, mut holder) = self.first_segment(parts.first()?, ctx)?;
+        let (mut loc, mut elem, mut holder) =
+            self.first_segment(parts.first()?, ctx, skip_parameters)?;
         for part in &parts[1..] {
             let id = match holder.take() {
                 Some(id) => id,
@@ -373,7 +385,12 @@ impl Machine {
     }
 
     // The first segment: `THIS-OBJECT` (no place, only the object), `table.field`, or a name.
-    fn first_segment(&self, part: &str, ctx: usize) -> Option<(Loc, usize, Option<u32>)> {
+    fn first_segment(
+        &self,
+        part: &str,
+        ctx: usize,
+        skip_parameters: bool,
+    ) -> Option<(Loc, usize, Option<u32>)> {
         if part.eq_ignore_ascii_case("THIS-OBJECT") {
             let id = self.stack.get(ctx)?.this?;
             return Some((Loc::Program { source: 0, slot: 0 }, 0, Some(id)));
@@ -383,7 +400,7 @@ impl Machine {
             return Some((loc, 0, None));
         }
         let (name, index) = split_index(part);
-        let loc = self.find_name(name, ctx)?;
+        let loc = self.find_name(name, ctx, skip_parameters)?;
         Some((loc, self.element(index, ctx)?, None))
     }
 

@@ -759,6 +759,28 @@ fn a_local_that_has_the_name_of_a_property_is_not_set() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_name_that_two_rows_of_a_frame_share_is_not_set() {
+    program_case(
+        cases::SHARE_LOCAL,
+        cases::SHARE_LOCAL,
+        cases::SHARE_LOCAL_LINE,
+        cases::a_name_that_two_rows_of_a_frame_share_is_not_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_parameter_that_has_the_name_of_a_variable_is_not_set() {
+    program_case(
+        cases::SHARE_PARAM,
+        cases::SHARE_PARAM,
+        cases::SHARE_PARAM_LINE,
+        cases::a_parameter_that_has_the_name_of_a_variable_is_not_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_handle_opens_as_its_attributes() {
     program_case(
         cases::SETVALS,

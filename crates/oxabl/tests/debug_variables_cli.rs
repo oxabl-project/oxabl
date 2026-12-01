@@ -13,7 +13,8 @@ use common::variable_cases::{
     self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, HIDE, HIDE_LINE, IN_DESCRIBE_LINE,
     IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, READ_HIDE, READ_HIDE_LINE, READ_SHADOW,
     READ_SHADOW_LINE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE, SET_SHADOW_LINE, SET_SUB_LINE,
-    SETVALS, SHARE, SHARE_LINE, VALUES, named, reference_of, scopes, text, variables,
+    SETVALS, SHARE, SHARE_LINE, SHARE_LOCAL, SHARE_LOCAL_LINE, SHARE_PARAM, SHARE_PARAM_LINE,
+    UNREAD, VALUES, named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -697,5 +698,71 @@ fn a_handle_opens_as_its_attributes_and_no_method_is_sent() {
         sent.iter().all(|line| !line.starts_with("assign")),
         "{sent:?}"
     );
+    dap.disconnect();
+}
+
+#[test]
+fn a_name_that_two_rows_of_a_frame_share_is_not_set() {
+    let (mut dap, _project, log) = logged_set_session(SHARE_LOCAL, SHARE_LOCAL, SHARE_LOCAL_LINE);
+    cases::a_name_that_two_rows_of_a_frame_share_is_not_set(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().all(|line| !line.starts_with("assign")),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_parameter_that_has_the_name_of_a_variable_is_not_set() {
+    let (mut dap, _project, log) = logged_set_session(SHARE_PARAM, SHARE_PARAM, SHARE_PARAM_LINE);
+    cases::a_parameter_that_has_the_name_of_a_variable_is_not_set(&mut dap);
+    // Only the caller's `iP` was assigned.
+    let sent = sent_commands(&log);
+    let assigns: Vec<&String> = sent.iter().filter(|l| l.starts_with("assign")).collect();
+    assert_eq!(assigns, ["assign VARIABLE iP = 5"], "{sent:?}");
+    dap.disconnect();
+}
+
+// A set in another frame can leave a method frame that this stop kept with no value for a name
+// (the AVM gives no answer for `display`). The lists of a method run the getters of its object, and
+// a stop reads them once: the frame keeps its lists, and the item shows that it is not read again.
+#[test]
+fn a_set_in_another_frame_never_lists_a_method_frame_again() {
+    let (mut dap, _project, log) = logged_set_session(UNREAD, "Counted.cls", IN_PEEK_LINE);
+    // The stack is known before a set looks at the other frames.
+    assert_eq!(dap.frames()[0].0, "Counted:Peek");
+    let top = scopes(&mut dap, 1);
+    let members = variables(&mut dap, reference_of(&top, "THIS-OBJECT"));
+    // `Hits` is the count that its own getter returns: the list of the frame ran it once.
+    let runs = text(named(&members, "Hits"), "value");
+    assert_eq!(runs, "1", "listing the frame runs the getter: {members:?}");
+    let locals = reference_of(&top, "Locals");
+    assert_eq!(
+        text(named(&variables(&mut dap, locals), "iSeen"), "value"),
+        "0"
+    );
+    // The caller sets its own `iSeen`, which the method lists as a local of its own.
+    let (caller_locals, _) = cases::locals_of(&mut dap, 2);
+    let response = cases::set(&mut dap, caller_locals, "iSeen", "5");
+    assert_eq!(response["success"], true, "{response}");
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+    let next = scopes(&mut dap, 1);
+    let members = variables(&mut dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Hits"), "value"), runs, "{members:?}");
+    assert_eq!(
+        text(
+            named(&variables(&mut dap, reference_of(&next, "Locals")), "iSeen"),
+            "value"
+        ),
+        "(set in another frame; not read again)"
+    );
+    assert_eq!(listed(&log), before, "the method frame was listed again");
     dap.disconnect();
 }

@@ -16,6 +16,7 @@ use super::read::{self, FrameData};
 use super::setvar::{self, Setting};
 use crate::adapter::Adapter;
 use crate::args::{self, SetVariableArguments};
+use crate::session::Session;
 
 impl<W: Write> Adapter<W> {
     pub fn set_variable(&mut self, arguments: &Value) -> Result<Value, String> {
@@ -81,9 +82,12 @@ impl<W: Write> Adapter<W> {
     // The AVM may keep the same storage under a name in another frame (a variable of a program
     // is listed in each of its procedures; a member of an object, in each of its methods). The
     // frames that this stop kept and that list the target are asked for its value: the AVM
-    // answers for its own frame, so the answer is true whether the storage is shared or not. A
-    // frame that gives no value loses its lists, so that the next question reads them again, or
-    // is refused (the lists of a method run getters).
+    // answers for its own frame, so the answer is true whether the storage is shared or not.
+    // A frame that gives no value (a watch closes it, `display` is silent, or another row of the
+    // frame has the name, so `display` could answer for that row) is not read again: the lists of
+    // a method run the getters of its object, and a stop reads them once, so a method frame keeps
+    // its lists and its items show `NOT_READ_AGAIN`; any other frame loses its lists and the next
+    // question reads them again.
     fn refresh_other_frames(
         &mut self,
         frame: usize,
@@ -104,12 +108,18 @@ impl<W: Write> Adapter<W> {
             })
             .collect();
         let names = [target.to_string()];
+        let base = target.find(['[', '.']).map_or(target, |end| &target[..end]);
         for other in others {
             let Ok(session) = self.session() else {
                 return Err("the session has ended".to_string());
             };
-            if session.watches.check(session.vars.frame(other)).is_err() {
-                session.vars.forget_frame(other);
+            let unsafe_to_read = session.watches.check(session.vars.frame(other)).is_err()
+                || session
+                    .vars
+                    .frame(other)
+                    .is_some_and(|data| data.shares_name(base));
+            if unsafe_to_read {
+                give_up(session, other, word, target);
                 continue;
             }
             let answer =
@@ -123,10 +133,20 @@ impl<W: Write> Adapter<W> {
             };
             match answers.value_of(target) {
                 Some(row) => session.vars.patch_value(other, word, target, &row.value),
-                None => session.vars.forget_frame(other),
+                None => give_up(session, other, word, target),
             }
         }
         Ok(())
+    }
+}
+
+// A frame whose value for the target this stop cannot read: a method frame keeps its lists and
+// shows the item as not read again, and any other frame is read again by the next question.
+fn give_up(session: &mut Session, frame: usize, word: Option<AssignKind>, target: &str) {
+    if session.vars.is_method_frame(frame) == Some(false) {
+        session.vars.forget_frame(frame);
+    } else {
+        session.vars.mark_unread(frame, word, target);
     }
 }
 
