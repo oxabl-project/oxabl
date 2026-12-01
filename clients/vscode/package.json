@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Building, compiling and running OpenEdge start the worker command from oxabl.toml, so no build, no compile view and no run happens in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
+      "description": "Building, compiling, running and debugging OpenEdge start the worker command from oxabl.toml, so no build, no compile view, no run and no debug session happens in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
       "restrictedConfigurations": [
         "oxabl.server.path",
         "oxabl.build.args"
@@ -39,11 +39,13 @@
     "onCommand:oxabl.installCli",
     "onCommand:oxabl.installSkill",
     "onCommand:oxabl.run",
+    "onCommand:oxabl.debug",
     "onCommand:oxabl.runStartup",
     "onCommand:oxabl.open.dictionary",
     "onCommand:oxabl.open.editor",
     "onCommand:oxabl.clearRunApprovals",
     "onCommand:oxabl.open.proenv",
+    "onDebugResolve:oxabl",
     "onCommand:oxabl.build",
     "onCommand:oxabl.selectIncluderContext",
     "onCommand:oxabl.showExpandedUnit",
@@ -99,6 +101,11 @@
         "command": "oxabl.run",
         "title": "oxabl: Run Program",
         "icon": "$(play)"
+      },
+      {
+        "command": "oxabl.debug",
+        "title": "oxabl: Debug Program",
+        "icon": "$(debug-alt)"
       },
       {
         "command": "oxabl.runStartup",
@@ -598,6 +605,11 @@
           "command": "oxabl.run",
           "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
           "group": "navigation@1"
+        },
+        {
+          "command": "oxabl.debug",
+          "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
+          "group": "navigation@2"
         }
       ]
     },
@@ -1019,6 +1031,256 @@
         "command": "oxabl.docs.openAtCursor",
         "key": "shift+f1",
         "when": "editorTextFocus && editorLangId == abl"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "oxabl",
+        "label": "oxabl (OpenEdge ABL)",
+        "languages": [
+          "abl"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
+                "default": "${file}"
+              },
+              "class": {
+                "type": "string",
+                "description": "The type name of a class to start with NEW, for example `app.Main`. Exactly one of `program` and `class`."
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The AVM command, as a list. When it is missing, the command comes from [build.workers] and [run] of oxabl.toml. {wrapper} is the wrapper program, {root} the work directory and {propath} the PROPATH, as the AVM sees them. The debugger adds `-debugReady <port> -param <program>` at the end."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory of the AVM process on this machine. Default: the project root.",
+                "default": "${workspaceFolder}"
+              },
+              "root": {
+                "type": "string",
+                "description": "The work directory as the AVM sees it, for {root} in `command`. Default: `cwd`."
+              },
+              "propath": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The PROPATH entries as the AVM sees them. Default: the runtime PROPATH of oxabl.toml. Behind `docker exec`, give the command `-e PROPATH={propath}` (the derived command has it)."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "More variables for the AVM process, on top of those of oxabl.toml."
+              },
+              "wrapperPath": {
+                "type": "string",
+                "description": "Where the debugger writes its wrapper program on this machine. Default: a new private directory of the temporary directory."
+              },
+              "wrapperAvmPath": {
+                "type": "string",
+                "description": "The path of the wrapper as the AVM sees it. Default: `wrapperPath`."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host of the debug port, as this machine reaches it. Default: this machine."
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "The debug port. Default: a free port of this machine. For an AVM in a container, give the port that the container publishes."
+              },
+              "encoding": {
+                "type": "string",
+                "enum": [
+                  "utf-8",
+                  "latin1"
+                ],
+                "default": "utf-8",
+                "description": "The code page of the AVM's stream (`-cpinternal`)."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop before the first statement."
+              },
+              "startTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 60,
+                "description": "How long to wait for the first stop."
+              },
+              "terminateCommand": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The command that kills the AVM by its process id ({pid}) when the debug protocol cannot stop it. Default: `docker exec [-u <user>] <container> kill -KILL {pid}` for a `docker exec` command; none for any other."
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "port"
+            ],
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "The host of the debug port, as this machine reaches it. Default: this machine.",
+                "default": "127.0.0.1"
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "The port that `-debugReady` gave the AVM. The AVM must stop when a client connects (it runs a wrapper that has read its key)."
+              },
+              "encoding": {
+                "type": "string",
+                "enum": [
+                  "utf-8",
+                  "latin1"
+                ],
+                "default": "utf-8",
+                "description": "The code page of the AVM's stream (`-cpinternal`)."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop before the first statement."
+              },
+              "startTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 60,
+                "description": "How long to wait for the first stop."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "oxabl",
+            "request": "launch",
+            "name": "Debug the current program",
+            "program": "${file}"
+          },
+          {
+            "type": "oxabl",
+            "request": "attach",
+            "name": "Attach to an AVM with -debugReady",
+            "host": "127.0.0.1",
+            "port": 9999
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "oxabl: Launch a program",
+            "description": "Debug a procedure with the command of oxabl.toml.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:the current program}",
+              "program": "${2:\\${file}}",
+              "stopOnEntry": false
+            }
+          },
+          {
+            "label": "oxabl: Launch a class",
+            "description": "Debug a class that the AVM starts with NEW. The command comes from oxabl.toml.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a class}",
+              "class": "${2:app.Main}"
+            }
+          },
+          {
+            "label": "oxabl: Launch with a command",
+            "description": "Debug a procedure with a command of your own.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program}",
+              "command": [
+                "${2:_progres}",
+                "-b",
+                "-pf",
+                "${3:connect.pf}",
+                "-p",
+                "{wrapper}"
+              ],
+              "program": "${4:\\${file}}",
+              "cwd": "\\${workspaceFolder}",
+              "propath": [
+                "\\${workspaceFolder}"
+              ]
+            }
+          },
+          {
+            "label": "oxabl: Launch in a container",
+            "description": "Debug a procedure in an AVM that `docker exec` starts.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program} in ${2:container}",
+              "command": [
+                "docker",
+                "exec",
+                "-i",
+                "-e",
+                "PROPATH={propath}",
+                "-w",
+                "{root}",
+                "${2:container}",
+                "_progres",
+                "-b",
+                "-p",
+                "{wrapper}"
+              ],
+              "program": "${3:\\${file}}",
+              "cwd": "\\${workspaceFolder}",
+              "root": "${4:/work}",
+              "propath": [
+                "${4:/work}"
+              ],
+              "terminateCommand": [
+                "docker",
+                "exec",
+                "${2:container}",
+                "kill",
+                "-KILL",
+                "{pid}"
+              ]
+            }
+          },
+          {
+            "label": "oxabl: Attach to an AVM",
+            "description": "Attach to an AVM that runs with -debugReady.",
+            "body": {
+              "type": "oxabl",
+              "request": "attach",
+              "name": "Attach to ${1:an AVM}",
+              "host": "${2:127.0.0.1}",
+              "port": 9999
+            }
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "abl"
       }
     ]
   },

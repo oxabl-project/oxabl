@@ -1,0 +1,253 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as vscode from "vscode";
+
+import { readLaunch, supportsDebugAdapter } from "./cli";
+import {
+  checkConfig,
+  DEFAULT_CONFIG,
+  debugApprovalKey,
+  debugApprovalText,
+  derivedFields,
+  merge,
+  NO_ADAPTER,
+  notDebuggable,
+  parameterFilesOf,
+  PLACEHOLDER_PROGRAM,
+  programFile,
+  targetOf,
+  type CommandSource,
+  type DebugConfig,
+  type Target,
+} from "./debugModel";
+import { Once, type Memory } from "./once";
+import { commandLine, findProjectRoot, hashFiles, runArgs } from "./runModel";
+
+/** What the debugger needs from the extension. */
+export interface DebugDeps {
+  log: vscode.LogOutputChannel;
+  /** The binary that reads the setup of a project and runs the adapter, or `undefined` when there is none. */
+  binary(): string | undefined;
+  /** What the workspace remembers between two windows. */
+  memory: Memory;
+  /** As `RunDeps.settled`: the build of the project in `root` has nothing running or wanted. */
+  settled(root: string): Promise<boolean>;
+}
+
+/** The debug type of the extension, as `contributes.debuggers` names it. */
+export const DEBUG_TYPE = "oxabl";
+
+const hasConfig = (dir: string): boolean => fs.existsSync(path.join(dir, "oxabl.toml"));
+
+/**
+ * The debugger of classic AVM sessions. `oxabl debug-adapter` is the adapter. The extension fills in a
+ * launch configuration from `oxabl run --print-command --json` (the command with the PROPATH, the
+ * `.pf` files and the worker root of `oxabl.toml`), asks before the first launch of a command, as
+ * `oxabl run` does, and starts the adapter with the binary that it already found. A workspace that is
+ * not trusted starts no debugger: the command is code from the folder.
+ */
+export class Debugger implements vscode.DebugConfigurationProvider, vscode.DebugAdapterDescriptorFactory {
+  private readonly approvals: Once;
+
+  constructor(private readonly deps: DebugDeps) {
+    this.approvals = new Once(deps.memory, "debug");
+  }
+
+  register(): vscode.Disposable[] {
+    return [
+      vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, this),
+      vscode.debug.registerDebugAdapterDescriptorFactory(DEBUG_TYPE, this),
+    ];
+  }
+
+  /** Forget every approved debug command. Resolves with how many there were. */
+  forgetApprovals(): Promise<number> {
+    return this.approvals.forget();
+  }
+
+  /** Command `oxabl.debug`: debug the active ABL file. */
+  async debugActiveFile(): Promise<void> {
+    const document = vscode.window.activeTextEditor?.document;
+    if (!document || document.uri.scheme !== "file" || document.languageId !== "abl") {
+      void vscode.window.showInformationMessage("oxabl: open an ABL program to debug it.");
+      return;
+    }
+    const why = notDebuggable(document.uri.fsPath);
+    if (why) {
+      void vscode.window.showInformationMessage(`oxabl: ${why}`);
+      return;
+    }
+    if (!(await this.trusted())) {
+      return;
+    }
+    if (document.isDirty && !(await document.save())) {
+      return;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    await vscode.debug.startDebugging(folder, {
+      type: DEBUG_TYPE,
+      request: "launch",
+      name: `Debug ${path.basename(document.uri.fsPath)}`,
+      program: document.uri.fsPath,
+    });
+  }
+
+  /** F5 with no `launch.json`: debug the active ABL file. */
+  resolveDebugConfiguration(_folder: vscode.WorkspaceFolder | undefined, config: vscode.DebugConfiguration): vscode.ProviderResult<vscode.DebugConfiguration> {
+    if (config.type || config.request || config.name) {
+      return config;
+    }
+    const document = vscode.window.activeTextEditor?.document;
+    if (!document || document.languageId !== "abl") {
+      void vscode.window.showInformationMessage("oxabl: open an ABL program to debug it.");
+      return null;
+    }
+    return { ...DEFAULT_CONFIG };
+  }
+
+  /**
+   * The configuration that the adapter gets. A trust check comes first and starts nothing else. A
+   * configuration with no `command` gets the command of `oxabl.toml`; any command, derived or written
+   * by the person, is approved before it starts.
+   */
+  async resolveDebugConfigurationWithSubstitutedVariables(
+    folder: vscode.WorkspaceFolder | undefined,
+    config: vscode.DebugConfiguration,
+  ): Promise<vscode.DebugConfiguration | null> {
+    if (!(await this.trusted())) {
+      return null;
+    }
+    const problem = checkConfig(config);
+    if (problem) {
+      return this.refuse(problem);
+    }
+    const binary = this.deps.binary();
+    if (!binary) {
+      return this.refuse('the CLI is not installed. Run "oxabl: Install or Update the CLI" first.');
+    }
+    if (!(await supportsDebugAdapter(binary))) {
+      return this.refuse(NO_ADAPTER);
+    }
+    if (config.request === "attach") {
+      return config;
+    }
+    if (config.request !== "launch") {
+      return this.refuse('the launch configuration needs "request": "launch" or "attach".');
+    }
+    const target = targetOf(config);
+    if ("error" in target) {
+      return this.refuse(target.error);
+    }
+    const root = this.rootOf(config, folder);
+    if (!root) {
+      return this.refuse("no oxabl.toml found above this file. Add one with [build.workers] to debug OpenEdge.");
+    }
+    let resolved: DebugConfig;
+    let source: CommandSource;
+    let files: string[];
+    if (Array.isArray(config.command)) {
+      resolved = { ...config, cwd: config.cwd ?? root };
+      source = "launch.json";
+      files = parameterFilesOf(config.command as string[], String(resolved.cwd), String(config.root ?? resolved.cwd));
+    } else {
+      const derived = await this.derive(root, config, target);
+      if (!derived) {
+        return null;
+      }
+      ({ resolved, files } = derived);
+      source = "oxabl.toml";
+    }
+    if (!(await this.approved(root, resolved, source, files))) {
+      return null;
+    }
+    this.deps.log.info(`oxabl debug: ${commandLine({ command: resolved.command as string[], env: (resolved.env as Record<string, string>) ?? {} })}`);
+    return resolved as vscode.DebugConfiguration;
+  }
+
+  createDebugAdapterDescriptor(): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
+    // The configuration provider has checked this. A session that came another way gets the same answer.
+    if (!vscode.workspace.isTrusted) {
+      throw new Error("oxabl: debugging starts the command of oxabl.toml, so it needs a trusted workspace.");
+    }
+    const binary = this.deps.binary();
+    if (!binary) {
+      throw new Error('oxabl: the CLI is not installed. Run "oxabl: Install or Update the CLI" first.');
+    }
+    return new vscode.DebugAdapterExecutable(binary, ["debug-adapter"]);
+  }
+
+  private async trusted(): Promise<boolean> {
+    if (vscode.workspace.isTrusted) {
+      return true;
+    }
+    void vscode.window.showWarningMessage("oxabl: debugging starts the command of oxabl.toml, so it needs a trusted workspace.");
+    return false;
+  }
+
+  /** Tells the person why nothing starts. `null` ends the launch with no second message. */
+  private refuse(message: string): null {
+    this.deps.log.warn(`oxabl debug: ${message}`);
+    void vscode.window.showErrorMessage(`oxabl: ${message}`);
+    return null;
+  }
+
+  /** The project of the program, else of the directory of the configuration, of the active file, or the only project of the window. */
+  private rootOf(config: DebugConfig, folder: vscode.WorkspaceFolder | undefined): string | undefined {
+    const program = typeof config.program === "string" ? programFile(config.program, folder?.uri.fsPath) : undefined;
+    const active = vscode.window.activeTextEditor?.document.uri;
+    const cwd = typeof config.cwd === "string" && path.isAbsolute(config.cwd) ? path.join(config.cwd, "x") : undefined;
+    const candidates = [program, cwd, active?.scheme === "file" ? active.fsPath : undefined, folder ? path.join(folder.uri.fsPath, "x") : undefined];
+    for (const file of candidates) {
+      const root = file && path.isAbsolute(file) ? findProjectRoot(file, hasConfig) : undefined;
+      if (root) {
+        return root;
+      }
+    }
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((one) => one.uri.fsPath).filter(hasConfig);
+    return roots.length === 1 ? roots[0] : undefined;
+  }
+
+  /** The configuration with the command of `oxabl run`, and the `-pf` files it reads; `undefined` when there is none. */
+  private async derive(
+    root: string,
+    config: DebugConfig,
+    target: Target,
+  ): Promise<{ resolved: DebugConfig; files: string[] } | undefined> {
+    const binary = this.deps.binary() as string;
+    if (!(await this.deps.settled(root))) {
+      return undefined;
+    }
+    const file = "program" in target ? programFile(target.program, root) : PLACEHOLDER_PROGRAM;
+    const extra = vscode.workspace.getConfiguration("oxabl.build").get<string[]>("args", []);
+    const { launch, error } = await readLaunch(binary, runArgs(root, extra, { file }, "batch"));
+    if (!launch) {
+      this.refuse(error ?? "oxabl run failed");
+      return undefined;
+    }
+    const derived = derivedFields(launch, target);
+    if ("error" in derived) {
+      this.refuse(derived.error);
+      return undefined;
+    }
+    for (const warning of launch.warnings) {
+      this.deps.log.warn(`oxabl debug: ${warning}`);
+      void vscode.window.showWarningMessage(`oxabl: ${warning}`);
+    }
+    return { resolved: merge(config, derived.fields), files: launch.parameterFiles };
+  }
+
+  /** The first launch of a command asks; the answer holds until the command changes. */
+  private async approved(root: string, config: DebugConfig, source: CommandSource, files: string[]): Promise<boolean> {
+    const key = debugApprovalKey(config, await hashFiles(files));
+    if (this.approvals.shown(root, key)) {
+      return true;
+    }
+    const { message, detail } = debugApprovalText(root, config, source);
+    const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, "Debug");
+    if (choice !== "Debug") {
+      return false;
+    }
+    await this.approvals.mark(root, key);
+    return true;
+  }
+}

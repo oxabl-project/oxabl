@@ -697,6 +697,67 @@ word for an argument with a quote, the wait for Enter). The e2e scenarios `run` 
 `run-untrusted` use `oxabl_fake_avm` as the runtime and read the text of the terminal.
 `crates/oxabl/tests/build_run_cli.rs` tests the CLI.
 
+## Debug
+
+**oxabl: Debug Program** (`oxabl.debug`; the entry next to the play button in the title bar of a `.p`
+or `.w` file, in the same `editor/title/run` menu; F5) debugs a program in a classic AVM session.
+The extension contributes the debug type `oxabl` (`contributes.debuggers`, for the language `abl`),
+with the attributes of a launch and of an attach, the initial configurations and the snippets of
+`launch.json`, and `contributes.breakpoints` for `abl`, so a breakpoint can be set in any ABL file.
+The debugger itself is `oxabl debug-adapter` ([debugger.md](debugger.md)). The extension is a
+`DebugConfigurationProvider` and a `DebugAdapterDescriptorFactory` (`debug.ts`); the rules that need
+no editor are in `debugModel.ts`, which has no `vscode` import, as `runModel.ts` has none.
+
+**The CLI resolves the command, the adapter starts it.** For a launch with no `command`, the
+provider runs `oxabl run --root <root> --print-command --json --mode batch [--config-overlay
+<file>] -- <file>`, the same call as **Run Program** (`readLaunch`), with the mode forced to batch:
+the adapter keeps the standard input of the AVM for its start key, so a character session cannot
+be debugged. It replaces the word that `oxabl run` placed after `-p` (`program_at`) by `{wrapper}`
+and gives the adapter `command`, `cwd`, `propath`, `env` (without `PROPATH`, which the adapter sets
+from `propath`) and `program` (the name as the AVM sees it). A command in which the program is not
+a single word after `-p` (a `[run].command` in another form) gives an error that asks for a
+`command` in `launch.json`, so a wrong word is never replaced. For `docker exec` and `podman exec`
+the provider adds `-e PROPATH={propath}` after `exec`: the variable of the process does not reach
+the container. A class has no `-p` form, so the provider asks `oxabl run` for a placeholder program
+and replaces it by the wrapper. The adapter ends an AVM behind `docker exec` with `kill -KILL`
+(its default terminate command); `terminateCommand` in `launch.json` sets another. The wait for
+the build of the project (`BuildController.settled`) is the same as for a run, because the AVM runs
+the r-code that it finds first.
+
+The configuration of the person wins field by field. `program` is replaced by the name that the AVM
+sees, and `env` adds to the variables of the project. A configuration with a `command` reads nothing
+from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container).
+
+**Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
+configuration provider and the adapter factory refuse, so a session that came by another way (a
+`launch.json` that VS Code runs itself) starts no adapter and no AVM. VS Code asks its own
+question in Restricted Mode too; the extension does not depend on it. Every command that a launch
+starts is approved first, the derived one (the question says `oxabl.toml`) and one that
+`launch.json` gives (it says `launch.json`): the question shows the command, the variables, the
+directory and the terminate command, with the same written-out characters as the run question. The
+key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
+`wrapperAvmPath`, the terminate command and the content of the `-pf` files (the CLI reports
+`parameter_files` for a derived command; for a written one the extension reads the `-pf` words from
+the directory of the AVM). The program is not part of it, and neither is the PROPATH. The kind
+`debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
+debug session. The answers are in the workspace state like those of a run;
+**oxabl: Forget Approved Run Commands** forgets both. An attach starts no command and asks nothing.
+
+**Errors.** One message each, and the launch ends: a binary that has no `oxabl debug-adapter`
+("Update oxabl."), a missing CLI, no `oxabl.toml` above the program, a `command` that is not a list
+of words, an attach with no `port`, a program and a class together, an include file, a class file for
+the command, and an untrusted workspace.
+
+**Tests.** `debugModel.test.ts` (vitest: the derived fields, the docker case, the refused forms, the
+merge, the approval key and text, and the schema of `package.json` against the fields of
+`crates/oxabl_dap/src/args.rs`), `debug.test.ts` (the provider with a stand-in for `vscode` and a script
+for the binary: the question, the refusal, the second program, the changed command and `-pf`, the
+terminate command, an untrusted workspace that runs nothing and asks nothing, an attach, an old
+binary, the adapter descriptor). The e2e scenarios `debug` and `debug-untrusted` run the real
+extension, the real `oxabl debug-adapter` and the fake AVM: launch, stop at a breakpoint, the call
+stack, step into and over, continue to the end and the output in the Debug Console, F5, a
+`launch.json` configuration, Stop (the AVM is gone), and an untrusted workspace.
+
 ## Language model tools
 
 The extension contributes eleven language model tools (`contributes.languageModelTools`, registered with `vscode.lm.registerTool`), so Copilot agent mode and other agents in the editor can ask oxabl. They need VS Code 1.95 or newer, the first version with the stable tool API, so `engines.vscode` is `^1.95.0`.
@@ -788,7 +849,7 @@ extension finds and writes the record at `${XDG_DATA_HOME:-~/.local/share}/oxabl
 
 `capabilities.untrustedWorkspaces` is `limited`. A build runs the worker
 command of `oxabl.toml`, which is code from the folder. Running a program or a tool
-starts it too, so those commands refuse as well. So the build loop
+starts it too, and so does a debug session, so those commands refuse as well. So the build loop
 starts only in a trusted workspace (and when trust is granted,
 `onDidGrantWorkspaceTrust`), and not even `--print-config` runs before that.
 `oxabl.server.path` and `oxabl.build.args` are restricted settings: a folder

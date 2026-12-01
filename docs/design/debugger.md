@@ -433,7 +433,15 @@ The opt-in suite `crates/oxabl/tests/debug_openedge.rs` runs the scenarios on a 
 
 ### Using the adapter
 
-Any DAP client can start `oxabl debug-adapter` as a subprocess that speaks DAP on its standard input and output. The VS Code extension configures it in D5. For Neovim with `nvim-dap`:
+Any DAP client can start `oxabl debug-adapter` as a subprocess that speaks DAP on its standard input and output.
+
+#### VS Code
+
+Install the extension and the `oxabl` binary. Enable debugging for the AVM (`proDebugEnable -enable-all`, once). Set a breakpoint in a `.p` or `.w` file and run **oxabl: Debug Program**, or press F5. The extension reads the command from `oxabl.toml` (`oxabl run --print-command --json --mode batch`: the `[build.workers]` command with its `.pf`, the `env`, the root and the PROPATH), puts `{wrapper}` where the program was, asks before the first launch of the command, and starts `oxabl debug-adapter`. A `launch.json` with `"type": "oxabl"` sets more (`program` or `class`, `command`, `cwd`, `root`, `propath`, `env`, `stopOnEntry`, `terminateCommand`, `host`, `port`, `encoding`, `wrapperPath`, `startTimeoutSeconds`) or attaches (`host`, `port`). A debug session needs a trusted workspace. The settings are in the extension's README and in `docs/design/vscode-extension.md`, "Debug".
+
+#### Neovim
+
+For Neovim with `nvim-dap`, give the adapter the same `launch` arguments (the command is a list; a client that has no `oxabl.toml` reader writes it by hand):
 
 ```lua
 local dap = require("dap")
@@ -463,6 +471,8 @@ dap.configurations.abl = {
 `crates/oxabl/tests/debug_adapter_cli.rs` runs the real `oxabl debug-adapter` over its standard input and output with a test client (`common/dap.rs`) and no editor. The AVM is `oxabl_fake_avm`, started as the `launch` command, or started by the test for an `attach`. The fake (`crates/oxabl_fake_avm/src/debug/`) shares no code with the crate: it runs a small model of ABL (the programs of `crates/oxabl/tests/fixtures/debug`) with `RUN` of internal, external and persistent procedures, `NEW`, `SUPER`, method calls, triggers, `MESSAGE` and `PAUSE`, and it is as strict about the start-up as the AVM is (no stop before the key and two commands, breakpoints cleared at the first stop, error 11823 for an early `cont`, an entry with no trailing blank sets nothing). The tests cover a stop at a breakpoint and the run to the end, stepping over and into `RUN`, persistent procedures, constructors and methods, triggers, a breakpoint that moves, a breakpoint in a file that is not current, a breakpoint set while the program runs, `pause`, `stopOnEntry`, `terminate`, a launch that fails, `attach`, malformed messages, a broken header, and the end of the editor's input. The tests of the end of an AVM run it behind a shell that a kill does not reach, as `docker exec` is, and read the process of the fake from a file: a stop at a breakpoint must end it with no further statement (no output of the next line), a program in a long statement (`FAKE-BLOCK`, a statement that does not read the connection) is ended with the terminate command, an end that cannot be shown is reported, `terminate` during the start fails the launch and sends `terminated`, `disconnect` with `terminateDebuggee: false` leaves the process, a process that exits before it listens fails the launch within seconds, and the output is decoded in the encoding of the launch. The fake runs the program to its end when its client is gone, as the AVM does, and ends at `stop`.
 
 The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targets/dap.rs`): the messages of a stream never depend on where it is cut, and no input panics. `crates/oxabl_dap/tests/robustness.rs` damages requests with a seeded generator in `cargo test`, and a unit test of `framing` reads streams in every piece size. The target never runs the adapter, because a `launch` in its input would start a process.
+
+The VS Code extension runs the same adapter and the same fake in its end-to-end scenarios `debug` and `debug-untrusted` (`clients/vscode/test/e2e/scenarios/debug.mjs`). The fake finds a program that is a name, and not a file, on the PROPATH, as the AVM does (`a_program_given_by_name_is_found_on_the_propath`).
 
 `crates/oxabl/tests/debug_openedge.rs` is the opt-in suite for a real AVM (`#[ignore]`; the variables are in its header and in `docs/overview.md`).
 
@@ -499,7 +509,7 @@ The work is tracked in issue #461.
 | D2 | `oxabl debug-adapter` (`oxabl_dap`): DAP over standard input and output. Launch a program with the wrapper, attach to a `-debugReady` AVM, set breakpoints in `.p`, `.w` and `.cls`, continue, pause, step in, over and out, the call stack. Done. |
 | D3 | Variables, parameters, arrays, buffers and their fields, temp-tables, datasets, object properties with the class hierarchy, watch and evaluate. |
 | D4 | Include files: breakpoints in a `.i` and stops shown in it, through the map of the expanded unit. Path maps for an AVM on another machine or in a container. |
-| D5 | The VS Code extension: `contributes.debuggers`, launch configurations from `oxabl.toml`, end-to-end scenarios against the fake AVM. |
+| D5 | The VS Code extension: `contributes.debuggers`, launch configurations from `oxabl.toml`, end-to-end scenarios against the fake AVM. Done. |
 | D5b | Debug PASOE code in a classic session, with the PROPATH and connections of an agent. |
 | D6 | Conditional breakpoints, set a variable, handles, a stop on `CATCH`, `STOP` or error, several sessions, Windows. |
 

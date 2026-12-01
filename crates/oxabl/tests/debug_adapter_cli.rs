@@ -99,6 +99,26 @@ fn launch_stops_at_a_breakpoint_and_runs_to_the_end() {
     assert!(!Path::new(&project.path("oxabl_debug_wrapper.p")).exists());
 }
 
+// A program that the project gives by name (`RUN VALUE("main.p")`) is found on the PROPATH, as the
+// AVM finds it, and its stop is in the file that it found.
+#[test]
+fn a_program_given_by_name_is_found_on_the_propath() {
+    let project = Project::new();
+    let elsewhere = TempDir::new().expect("a directory");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["program"] = json!("main.p");
+    arguments["cwd"] = json!(elsewhere.path().to_string_lossy());
+    arguments["propath"] = json!([project.dir.path().to_string_lossy()]);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let stop = run_to(&mut dap, &project, "main.p", 16);
+    assert_eq!(stop["reason"], "breakpoint");
+    assert_eq!(stack(&mut dap), [frame("main.p", "main.p", 16)]);
+    dap.disconnect();
+}
+
 #[test]
 fn breakpoints_work_in_a_w_file_and_in_a_class() {
     let project = Project::new();

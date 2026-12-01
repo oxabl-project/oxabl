@@ -75,9 +75,9 @@ export class Runner {
     await this.start(await this.pickRoot(), undefined, "startup procedure");
   }
 
-  /** Command `oxabl.clearRunApprovals`: the next run of each command asks again. */
-  async clearApprovals(): Promise<void> {
-    const count = await this.approvals.forget();
+  /** Command `oxabl.clearRunApprovals`: the next run of each command asks again. `others` forgets what else the person approved, and says how many. */
+  async clearApprovals(others: () => Promise<number> = async () => 0): Promise<void> {
+    const count = (await this.approvals.forget()) + (await others());
     void vscode.window.showInformationMessage(
       count === 0 ? "oxabl: no run command was approved." : `oxabl: forgot ${count} approved run ${count === 1 ? "command" : "commands"}. Each asks again before it runs.`,
     );
