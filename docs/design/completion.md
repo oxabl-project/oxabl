@@ -112,10 +112,10 @@ finds one (`oxabl_daemon::completion::Bases::prewarm`, called by `oxabl_lsp` on
   tokens that the base keeps for its requests). `lex_parse_counts_lsp.rs` counts
   them (2 parses and 3 lexes of the buffer for a client that completes, 1 and
   1 for one that does not). In a release build the analysis takes about 60 ms
-  for 10,000 lines, 85 ms for 24,000, 250 ms for 48,000 and 1.1 s for 100,000
+  for 10,000 lines (25 to 60 ms in two runs), 90 ms for 24,000, 280 ms for 48,000 and 1.1 to 1.3 s for 100,000
   (the first request of a client that asks at once, which makes its own base).
   A text over `MAX_PREWARM_BYTES` (1 MiB, about 40,000 lines) gets no job, so
-  one job costs at most about 0.3 s of CPU. The first request of a larger file
+  one job costs at most about 0.3 s. The first request of a larger file
   makes its own base, as before.
 - **The memory of bases nobody read, and its bound.** A base that no request
   has read stays only for the 4 newest documents (by the order of the opens).

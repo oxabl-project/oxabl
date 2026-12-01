@@ -325,7 +325,7 @@ fn raw_unit(db, buffer) -> Option<Arc<RawUnit>>            // reads buffer.text
 - Completion keeps its own bases (`oxabl_daemon::completion`). A client that
   declares `textDocument.completion` makes one at each open, in the background
   (`docs/design/completion.md`, "The first base"). That is one more parse and
-  two more lexes of the buffer, and one more navigation model (about 60 ms for
+  two more lexes of the buffer, and one more navigation model (25 to 60 ms for
   10,000 lines in a release build). `lex_parse_counts_lsp.rs` counts them
   (2 parses and 3 lexes for a client that completes, with the text of the
   buffer). Bounds: a text over 1 MiB gets no base, and a base that no request
