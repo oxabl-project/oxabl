@@ -62,7 +62,6 @@ pub mod rename;
 pub mod root_watch;
 pub mod server;
 pub mod session;
-#[cfg(unix)]
 pub mod stderr;
 mod subtypes;
 pub mod tools;
