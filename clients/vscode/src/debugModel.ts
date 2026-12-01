@@ -326,13 +326,17 @@ function commandPart(config: DebugConfig, source: CommandSource, exceptAt: numbe
     wrapperAvmPath: config.wrapperAvmPath,
     terminateCommand: config.terminateCommand,
     host: config.host,
+    pathMappings: config.pathMappings,
+    localRoot: config.localRoot,
+    remoteRoot: config.remoteRoot,
     propath: propathMatters(config, source, exceptAt) ? (config.propath ?? []) : undefined,
   };
 }
 
 /**
  * The key of an approval of a debug session: the command, the variables and the directory, the
- * places where the adapter writes, the host it connects to, the terminate command, the PROPATH
+ * places where the adapter writes, the host it connects to, the path map (it changes the file that
+ * the AVM runs for a `program`), the terminate command, the PROPATH
  * when it can change what runs, and the content of the `-pf` files. The program is not part of it
  * (the adapter adds it after the command), so the same command debugs another program with no
  * question. `propathWordAt` is the index that `derivedFields` gave. A key of a debug session never
@@ -361,12 +365,18 @@ export function debugApprovalText(root: string, config: DebugConfig, source: Com
     : isContainerExec(rawCommand)
       ? "\n\nIf the debugger cannot stop the AVM, it runs `kill -KILL` in the container."
       : "";
+  const pairs = Array.isArray(config.pathMappings) ? config.pathMappings : [];
+  const mapped = [
+    ...pairs.map((pair) => `${visible(String(pair?.localRoot))} -> ${visible(String(pair?.remoteRoot))}`),
+    ...(config.localRoot !== undefined || config.remoteRoot !== undefined ? [`${visible(String(config.localRoot))} -> ${visible(String(config.remoteRoot))}`] : []),
+  ];
   const lines = [
     `root (for {root}): ${visible(values.root)}`,
     `wrapperPath (where the debugger writes the wrapper program, on this machine): ${isString(config.wrapperPath) ? visible(config.wrapperPath) : TEMPORARY_WRAPPER}`,
     `wrapperAvmPath (the wrapper for {wrapper}, as the AVM sees it): ${visible(values.wrapper)}`,
     `propath (for {propath}): ${visible(values.propath)}`,
     `host (where the debugger connects): ${isString(config.host) ? visible(config.host) : "127.0.0.1"}`,
+    ...(mapped.length === 0 ? [] : [`path map (this machine -> the AVM, which changes the program that runs): ${mapped.join("; ")}`]),
   ];
   const why = unverified.length === 0 ? "" : `\n\nIt asks again at every launch: ${unverified.map(visible).join(" ")}`;
   return {

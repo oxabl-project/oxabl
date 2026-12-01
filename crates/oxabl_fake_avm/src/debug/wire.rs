@@ -10,13 +10,16 @@ pub struct Breakpoint {
     pub id: u32,
     pub path: String,
     pub line: u32,
+    /// A line of an include after its last statement: the AVM lists it in the coordinates of the
+    /// unit, once for each expansion, and stops at the next statement of the unit.
+    pub tail: bool,
 }
 
-/// `a` and `b` are the same file when they are equal or one ends with the other after a `/`.
+/// `a` and `b` are the same file for a breakpoint when their names are the same with no regard
+/// to case, whatever their directories: the real AVM matched `/other/dir/u3.p` and `U3.P` to
+/// `u3.p`, and a breakpoint in `a/util.i` to `b/util.i`.
 pub fn same_file(a: &str, b: &str) -> bool {
-    let a = a.strip_prefix("./").unwrap_or(a);
-    let b = b.strip_prefix("./").unwrap_or(b);
-    a == b || a.ends_with(&format!("/{b}")) || b.ends_with(&format!("/{a}"))
+    base_name(a).eq_ignore_ascii_case(base_name(b))
 }
 
 /// A number that is stable for a path, like the id of a listing.
@@ -30,7 +33,7 @@ fn listing_id(path: &str) -> u32 {
 }
 
 fn base_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// `MSG_LISTING` for the file of the top frame, with the breakpoints of that file.
@@ -57,20 +60,52 @@ pub fn listing_of_selected(
 }
 
 fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> String {
-    let path = &machine.source(frame.source).path;
+    let source = machine.source(frame.source);
+    let (file, line) = source.origin(frame.line);
+    // A stop in r-code names the debug list as the file of its own lines, and lists no
+    // breakpoint for it.
+    let (shown, title, listed) = match (&source.rcode, file == source.path) {
+        (Some(rcode), true) => match &rcode.listing {
+            Some(listing) => (listing.as_str(), base_name(&rcode.program), false),
+            // No debug list: the AVM names the source, and lists no breakpoint of the unit.
+            None => (file, base_name(&rcode.program), false),
+        },
+        (Some(rcode), false) => (file, base_name(&rcode.program), true),
+        // The title of a class, and of an include in it, is its type name (real AVM).
+        _ => (
+            file,
+            source
+                .class_name
+                .as_deref()
+                .unwrap_or_else(|| base_name(&source.path)),
+            true,
+        ),
+    };
+    // One entry for each place the file is expanded in, as the AVM lists an include.
+    let times = source.expansions_of(file);
     let mine: Vec<&Breakpoint> = breakpoints
         .iter()
-        .filter(|breakpoint| same_file(&breakpoint.path, path))
+        .filter(|breakpoint| listed && same_file(&breakpoint.path, file))
         .collect();
-    let mut text = format!(
-        "MSG_LISTING;{path};{} (LOCAL);{path};{};{};{}",
-        base_name(path),
-        listing_id(path),
-        mine.len(),
-        frame.line
-    );
+    let mut entries: Vec<(u32, u32)> = Vec::new();
     for breakpoint in mine {
-        text.push_str(&format!(";{};{}", breakpoint.line, breakpoint.id));
+        if breakpoint.tail {
+            for (listed, _) in source.tail_places(&breakpoint.path, breakpoint.line) {
+                entries.push((listed, breakpoint.id));
+            }
+        } else {
+            for _ in 0..times {
+                entries.push((breakpoint.line, breakpoint.id));
+            }
+        }
+    }
+    let mut text = format!(
+        "MSG_LISTING;{shown};{title} (LOCAL);{shown};{};{};{line}",
+        listing_id(file),
+        entries.len(),
+    );
+    for (listed, id) in entries {
+        text.push_str(&format!(";{listed};{id}"));
     }
     text.push('\0');
     text
@@ -82,9 +117,13 @@ fn location(machine: &Machine) -> String {
     let frame = machine.top();
     let source = machine.source(frame.source);
     let unit = &source.units[frame.unit];
+    let name = match &source.rcode {
+        Some(rcode) => base_name(&rcode.program),
+        None => base_name(&source.path),
+    };
     match unit.kind {
-        UnitKind::Main => base_name(&source.path).to_string(),
-        _ => format!("{} {}", unit.name, base_name(&source.path)),
+        UnitKind::Main => name.to_string(),
+        _ => format!("{} {name}", unit.name),
     }
 }
 
@@ -119,20 +158,29 @@ pub fn stack(machine: &Machine, wrapper: &str, selected: usize) -> String {
             UnitKind::Main => ("N", "*NO_LABEL*"),
             _ => ("Y", unit.name.as_str()),
         };
-        let program = source.class_name.as_deref().unwrap_or(&source.path);
-        let line_file = source
-            .include_of(frame.line)
-            .unwrap_or_else(|| source.path.clone());
+        let (unit_file, program) = match &source.rcode {
+            Some(rcode) => (
+                rcode.listing.as_deref().unwrap_or(source.path.as_str()),
+                rcode.program.as_str(),
+            ),
+            None => (
+                source.path.as_str(),
+                source.class_name.as_deref().unwrap_or(&source.path),
+            ),
+        };
+        let (file, line) = source.origin(frame.line);
+        let line_file = match &source.rcode {
+            Some(rcode) if file == source.path => rcode.listing.as_deref().unwrap_or(file),
+            _ => file,
+        };
         text.push_str(&format!(
-            "{};{};*LOCAL*;{internal};{};{program};{name};{line_file};{};\n",
+            "{};{};*LOCAL*;{internal};{unit_file};{program};{name};{line_file};{line};\n",
             if depth - 1 - index == selected {
                 "Y"
             } else {
                 "N"
             },
             frame.line,
-            source.path,
-            frame.line
         ));
     }
     text.push_str("\n\0");
@@ -183,9 +231,11 @@ mod tests {
     }
 
     #[test]
-    fn files_match_by_their_tail() {
+    fn files_match_by_their_name_with_no_case() {
         assert!(same_file("/w/a.p", "a.p"));
         assert!(same_file("./a.p", "/w/a.p"));
+        assert!(same_file("/other/dir/U3.P", "/w/u3.p"));
+        assert!(same_file("C:\\w\\sub\\x.i", "/w/x.i"));
         assert!(!same_file("/w/ba.p", "a.p"));
     }
 }

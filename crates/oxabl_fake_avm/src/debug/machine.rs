@@ -12,6 +12,7 @@ use super::data::{Slot, World};
 use super::source::{Source, UnitKind};
 use super::statement::{Arg, ArgMode, Effect, Run, parse};
 use super::val::Val;
+use super::wire::same_file;
 
 #[derive(Debug, Clone)]
 pub struct Frame {
@@ -64,8 +65,8 @@ pub struct Machine {
 impl Machine {
     /// A machine stopped before the first statement of `target`.
     pub fn start(target: &str, propath: Vec<PathBuf>) -> Result<Machine, String> {
-        let source =
-            Source::load(target).ok_or_else(|| format!("{target} was not found. (293)"))?;
+        let source = Source::load(target, &propath)
+            .ok_or_else(|| format!("{target} was not found. (293)"))?;
         let mut world = World::default();
         world.programs.insert(0, Machine::program_slots(&source));
         Ok(Machine {
@@ -90,13 +91,63 @@ impl Machine {
         if let Some(at) = self.sources.iter().position(|source| source.path == path) {
             return Some(at);
         }
-        let source = Source::load(path)?;
+        let source = Source::load(path, &self.propath)?;
         let at = self.sources.len();
         self.world
             .programs
             .insert(at, Machine::program_slots(&source));
         self.sources.push(source);
         Some(at)
+    }
+
+    /// Where the AVM sets a breakpoint that is asked for in `path` at `line`: the file and the
+    /// line in it, which moves to the next line that runs a statement. A file that is known by
+    /// its name counts, whatever its directory. `None` when no file by that name has such a line.
+    /// The flag is set for a line of an include after its last statement: the AVM sets it in the
+    /// unit (`Source::tail_places`).
+    pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32, bool)> {
+        let known = self.sources.iter().find_map(|source| {
+            source
+                .files()
+                .into_iter()
+                .filter(|file| same_file(path, file))
+                // R-code with no debug list has no line of the unit to stop at.
+                .filter(|file| {
+                    !source
+                        .rcode
+                        .as_ref()
+                        .is_some_and(|rcode| rcode.listing.is_none() && *file == source.path)
+                })
+                .find_map(|file| {
+                    match (
+                        source.first_exec_in(file, line),
+                        source.tail_places(file, line).is_empty(),
+                    ) {
+                        (Some(moved), _) => Some((file.to_string(), moved, false)),
+                        (None, false) => Some((file.to_string(), line, true)),
+                        (None, true) => None,
+                    }
+                })
+        });
+        if known.is_some() {
+            return known;
+        }
+        // A file that no program has run yet: an include or a program that the AVM reads when it
+        // is asked.
+        let at = self.resolve_path(path)?;
+        let source = self.source(at);
+        if source
+            .rcode
+            .as_ref()
+            .is_some_and(|rcode| rcode.listing.is_none())
+        {
+            return None;
+        }
+        Some((
+            source.path.clone(),
+            source.first_exec_in(&source.path, line)?,
+            false,
+        ))
     }
 
     /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the
@@ -295,7 +346,9 @@ impl Machine {
         let Some(at) = self.class_source(class) else {
             return false;
         };
-        match self.sources[at].find_unit(class, &[UnitKind::Constructor]) {
+        // The constructor of `pk.Name` is `Name`.
+        let name = class.rsplit('.').next().unwrap_or(class);
+        match self.sources[at].find_unit(name, &[UnitKind::Constructor]) {
             Some(unit) => self.push(at, unit, Some(this), values),
             None => false,
         }

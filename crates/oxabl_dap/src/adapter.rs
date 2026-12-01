@@ -20,9 +20,11 @@ use crate::book::Book;
 use crate::debuggee::{self, Debuggee, Ended};
 use crate::inbound::Inbound;
 use crate::message::{Output, Request, parse_request};
+use crate::pathmap::PathMap;
 use crate::session::{
     RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
 };
+use crate::sources::Sources;
 use crate::stops;
 use crate::vars::{Handles, Watches};
 
@@ -58,6 +60,7 @@ pub struct Starting {
     pub wrapper: Option<String>,
     pub stop_on_entry: bool,
     pub outputs_open: u8,
+    pub sources: Sources,
 }
 
 pub struct Over {
@@ -87,6 +90,8 @@ pub struct Adapter<W: Write> {
     pub keep_debuggee: bool,
     /// The AVM was ended on a request, and the editor was told.
     pub avm_ended: bool,
+    /// The path map of the session, for the paths in the output of the AVM.
+    pub paths: PathMap,
 }
 
 impl<W: Write> Adapter<W> {
@@ -100,6 +105,7 @@ impl<W: Write> Adapter<W> {
             input_failed: false,
             keep_debuggee: false,
             avm_ended: false,
+            paths: PathMap::default(),
         }
     }
 
@@ -173,7 +179,8 @@ impl<W: Write> Adapter<W> {
                 }
             }
         }
-        self.out.output(category, text);
+        let text = self.paths.rewrite_output(text);
+        self.out.output(category, &text);
     }
 
     fn output_closed(&mut self) {
@@ -228,6 +235,7 @@ impl<W: Write> Adapter<W> {
             "terminate" => self.terminate(),
             "configurationDone" => self.configuration_done(),
             "setBreakpoints" => self.set_breakpoints(&request.arguments),
+            "source" => self.source(&request.arguments),
             "setExceptionBreakpoints" => Ok(json!({})),
             "threads" => Ok(json!({"threads": [{"id": 1, "name": "main"}]})),
             "stackTrace" => self.stack_trace(&request.arguments),
@@ -253,9 +261,17 @@ impl<W: Write> Adapter<W> {
 
     fn begin_launch(&mut self, request: &Request) -> Result<Starting, String> {
         self.require_idle()?;
-        let arguments: LaunchArguments = args::read(&request.arguments)?;
+        let mut arguments: LaunchArguments = args::read(&request.arguments)?;
         let encoding = encoding_of(arguments.encoding.as_deref())?;
         let timeout = timeout_of(arguments.start_timeout_seconds)?;
+        let remote_cwd = arguments.root.clone().or_else(|| arguments.cwd.clone());
+        let paths = PathMap::new(&arguments.path_pairs()?, remote_cwd.as_deref())?;
+        // A program named by its path in the editor runs as the AVM names it.
+        if let Some(program) = arguments.program.as_mut() {
+            if let Ok(remote) = paths.to_remote(program) {
+                *program = remote;
+            }
+        }
         let plan = debuggee::plan(&arguments)?;
         let (process, stdin) =
             debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;
@@ -268,6 +284,7 @@ impl<W: Write> Adapter<W> {
             key_to: Some(stdin),
         };
         spawn_start(params, Arc::clone(&cancel), self.sender.clone());
+        self.paths = paths.clone();
         Ok(Starting {
             request: request.clone(),
             cancel,
@@ -275,6 +292,7 @@ impl<W: Write> Adapter<W> {
             wrapper: Some(plan.wrapper_name),
             stop_on_entry: arguments.stop_on_entry,
             outputs_open: 2,
+            sources: Sources::new(paths, arguments.propath.clone()),
         })
     }
 
@@ -289,6 +307,7 @@ impl<W: Write> Adapter<W> {
         self.require_idle()?;
         let arguments: AttachArguments = args::read(&request.arguments)?;
         let port = arguments.port.ok_or("port is missing")?;
+        let paths = PathMap::new(&arguments.path_pairs()?, arguments.root.as_deref())?;
         let params = StartParams {
             host: arguments
                 .host
@@ -301,6 +320,7 @@ impl<W: Write> Adapter<W> {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         spawn_start(params, Arc::clone(&cancel), self.sender.clone());
+        self.paths = paths.clone();
         Ok(Starting {
             request: request.clone(),
             cancel,
@@ -308,6 +328,7 @@ impl<W: Write> Adapter<W> {
             wrapper: None,
             stop_on_entry: arguments.stop_on_entry,
             outputs_open: 0,
+            sources: Sources::new(paths, arguments.propath.clone()),
         })
     }
 
@@ -395,6 +416,7 @@ impl<W: Write> Adapter<W> {
             outputs_open: starting.outputs_open,
             vars: Handles::default(),
             watches: Watches::default(),
+            sources: starting.sources,
         }));
         self.out.respond(&starting.request, Ok(Value::Null));
         // The AVM is stopped at its first stop, so the editor can send its breakpoints now.

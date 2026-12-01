@@ -405,6 +405,13 @@ const FIELD_CLASS: Record<string, { class: "keyed+shown"; changed: Record<string
   wrapperAvmPath: { class: "keyed+shown", changed: { wrapperAvmPath: "/wrapper-avm-changed" }, text: "/wrapper-avm-changed" },
   host: { class: "keyed+shown", changed: { host: "host-changed" }, text: "host-changed" },
   terminateCommand: { class: "keyed+shown", changed: { terminateCommand: ["kill-changed", "{pid}"] }, text: "kill-changed" },
+  pathMappings: {
+    class: "keyed+shown",
+    changed: { pathMappings: [{ localRoot: "/local-changed", remoteRoot: "/remote-changed" }] },
+    text: "/local-changed -> /remote-changed",
+  },
+  localRoot: { class: "keyed+shown", changed: { localRoot: "/single-local-changed", remoteRoot: "/avm" }, text: "/single-local-changed -> /avm" },
+  remoteRoot: { class: "keyed+shown", changed: { localRoot: "/host", remoteRoot: "/single-remote-changed" }, text: "/host -> /single-remote-changed" },
   program: { class: "exempt", reason: "the program is data for the wrapper (-param); the key leaves it out on purpose, so one command debugs many programs" },
   class: { class: "exempt", reason: "the type name is data for the wrapper (-param), like program" },
   port: { class: "exempt", reason: "a number: the port that the debugger connects to on the keyed host" },

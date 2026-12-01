@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::inspect;
 use super::machine::Machine;
+use super::present;
 use super::wire::{self, Breakpoint};
 
 const INPUT_QUEUE: usize = 1024;
@@ -207,14 +208,14 @@ impl Avm {
 
     fn send(&mut self, text: &str) -> Result<(), String> {
         self.wire
-            .write_all(text.as_bytes())
+            .write_all(present::out(text).as_bytes())
             .map_err(|error| error.to_string())
     }
 
     // A closed output does not end the AVM: it runs on with nobody to read it.
     fn print(text: &str) {
         let mut out = std::io::stdout();
-        if writeln!(out, "{text}").is_err() {
+        if writeln!(out, "{}", present::out(text)).is_err() {
             // Nobody reads the output.
         }
         flush_stdout();
@@ -449,17 +450,16 @@ impl Avm {
         for (path, line) in wire::parse_break(command) {
             let id = self.next_id;
             self.next_id += 1;
-            let Some(source) = self.machine.resolve_path(&path) else {
+            let path = present::inn(&path);
+            let Some((file, moved, tail)) = self.machine.place_breakpoint(&path, line) else {
                 continue;
             };
-            let source = self.machine.source(source);
-            if let Some(moved) = source.first_exec_from(line) {
-                self.breakpoints.push(Breakpoint {
-                    id,
-                    path: source.path.clone(),
-                    line: moved,
-                });
-            }
+            self.breakpoints.push(Breakpoint {
+                id,
+                path: file,
+                line: moved,
+                tail,
+            });
         }
     }
 
@@ -504,11 +504,18 @@ impl Avm {
     // Announces a stop when a breakpoint is on the new line or the mode ends here.
     fn stops_here(&mut self, mode: Mode, start_depth: usize) -> Result<bool, String> {
         let frame = self.machine.top().clone();
-        let path = self.machine.source(frame.source).path.clone();
-        let on_breakpoint = self
-            .breakpoints
-            .iter()
-            .any(|bp| bp.line == frame.line && wire::same_file(&bp.path, &path));
+        let (file, line) = {
+            let (file, line) = self.machine.source(frame.source).origin(frame.line);
+            (file.to_string(), line)
+        };
+        let source = self.machine.source(frame.source);
+        let on_breakpoint = self.breakpoints.iter().any(|bp| match bp.tail {
+            false => bp.line == line && wire::same_file(&bp.path, &file),
+            true => source
+                .tail_places(&bp.path, bp.line)
+                .iter()
+                .any(|&(_, stop)| stop == Some(frame.line)),
+        });
         let depth = self.machine.depth();
         let by_mode = match mode {
             Mode::Continue => false,

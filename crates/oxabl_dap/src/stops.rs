@@ -1,9 +1,11 @@
 //! What a stop looks like to the editor: its reason and its call stack.
 
-use oxabl_debug::{StackFrame, Status, StatusKind, Stop};
+use oxabl_debug::breakpoints::same_file;
+use oxabl_debug::{Breakpoint, BreakpointStatus, Listing, StackFrame, Status, StatusKind, Stop};
 use serde_json::{Value, json};
 
 use crate::session::RanBecause;
+use crate::sources::Sources;
 
 /// The `reason` of a `stopped` event.
 ///
@@ -28,6 +30,40 @@ pub fn reason(stop: &Stop, first: bool, pause_requested: bool, ran: RanBecause) 
         (false, RanBecause::Step) => "step",
         (false, RanBecause::Continue) => "breakpoint",
     }
+}
+
+/// Whether a stop on a breakpoint is in a file and at a line that no breakpoint of the table
+/// names. The AVM matches a breakpoint by the name of its file whatever the directory (a
+/// breakpoint in `a/util.i` also stops in `b/util.i`), so such a stop can be the other file's.
+/// A stop in a debug-list file (r-code) says nothing about the source, and is never unrequested:
+/// the caller does not ask for it.
+#[must_use]
+pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
+    let line = stop.listing.stopped_line;
+    !table.iter().any(|breakpoint| {
+        let at = match breakpoint.status {
+            BreakpointStatus::Moved { line, .. } => line,
+            _ => breakpoint.requested_line,
+        };
+        // A breakpoint that the AVM listed with no line that can be trusted may be the cause.
+        let cause = at == line || breakpoint.status == BreakpointStatus::Unclear;
+        cause && same_file(&breakpoint.path, &stop.listing.file)
+    })
+}
+
+/// Whether the listing of a stop is the one of r-code with a debug list: the AVM names the
+/// debug-list file as the file of the unit's own lines, and the r-code as the program in the
+/// title. An include named `.inc` or `.def` has the source program as its title, so it is no
+/// debug list. In r-code an include of such a name has the r-code as its title too, so this says
+/// only that a stop may be in a debug list. The stack has the last word (`sources::is_debug_list`).
+#[must_use]
+pub fn is_debug_list(listing: &Listing) -> bool {
+    let program = listing
+        .title
+        .strip_suffix(" (LOCAL)")
+        .unwrap_or(&listing.title);
+    !has_extension(&listing.file, &[".p", ".w", ".cls", ".i", ".t", ".v"])
+        && has_extension(program, &[".r"])
 }
 
 /// The file name of a path of either kind.
@@ -103,24 +139,27 @@ pub fn method_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> 
 
 /// The frames of a `stackTrace` response, the current one first, with the wrapper left out. The
 /// editor gets the file and the line of the source (the include file inside an include), never
-/// the line of the expanded listing.
+/// the line of the expanded listing. The file is a path of the editor, from the path map.
 #[must_use]
-pub fn frames(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<Value> {
+pub fn frames(
+    rows: &[StackFrame],
+    wrapper: Option<&str>,
+    sources: &mut Sources,
+    editor_files: &[&str],
+) -> Vec<Value> {
     visible(rows, wrapper)
         .enumerate()
         .map(|(position, (_, row))| {
+            // The AVM says line 0 before the first statement.
+            let (source, line) = sources.frame_source(row, editor_files);
             let mut frame = json!({
                 "id": position + 1,
                 "name": frame_name(row),
-                // The AVM says line 0 before the first statement.
-                "line": row.source_line.max(1),
+                "line": line,
                 "column": 1,
             });
-            if !row.source_file.is_empty() {
-                frame["source"] = json!({
-                    "name": file_name(&row.source_file),
-                    "path": row.source_file,
-                });
+            if let Some(source) = source {
+                frame["source"] = source;
             }
             frame
         })
@@ -190,7 +229,12 @@ mod tests {
             row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
             row(true, "/w/Kid.cls", "Kid", "Greet", 14),
         ];
-        let frames = frames(&rows, Some("oxabl_debug_wrapper.p"));
+        let frames = frames(
+            &rows,
+            Some("oxabl_debug_wrapper.p"),
+            &mut Sources::default(),
+            &[],
+        );
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0]["name"], "Kid:Greet");
         assert_eq!(frames[0]["line"], 14);
@@ -225,7 +269,10 @@ mod tests {
             row(true, "/w/Kid.cls", "Kid", "Greet", 14),
         ];
         assert_eq!(visible_indexes(&between, wrapper), [0, 2]);
-        assert_eq!(frames(&between, wrapper).len(), 2);
+        assert_eq!(
+            frames(&between, wrapper, &mut Sources::default(), &[]).len(),
+            2
+        );
     }
 
     #[test]
@@ -271,6 +318,59 @@ mod tests {
     #[test]
     fn line_zero_shows_as_line_one() {
         let rows = vec![row(true, "/w/a.p", "/w/a.p", "*NO_LABEL*", 0)];
-        assert_eq!(frames(&rows, None)[0]["line"], 1);
+        assert_eq!(
+            frames(&rows, None, &mut Sources::default(), &[])[0]["line"],
+            1
+        );
+    }
+
+    fn listing_of(file: &str, title: &str) -> Listing {
+        Listing {
+            file: file.into(),
+            title: title.into(),
+            path: file.into(),
+            id: 1,
+            breakpoints: Vec::new(),
+            stopped_line: 3,
+        }
+    }
+
+    #[test]
+    fn a_debug_list_is_the_listing_of_r_code_and_no_include_with_an_odd_extension() {
+        assert!(is_debug_list(&listing_of(
+            "/w/rc/a.dbg",
+            "/w/rc/a.r (LOCAL)"
+        )));
+        // An include named `.inc`, `.def`, `.ih` or with no extension, in a source program.
+        for file in ["/w/a.inc", "/w/a.def", "/w/a.ih", "/w/a"] {
+            assert!(
+                !is_debug_list(&listing_of(file, "/w/a.p (LOCAL)")),
+                "{file}"
+            );
+        }
+        assert!(!is_debug_list(&listing_of("", "/w/a.p (LOCAL)")));
+        assert!(!is_debug_list(&listing_of("/w/a.p", "/w/a.r (LOCAL)")));
+    }
+
+    #[test]
+    fn a_stop_in_an_include_with_an_odd_extension_is_unrequested_when_no_breakpoint_is_there() {
+        let mut at = stop(Some(StatusKind::Stopped {
+            line: 9,
+            location: "/w/a.p".into(),
+        }));
+        at.listing = listing_of("/w/a.inc", "/w/a.p (LOCAL)");
+        let table = [Breakpoint {
+            path: "/w/b.inc".into(),
+            requested_line: 3,
+            status: BreakpointStatus::Pending,
+        }];
+        assert!(unrequested(&at, &table));
+        // A breakpoint that the AVM listed with no line that can be trusted may be the cause.
+        let unclear = [Breakpoint {
+            path: "/w/a.inc".into(),
+            requested_line: 1,
+            status: BreakpointStatus::Unclear,
+        }];
+        assert!(!unrequested(&at, &unclear));
     }
 }

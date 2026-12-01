@@ -1,0 +1,3 @@
+DEFINE VARIABLE o AS Mv NO-UNDO.
+o = NEW Mv().
+MESSAGE "done".
