@@ -92,6 +92,8 @@ pub struct Adapter<W: Write> {
     pub avm_ended: bool,
     /// The path map of the session, for the paths in the output of the AVM.
     pub paths: PathMap,
+    /// The editor said that it takes the `invalidated` event (`supportsInvalidatedEvent`).
+    pub invalidated_event: bool,
 }
 
 impl<W: Write> Adapter<W> {
@@ -106,6 +108,7 @@ impl<W: Write> Adapter<W> {
             keep_debuggee: false,
             avm_ended: false,
             paths: PathMap::default(),
+            invalidated_event: false,
         }
     }
 
@@ -228,7 +231,10 @@ impl<W: Write> Adapter<W> {
 
     pub fn dispatch(&mut self, request: Request) {
         let result = match request.command.as_str() {
-            "initialize" => Ok(capabilities()),
+            "initialize" => {
+                self.invalidated_event = request.arguments["supportsInvalidatedEvent"] == true;
+                Ok(capabilities())
+            }
             "launch" => return self.launch(request),
             "attach" => return self.attach(request),
             "disconnect" => return self.disconnect(&request),
@@ -250,7 +256,14 @@ impl<W: Write> Adapter<W> {
             "pause" => self.pause(),
             other => Err(format!("{other} is not supported")),
         };
+        // A value that was set can be the value of a variable in another frame too: the editor
+        // asks for the variables again, and gets the lists that the set patched.
+        let changed = request.command == "setVariable" && result.is_ok();
         self.out.respond(&request, result);
+        if changed && self.invalidated_event {
+            self.out
+                .event("invalidated", json!({"areas": ["variables"]}));
+        }
     }
 
     fn launch(&mut self, request: Request) {

@@ -247,9 +247,11 @@ impl<W: Write> Adapter<W> {
                             session.vars.note_data_member(frame, item);
                         }
                         for item in &children.items {
-                            session
-                                .vars
-                                .note_shown(arguments.variables_reference, item.clone());
+                            session.vars.note_shown(
+                                arguments.variables_reference,
+                                frame,
+                                item.clone(),
+                            );
                         }
                         (frame, children)
                     }

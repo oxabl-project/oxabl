@@ -7,7 +7,7 @@
 
 use std::io::Write;
 
-use oxabl_debug::{AssignKind, SessionError, State};
+use oxabl_debug::{AssignKind, SessionError, State, Value as AvmValue};
 use serde_json::{Value, json};
 
 use super::format::display;
@@ -38,6 +38,7 @@ impl<W: Write> Adapter<W> {
         if *word == Some(AssignKind::Field) {
             field_guard(session.vars.frame(frame), target)?;
         }
+        session.watches.check(session.vars.frame(frame))?;
         let answer = read::at_frame(&mut session.client, frame, |client| {
             client.assign(*word, target, &constant)?;
             client.displays(std::slice::from_ref(target))
@@ -49,21 +50,83 @@ impl<W: Write> Adapter<W> {
             }
             Err(error) => return Err(self.fail(error)),
         };
+        let read_back = answers.value_of(target).map(|row| row.value.clone());
+        let value = read_back
+            .clone()
+            .unwrap_or_else(|| AvmValue::Bare(constant.clone()));
+        let shown = display(&value);
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
         };
-        let read_back = answers.value_of(target).map(|row| row.value.clone());
-        let shown = read_back.as_ref().map_or_else(|| constant.clone(), display);
-        session.vars.note_set(
-            arguments.variables_reference,
-            &arguments.name,
-            frame,
-            &shown,
-        );
-        if let Some(value) = &read_back {
-            session.vars.note_set_in_frame(frame, target, value);
+        session.vars.patch_value(frame, *word, target, &value);
+        self.refresh_other_frames(frame, *word, target)?;
+        if read_back.is_none() {
+            self.out.output(
+                "console",
+                &format!(
+                    "{}: set to {constant}, but the AVM gave no value back, so the editor shows \
+                     the value that was typed.\n",
+                    item.name
+                ),
+            );
         }
-        Ok(json!({"value": shown, "type": item.type_text, "variablesReference": 0}))
+        Ok(json!({
+            "value": shown,
+            "type": item.type_text,
+            "variablesReference": 0,
+            "readBack": read_back.is_some(),
+        }))
+    }
+
+    // The AVM may keep the same storage under a name in another frame (a variable of a program
+    // is listed in each of its procedures; a member of an object, in each of its methods). The
+    // frames that this stop kept and that list the target are asked for its value: the AVM
+    // answers for its own frame, so the answer is true whether the storage is shared or not. A
+    // frame that gives no value loses its lists, so that the next question reads them again, or
+    // is refused (the lists of a method run getters).
+    fn refresh_other_frames(
+        &mut self,
+        frame: usize,
+        word: Option<AssignKind>,
+        target: &str,
+    ) -> Result<(), String> {
+        let session = self.session()?;
+        let others: Vec<usize> = session
+            .vars
+            .kept_frames()
+            .into_iter()
+            .filter(|other| {
+                *other != frame
+                    && session
+                        .vars
+                        .frame(*other)
+                        .is_some_and(|data| data.lists(word, target))
+            })
+            .collect();
+        let names = [target.to_string()];
+        for other in others {
+            let Ok(session) = self.session() else {
+                return Err("the session has ended".to_string());
+            };
+            if session.watches.check(session.vars.frame(other)).is_err() {
+                session.vars.forget_frame(other);
+                continue;
+            }
+            let answer =
+                read::at_frame(&mut session.client, other, |client| client.displays(&names));
+            let answers = match answer {
+                Ok(answers) => answers,
+                Err(error) => return Err(self.fail(error)),
+            };
+            let Ok(session) = self.session() else {
+                return Err("the session has ended".to_string());
+            };
+            match answers.value_of(target) {
+                Some(row) => session.vars.patch_value(other, word, target, &row.value),
+                None => session.vars.forget_frame(other),
+            }
+        }
+        Ok(())
     }
 }
 

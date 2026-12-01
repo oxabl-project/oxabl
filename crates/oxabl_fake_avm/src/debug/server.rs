@@ -66,6 +66,19 @@ struct Avm {
     moves: u32,
     refuse_move: Option<u32>,
     refuse_moves_from: Option<u32>,
+    // `FAKE-SILENT-DISPLAY:<name>` makes `display <name>` give no answer, as the AVM does for a
+    // name it fails to read without an error (`display` of a whole array).
+    silent_display: Option<String>,
+}
+
+// The word after a marker in the text of the program.
+fn marker_word(text: &str, marker: &str) -> Option<String> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let word: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '*')
+        .collect();
+    (!word.is_empty()).then_some(word)
 }
 
 // The number after a marker in the text of the program.
@@ -102,6 +115,7 @@ pub fn serve(config: Config) -> Result<(), String> {
         moves: 0,
         refuse_move: marker_number(&text, "FAKE-REFUSE-MOVE:"),
         refuse_moves_from: marker_number(&text, "FAKE-REFUSE-MOVES-FROM:"),
+        silent_display: marker_word(&text, "FAKE-SILENT-DISPLAY:"),
     };
     let result = avm.run();
     // The sockets are shut down, not only dropped: the peer sees the end at once.
@@ -404,6 +418,9 @@ impl Avm {
             }
             ("display", _) => {
                 let rest = command.trim_start()[word.len()..].to_string();
+                if self.silent_display.as_deref() == Some(rest.trim()) {
+                    return Ok(true);
+                }
                 assign::display(machine, ctx, &rest)
             }
             ("up", [_]) => return self.move_frame(true).map(|()| true),

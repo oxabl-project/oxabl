@@ -124,13 +124,31 @@ impl Item {
         item
     }
 
-    /// A local variable of a frame (never a member of `THIS-OBJECT`, so never a property). A
-    /// handle that a local holds opens as its attributes.
+    /// A local variable of a frame (never a member of `THIS-OBJECT`). A handle that a local holds
+    /// opens as its attributes, and only a row that the AVM lists as a variable: a property that
+    /// holds a handle runs its getter when it is read.
     #[must_use]
     pub fn from_local(variable: &Variable) -> Item {
         let mut item = Item::from_variable(variable, "");
-        item.open_handle(&variable.type_name, &variable.value);
+        if variable.kind == MemberKind::Variable {
+            item.open_handle(&variable.type_name, &variable.value);
+        }
         item
+    }
+
+    /// Refuses `setVariable` for the item, and the reads that go through its name (the items of
+    /// an array, the attributes of a handle).
+    pub fn forbid(&mut self, reason: &str) {
+        // A reason that the item already has (its type, a property) stays.
+        if matches!(self.setting, Setting::Allowed { .. }) {
+            self.setting = Setting::refused(reason);
+        }
+        if let Expand::Array { set, .. } = &mut self.expand {
+            *set = None;
+        }
+        if matches!(self.expand, Expand::Handle(_)) {
+            self.expand = Expand::None;
+        }
     }
 
     // A handle that holds an id opens as the attributes of what it names. The caller says that the
@@ -158,14 +176,18 @@ impl Item {
             MemberKind::Property => "property",
             MemberKind::Variable => "data",
         };
-        // `assign` takes a member of `THIS-OBJECT` with no word (`VARIABLE THIS-OBJECT:x` is an
-        // error), and a property would run its setter.
+        // A member of `THIS-OBJECT` is named with its plain name and no word. `THIS-OBJECT:x`
+        // is read in the class of the object, so in a method of a base class it names the
+        // property of a derived class that has the same name, and the AVM runs its setter
+        // (observed on 12.8.9). The plain name is read in the class of the frame. A plain name
+        // that a local or a parameter shares is refused when the scopes are made
+        // (`FrameData::scopes`).
         let word = prefix.is_empty().then_some(AssignKind::Variable);
         item.setting = scalar_setting(
             variable.kind == MemberKind::Variable,
             variable.access == Access::ReadWrite,
             &variable.type_name,
-            &item.expr,
+            &variable.name,
             word,
         );
         if variable.kind == MemberKind::Variable && word.is_some() {
@@ -674,14 +696,15 @@ mod tests {
                 setvar::Kind::Integer
             ))
         );
-        // A member of `THIS-OBJECT` takes no word, and a property is never set.
+        // A member of `THIS-OBJECT` takes no word and its plain name, and a property is never
+        // set.
         let member = Item::from_variable(
             &var("Tag", "CHARACTER", None, 0, Value::Bare("?".into())),
             "THIS-OBJECT:",
         );
         assert_eq!(
             allowed(&member),
-            Some((None, "THIS-OBJECT:Tag".into(), setvar::Kind::Character))
+            Some((None, "Tag".into(), setvar::Kind::Character))
         );
         let mut property = var("Prop", "INTEGER", None, 0, Value::Bare("1".into()));
         property.kind = MemberKind::Property;
@@ -795,6 +818,18 @@ mod tests {
         assert_eq!(
             Item::from_parameter(&parameter).expand,
             Expand::Handle("ipH".into())
+        );
+    }
+
+    #[test]
+    fn a_row_that_the_avm_calls_a_property_never_opens_as_a_handle_whatever_its_place() {
+        let mut property = var("hP", "HANDLE", None, 0, Value::Bare("1002".into()));
+        property.kind = MemberKind::Property;
+        assert_eq!(Item::from_local(&property).expand, Expand::None);
+        let variable = var("hV", "HANDLE", None, 0, Value::Bare("1002".into()));
+        assert_eq!(
+            Item::from_local(&variable).expand,
+            Expand::Handle("hV".into())
         );
     }
 }

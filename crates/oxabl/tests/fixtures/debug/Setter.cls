@@ -13,4 +13,10 @@ CLASS Setter:
         iSeen = 1.
         RETURN iSeen.
     END METHOD.
+
+    METHOD PUBLIC INTEGER Shadow():
+        DEFINE VARIABLE Prop AS INTEGER NO-UNDO.
+        Prop = 3.
+        RETURN Prop.
+    END METHOD.
 END CLASS.

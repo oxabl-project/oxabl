@@ -289,7 +289,7 @@ impl Machine {
             return Some(Loc::Local { frame: ctx, slot });
         }
         if let Some(id) = frame.this {
-            return self.find_member(id, name);
+            return self.find_lexical_member(id, name, frame.source);
         }
         let slots = self.world.programs.get(&frame.source)?;
         let slot = slots
@@ -302,9 +302,30 @@ impl Machine {
     }
 
     fn find_member(&self, id: u32, name: &str) -> Option<Loc> {
+        self.find_member_up_to(id, name, usize::MAX)
+    }
+
+    // A plain name in a method is read in the class of the method: the members of a derived
+    // class are not in its scope (observed on 12.8.9: in a method of a base class, `Tag` was the
+    // base class's own variable while `THIS-OBJECT:Tag` was the property of the derived class).
+    fn find_lexical_member(&self, id: u32, name: &str, source: usize) -> Option<Loc> {
+        let own = self.sources[source].class_name.as_deref().unwrap_or("");
+        let object = self.world.object_index(id)?;
+        let top = self.world.objects[object]
+            .layers
+            .iter()
+            .position(|layer| layer.class.eq_ignore_ascii_case(own))
+            .unwrap_or(usize::MAX);
+        self.find_member_up_to(id, name, top)
+    }
+
+    fn find_member_up_to(&self, id: u32, name: &str, top: usize) -> Option<Loc> {
         let object = self.world.object_index(id)?;
         let layers = &self.world.objects[object].layers;
         for (layer, entry) in layers.iter().enumerate().rev() {
+            if layer > top {
+                continue;
+            }
             if let Some(slot) = entry
                 .slots
                 .iter()

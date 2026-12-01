@@ -100,10 +100,17 @@ fn unquoted(text: &str) -> &str {
         .unwrap_or(text)
 }
 
+// An INT64 holds 19 digits. The text must fit in an `i64`: the AVM refuses what does not fit in
+// an INTEGER (15747), and the adapter does not guess which of the two the value is for.
 fn integer(text: &str) -> Result<String, String> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if digits.is_empty() || digits.len() > 18 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(format!("{text:?} is not a whole number"));
+    let fits = digits.len() <= 40
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && text.parse::<i64>().is_ok();
+    if digits.is_empty() || !fits {
+        return Err(format!(
+            "{text:?} is not a whole number that an INT64 holds"
+        ));
     }
     Ok(text.to_string())
 }
@@ -159,18 +166,19 @@ fn date_time(text: &str) -> Result<String, String> {
     Ok(format!("\"{inner}\""))
 }
 
-// A string, as the Variables view shows it (`"text"`) or as typed bare. The AVM reads `~"` as a
-// quote and `~~` as a tilde, and it drops the `~` of any other pair, so `~n` cannot make a line
-// break: a value with one is refused. A bare text is the characters that were typed.
+// A string, as the Variables view shows it (`"text"`) or as typed bare. One rule: the characters
+// between the quotes are the characters of the value, as they stand. The view writes a line break
+// as `~n` or `~r` and nothing else with a `~`, so a text with `~n` or `~r` in it cannot be told
+// from a line break and is refused: the AVM reads `~n` as the letter `n` and cannot take a line
+// break in an assigned string. The adapter writes the constant for the AVM itself: `~~` for a
+// tilde, `~"` for a quote and `~{` for a brace (the AVM keeps a `{` as a character, but a
+// preprocessor name in a string is a place where it could be read).
 fn character(text: &str) -> Result<String, String> {
-    let characters = match text
+    let characters = text
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
         .filter(|_| text.len() >= 2)
-    {
-        Some(inner) => decode(inner)?,
-        None => text.to_string(),
-    };
+        .unwrap_or(text);
     if let Some(bad) = characters.chars().find(|c| c.is_control()) {
         return Err(format!(
             "the text holds the control character U+{:04X}: the AVM cannot take a line break or a \
@@ -178,47 +186,22 @@ fn character(text: &str) -> Result<String, String> {
             u32::from(bad)
         ));
     }
+    if characters.contains("~n") || characters.contains("~r") {
+        return Err(
+            "the text holds `~n` or `~r`, which the view shows for a line break: the AVM cannot \
+             take a line break in an assigned string"
+                .to_string(),
+        );
+    }
     let mut out = String::with_capacity(characters.len() + 2);
     out.push('"');
     for character in characters.chars() {
-        if character == '"' || character == '~' {
+        if matches!(character, '"' | '~' | '{') {
             out.push('~');
         }
         out.push(character);
     }
     out.push('"');
-    Ok(out)
-}
-
-// The inside of a quoted text as the view shows it: `~~` is a tilde, `~"` a quote, `~n` and `~r`
-// are line breaks (refused), and every other character, a quote included, stands for itself.
-fn decode(inner: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(character) = chars.next() {
-        if character != '~' {
-            out.push(character);
-            continue;
-        }
-        match chars.peek() {
-            Some('~') => {
-                chars.next();
-                out.push('~');
-            }
-            Some('"') => {
-                chars.next();
-                out.push('"');
-            }
-            Some('n' | 'r') => {
-                return Err(
-                    "the text holds a line break (`~n` or `~r`): the AVM cannot take a \
-                            line break in an assigned string"
-                        .to_string(),
-                );
-            }
-            _ => out.push('~'),
-        }
-    }
     Ok(out)
 }
 
@@ -233,6 +216,16 @@ mod tests {
         assert!(constant(Kind::Integer, "4 + 1").is_err());
         assert!(constant(Kind::Integer, "iCount").is_err());
         assert!(constant(Kind::Integer, "0x10").is_err());
+        // An INT64 holds 19 digits; one more does not fit.
+        assert_eq!(
+            constant(Kind::Integer, "9223372036854775807"),
+            Ok("9223372036854775807".to_string())
+        );
+        assert_eq!(
+            constant(Kind::Integer, "-9223372036854775808"),
+            Ok("-9223372036854775808".to_string())
+        );
+        assert!(constant(Kind::Integer, "9223372036854775808").is_err());
         assert_eq!(constant(Kind::Decimal, "-.5"), Ok("-.5".to_string()));
         assert_eq!(constant(Kind::Decimal, "7"), Ok("7".to_string()));
         assert!(constant(Kind::Decimal, "1.5.").is_err());
@@ -280,16 +273,69 @@ mod tests {
             constant(Kind::Character, "a;b = c"),
             Ok("\"a;b = c\"".to_string())
         );
-        // The view shows a quote and a tilde as they are: a value that it showed is accepted.
+        // The characters between the quotes are the characters of the value, and the adapter
+        // escapes a quote, a tilde and a brace for the AVM.
         assert_eq!(
             constant(Kind::Character, "\"q\"uote~x\""),
             Ok("\"q~\"uote~~x\"".to_string())
         );
-        // `~~` is one tilde and `~"` one quote, and they are escaped again for the AVM.
         assert_eq!(
             constant(Kind::Character, "\"a~~b~\"c\""),
-            Ok("\"a~~b~\"c\"".to_string())
+            Ok("\"a~~~~b~~~\"c\"".to_string())
         );
+        assert_eq!(
+            constant(Kind::Character, "{&OPSYS} {x.i}"),
+            Ok("\"~{&OPSYS} ~{x.i}\"".to_string())
+        );
+    }
+
+    // What the AVM makes of a constant that the adapter wrote: the text between the quotes, with
+    // each `~` taking the character that follows it (observed on 12.8.9).
+    fn avm_reads(constant: &str) -> String {
+        let inner = &constant[1..constant.len() - 1];
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(character) = chars.next() {
+            if character == '~' {
+                out.extend(chars.next());
+            } else {
+                out.push(character);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_string_that_the_view_showed_sets_the_same_string_again() {
+        use super::super::format::display;
+        use oxabl_debug::Value;
+        for original in [
+            "plain",
+            "",
+            "a\"b",
+            "\"",
+            "\"quoted\"",
+            "a~~b",
+            "a~b",
+            "~\"",
+            "~",
+            "{&OPSYS}",
+            "a{b",
+            " lead and trail ",
+            "a;b = c",
+            "100%",
+            "é€",
+        ] {
+            let shown = display(&Value::Text(original.to_string()));
+            let sent = constant(Kind::Character, &shown)
+                .unwrap_or_else(|reason| panic!("{original:?} shown as {shown}: {reason}"));
+            assert_eq!(avm_reads(&sent), original, "shown as {shown}");
+        }
+        // A line break is shown as `~n`, and the same text typed is a refused value: setting it
+        // would turn the line break into the letter `n`.
+        let shown = display(&Value::Text("a\nb".to_string()));
+        assert_eq!(shown, "\"a~nb\"");
+        assert!(constant(Kind::Character, &shown).is_err());
     }
 
     #[test]
