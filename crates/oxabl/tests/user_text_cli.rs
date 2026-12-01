@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     "check",
     "format",
     "fix",
@@ -12,6 +12,7 @@ const COMMANDS: [&str; 14] = [
     "schema",
     "explain",
     "build",
+    "run",
     "skill",
     "skill show",
     "skill install",
@@ -66,7 +67,7 @@ fn the_scanner_finds_what_it_is_meant_to_find() {
 fn help_of_every_command_has_no_internal_tags() {
     let top = oxabl(&["--help"]);
     for visible in [
-        "check", "format", "fix", "lsp", "mcp", "schema", "explain", "build", "skill",
+        "check", "format", "fix", "lsp", "mcp", "schema", "explain", "build", "run", "skill",
     ] {
         assert!(top.contains(visible), "{top}");
     }

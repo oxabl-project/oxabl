@@ -53,6 +53,13 @@ impl BuildSettings {
                 under_root(root, key, directory)?;
             }
         }
+        if !config.run.command.is_empty() {
+            crate::worker::command::validate_names(
+                &config.run.command,
+                &crate::launch::RUN_PLACEHOLDERS,
+            )
+            .map_err(|error| BuildError::Usage(format!("[run].command {error}")))?;
+        }
         let excludes = Excludes::new(&build.exclude).map_err(BuildError::Usage)?;
         let sources = &config.workspace.sources;
         let unit_directories = if sources.directories.is_empty() {

@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  warnings: [] as string[],
   spawned: [] as { args: string[]; child: unknown }[],
   /** The setup of every root that `readRootConfig` finds; none removes the root. */
   config: undefined as unknown,
@@ -66,8 +67,14 @@ vi.mock("vscode", () => ({
     createStatusBarItem: item,
     showErrorMessage: () => Promise.resolve(undefined),
     showInformationMessage: () => Promise.resolve(undefined),
-    showWarningMessage: () => Promise.resolve(undefined),
+    showWarningMessage: (text: string) => {
+      state.warnings.push(text);
+      return Promise.resolve(undefined);
+    },
+    withProgress: (_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
+      task({}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) }),
   },
+  ProgressLocation: { Notification: 15 },
   languages: { createDiagnosticCollection: () => ({ set() {}, dispose() {} }) },
   commands: { executeCommand: () => Promise.resolve() },
   workspace: {
@@ -122,7 +129,7 @@ async function waitingCall(recheck?: () => Promise<string | undefined>): Promise
     prepare: async () => "/bin/oxabl",
     binary: () => "/bin/oxabl",
     storageDir: storage,
-    memory: { get: () => undefined, update: async () => undefined },
+    memory: { keys: () => [], get: () => undefined, update: async () => undefined },
   });
   await controller.start();
   await vi.waitFor(() => expect(loopBuild()).toBeDefined());
@@ -145,6 +152,7 @@ beforeEach(() => {
   state.folder = path.join(storage, "project");
   fs.mkdirSync(state.folder);
   state.spawned = [];
+  state.warnings = [];
   state.config = config;
 });
 
@@ -257,5 +265,49 @@ describe("a tool call that waits for the build of the loop", () => {
     expect(await controller.runTool(state.folder, [], token() as never)).toEqual({ kind: "busy" });
 
     loop.end(1);
+  });
+});
+
+describe("a run that waits for the build of the loop", () => {
+  it("starts once the build that is running has ended, and at once for a root with nothing to build", async () => {
+    controller = new BuildController({
+      log: { info() {}, warn() {} } as never,
+      prepare: async () => "/bin/oxabl",
+      binary: () => "/bin/oxabl",
+      storageDir: storage,
+      memory: { keys: () => [], get: () => undefined, update: async () => undefined },
+    });
+    await controller.start();
+    await vi.waitFor(() => expect(loopBuild()).toBeDefined());
+    const loop = loopBuild()!;
+    let ready = false;
+    const settled = controller.settled(state.folder).then((outcome) => {
+      ready = true;
+      return outcome;
+    });
+    await settle();
+    expect(ready).toBe(false);
+
+    loop.end(1);
+    expect(await settled).toBe(true);
+    expect(await controller.settled(state.folder)).toBe(true);
+    expect(await controller.settled("/no/such/root")).toBe(true);
+    expect(state.warnings).toEqual([]);
+  });
+
+  it("gives up after its limit, starts, and says so in a warning", async () => {
+    controller = new BuildController({
+      log: { info() {}, warn() {} } as never,
+      prepare: async () => "/bin/oxabl",
+      binary: () => "/bin/oxabl",
+      storageDir: storage,
+      memory: { keys: () => [], get: () => undefined, update: async () => undefined },
+      runWaitMs: 50,
+    });
+    await controller.start();
+    await vi.waitFor(() => expect(loopBuild()).toBeDefined());
+    expect(await controller.settled(state.folder)).toBe(true);
+    expect(state.warnings).toHaveLength(1);
+    expect(state.warnings[0]).toContain("did not end");
   });
 });

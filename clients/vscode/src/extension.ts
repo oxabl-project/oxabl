@@ -19,6 +19,7 @@ import { InactiveRegions } from "./inactiveRegions";
 import { IncluderContexts } from "./includerContext";
 import { registerLmTools, schemasOf } from "./lmTools";
 import { installRecordPath, isManaged } from "./install";
+import { Runner, TOOLS, type ToolName } from "./run";
 import { SHOW_REFERENCES, readPlaces } from "./referenceLens";
 import { SchemaBrowser } from "./schemaView";
 import { registerSnippets } from "./snippetCompletion";
@@ -30,6 +31,7 @@ let clients: Clients;
 let context: vscode.ExtensionContext;
 let log: vscode.LogOutputChannel;
 let builds: BuildController;
+let runner: Runner;
 let cli: CliManager;
 let includerContexts: IncluderContexts;
 let expandedUnits: ExpandedUnits;
@@ -59,6 +61,15 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     },
     storageDir: context.globalStorageUri.fsPath,
     memory: context.workspaceState,
+  });
+  runner = new Runner({
+    log,
+    binary: () => {
+      const found = resolveBinary();
+      return found.kind === "found" ? found.command : undefined;
+    },
+    memory: context.workspaceState,
+    settled: (root) => builds.settled(root),
   });
   clients = new Clients(log, {
     attach: (client) => inactiveRegions.attach(client),
@@ -106,6 +117,12 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.restartServer", restartServer),
     vscode.commands.registerCommand("oxabl.installCli", () => cli.installOrUpdate()),
     vscode.commands.registerCommand("oxabl.installSkill", installSkillCommand),
+    vscode.commands.registerCommand("oxabl.run", () => runner.runActiveFile()),
+    vscode.commands.registerCommand("oxabl.runStartup", () => runner.runStartup()),
+    vscode.commands.registerCommand("oxabl.clearRunApprovals", () => runner.clearApprovals()),
+    ...(Object.keys(TOOLS) as ToolName[]).map((tool) =>
+      vscode.commands.registerCommand(`oxabl.open.${tool}`, () => runner.openTool(tool)),
+    ),
     vscode.commands.registerCommand("oxabl.build", () => builds.buildNow()),
     vscode.commands.registerCommand("oxabl.cancelBuild", () => builds.cancelBuilds()),
     vscode.commands.registerCommand("oxabl.showBuildLog", () => builds.showLog()),
