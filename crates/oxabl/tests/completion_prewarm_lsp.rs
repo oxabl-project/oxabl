@@ -12,7 +12,12 @@
 //! request made the base first, or `evicted`, when a newer document took its
 //! place) as a job ends, `OXABL-TEST-HOLD:completion.prewarm@<ms>` holds the job
 //! before it analyses, and `OXABL-TEST-PANIC:completion.prewarm` makes it panic
-//! after it claimed the document.
+//! after it claimed the document. A source with
+//! `OXABL-TEST-COUNT:completion.prewarm-events` also logs
+//! `oxabl-test: completion prewarm queued <uri>` and `... held <uri>`, and a
+//! held job ends when the test makes the file `<path>.release`: the tests that
+//! need two held jobs wait for those lines and release the jobs themselves, so
+//! no result depends on how long a machine takes.
 //!
 //! All fixtures are synthetic ABL.
 
@@ -36,6 +41,9 @@ const COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
 const MADE: &str = "oxabl-test: completion base prewarm made";
 const NOT_NEEDED: &str = "oxabl-test: completion base prewarm not needed";
 const EVICTED: &str = "oxabl-test: completion base prewarm evicted";
+const QUEUED: &str = "oxabl-test: completion prewarm queued";
+const HELD: &str = "oxabl-test: completion prewarm held";
+const EVENTS: &str = "/* OXABL-TEST-COUNT:completion.prewarm-events */\n";
 
 /// The marker line, 2,500 procedures of four lines, and `last`: 10,002 lines.
 fn large(marker: &str, last: &str) -> String {
@@ -179,6 +187,76 @@ fn held_file(ms: u32) -> String {
     )
 }
 
+/// A tiny file that logs its progress, with a job that waits until the test
+/// calls [`release`] (or a minute passes, so a failed test leaves no thread).
+fn gated_file() -> String {
+    format!("{EVENTS}{}", held_file(60_000))
+}
+
+/// A tiny file that logs its progress, with a job that does not wait.
+fn logged_file() -> String {
+    format!("{EVENTS}{}", held_file(0))
+}
+
+/// End the hold of the job of `rel`.
+fn release(ws: &Ws, rel: &str) {
+    let mut name = ws.path(rel).into_os_string();
+    name.push(".release");
+    std::fs::write(name, "").unwrap();
+}
+
+/// The name of the document a log line ends with: `d3.p`.
+fn document(line: &str) -> &str {
+    line.rsplit('/').next().unwrap_or(line)
+}
+
+/// The lines of the daemon with `needle` for the document `name`.
+fn lines_of(ws: &Ws, needle: &str, name: &str) -> usize {
+    ws.session
+        .stderr()
+        .lines()
+        .filter(|line| line.contains(needle) && document(line) == name)
+        .count()
+}
+
+/// Wait until the job of `name` logged `needle`.
+#[track_caller]
+fn wait_for_document(ws: &Ws, needle: &str, name: &str) {
+    wait_until(ws, &format!("a `{needle}` line of {name}"), || {
+        lines_of(ws, needle, name) >= 1
+    });
+}
+
+/// The jobs that ended, whether they made a base or found none needed.
+fn outcomes(ws: &Ws) -> usize {
+    lines_with(ws, MADE) + lines_with(ws, NOT_NEEDED)
+}
+
+/// Wait until `count` jobs ended. A job logs its outcome after it kept its
+/// base and dropped the bases it outranked, so no other line follows.
+#[track_caller]
+fn wait_for_outcomes(ws: &Ws, count: usize) {
+    wait_until(ws, &format!("{count} ended jobs"), || outcomes(ws) >= count);
+}
+
+#[track_caller]
+fn wait_until(ws: &Ws, what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done() {
+        let stderr = ws.session.stderr();
+        assert!(
+            !stderr.contains("prewarm failed") && !stderr.contains("refresh failed"),
+            "a job failed before the daemon logged {what}: {stderr}"
+        );
+        assert!(
+            Instant::now() < end,
+            "the daemon never logged {what}: {}",
+            ws.session.stderr()
+        );
+        sleep(Duration::from_millis(20));
+    }
+}
+
 fn change(ws: &mut Ws, rel: &str) {
     ws.change(rel, 2, (2, 0), (2, 0), " ");
 }
@@ -186,37 +264,46 @@ fn change(ws: &mut Ws, rel: &str) {
 #[test]
 fn at_most_two_jobs_run_at_once_and_an_edit_or_a_close_drops_a_waiting_one() {
     let mut ws = Files::config_a(Case::Upper).start();
-    // Two jobs hold their threads for 2.5 s. Three more wait behind them.
-    open(&mut ws, "h1.p", &held_file(2500));
-    open(&mut ws, "h2.p", &held_file(2500));
-    sleep(Duration::from_millis(500));
-    open(&mut ws, "edited.p", &held_file(0));
-    open(&mut ws, "closed.p", &held_file(0));
-    open(&mut ws, "kept.p", &held_file(0));
-    sleep(Duration::from_millis(500));
+    // Two jobs hold their workers until the test lets them go.
+    open(&mut ws, "h1.p", &gated_file());
+    open(&mut ws, "h2.p", &gated_file());
+    wait_for_document(&ws, HELD, "h1.p");
+    wait_for_document(&ws, HELD, "h2.p");
+    // Three more wait behind them. `kept.p` is the oldest, so the newest-first
+    // queue runs it last.
+    open(&mut ws, "kept.p", &logged_file());
+    open(&mut ws, "edited.p", &logged_file());
+    open(&mut ws, "closed.p", &logged_file());
+    wait_until(&ws, "five queued jobs", || lines_with(&ws, QUEUED) >= 5);
     assert_eq!(
-        lines_with(&ws, "oxabl-test: completion base prewarm"),
-        0,
+        lines_with(&ws, HELD),
+        2,
         "a third job ran while two were held: {}",
         ws.session.stderr()
     );
+    assert_eq!(outcomes(&ws), 0, "{}", ws.session.stderr());
 
     change(&mut ws, "edited.p");
-    let closed = file_uri(&ws.path("closed.p"));
-    ws.session.send(json!({
-        "jsonrpc": "2.0", "method": "textDocument/didClose",
-        "params": {"textDocument": {"uri": closed}}
-    }));
+    close(&mut ws, "closed.p");
+    // The answer to a request comes after the server handled both notices.
+    ws.session.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": file_uri(&ws.path("h1.p"))}}),
+    );
 
-    // The two held jobs end, then the job of `kept.p` runs, and no other.
-    wait_for_lines(&ws, MADE, 3);
-    sleep(Duration::from_millis(1000));
+    // One worker goes on, and it takes a job from the end of the queue, so
+    // the job of `kept.p` ends last: any job of an edited or a closed document
+    // would have logged before it.
+    release(&ws, "h1.p");
+    wait_for_document(&ws, MADE, "kept.p");
     assert_eq!(
-        lines_with(&ws, MADE),
-        3,
+        outcomes(&ws),
+        2,
         "the job of an edited or a closed document ran: {}",
         ws.session.stderr()
     );
+    release(&ws, "h2.p");
+    wait_for_outcomes(&ws, 3);
 }
 
 #[test]
@@ -317,22 +404,28 @@ fn a_refresh_that_panics_leaves_the_document_free_to_refresh() {
 fn a_job_of_a_closed_document_keeps_nothing_in_the_one_that_opens_again() {
     let mut ws = Files::config_a(Case::Upper).start();
     // Two held jobs keep both workers, so the reopened document's job waits.
-    open(&mut ws, "h.p", &held_file(3000));
-    open(&mut ws, "a.p", &held_file(800));
-    sleep(Duration::from_millis(400));
+    open(&mut ws, "h.p", &gated_file());
+    open(&mut ws, "a.p", &gated_file());
+    wait_for_document(&ws, HELD, "h.p");
+    wait_for_document(&ws, HELD, "a.p");
     close(&mut ws, "a.p");
-    let text = format!("{COUNT}DEFINE VARIABLE yNew AS INTEGER NO-UNDO.\ny");
+    let text = format!("{EVENTS}{COUNT}DEFINE VARIABLE yNew AS INTEGER NO-UNDO.\ny");
     let cursor = open(&mut ws, "a.p", &text);
+    wait_until(&ws, "the job of the new open", || {
+        lines_of(&ws, QUEUED, "a.p") >= 2
+    });
 
-    // The job of the first open ends at 0.8 s, then the new job runs. It must
-    // make the base of the new text, and not find one of the old text.
-    wait_for_lines(&ws, MADE, 2);
+    // The job of the first open ends, then the new job runs. It must make the
+    // base of the new text, and not find one of the old text.
+    release(&ws, "a.p");
+    wait_for_outcomes(&ws, 2);
     assert_eq!(
         lines_with(&ws, NOT_NEEDED),
         0,
         "the old job filled the slot of the new open: {}",
         ws.session.stderr()
     );
+    assert_eq!(lines_of(&ws, MADE, "a.p"), 2, "{}", ws.session.stderr());
     let answer = ws.complete_at("a.p", cursor, None);
     assert!(!answer.list().incomplete, "{}", answer.summary());
     answer.list().contains(completion::VARIABLE, &["yNew"]);
@@ -341,29 +434,36 @@ fn a_job_of_a_closed_document_keeps_nothing_in_the_one_that_opens_again() {
 #[test]
 fn a_running_job_does_not_stop_the_refresh_of_a_request() {
     let mut ws = Files::config_a(Case::Upper).start();
-    // The job holds its claim for 4 s.
-    let marker = format!("/* OXABL-TEST-HOLD:completion.prewarm@4000 */\n{COUNT}");
-    let text = format!("{marker}DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni");
+    // The job holds its claim until the test lets it go.
+    let text = format!(
+        "{EVENTS}/* OXABL-TEST-HOLD:completion.prewarm@60000 */\n{COUNT}DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni"
+    );
     let cursor = open(&mut ws, "a.p", &text);
+    wait_for_document(&ws, HELD, "a.p");
     // The request makes its own base, an edit makes it stale.
     ws.complete_at("a.p", cursor, None).list();
     ws.change(
         "a.p",
         2,
-        (2, 0),
-        (2, 0),
+        (3, 0),
+        (3, 0),
         "DEFINE VARIABLE iTwo AS INTEGER NO-UNDO.\n",
     );
     let after = Cursor {
         line: cursor.line + 1,
         ..cursor
     };
-    let started = Instant::now();
-    let answer = settled_within(&mut ws, "a.p", after, 3);
+    let answer = settled_within(&mut ws, "a.p", after, 30);
     assert!(
         answer.is_some(),
-        "no refresh ran in {:?} while the job held its claim",
-        started.elapsed()
+        "no refresh ran while the job held its claim: {}",
+        ws.session.stderr()
+    );
+    assert_eq!(
+        outcomes(&ws),
+        0,
+        "the job ended first: {}",
+        ws.session.stderr()
     );
 }
 
@@ -402,25 +502,24 @@ fn after_a_change_of_the_configuration_the_document_used_last_keeps_its_base() {
     for name in names {
         open(&mut ws, &format!("{name}.p"), &held_file(0));
     }
-    // Six unread bases: two go, and the settled state is four.
-    wait_for_lines(&ws, EVICTED, 2);
-    sleep(Duration::from_millis(500));
+    // Six jobs for four places. A job that starts after four newer bases are
+    // kept makes none, so how many bases go depends on the two workers.
+    wait_for_outcomes(&ws, names.len());
     // Each document is the last one used once, and its base must stay while
     // the others queue behind it; the order of a map would drop it for two
     // rounds in six.
     let mut seen = lines_with(&ws, "prewarm");
+    let mut ended = outcomes(&ws);
     let mut case = ("Uppercase", "Lowercase");
     for name in names {
         change(&mut ws, &format!("{name}.p"));
         change_configuration(&mut ws, case.0, case.1);
         case = (case.1, case.0);
-        // Each document gets a line: made, or not needed behind four newer ones.
-        assert!(
-            wait_within(&ws, "prewarm", seen + 6, 20),
-            "{name}: the jobs did not end: {}",
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(500));
+        // Each document gets an outcome line: made, or not needed behind four
+        // newer ones. A job logs it after it kept its base and dropped the
+        // bases it outranked, so the round is whole when all six are there.
+        ended += names.len();
+        wait_for_outcomes(&ws, ended);
         let stderr = ws.session.stderr();
         let round: Vec<&str> = stderr
             .lines()
@@ -492,40 +591,68 @@ fn a_text_over_the_limit_gets_no_job() {
 fn only_the_newest_four_unread_bases_stay() {
     let mut ws = Files::config_a(Case::Upper).start();
     // Two held jobs keep both workers while ten more documents open.
-    open(&mut ws, "d0.p", &held_file(2500));
-    open(&mut ws, "d1.p", &held_file(2500));
-    sleep(Duration::from_millis(500));
+    open(&mut ws, "d0.p", &gated_file());
+    open(&mut ws, "d1.p", &gated_file());
+    wait_for_document(&ws, HELD, "d0.p");
+    wait_for_document(&ws, HELD, "d1.p");
     for n in 2..12 {
-        open(&mut ws, &format!("d{n}.p"), &held_file(0));
+        open(&mut ws, &format!("d{n}.p"), &logged_file());
     }
-    // A ninth job in the queue drops the oldest: d2 and d3 never run. The held
-    // jobs make their bases, then the newest documents do, and a base of an
-    // older document goes when the fifth is kept.
-    wait_for_lines(&ws, EVICTED, 2);
-    sleep(Duration::from_millis(1500));
+    wait_until(&ws, "twelve queued jobs", || lines_with(&ws, QUEUED) >= 12);
+
+    // The queue holds eight: d2 and d3 never run. The newest documents run
+    // first, and the oldest base goes whenever a fifth is kept. Whether a held
+    // job still makes a base, and which of d4 to d7 do, depends on how the two
+    // workers run, and the bound does not.
+    release(&ws, "d0.p");
+    release(&ws, "d1.p");
+    wait_for_outcomes(&ws, 10);
+
     let stderr = ws.session.stderr();
-    let mentions = |name: &str, needle: &str| {
-        stderr
-            .lines()
-            .any(|line| line.contains(needle) && line.contains(&format!("/{name}.p")))
-    };
-    for name in ["d2", "d3"] {
+    assert!(!stderr.contains("prewarm failed"), "{stderr}");
+    let mut unread = 0;
+    let mut kept: std::collections::BTreeMap<&str, i32> = std::collections::BTreeMap::new();
+    for line in stderr.lines() {
+        let step = if line.contains(MADE) {
+            1
+        } else if line.contains(EVICTED) {
+            -1
+        } else {
+            continue;
+        };
+        unread += step;
+        *kept.entry(document(line)).or_default() += step;
+        // The daemon logs an eviction when it happens, and a base only after
+        // it is kept: this count never passes the number of unread bases.
         assert!(
-            !stderr
-                .lines()
-                .any(|line| line.contains("prewarm") && line.contains(&format!("/{name}.p"))),
+            unread <= 4,
+            "{unread} unread bases after `{line}`: {stderr}"
+        );
+    }
+    for name in ["d2.p", "d3.p"] {
+        assert!(
+            !kept.contains_key(name),
             "the job of {name} ran, and the queue holds eight: {stderr}"
         );
     }
-    for name in ["d0", "d1"] {
-        assert!(mentions(name, EVICTED), "{name} kept its base: {stderr}");
-    }
-    for name in ["d8", "d9", "d10", "d11"] {
-        assert!(
-            !mentions(name, EVICTED),
-            "{name} is one of the four newest and lost its base: {stderr}"
+    let stay: Vec<&str> = kept
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        stay,
+        ["d10.p", "d11.p", "d8.p", "d9.p"],
+        "the bases that stay: {stderr}"
+    );
+    // A held job that ends after four newer bases are kept makes none, and
+    // then it has none to lose.
+    for name in ["d0.p", "d1.p"] {
+        assert_eq!(
+            lines_of(&ws, MADE, name),
+            lines_of(&ws, EVICTED, name),
+            "{name} kept its base: {stderr}"
         );
-        assert!(mentions(name, MADE), "{name} made no base: {stderr}");
     }
 }
 

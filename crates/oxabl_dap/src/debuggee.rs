@@ -6,7 +6,7 @@
 //! AVM, and then runs the target. The adapter connects, sends its first commands, and then
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -189,11 +189,27 @@ impl Plan {
     }
 }
 
+// One pass over the argument: a value is copied as it is and never scanned again, so a `root`
+// that holds `{propath}` stays text. The client shows the command the same way.
 fn expand(argument: &str, wrapper: &str, root: &str, propath: &str) -> String {
-    argument
-        .replace("{wrapper}", wrapper)
-        .replace("{root}", root)
-        .replace("{propath}", propath)
+    let mut out = String::with_capacity(argument.len());
+    let mut rest = argument;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (name, value) = [
+            ("{wrapper}", wrapper),
+            ("{root}", root),
+            ("{propath}", propath),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest.starts_with(name))
+        .unwrap_or(("{", "{"));
+        out.push_str(value);
+        rest = &rest[name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 // The options of `docker exec` that take a value in the next argument.
@@ -241,6 +257,11 @@ pub fn default_terminate_command(argv: &[String]) -> Option<Vec<String>> {
 // Makes the directory of the wrapper, or takes the path that the caller named.
 fn wrapper_location(arguments: &LaunchArguments) -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(path) = &arguments.wrapper_path {
+        // The question of the editor shows the path as written: a relative one would be read from
+        // the directory of this process, which the person cannot see.
+        if !Path::new(path).is_absolute() {
+            return Err(format!("wrapperPath must be an absolute path, not {path}"));
+        }
         return Ok((PathBuf::from(path), None));
     }
     let mut last = io::Error::other("no attempt");
@@ -275,18 +296,107 @@ fn make_private_directory(directory: &Path) -> io::Result<()> {
     builder.create(directory)
 }
 
+// Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
+// holding the open.
+#[cfg(unix)]
+fn open_for_check(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_for_check(path: &Path) -> io::Result<File> {
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::other("a link"));
+    }
+    File::open(path)
+}
+
+// Removes the file at a path that the caller named, only when it is an old wrapper of this
+// adapter: a regular file (not a link) with the content of the wrapper. Any other file is not
+// ours, so the launch is refused and the file stays as it was. The file is opened once and read
+// through that descriptor, so a link put there after a check is not followed, and a FIFO or a
+// device cannot hold the adapter or fill its memory.
+fn remove_old_wrapper(path: &Path) -> io::Result<()> {
+    let refuse = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "wrapperPath {} exists and is not a wrapper of this adapter: it is left as it is",
+                path.display()
+            ),
+        )
+    };
+    let file = match open_for_check(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(refuse()),
+    };
+    let size = WRAPPER_SOURCE.len();
+    let is_regular = file.metadata().is_ok_and(|meta| meta.is_file());
+    if !is_regular {
+        return Err(refuse());
+    }
+    let mut content = Vec::with_capacity(size + 1);
+    if file
+        .take(size as u64 + 1)
+        .read_to_end(&mut content)
+        .is_err()
+        || content != WRAPPER_SOURCE.as_bytes()
+    {
+        return Err(refuse());
+    }
+    std::fs::remove_file(path)
+}
+
+// Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
+// writes it, so another user who can write the directory could replace it in between.
+fn unsafe_directory(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("is not owned by you")
+    } else if mode & 0o022 != 0 {
+        Some("can be written by its group or by others")
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(directory)?;
+    let user = rustix::process::geteuid().as_raw();
+    match unsafe_directory(meta.uid(), user, meta.mode()) {
+        Some(why) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the directory {} of wrapperPath {why}: use a directory that only you can write",
+                directory.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn check_wrapper_directory(_directory: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
-// wrapper (or a link): it is removed first, so the write never follows a link.
+// wrapper: it is removed first, so the write never follows a link. The directory of such a path
+// must be one that only the user can write.
 fn write_wrapper(plan: &Plan) -> io::Result<()> {
     if plan.wrapper_dir_made.is_none() {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
+            check_wrapper_directory(directory)?;
         }
-        match std::fs::remove_file(&plan.wrapper_file) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        remove_old_wrapper(&plan.wrapper_file)?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -663,6 +773,33 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_wrapper_path_is_refused() {
+        let mut arguments = launch();
+        arguments.wrapper_path = Some("rel/oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).unwrap_err().contains("absolute"));
+    }
+
+    #[test]
+    fn a_directory_is_safe_only_when_the_user_owns_it_and_no_one_else_writes_it() {
+        assert_eq!(unsafe_directory(1000, 1000, 0o40755), None);
+        assert_eq!(unsafe_directory(1000, 1000, 0o40700), None);
+        assert!(unsafe_directory(0, 1000, 0o40755).is_some_and(|why| why.contains("owned")));
+        assert!(unsafe_directory(1000, 1000, 0o40775).is_some_and(|why| why.contains("group")));
+        assert!(unsafe_directory(1000, 1000, 0o40757).is_some_and(|why| why.contains("others")));
+        assert!(unsafe_directory(1000, 1000, 0o41777).is_some());
+    }
+
+    #[test]
+    fn a_value_is_never_expanded_again() {
+        let mut arguments = launch();
+        arguments.command = vec!["sh".into(), "-c".into(), "{root} {wrapper} {nope} {".into()];
+        arguments.root = Some("{propath}".into());
+        arguments.wrapper_avm_path = Some("{root}".into());
+        let plan = plan(&arguments).unwrap();
+        assert_eq!(plan.argv[2], "{propath} {root} {nope} {");
+    }
+
+    #[test]
     fn the_command_is_expanded_and_the_debug_arguments_are_appended() {
         let plan = plan(&launch()).unwrap();
         assert_eq!(
@@ -842,10 +979,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_wrapper_is_written_to_a_new_file_and_never_through_a_link() {
+    fn a_link_at_the_wrapper_path_is_refused_and_its_target_is_left() {
         let directory = scratch("link");
         let victim = directory.join("victim.txt");
-        std::fs::write(&victim, "precious").unwrap();
+        std::fs::write(&victim, WRAPPER_SOURCE).unwrap();
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::os::unix::fs::symlink(&victim, &wrapper).unwrap();
         let mut arguments = launch();
@@ -854,12 +991,37 @@ mod tests {
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
         let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
-        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
-        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
-        assert!(!std::fs::symlink_metadata(&wrapper).unwrap().is_symlink());
-        process.discard();
+        let error = spawn(&plan, Encoding::Utf8, &sender).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(std::fs::symlink_metadata(&wrapper).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), WRAPPER_SOURCE);
+        std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_file(&victim).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[test]
+    fn an_old_wrapper_is_replaced_and_any_other_file_is_left() {
+        let directory = scratch("old");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
+        let mut arguments = launch();
+        arguments.command = vec!["true".into()];
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        let plan = plan(&arguments).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        process.remove_wrapper();
+        assert!(!wrapper.exists());
+
+        std::fs::write(&wrapper, format!("{WRAPPER_SOURCE}more")).unwrap();
+        assert!(spawn(&plan, Encoding::Utf8, &sender).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&wrapper).unwrap(),
+            format!("{WRAPPER_SOURCE}more")
+        );
+        std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_dir(&directory).unwrap();
     }
 }

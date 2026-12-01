@@ -13,7 +13,7 @@
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
-//! it looks for files that the program runs.
+//! it looks for the program, when it is a name and not a file, and for the files that it runs.
 //!
 //! The fake expands includes (`{name}`, `{name 5}`, `{name &key=value}`, alone on a line, nested)
 //! as the listing of the AVM has them: the lines of the include sit between two blank lines, so
@@ -57,15 +57,32 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .collect();
     // The paths that the AVM is given are in the form that it shows, so a test can name a file
     // as a container or Windows would.
+    let propath: Vec<PathBuf> = propath
+        .iter()
+        .map(|entry| PathBuf::from(present::inn(&entry.to_string_lossy())))
+        .collect();
     server::serve(server::Config {
         port,
-        target: present::inn(target),
+        target: on_propath(&present::inn(target), &propath),
         wrapper: present::inn(wrapper),
-        propath: propath
-            .into_iter()
-            .map(|entry: PathBuf| PathBuf::from(present::inn(&entry.to_string_lossy())))
-            .collect(),
+        propath,
     })
+}
+
+/// The AVM runs a program by its name, and finds it on the PROPATH, as an absolute path. A name
+/// that is a file as it stands, or that no entry holds, is left as it is.
+fn on_propath(target: &str, propath: &[PathBuf]) -> String {
+    if std::path::Path::new(target).exists() {
+        return target.to_string();
+    }
+    propath
+        .iter()
+        .map(|entry| entry.join(target))
+        .find(|candidate| candidate.is_file())
+        .map_or_else(
+            || target.to_string(),
+            |found| found.to_string_lossy().into_owned(),
+        )
 }
 
 fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

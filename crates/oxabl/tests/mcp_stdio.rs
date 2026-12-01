@@ -1372,8 +1372,11 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
     built.workers("count = 1\ncancel_grace = \"1s\"");
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut holder = StopOnDrop::new(built.spawn(&[]));
+    // The worker logs a unit when it starts it, and `slow.p` never ends. Once the
+    // log names it, the build holds the lock and its worker compiles nothing else,
+    // so the log stays quiet after it is cleared. Any other unit may come before.
     let deadline = Instant::now() + Duration::from_secs(60);
-    while built.compiled().is_empty() {
+    while !built.compiled().iter().any(|unit| unit == "slow.p") {
         assert!(Instant::now() < deadline, "the other build never started");
         thread::sleep(Duration::from_millis(25));
     }

@@ -21,6 +21,7 @@ import { InactiveRegions } from "./inactiveRegions";
 import { IncluderContexts } from "./includerContext";
 import { registerLmTools, schemasOf } from "./lmTools";
 import { installRecordPath, isManaged } from "./install";
+import { Debugger } from "./debug";
 import { Runner, TOOLS, type ToolName } from "./run";
 import { SHOW_REFERENCES, readPlaces } from "./referenceLens";
 import { SchemaBrowser } from "./schemaView";
@@ -34,6 +35,7 @@ let context: vscode.ExtensionContext;
 let log: vscode.LogOutputChannel;
 let builds: BuildController;
 let runner: Runner;
+let debuggerOfAbl: Debugger;
 let cli: CliManager;
 let includerContexts: IncluderContexts;
 let expandedUnits: ExpandedUnits;
@@ -66,6 +68,15 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     memory: context.workspaceState,
   });
   runner = new Runner({
+    log,
+    binary: () => {
+      const found = resolveBinary();
+      return found.kind === "found" ? found.command : undefined;
+    },
+    memory: context.workspaceState,
+    settled: (root) => builds.settled(root),
+  });
+  debuggerOfAbl = new Debugger({
     log,
     binary: () => {
       const found = resolveBinary();
@@ -126,7 +137,9 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.installSkill", installSkillCommand),
     vscode.commands.registerCommand("oxabl.run", () => runner.runActiveFile()),
     vscode.commands.registerCommand("oxabl.runStartup", () => runner.runStartup()),
-    vscode.commands.registerCommand("oxabl.clearRunApprovals", () => runner.clearApprovals()),
+    vscode.commands.registerCommand("oxabl.debug", () => debuggerOfAbl.debugActiveFile()),
+    ...debuggerOfAbl.register(),
+    vscode.commands.registerCommand("oxabl.clearRunApprovals", () => runner.clearApprovals(() => debuggerOfAbl.forgetApprovals())),
     ...(Object.keys(TOOLS) as ToolName[]).map((tool) =>
       vscode.commands.registerCommand(`oxabl.open.${tool}`, () => runner.openTool(tool)),
     ),

@@ -47,9 +47,13 @@ fn write(root: &Path, relative: &str, text: &str) {
 
 /// The lines the wrapper prints and the code it exits with.
 fn wrapper(root: &Path) -> (i32, Vec<String>, String) {
+    wrapper_script(Path::new(SCRIPT), root)
+}
+
+fn wrapper_script(script: &Path, root: &Path) -> (i32, Vec<String>, String) {
     let mut command = Command::new("bash");
     command
-        .arg(SCRIPT)
+        .arg(script)
         .arg(env!("CARGO_BIN_EXE_oxabl"))
         .arg(root)
         .arg(fake_avm())
@@ -110,6 +114,30 @@ fn a_second_run_of_the_wrapper_compiles_nothing() {
         !lines.iter().any(|l| l.starts_with("finished")),
         "{lines:#?}"
     );
+}
+
+/// The wrapper reads the events after `oxabl build` has exited: a build that
+/// compiles nothing ends before a slow reader looks at its first line.
+#[test]
+fn a_wrapper_that_reads_late_still_gets_every_event_of_a_build_that_has_ended() {
+    let dir = workspace();
+    wrapper(dir.path());
+    let script = fs::read_to_string(SCRIPT).unwrap();
+    let loop_start = "while IFS= read -r line";
+    assert_eq!(script.matches(loop_start).count(), 1, "the read loop moved");
+    let slow = script.replace(loop_start, &format!("sleep 2\n{loop_start}"));
+    let slow_path = dir.path().join("slow_acme_build.sh");
+    fs::write(&slow_path, slow).unwrap();
+
+    let (code, lines, errors) = wrapper_script(&slow_path, dir.path());
+
+    assert_eq!(code, 0, "{lines:?}\n{errors}");
+    assert_eq!(lines.first().unwrap(), "rebuild 0");
+    assert!(
+        lines.iter().any(|l| l == "summary compiled=0 failed=0"),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().any(|l| l == "oxabl exit 0"), "{lines:#?}");
 }
 
 #[test]

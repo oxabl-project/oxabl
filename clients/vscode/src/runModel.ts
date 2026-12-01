@@ -112,7 +112,7 @@ function envWord(name: string, value: string): string {
 }
 
 /** The command as a person reads it: the variables it adds, then the program and its arguments. */
-export function commandLine(launch: Launch): string {
+export function commandLine(launch: Pick<Launch, "command" | "env">): string {
   const env = Object.entries(launch.env).map(([name, value]) => envWord(name, value));
   return [...env, ...launch.command.map(shellWord)].join(" ");
 }
@@ -190,9 +190,12 @@ export function overlayArgs(extra: string[]): string[] {
   return kept;
 }
 
-/** The arguments of `oxabl run` for a program, the startup procedure (no file) or a tool. */
-export function runArgs(root: string, extra: string[], what: { file: string } | { tool: string } | undefined): string[] {
+/** The arguments of `oxabl run` for a program, the startup procedure (no file) or a tool. `mode` overrides `[run].mode`. */
+export function runArgs(root: string, extra: string[], what: { file: string } | { tool: string } | undefined, mode?: string): string[] {
   const args = ["run", "--root", root, "--print-command", "--json", ...overlayArgs(extra)];
+  if (mode) {
+    args.push("--mode", mode);
+  }
   if (what && "tool" in what) {
     args.push("--tool", what.tool);
   } else if (what) {
