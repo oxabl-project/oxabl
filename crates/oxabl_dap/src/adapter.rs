@@ -7,6 +7,7 @@
 //! editor waits at most that long.
 
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -20,6 +21,7 @@ use crate::book::Book;
 use crate::debuggee::{self, Debuggee, Ended};
 use crate::inbound::Inbound;
 use crate::message::{Output, Request, parse_request};
+use crate::pasoe;
 use crate::pathmap::PathMap;
 use crate::session::{
     RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
@@ -272,7 +274,8 @@ impl<W: Write> Adapter<W> {
                 *program = remote;
             }
         }
-        let mut plan = debuggee::plan(&arguments)?;
+        let startup = self.apply_pasoe(&mut arguments)?;
+        let mut plan = debuggee::plan_with(&arguments, &startup)?;
         match plan.claim_named_port() {
             Ok(Some(warning)) => self.out.output("console", &warning),
             Ok(None) => {}
@@ -302,6 +305,32 @@ impl<W: Write> Adapter<W> {
             outputs_open: 2,
             sources: Sources::new(paths, arguments.propath.clone()),
         })
+    }
+
+    // Reads the agent that the launch names, puts its PROPATH after the entries of the launch and
+    // gives its startup words. Tells the editor what was read.
+    fn apply_pasoe(&mut self, arguments: &mut LaunchArguments) -> Result<Vec<String>, String> {
+        let Some(pasoe) = arguments.pasoe.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let request = pasoe::Request {
+            instance: Path::new(&pasoe.instance),
+            application: &pasoe.application,
+            avm_instance: pasoe.avm_instance.as_deref(),
+            variables: &pasoe.variables,
+            expect_sha256: pasoe.expect_sha256.as_deref(),
+        };
+        let agent = pasoe::resolve(&request)?;
+        self.out.output("console", &pasoe_summary(&agent));
+        if arguments
+            .command
+            .iter()
+            .any(|word| word == "-db" || word == "-pf")
+        {
+            self.out.output("console", COMMAND_CONNECTS);
+        }
+        arguments.propath.extend(agent.propath.iter().cloned());
+        Ok(agent.startup)
     }
 
     fn attach(&mut self, request: Request) {
@@ -653,4 +682,31 @@ fn capabilities() -> Value {
         "supportsStepBack": false,
         "exceptionBreakpointFilters": []
     })
+}
+
+// The AVM keeps the first connection of a database and gives only a warning (1012) for a second
+// `-db` of the same name, so the command's connection would shadow the agent's.
+const COMMAND_CONNECTS: &str = "oxabl: the command also has -db or -pf words, and they come before \
+    the agent's. The AVM keeps the first connection of a database and only warns about the \
+    second, so the command's connection wins over the agent's.\n";
+
+// What the editor is told about the agent that a launch read. A `-pf` file that this machine
+// cannot read is counted: its connections are not in the number of connections found.
+fn pasoe_summary(agent: &pasoe::Agent) -> String {
+    let unread = agent
+        .parameter_files
+        .iter()
+        .filter(|file| !file.readable)
+        .count();
+    format!(
+        "oxabl: the agent of {} in {}: PROPATH of {} entries ({}), {} startup words ({}), \
+         {} database connections found, {unread} -pf files not read here\n",
+        agent.application,
+        agent.file,
+        agent.propath.len(),
+        agent.propath_from,
+        agent.startup.len(),
+        agent.startup_from.as_deref().unwrap_or("none"),
+        agent.connections.len()
+    )
 }

@@ -1125,6 +1125,41 @@
                 "default": 60,
                 "description": "How long to wait for the first stop."
               },
+              "pasoe": {
+                "type": "object",
+                "required": [
+                  "instance",
+                  "application"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "instance": {
+                    "type": "string",
+                    "description": "The directory of the PASOE instance on this machine. The debugger reads `conf/openedge.properties` in it. It only reads: it never starts, stops or changes the instance."
+                  },
+                  "application": {
+                    "type": "string",
+                    "description": "The ABL application of the instance, a name of `applications` in the `[AppServer]` section."
+                  },
+                  "avmInstance": {
+                    "type": "string",
+                    "description": "The instance directory as the AVM sees it, for `${CATALINA_BASE}` and `${catalina.base}`. Default: `instance`."
+                  },
+                  "variables": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Values for the `${NAME}` references of the file that the debugger cannot know (it reads no environment). A reference with no value stops the launch."
+                  },
+                  "expectSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "The SHA-256 of `openedge.properties` that was approved. The extension sets it after its question; the launch fails when the file has another hash."
+                  }
+                },
+                "description": "Run with the PROPATH, the startup parameters (`agentStartupParam`, with its `-pf` files and `-db` connections) and the database connections of the agent of an ABL application of a PASOE instance, read from `openedge.properties`. The entries of `propath` go in front of the agent's PROPATH. The `-pf` and `-db` words of a command that comes from `oxabl.toml` are left out, because the agent connects the databases. In a `command` of this file they stay: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins. It does not attach to the agent."
+              },
               "terminateCommand": {
                 "type": "array",
                 "items": {
@@ -1299,6 +1334,20 @@
               "propath": [
                 "\\${workspaceFolder}"
               ]
+            }
+          },
+          {
+            "label": "oxabl: Launch with the agent of a PASOE instance",
+            "description": "Debug a procedure in a classic AVM with the PROPATH and database connections of a PASOE agent.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program} with the ${2:erp} agent",
+              "program": "${3:\\${file}}",
+              "pasoe": {
+                "instance": "${4:/path/to/instance}",
+                "application": "${2:erp}"
+              }
             }
           },
           {

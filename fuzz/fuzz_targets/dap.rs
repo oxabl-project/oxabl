@@ -9,6 +9,8 @@ use oxabl_dap::args::{
 };
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::pasoe::words::{self, Variables, WORD_BYTES_MAX, WORDS_MAX};
+use oxabl_dap::pasoe::{params, properties};
 use oxabl_dap::pathmap::PathMap;
 use oxabl_dap::rules::{Reference, Rule, Scope, Val, decide};
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
@@ -96,6 +98,32 @@ fuzz_target!(|data: &[u8]| {
             if let Ok(Some(rule)) = Rule::parse(one.0, one.1, one.2) {
                 let mut hits = 0;
                 drop(decide(&rule, &mut hits, &mut Anything));
+            }
+        }
+    }
+
+    // The reader of `openedge.properties` and its words never panic, and keep to their limits.
+    if let Ok(read) = properties::parse(&text) {
+        let launch = std::collections::BTreeMap::new();
+        let variables = Variables {
+            instance: "/instance",
+            launch: &launch,
+        };
+        for section in &read.sections {
+            for entry in &section.entries {
+                if let Ok(cut) = params::cut_comment(&entry.value) {
+                    assert!(entry.value.starts_with(cut));
+                }
+                if let Ok(split) = words::split(&entry.value) {
+                    assert!(split.len() <= WORDS_MAX);
+                    for word in &split {
+                        if let Ok(expanded) =
+                            words::expand(word, &variables, words::Place::Word, &mut Vec::new())
+                        {
+                            assert!(expanded.len() <= WORD_BYTES_MAX);
+                        }
+                    }
+                }
             }
         }
     }

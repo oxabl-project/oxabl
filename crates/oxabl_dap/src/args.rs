@@ -24,8 +24,13 @@ pub struct LaunchArguments {
     pub cwd: Option<String>,
     /// The work directory as the AVM sees it, for `{root}`. Default: `cwd`.
     pub root: Option<String>,
+    /// Entries of the PROPATH, as the AVM names them. With `pasoe`, they go in front of the
+    /// PROPATH of the agent.
     pub propath: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Run with the PROPATH, the startup parameters and the database connections of the agent of
+    /// a PASOE instance, read from its `openedge.properties`.
+    pub pasoe: Option<PasoeArguments>,
     /// Where the adapter writes the wrapper program, on this machine. Default: a new directory
     /// in the temporary directory.
     pub wrapper_path: Option<String>,
@@ -51,6 +56,25 @@ pub struct LaunchArguments {
     pub path_mappings: Vec<PathMapping>,
     pub local_root: Option<String>,
     pub remote_root: Option<String>,
+}
+
+/// The agent of a PASOE instance whose settings a launch takes (`docs/design/debugger.md`, "PASOE
+/// code in a classic session"). A field that is not here is an error: the reader names it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasoeArguments {
+    /// The instance directory on this machine. The file is `conf/openedge.properties` in it.
+    pub instance: String,
+    /// The ABL application, a name of `applications` in the section `[AppServer]`.
+    pub application: String,
+    /// The instance directory as the AVM sees it (`${CATALINA_BASE}`). Default: `instance`.
+    pub avm_instance: Option<String>,
+    /// Values for the `${NAME}` references of the file that the reader cannot know.
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+    /// The SHA-256 of `openedge.properties` that the person approved. A client that asks before it
+    /// launches sets it, and the launch fails when the file has changed since.
+    pub expect_sha256: Option<String>,
 }
 
 /// One pair of the path map: a directory of the editor and the same directory as the AVM sees it.

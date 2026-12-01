@@ -20,6 +20,7 @@ pub mod debuggee;
 pub mod framing;
 pub mod inbound;
 pub mod message;
+pub mod pasoe;
 pub mod pathmap;
 pub mod ports;
 mod requests;

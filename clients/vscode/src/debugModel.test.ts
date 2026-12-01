@@ -18,6 +18,10 @@ import {
   MAX_PARAMETER_FILES,
   nestedParameterFiles,
   parameterFileClosure,
+  parsePasoeAgent,
+  readPasoeArgs,
+  type PasoeAgent,
+  withAgent,
   notDebuggable,
   parameterFilesOf,
   programFile,
@@ -83,6 +87,28 @@ describe("derivedFields", () => {
     expect(propathWordOf(derivedFields(launch, { program: "a.p" }))).toBeUndefined();
     // No PROPATH, no word.
     expect(propathWordOf(derivedFields({ ...docker, propath: [] }, { program: "a.p" }))).toBeUndefined();
+  });
+
+  it("leaves the -pf and -db words of the command out when an agent connects the databases, and says which", () => {
+    const withDb = {
+      ...launch,
+      command: ["_progres", "-b", "-db", "a", "-H", "h", "-S", "1", "-1", "-pf", "/w/db.pf", "-db", "b", "-s", "5", "-p", "a.p"],
+      programAt: [16],
+    };
+    const derived = derivedFields(withDb, { program: "a.p" }, true);
+    if ("error" in derived) {
+      throw new Error(derived.error);
+    }
+    expect(derived.fields.command).toEqual(["_progres", "-b", "-s", "5", "-p", "{wrapper}"]);
+    expect(derived.dropped).toEqual(["-db a -H h -S 1 -1", "-pf /w/db.pf", "-db b"]);
+    // Without an agent the command is as oxabl run gave it.
+    const plain = derivedFields(withDb, { program: "a.p" });
+    expect("error" in plain ? [] : plain.dropped).toEqual([]);
+    expect(fieldsOf(plain).command).toContain("-pf");
+    // Behind docker exec the {propath} word is added after the drop, at the same place.
+    const docker = { ...launch, command: ["docker", "exec", "-i", "dev", "_progres", "-pf", "/w/db.pf", "-p", "a.p"], programAt: [8] };
+    const behind = derivedFields(docker, { program: "a.p" }, true);
+    expect("error" in behind ? [] : behind.fields.command).toEqual(["docker", "exec", "-e", "PROPATH={propath}", "-i", "dev", "_progres", "-p", "{wrapper}"]);
   });
 
   it("refuses a command in which the program is not where oxabl run put it after -p", () => {
@@ -412,6 +438,11 @@ const FIELD_CLASS: Record<string, { class: "keyed+shown"; changed: Record<string
   },
   localRoot: { class: "keyed+shown", changed: { localRoot: "/single-local-changed", remoteRoot: "/avm" }, text: "/single-local-changed -> /avm" },
   remoteRoot: { class: "keyed+shown", changed: { localRoot: "/host", remoteRoot: "/single-remote-changed" }, text: "/host -> /single-remote-changed" },
+  pasoe: {
+    class: "keyed+shown",
+    changed: { pasoe: { instance: "/pasoe-instance-changed", application: "erp" } },
+    text: "/pasoe-instance-changed",
+  },
   program: { class: "exempt", reason: "the program is data for the wrapper (-param); the key leaves it out on purpose, so one command debugs many programs" },
   class: { class: "exempt", reason: "the type name is data for the wrapper (-param), like program" },
   port: { class: "exempt", reason: "a number: the port that the debugger connects to on the keyed host" },
@@ -500,5 +531,122 @@ describe("the launch schema of package.json", () => {
         expect(["type", "request", "name", ...known], `${String(body.name)}: ${key}`).toContain(key);
       }
     }
+  });
+});
+
+const agent: PasoeAgent = {
+  file: "/psc/wrk/erp/conf/openedge.properties",
+  fileSha256: "a".repeat(64),
+  application: "erp",
+  sessionManager: "erp",
+  sections: [{ name: "AppServer.Agent.erp", line: 9 }],
+  propath: ["/code/ng", "/code/main"],
+  propathFrom: "[AppServer.Agent.erp] line 9",
+  startupParameters: ["-T", "/tmp", "-pf", "/psc/wrk/erp-connect.pf", "-U", "me", "-P", "****"],
+  startupFrom: "[AppServer.SessMgr.erp] line 4",
+  parameterFiles: [{ path: "/psc/wrk/erp-connect.pf", readable: false, why: "cannot open it: No such file or directory" }],
+  connections: [{ text: "-db main -H dbhost -S 1000", source: "agentStartupParam" }],
+  variables: [{ name: "CATALINA_BASE", value: "/psc/wrk/erp", from: "instance" }],
+  workDir: "/code",
+  notes: ["line 77: not understood: stray words"],
+};
+
+describe("the pasoe field", () => {
+  const ok = { type: "oxabl", request: "launch", pasoe: { instance: "/psc/wrk/erp", application: "erp" } };
+
+  it("is checked: an absolute instance, an application, known fields, text variables, and a launch only", () => {
+    expect(checkConfig(ok)).toBeUndefined();
+    expect(checkConfig({ ...ok, pasoe: { ...ok.pasoe, avmInstance: "/x", variables: { DLC: "/dlc" }, expectSha256: "0".repeat(64) } })).toBeUndefined();
+    const bad: [unknown, string][] = [
+      ["erp", "an object"],
+      [{ application: "erp" }, "pasoe.instance"],
+      [{ instance: "rel/dir", application: "erp" }, "absolute"],
+      [{ instance: "/i" }, "pasoe.application"],
+      [{ instance: "/i", application: "" }, "pasoe.application"],
+      [{ instance: "/i", application: "a", paths: 1 }, "paths"],
+      [{ instance: "/i", application: "a", variables: { A: 1 } }, "variables"],
+      [{ instance: "/i", application: "a", avmInstance: 3 }, "avmInstance"],
+      [{ instance: "/i", application: "a", expectSha256: "abc" }, "expectSha256"],
+      [{ instance: "/i", application: "a", expectSha256: 5 }, "expectSha256"],
+    ];
+    for (const [pasoe, text] of bad) {
+      expect(checkConfig({ ...ok, pasoe }), JSON.stringify(pasoe)).toContain(text);
+    }
+    expect(checkConfig({ type: "oxabl", request: "attach", port: 9999, pasoe: ok.pasoe })).toContain("launch");
+  });
+
+  it("gives the arguments that read the agent, and reads the answer of the binary or says it is not known", () => {
+    expect(readPasoeArgs({ instance: "/i", application: "erp", avmInstance: "/psc", variables: { DLC: "/dlc", A: "b=c" } })).toEqual([
+      "debug-adapter", "--read-pasoe", "/i", "--application", "erp", "--avm-instance", "/psc", "--variable", "DLC=/dlc", "--variable", "A=b=c",
+    ]);
+    expect(parsePasoeAgent(JSON.stringify(agent))).toEqual(agent);
+    expect(parsePasoeAgent("not json")).toBeUndefined();
+    expect(parsePasoeAgent(JSON.stringify({ ...agent, propath: "x" }))).toBeUndefined();
+    expect(parsePasoeAgent(JSON.stringify({ ...agent, fileSha256: undefined }))).toBeUndefined();
+    expect(parsePasoeAgent(JSON.stringify({ ...agent, connections: [{ text: 1 }] }))).toBeUndefined();
+  });
+
+  it("takes no PROPATH from oxabl.toml, and a container command still gets the {propath} word", () => {
+    const docker: Launch = { ...launch, command: ["docker", "exec", "-i", "c", "_progres", "-b", "-p", "a.p"], programAt: [7], propath: [] };
+    const derived = derivedFields(docker, { program: "a.p" }, true);
+    expect("error" in derived).toBe(false);
+    if (!("error" in derived)) {
+      expect(derived.fields).not.toHaveProperty("propath");
+      expect(derived.fields.command).toEqual(["docker", "exec", "-e", "PROPATH={propath}", "-i", "c", "_progres", "-b", "-p", "{wrapper}"]);
+      expect(derived.propathWordAt).toBe(3);
+    }
+    const plain = derivedFields(launch, { program: "a.p" });
+    expect("error" in plain || "propath" in plain.fields).toBe(true);
+  });
+
+  it("puts the entries of the configuration before the agent's PROPATH, and shows what was read, without a password", () => {
+    const config = { command: ["_progres", "-b", "-p", "{wrapper}"], cwd: "/w", propath: ["/mine"], pasoe: ok.pasoe };
+    expect(withAgent(config, agent).propath).toEqual(["/mine", "/code/ng", "/code/main"]);
+    const { detail } = debugApprovalText("/w", config, "launch.json", [], agent);
+    for (const text of [
+      "The PASOE agent of erp",
+      "read from /psc/wrk/erp/conf/openedge.properties",
+      "starts, stops and changes nothing",
+      "agent PROPATH ([AppServer.Agent.erp] line 9, after the propath entries of the configuration): /code/ng, /code/main",
+      "startup parameters ([AppServer.SessMgr.erp] line 4; the value of -P is hidden): -T /tmp -pf /psc/wrk/erp-connect.pf -U me -P ****",
+      "database connection: -db main -H dbhost -S 1000 (agentStartupParam)",
+      "-pf file: /psc/wrk/erp-connect.pf (not read here: cannot open it",
+      "${CATALINA_BASE} = /psc/wrk/erp (instance)",
+      "workDir (shown, not used): /code",
+      "not understood, not used: line 77: not understood: stray words",
+      "propath (for {propath}): /mine,/code/ng,/code/main",
+      "PROPATH=/mine,/code/ng,/code/main _progres -b -p",
+    ]) {
+      expect(detail, text).toContain(text);
+    }
+    // The command line ends with the startup parameters, before the words that the debugger adds.
+    expect(detail).toMatch(/-T \/tmp -pf \/psc\/wrk\/erp-connect\.pf -U me -P '\*\*\*\*'/);
+  });
+
+  it("asks again when anything the reader found changes", () => {
+    const config = { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe };
+    const key = (one: PasoeAgent | undefined) => debugApprovalKey(config, "launch.json", [], undefined, one);
+    expect(key(agent)).toBe(key({ ...agent }));
+    expect(key(agent)).not.toBe(key(undefined));
+    for (const changed of [
+      { propath: ["/code/ng"] },
+      { startupParameters: ["-T", "/other"] },
+      { connections: [{ text: "-db other", source: "agentStartupParam" }] },
+      { parameterFiles: [] },
+      { parameterFiles: [{ ...agent.parameterFiles[0], sha256: "9".repeat(64) }] },
+      { fileSha256: "c".repeat(64) },
+      { variables: [] },
+    ]) {
+      expect(key({ ...agent, ...changed }), JSON.stringify(changed)).not.toBe(key(agent));
+    }
+    expect(debugApprovalKey(config, "launch.json", ["a"], undefined, agent)).not.toBe(debugApprovalKey(config, "launch.json", ["b"], undefined, agent));
+  });
+
+  it("says when the command of the configuration connects databases too", () => {
+    const config = { command: ["_progres", "-pf", "db.pf", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe };
+    expect(debugApprovalText("/w", config, "launch.json", [], agent).detail).toContain("also holds -db or -pf");
+    const clean = { ...config, command: ["_progres", "-p", "{wrapper}"] };
+    expect(debugApprovalText("/w", clean, "oxabl.toml", [], agent, ["-pf /w/db.pf", "-db a -H h"]).detail).toContain("-pf /w/db.pf; -db a -H h");
+    expect(debugApprovalText("/w", clean, "launch.json", [], agent).detail).not.toContain("also holds -db or -pf");
   });
 });

@@ -729,6 +729,27 @@ sees, and `env` adds to the variables of the project. A configuration with a `co
 from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container). An attach to a host
 that is not this machine (`127.0.0.0/8`, `localhost`, `::1`) asks first; see below.
 
+**PASOE agent.** A launch with `pasoe` (`instance`, `application`, `avmInstance`, `variables`) takes the PROPATH, the
+startup parameters and the database connections of the agent of that instance's ABL application ([debugger.md](debugger.md),
+"PASOE code in a classic session"). Before it asks, the extension runs `oxabl debug-adapter --read-pasoe <instance>
+--application <name> [--avm-instance <path>] [--variable NAME=VALUE]...` (`readPasoe`, 15 s; the binary only reads the
+instance), checks the shape of the answer (`parsePasoeAgent`) and refuses with the binary's message when the file cannot be read
+as the agent of the application (an application that is not listed, a variable that has no value, a line that is not understood).
+A binary whose `debug-adapter --help` has no `--read-pasoe` gets "Update oxabl.". The derived configuration then has **no**
+`propath` (the PROPATH of `oxabl.toml` is not part of the session: the entries of `propath` in `launch.json` go in front of the agent's), a
+`docker exec` command still gets the `-e PROPATH={propath}` word, and the `-pf <file>` and `-db <name> [options]` words of the derived command are left
+out (`withoutConnections`): the AVM keeps the first connection of a database and only warns about a second, so the command's connection would win over the
+agent's. The question and the output channel list what was left out. A command of `launch.json` is not changed, and its question says that its connections win. The adapter reads the file again and does the launch; the
+extension only shows what it read and keys the approval on it. `pasoe` is for a launch: an attach with `pasoe` is refused. The question
+adds a block with the file, the PROPATH (and where it came from), the startup parameters (the value of `-P` hidden), each database
+connection and its source, each `-pf` file (a file that this machine cannot read is named, and the question asks at every launch),
+the variables that were replaced and where their values came from, the `workDir` (shown, not used), the lines that were not
+understood, the words that were left out of the command, and a warning when the command still has `-db` or `-pf` words. Its command line ends with the startup parameters. The key
+holds the `pasoe` field and everything the reader found, with the hash of `openedge.properties` and the hash of each `-pf` file that the binary read (the binary
+reads them, with a path under `avmInstance` mapped to `instance`; the extension never opens a path of the agent itself, because on this machine it could be another file), so a
+change of the file, of a PROPATH entry, of a connection or of a `-pf` file asks again. A `-pf` file that this machine cannot read makes the question come at every launch.
+After the person agrees, the extension gives the adapter the hash of the instance file as `pasoe.expectSha256`, and the launch fails when the file changed after the question.
+
 **The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
 `remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
 none, the editor names the files as the AVM sees them, and `cwd` and `root` make no pair. The derived
@@ -790,8 +811,10 @@ merge, the approval key and text, and the schema of `package.json` against the f
 `crates/oxabl_dap/src/args.rs`), `debug.test.ts` (the provider with a stand-in for `vscode` and a script
 for the binary: the question, the refusal, the second program, the changed command and `-pf`, the
 terminate command, an untrusted workspace that runs nothing and asks nothing, an attach, an old
-binary, the adapter descriptor, and sessions that start together: one question for one key, two
-questions for two commands, and a refusal that stops all the sessions that wait). The e2e scenarios `debug` and `debug-untrusted` run the real
+binary, the adapter descriptor, sessions that start together: one question for one key, two
+questions for two commands, and a refusal that stops all the sessions that wait, and a launch with a PASOE agent: what the question shows, no PROPATH
+from `oxabl.toml`, a change of the instance file, of a `-pf` file or of the agent that asks again, a
+`-pf` that cannot be read, a failed read, an old binary). The e2e scenarios `debug` and `debug-untrusted` run the real
 extension, the real `oxabl debug-adapter` and the fake AVM: launch, stop at a breakpoint, the call
 stack, step into and over, continue to the end and the output in the Debug Console, F5, a
 `launch.json` configuration, Stop (the AVM is gone), and an untrusted workspace.

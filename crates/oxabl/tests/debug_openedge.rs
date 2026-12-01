@@ -12,6 +12,10 @@
 //! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the AVM sees that directory. |
 //! | `OXABL_OPENEDGE_DEBUG_HOST` | The address of the AVM's debug port as this machine reaches it. Default `127.0.0.1`. For a container, its address on the network of the host. |
 //! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
+//! | `OXABL_OPENEDGE_PASOE_INSTANCE` | Only for the PASOE test. A host directory with `conf/openedge.properties` of a PASOE instance (a read-only copy of the file is enough: the test only reads it). |
+//! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. The test removes each `-pf <file>` pair from `OXABL_OPENEDGE_COMMAND`, so that only the agent's parameters connect databases. |
+//! | `OXABL_OPENEDGE_PASOE_DATABASES` | Required when the agent names a `-pf` file that this machine cannot read (it is in the container): the number of databases that its parameters connect. The test fails without it, and when it is not a number. Otherwise the test counts the connections that the reader found. |
+//! | `OXABL_OPENEDGE_PASOE_AVM_INSTANCE` | Optional. The instance directory as the AVM sees it, for `${CATALINA_BASE}`. |
 //! | `OXABL_OPENEDGE_TERMINATE_COMMAND` | Optional. The `terminateCommand` of the launches, as a JSON array with `{pid}`. Without it the adapter uses its default, which exists for a command that starts with `docker exec`. |
 //!
 //! Run: `OXABL_OPENEDGE_COMMAND='[...]' OXABL_OPENEDGE_WORKSPACE=/path ... cargo test -p oxabl
@@ -1405,4 +1409,135 @@ fn a_number_in_a_session_with_another_decimal_point_is_read_right_or_not_at_all(
             );
         }
     }
+}
+
+/// A launch with the agent of a PASOE instance: the AVM gets the PROPATH and the connections of the
+/// agent, with a directory of the test in front. The program writes what the AVM sees (the PROPATH
+/// and the number of connected databases) to a file, so the test compares it with what
+/// `oxabl debug-adapter --read-pasoe` read from the same file. The instance is only read.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled and a PASOE instance: see the header"]
+fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connections() {
+    let instance = var("OXABL_OPENEDGE_PASOE_INSTANCE");
+    let application = var("OXABL_OPENEDGE_PASOE_APPLICATION");
+    let avm_instance = std::env::var("OXABL_OPENEDGE_PASOE_AVM_INSTANCE").ok();
+    let setup = Setup::new();
+    let probe = setup.host.join("probe.txt");
+    fs::write(
+        setup.host.join("pasoe_probe.p"),
+        format!(
+            "OUTPUT TO VALUE(\"{}/probe.txt\").\nPUT UNFORMATTED PROPATH SKIP NUM-DBS SKIP.\n\
+             OUTPUT CLOSE.\nMESSAGE \"probe done\".\n",
+            setup.worker
+        ),
+    )
+    .expect("a program");
+
+    let mut read = std::process::Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    read.args([
+        "debug-adapter",
+        "--read-pasoe",
+        &instance,
+        "--application",
+        &application,
+    ]);
+    if let Some(path) = &avm_instance {
+        read.args(["--avm-instance", path]);
+    }
+    let output = read.output().expect("oxabl runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let agent: Value = serde_json::from_slice(&output.stdout).expect("the agent as JSON");
+    let propath: Vec<String> = agent["propath"]
+        .as_array()
+        .expect("a PROPATH")
+        .iter()
+        .map(|entry| entry.as_str().expect("a text").to_string())
+        .collect();
+    // A `-pf` file that this machine cannot read (it is in the container) hides its connections
+    // from the reader. The count must then come from the person: with the reader's own count of 0
+    // the test would pass when the agent's parameters are dropped.
+    let unread = agent["parameterFiles"]
+        .as_array()
+        .expect("parameter files")
+        .iter()
+        .any(|file| file["readable"] == false);
+    let databases = if unread {
+        let count = std::env::var("OXABL_OPENEDGE_PASOE_DATABASES").unwrap_or_else(|_| {
+            panic!(
+                "the agent has a -pf file that this machine cannot read: set \
+                 OXABL_OPENEDGE_PASOE_DATABASES to the number of databases it connects"
+            )
+        });
+        count
+            .trim()
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("OXABL_OPENEDGE_PASOE_DATABASES is not a number: {count:?}"))
+    } else {
+        agent["connections"].as_array().expect("connections").len()
+    };
+    assert!(
+        databases > 0,
+        "the test needs an agent that connects a database"
+    );
+
+    let mut pasoe = json!({"instance": instance, "application": application});
+    if let Some(path) = &avm_instance {
+        pasoe["avmInstance"] = json!(path);
+    }
+    let mut arguments = setup.launch_arguments(json!({"program": setup.avm("pasoe_probe.p")}));
+    // The environment's command may carry its own `-pf` file that connects databases. Then the
+    // count of connected databases would be the same without the agent's parameters, and the test
+    // could not fail. The connections must come from the agent alone.
+    let mut kept = Vec::new();
+    let mut words = arguments["command"]
+        .as_array()
+        .expect("a command")
+        .iter()
+        .map(|word| word.as_str().expect("a text").to_string());
+    while let Some(word) = words.next() {
+        if word == "-pf" {
+            words.next();
+        } else {
+            kept.push(word);
+        }
+    }
+    arguments["command"] = json!(kept);
+    arguments["pasoe"] = pasoe;
+    let mut dap = Dap::spawn();
+    setup.start_with(&mut dap, arguments);
+    let breakpoints = dap.set_breakpoints(&setup.avm("pasoe_probe.p"), &[4]);
+    assert_eq!(breakpoints[0]["verified"], true, "{breakpoints}");
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    assert_eq!(dap.frames(), [frame("pasoe_probe.p", "pasoe_probe.p", 4)]);
+    dap.ok("continue", json!({"threadId": 1}));
+    dap.event("terminated");
+    assert!(dap.output("stdout").contains("probe done"));
+    assert!(dap.output("console").contains("the agent of"));
+    dap.disconnect();
+
+    let seen = fs::read_to_string(&probe).expect("the probe file");
+    let mut lines = seen.lines();
+    let avm_propath = lines.next().expect("the PROPATH");
+    // The directory of the test comes first. The agent's entries follow in the agent's order. The
+    // AVM puts libraries of its own after `$DLC/tty` and appends `$DLC` and `$DLC/bin`, so the
+    // agent's entries are a subsequence of what it reports, not a prefix.
+    let seen_entries: Vec<&str> = avm_propath.split(',').collect();
+    assert_eq!(
+        seen_entries.first(),
+        Some(&setup.worker.as_str()),
+        "{avm_propath}"
+    );
+    let mut rest = seen_entries[1..].iter();
+    for entry in &propath {
+        assert!(
+            rest.any(|seen| seen == entry),
+            "{entry} is not in the order of the agent's PROPATH in {avm_propath}"
+        );
+    }
+    assert_eq!(lines.next(), Some(databases.to_string().as_str()), "{seen}");
 }
