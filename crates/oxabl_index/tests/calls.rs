@@ -361,46 +361,36 @@ fn an_event_statement_that_starts_a_block_body_is_read() {
 }
 
 #[test]
-fn the_facts_that_say_whether_a_routine_can_be_reached_by_a_computed_name_are_read() {
+fn the_strings_and_the_callbacks_that_can_name_a_routine_are_read() {
     let dynamic = |src: &str| calls(src).dynamic;
-    // A computed name reaches another program only through a handle.
-    assert!(dynamic("RUN VALUE(c) IN h.\n").routine_in_handle);
-    assert!(dynamic("x = DYNAMIC-FUNCTION(\"f\" IN h, 1).\n").routine_in_handle);
-    assert!(dynamic("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE CALL h.\n").routine_in_handle);
-    for plain in [
-        "RUN VALUE(c).\n",
-        "RUN VALUE(c) IN THIS-PROCEDURE.\n",
-        "x = DYNAMIC-FUNCTION(\"f\", 1).\n",
-    ] {
-        assert!(!dynamic(plain).routine_in_handle, "{plain}");
-    }
-    // The programs that run persistently, by their base name.
-    let persistent = dynamic(
-        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN sub/Lib.p PERSISTENT SET h.\nRUN other PERSISTENT.\nRUN plain.p.\n",
-    );
-    assert!(persistent.runs_persistently("LIB.P") && persistent.runs_persistently("/x/y/other.w"));
-    assert!(!persistent.runs_persistently("plain.p") && !persistent.persistent_computed);
-    assert!(dynamic("RUN VALUE(c) PERSISTENT SET h.\n").runs_persistently("anything.p"));
-    // The handle of the program handed out, and not used as a handle.
-    for handed in ["h = THIS-PROCEDURE.\n", "RUN b.p (INPUT THIS-PROCEDURE).\n"] {
-        assert!(dynamic(handed).exposes_procedure, "{handed}");
-    }
-    for kept in [
-        "RUN doWork IN THIS-PROCEDURE.\nPROCEDURE doWork:\nEND PROCEDURE.\n",
-        "MESSAGE THIS-PROCEDURE:FILE-NAME.\n",
-    ] {
-        assert!(!dynamic(kept).exposes_procedure, "{kept}");
-    }
     // A string that is a name, or a list of names with no space.
     let strings = dynamic("MESSAGE \"onEnd\" \"a,B\" \"not a name\" \"x.p\".\n");
     assert!(
         strings.string_names("ONEND") && strings.string_names("a") && strings.string_names("b")
     );
     assert!(!strings.string_names("not") && !strings.string_names("x"));
-    // A file keeps the calls that decide for its own routines.
-    let own = dynamic("RUN VALUE(c).\nSESSION:ADD-SUPER-PROCEDURE(h).\n").own();
-    assert!(own.run_value && own.adds_super_procedure && !own.dynamic_function && own.any());
-    assert!(!dynamic("RUN a.p.\n").own().any());
+    // A callback or an event procedure with a name that is not a string.
+    for computed in [
+        "hQ:SET-CALLBACK(\"OFF-END\", cProc, hA).\n",
+        "hQ:SET-CALLBACK-PROCEDURE(\"OFF-END\", cProc).\n",
+        "hQ:SET-CALLBACK(\"OFF-END\", \"a\" + c, hA).\n",
+        "hS:SET-READ-RESPONSE-PROCEDURE(cProc).\n",
+        "hS:SET-CONNECT-PROCEDURE(cProc, hA).\n",
+        "RUN x.p ON SERVER hS ASYNCHRONOUS SET hR EVENT-PROCEDURE cProc IN hA.\n",
+        "hR:EVENT-PROCEDURE = cProc.\n",
+    ] {
+        assert!(dynamic(computed).event_computed, "{computed}");
+    }
+    for named in [
+        "hQ:SET-CALLBACK(\"OFF-END\", \"onEnd\", hA).\n",
+        "hS:SET-READ-RESPONSE-PROCEDURE(\"onRead\").\n",
+        "RUN x.p ON SERVER hS ASYNCHRONOUS SET hR EVENT-PROCEDURE \"onDone\" IN hA.\n",
+        "hR:EVENT-PROCEDURE = \"onDone\".\n",
+        "x = hQ:SET-CALLBACK-FOO(cProc).\n",
+    ] {
+        assert!(!dynamic(named).event_computed, "{named}");
+    }
+    assert!(dynamic("hQ:SET-CALLBACK(\"OFF-END\", \"onEnd\", hA).\n").string_names("onEnd"));
 }
 
 #[test]

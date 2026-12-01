@@ -133,8 +133,9 @@ impl Navigation<'_, '_> {
     }
 
     /// The name of the temp-table that has the field declared at expanded
-    /// offset `start`, and the names of the buffers `DEFINE BUFFER b FOR`
-    /// that table.
+    /// offset `start`, the temp-tables that are `LIKE` it (at any depth: a
+    /// field with no label gives its default label to the same field of a
+    /// `LIKE` table), and the buffers `DEFINE BUFFER b FOR` any of them.
     fn tables_of(&self, start: u32) -> Vec<String> {
         let tokens = self.parsed().tokens;
         let at = tokens.partition_point(|t| t.start < start);
@@ -145,21 +146,59 @@ impl Navigation<'_, '_> {
         else {
             return Vec::new();
         };
-        let table = self.word_of(table).to_string();
-        let mut names = vec![table.clone()];
-        for window in tokens.windows(5) {
-            let [define, buffer, name, for_, target] = window else {
-                continue;
+        let mut names = vec![self.word_of(table).to_string()];
+        // The compiler needs a table before a `LIKE` or a buffer of it, so one
+        // pass in source order finds every depth.
+        for (at, token) in tokens.iter().enumerate() {
+            let found = match token.kind {
+                Kind::TempTable => tokens
+                    .get(at + 1)
+                    .filter(|_| self.is_like_one_of(at + 1, &names)),
+                Kind::Define => self.buffer_of_one_of(at, &names),
+                _ => None,
             };
-            if define.kind == Kind::Define
-                && buffer.kind == Kind::Buffer
-                && for_.kind == Kind::KwFor
-                && self.word_of(target).eq_ignore_ascii_case(&table)
+            if let Some(name) = found.map(|name| self.word_of(name))
+                && !contains_name(&names, name)
             {
-                names.push(self.word_of(name).to_string());
+                names.push(name.to_string());
             }
         }
         names
+    }
+
+    /// The name token of `DEFINE BUFFER name FOR table` at token `at` when
+    /// `table` is one of `names`.
+    fn buffer_of_one_of(&self, at: usize, names: &[String]) -> Option<&Token> {
+        let tokens = self.parsed().tokens;
+        let [define, buffer, name, for_, target] = tokens.get(at..at + 5)? else {
+            return None;
+        };
+        (define.kind == Kind::Define
+            && buffer.kind == Kind::Buffer
+            && for_.kind == Kind::KwFor
+            && contains_name(names, self.word_of(target)))
+        .then_some(name)
+    }
+
+    /// Whether the statement that has the name at token `at` has a `LIKE` of
+    /// one of `names` (a table, not a field of one).
+    fn is_like_one_of(&self, at: usize, names: &[String]) -> bool {
+        let tokens = self.parsed().tokens;
+        let mut next = at + 1;
+        while let Some(token) = tokens.get(next) {
+            if self.ends_statement(token) || token.kind == Kind::Eof {
+                return false;
+            }
+            if token.kind == Kind::Like
+                && tokens
+                    .get(next + 1)
+                    .is_some_and(|target| contains_name(names, self.word_of(target)))
+            {
+                return true;
+            }
+            next += 1;
+        }
+        false
     }
 
     /// Whether the declaration whose name is token `at` gives a label of its
@@ -254,4 +293,9 @@ struct Mine<'a> {
     used: Vec<u32>,
     /// For a field: its table and the buffers of that table.
     tables: Vec<String>,
+}
+
+/// Whether `names` holds `word`, in any case.
+fn contains_name(names: &[String], word: &str) -> bool {
+    names.iter().any(|name| name.eq_ignore_ascii_case(word))
 }

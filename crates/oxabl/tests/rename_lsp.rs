@@ -446,10 +446,10 @@ fn a_dynamic_call_that_can_reach_the_name_makes_the_rename_refuse() {
 }
 
 #[test]
-fn a_dynamic_call_of_another_unit_that_cannot_reach_the_routine_does_not_stop_the_rename() {
+fn a_computed_call_anywhere_in_the_workspace_makes_the_rename_of_a_routine_refuse() {
     // `dynamic.p` runs a program by a computed name and calls a function by a
-    // computed name. Neither reaches a routine of another unit that nobody
-    // runs persistently or hands out.
+    // computed name. A routine rename needs a workspace with no such call, so
+    // each routine of each other unit is refused, run persistently or not.
     let ws = Workspace::new(&[
         ("lib.p", LIB),
         ("main.p", MAIN),
@@ -459,20 +459,26 @@ fn a_dynamic_call_of_another_unit_that_cannot_reach_the_routine_does_not_stop_th
     let mut session = Session::start(&ws.root);
     let f = ws.path("f.p");
     session.open(&f, FUNCTIONS);
-    let files = renamed(&mut session, &f, FUNCTIONS, "fnTwice(3)", 0, "fnDouble");
-    assert_eq!(files[&f].matches("fnDouble").count(), 2);
+    let message = refused(&mut session, &f, FUNCTIONS, "fnTwice(3)", 0, "fnDouble");
+    assert!(message.contains("DYNAMIC-FUNCTION"), "{message}");
     let lib = ws.path("lib.p");
     session.open(&lib, LIB);
-    let files = renamed(&mut session, &lib, LIB, "helper.", 0, "assist");
-    assert!(files[&lib].contains("PROCEDURE assist:"), "{files:?}");
-    // The persistent `lib.p` is reached by a computed call through a handle
-    // only: `dynamic.p` has none, so `doWork` is renamed too.
-    let files = renamed(&mut session, &lib, LIB, "doWork:", 0, "doTask");
-    assert!(files[&lib].contains("PROCEDURE doTask:"), "{files:?}");
+    for needle in ["helper.", "doWork:"] {
+        let message = refused(&mut session, &lib, LIB, needle, 0, "assist");
+        assert!(message.contains("RUN VALUE"), "{needle}: {message}");
+    }
+    // A name that is not a routine is renamed.
+    let main = ws.path("main.p");
+    session.open(&main, MAIN);
+    let files = renamed(&mut session, &main, MAIN, "hLib AS", 0, "hLibrary");
+    assert!(
+        files[&main].contains("RUN doWork IN hLibrary."),
+        "{files:?}"
+    );
 }
 
 #[test]
-fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_can_be_reached_by_a_computed_call() {
+fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_makes_the_rename_refuse() {
     // `THIS-PROCEDURE` given to another program.
     let lib = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN user.p (INPUT THIS-PROCEDURE).\n";
     let message = refused_in(
@@ -495,7 +501,7 @@ fn a_program_that_hands_out_its_handle_or_is_a_super_procedure_can_be_reached_by
         0,
         "doTask",
     );
-    assert!(message.contains("super procedure"), "{message}");
+    assert!(message.contains("RUN VALUE"), "{message}");
     // Without a `RUN VALUE` or a `DYNAMIC-FUNCTION` anywhere, it is renamed.
     let ws = Workspace::new(&[("lib.p", lib), ("main.p", main)]);
     let path = ws.path("lib.p");
@@ -1443,8 +1449,7 @@ fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
 }
 
 #[test]
-fn an_event_statement_with_a_computed_name_can_run_a_routine_of_a_program_that_hands_out_its_handle()
- {
+fn an_event_statement_with_a_computed_name_makes_the_rename_of_a_routine_refuse() {
     // `RUN-PROCEDURE cProc` names the routine with an expression, which is no
     // name: any routine of a program whose handle another program holds.
     let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n\
@@ -1483,9 +1488,9 @@ fn an_event_statement_with_a_computed_name_can_run_a_routine_of_a_program_that_h
             "computed name",
         );
     }
-    // A program that hands out no handle and is run by none is out of reach.
+    // A subscription with no computed name is renamed.
     let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n";
-    let b = format!("{head}{computed}");
+    let b = format!("{head}SUBSCRIBE PROCEDURE h TO \"evt\" ANYWHERE.\n");
     let ws = Workspace::new(&[("a.p", a), ("b.p", &b)]);
     let path = ws.path("a.p");
     let mut session = Session::start(&ws.root);
@@ -1921,16 +1926,27 @@ fn a_fan_out_over_many_units_is_one_reason_with_a_count() {
 }
 
 #[test]
-fn an_unrelated_run_value_of_a_program_in_another_unit_does_not_stop_the_rename_of_a_procedure() {
+fn a_run_value_of_an_external_program_in_another_unit_makes_the_rename_of_a_procedure_refuse() {
     let a = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\n";
-    let other = "DEFINE VARIABLE cProg AS CHARACTER NO-UNDO.\ncProg = \"x.p\".\nRUN VALUE(cProg).\n\
-        MESSAGE DYNAMIC-FUNCTION(\"fn\").\n";
-    let ws = Workspace::new(&[("a.p", a), ("other.p", other)]);
-    let file = ws.path("a.p");
-    let mut session = Session::start(&ws.root);
-    session.open(&file, a);
-    let files = renamed(&mut session, &file, a, "doWork:", 0, "doStuff");
-    assert_eq!(files[&file].matches("doStuff").count(), 2, "{files:?}");
+    let other =
+        "DEFINE VARIABLE cProg AS CHARACTER NO-UNDO.\ncProg = \"x.p\".\nRUN VALUE(cProg).\n";
+    let message = refused_in(
+        &[("a.p", a), ("other.p", other)],
+        "a.p",
+        "doWork:",
+        0,
+        "doStuff",
+    );
+    assert!(message.contains("RUN VALUE"), "{message}");
+    let other = "MESSAGE DYNAMIC-FUNCTION(\"fn\").\n";
+    let message = refused_in(
+        &[("a.p", a), ("other.p", other)],
+        "a.p",
+        "doWork:",
+        0,
+        "doStuff",
+    );
+    assert!(message.contains("DYNAMIC-FUNCTION"), "{message}");
 }
 
 #[test]
@@ -1955,4 +1971,215 @@ fn a_reason_that_many_units_give_is_one_reason_with_a_count() {
     let message = refused_in(&refs, "u00.p", "iCount iNew", 0, "iNew");
     assert!(message.contains("units, such as"), "{message}");
     assert!(message.len() < 700, "{} bytes: {message}", message.len());
+}
+
+/// A refusal whose message holds `reason`. The routine rule gives several
+/// reasons for one call, so no other reason is ruled out.
+#[track_caller]
+fn refused_with(
+    what: &str,
+    files: &[(&str, &str)],
+    main: &str,
+    (needle, occurrence): (&str, usize),
+    new_name: &str,
+    reason: &str,
+) {
+    let message = refused_in(files, main, needle, occurrence, new_name);
+    assert!(message.contains(reason), "{what}: {reason}: {message}");
+}
+
+#[test]
+fn a_callee_that_computes_a_call_through_a_handle_it_is_given_makes_the_rename_refuse() {
+    let head = "DEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\ncProc = \"on\" + \"Saved\".\n";
+    let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\nRUN b.p.\n";
+    let handle = "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n";
+    let cases = [
+        (
+            "SOURCE-PROCEDURE",
+            a.to_string(),
+            format!("{head}RUN VALUE(cProc) IN SOURCE-PROCEDURE.\n"),
+            "onSaved:",
+            "RUN VALUE",
+        ),
+        (
+            "DYNAMIC-FUNCTION in SOURCE-PROCEDURE",
+            "FUNCTION getIt RETURNS INTEGER ():\n  RETURN 1.\nEND FUNCTION.\nRUN b.p.\n"
+                .to_string(),
+            format!(
+                "{head}DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = DYNAMIC-FUNCTION(cProc IN SOURCE-PROCEDURE).\n"
+            ),
+            "getIt RETURNS",
+            "DYNAMIC-FUNCTION",
+        ),
+        (
+            "a subscriber that calls the publisher back",
+            "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\nPUBLISH \"evt\".\n".to_string(),
+            format!(
+                "{head}PROCEDURE evt:\n  RUN VALUE(cProc) IN SOURCE-PROCEDURE.\nEND PROCEDURE.\n"
+            ),
+            "onSaved:",
+            "RUN VALUE",
+        ),
+        (
+            "THIS-PROCEDURE:HANDLE",
+            "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n\
+             DEFINE VARIABLE hMe AS HANDLE NO-UNDO.\nhMe = THIS-PROCEDURE:HANDLE.\nRUN b.p (hMe).\n"
+                .to_string(),
+            format!("{handle}{head}RUN VALUE(cProc) IN h.\n"),
+            "onSaved:",
+            "RUN VALUE",
+        ),
+    ];
+    for (what, a, b, needle, reason) in &cases {
+        refused_with(
+            what,
+            &[("a.p", a), ("b.p", b)],
+            "a.p",
+            (needle, 0),
+            "onStored",
+            reason,
+        );
+    }
+}
+
+#[test]
+fn a_single_run_or_singleton_handle_with_a_computed_call_makes_the_rename_refuse() {
+    let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n";
+    for option in ["SINGLETON", "SINGLE-RUN"] {
+        let b = format!(
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nDEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\n\
+             RUN a.p {option} SET h.\ncProc = \"on\" + \"Saved\".\nRUN VALUE(cProc) IN h.\n"
+        );
+        refused_with(
+            option,
+            &[("a.p", a), ("b.p", &b)],
+            "a.p",
+            ("onSaved:", 0),
+            "onStored",
+            "RUN VALUE",
+        );
+    }
+}
+
+#[test]
+fn a_callback_with_a_computed_name_makes_the_rename_of_a_routine_refuse() {
+    let head = "DEFINE INPUT PARAMETER hA AS HANDLE NO-UNDO.\n\
+        DEFINE VARIABLE cProc AS CHARACTER NO-UNDO.\nDEFINE VARIABLE hQ AS HANDLE NO-UNDO.\n\
+        cProc = \"on\" + \"Saved\".\nCREATE QUERY hQ.\n";
+    for (what, call) in [
+        ("SET-CALLBACK", "hQ:SET-CALLBACK(\"OFF-END\", cProc, hA).\n"),
+        (
+            "SET-CALLBACK-PROCEDURE",
+            "hQ:SET-CALLBACK-PROCEDURE(\"OFF-END\", cProc, hA).\n",
+        ),
+        (
+            "EVENT-PROCEDURE",
+            "RUN x.p ON SERVER hQ ASYNCHRONOUS SET hQ EVENT-PROCEDURE cProc IN hA.\n",
+        ),
+    ] {
+        let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n";
+        let b = format!("{head}{call}");
+        refused_for(
+            what,
+            &[("a.p", a), ("b.p", &b)],
+            "a.p",
+            ("onSaved:", 0),
+            "onStored",
+            "computed name",
+        );
+    }
+    // A callback that names its routine with a string is no computed name.
+    let b = format!("{head}hQ:SET-CALLBACK(\"OFF-END\", \"other\", hA).\n");
+    let a = "PROCEDURE onSaved: MESSAGE \"saved\". END PROCEDURE.\n";
+    let ws = Workspace::new(&[("a.p", a), ("b.p", &b)]);
+    let path = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, a);
+    let files = renamed(&mut session, &path, a, "onSaved:", 0, "onStored");
+    assert!(files[&path].contains("PROCEDURE onStored:"), "{files:?}");
+}
+
+#[test]
+fn the_handle_of_a_query_a_browse_or_a_data_source_makes_a_temp_table_leave_the_unit() {
+    let head = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER LABEL \"C\".\n\
+        DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE tt.\ntt.custName = \"x\".\n\
+        DEFINE QUERY q FOR tt.\n";
+    for (what, form) in [
+        ("QUERY q:HANDLE", "h = QUERY q:HANDLE.\n"),
+        (
+            "QUERY q:GET-BUFFER-HANDLE",
+            "h = QUERY q:GET-BUFFER-HANDLE(1).\n",
+        ),
+        (
+            "a query handle variable",
+            "DEFINE VARIABLE hQ AS HANDLE NO-UNDO.\nh = hQ:GET-BUFFER-HANDLE(1).\n",
+        ),
+        (
+            "BROWSE br:HANDLE",
+            "DEFINE BROWSE br QUERY q DISPLAY tt.custName WITH 5 DOWN.\nh = BROWSE br:HANDLE.\n",
+        ),
+        (
+            "DATA-SOURCE ds:HANDLE",
+            "DEFINE DATA-SOURCE ds FOR tt.\nh = DATA-SOURCE ds:HANDLE.\n",
+        ),
+        (
+            "a declared browse",
+            "DEFINE BROWSE br QUERY q DISPLAY tt.custName WITH 5 DOWN.\nh = br:HANDLE.\n",
+        ),
+        (
+            "a declared data-source",
+            "DEFINE DATA-SOURCE ds FOR tt.\nh = ds:HANDLE.\n",
+        ),
+        (
+            "BUFFER-HANDLE",
+            "DEFINE VARIABLE hS AS HANDLE NO-UNDO.\nh = hS:BUFFER-HANDLE.\n",
+        ),
+    ] {
+        let text = format!("{head}{form}");
+        for (needle, new_name) in [("custName AS", "clientName"), ("tt NO-UNDO", "ttMain")] {
+            refused_with(
+                what,
+                &[("a.p", &text)],
+                "a.p",
+                (needle, 0),
+                new_name,
+                "leaves the unit",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_table_like_the_table_of_a_field_shows_its_default_label() {
+    let tables = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+        DEFINE TEMP-TABLE t2 NO-UNDO LIKE tt.\n\
+        DEFINE TEMP-TABLE t3 NO-UNDO LIKE t2.\n\
+        DEFINE BUFFER b3 FOR t3.\nDEFINE BUFFER b2 FOR t2.\n\
+        DEFINE TEMP-TABLE t4 NO-UNDO LIKE b2.\nCREATE t3.\nCREATE t4.\n";
+    for (what, show) in [
+        ("a table LIKE the table", "DISPLAY t2.\n"),
+        ("a table LIKE a table that is LIKE it", "DISPLAY t3.\n"),
+        ("a buffer of such a table", "DISPLAY b3.\n"),
+        ("a table LIKE a buffer of such a table", "DISPLAY t4.\n"),
+    ] {
+        let text = format!("{tables}{show}");
+        refused_for(
+            what,
+            &[("a.p", &text)],
+            "a.p",
+            ("custName AS", 0),
+            "clientName",
+            "default label",
+        );
+    }
+    // A table that is not LIKE it shows nothing of this field.
+    let text = format!(
+        "{tables}DEFINE TEMP-TABLE t9 NO-UNDO FIELD other AS INTEGER.\nCREATE t9.\nDISPLAY t9.\n"
+    );
+    let ws = Workspace::new(&[("a.p", &text)]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, &text);
+    let files = renamed(&mut session, &file, &text, "custName AS", 0, "clientName");
+    assert!(files[&file].contains("clientName AS"), "{files:?}");
 }

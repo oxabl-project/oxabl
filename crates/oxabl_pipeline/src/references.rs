@@ -484,32 +484,11 @@ impl Referent {
                 Reach::Routine { program } => {
                     handles = true;
                     note(HANDLE_SHORT);
-                    // A computed name reaches a routine only through its own
-                    // program, through a handle of a program that stays
-                    // callable, or through a super procedure.
-                    let own = graph.own_calls(&search::normalize_lexically(&program));
-                    let stem = program.file_name().and_then(|name| name.to_str());
-                    let callable = own.exposes_procedure
-                        || stem.is_some_and(|stem| dynamic.runs_persistently(stem));
-                    if own.run_value {
+                    if dynamic.run_value {
                         hide(RUN_VALUE_SHORT);
                     }
-                    if own.dynamic_function {
+                    if dynamic.dynamic_function {
                         hide("a DYNAMIC-FUNCTION can call it");
-                    }
-                    if callable && dynamic.routine_in_handle {
-                        hide(
-                            "a RUN VALUE or DYNAMIC-FUNCTION through a handle can reach a program \
-                             that stays callable by its handle, as this one does",
-                        );
-                    }
-                    if ((callable && dynamic.adds_super_procedure) || own.adds_super_procedure)
-                        && (dynamic.run_value || dynamic.dynamic_function)
-                    {
-                        hide(
-                            "this program can be a super procedure, and a RUN VALUE or \
-                             DYNAMIC-FUNCTION of the workspace can then call it",
-                        );
                     }
                     if dynamic.unfollowed_names(&self.name) {
                         hide(
@@ -522,10 +501,10 @@ impl Referent {
                              adds a super procedure, which can supply the routine",
                         );
                     }
-                    if own.event_computed || (callable && dynamic.event_computed) {
+                    if dynamic.event_computed {
                         hide(
-                            "a SUBSCRIBE or RUN-PROCEDURE with a computed name can run a routine \
-                             of this program",
+                            "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
+                             computed name can run any routine",
                         );
                     }
                     // A string that is the name: a callback, an event statement

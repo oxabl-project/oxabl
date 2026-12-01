@@ -53,7 +53,7 @@ use oxabl_analyze::{
     DependencyEdgeRow, DependencySection, LookupSpanRow, UnresolvedEdgeRow, unresolved_reason_str,
 };
 use oxabl_ast::Span;
-use oxabl_index::calls::{DynamicCalls, OwnCalls};
+use oxabl_index::calls::DynamicCalls;
 use oxabl_index::{
     DegradedReason, DependencyEdges, EdgeKind, EdgeTarget, UnresolvedReference,
     search::normalize_lexically,
@@ -534,9 +534,6 @@ pub struct ReverseGraph {
     /// The calls that no static search follows, of every file the pass
     /// analysed.
     dynamic: DynamicCalls,
-    /// The calls of each file that decide whether its own routines can be
-    /// reached by a computed name, for the files that make any.
-    own_calls: FxHashMap<GraphFileId, OwnCalls>,
 }
 
 impl ReverseGraph {
@@ -964,7 +961,6 @@ impl ReverseGraph {
                 .map(|root| normalize_lexically(root))
                 .collect(),
             dynamic: DynamicCalls::default(),
-            own_calls: FxHashMap::default(),
         }
     }
 
@@ -1063,12 +1059,6 @@ impl ReverseGraph {
             }
         };
         self.dynamic.absorb(&named.dynamic);
-        let own = named.dynamic.own();
-        if own.any()
-            && let Some(id) = self.file_id(file)
-        {
-            self.own_calls.insert(id, own);
-        }
         if let Some(reasons) = &named.degraded {
             self.degraded.push(Degraded {
                 file: file.clone(),
@@ -1323,15 +1313,6 @@ impl ReverseGraph {
     /// analysed.
     pub fn dynamic_calls(&self) -> &DynamicCalls {
         &self.dynamic
-    }
-
-    /// The calls of `file` that decide whether its own routines can be
-    /// reached by a computed name. All false for a file that makes none, and
-    /// for one the graph does not know.
-    pub fn own_calls(&self, file: &Path) -> OwnCalls {
-        self.file_id(file)
-            .and_then(|id| self.own_calls.get(&id).copied())
-            .unwrap_or_default()
     }
 
     /// Whether the pass can have missed a dynamic call: a file it could not

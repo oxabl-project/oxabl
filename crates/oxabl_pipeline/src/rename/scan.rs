@@ -61,9 +61,12 @@ fn like_target_holds(rest: &str, name: &str) -> bool {
 /// Whether `word`, the name of a method after a colon, hands the names of a
 /// table or a field to other code, whatever the receiver is.
 fn hands_over_names(word: &str) -> bool {
-    const METHODS: [&str; 8] = [
+    const METHODS: [&str; 11] = [
         "buffer-field",
         "default-buffer-handle",
+        "get-buffer-handle",
+        "buffer-handle",
+        "table-handle",
         "write-xml",
         "write-json",
         "write-xmlschema",
@@ -76,7 +79,10 @@ fn hands_over_names(word: &str) -> bool {
 
 /// Whether token `at` is written right after a colon with no space: an
 /// attribute or a method, where a block header's colon has a space or a line
-/// break after it.
+/// break after it. This is the compiler's rule: a colon followed by white space
+/// ends a statement or opens a block (`TEMP-TABLE tt: HANDLE` is error 199), and
+/// a block colon needs white space after it (`DO:MESSAGE "d". END.` is error
+/// 247).
 pub(super) fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
     at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
 }
@@ -276,8 +282,10 @@ impl Navigation<'_, '_> {
     }
 
     /// Whether the receiver of the attribute at token `at` (`tt:HANDLE`) is a
-    /// temp-table, a buffer or a dataset: written with its keyword
-    /// (`BUFFER tt:HANDLE`), or a declared one.
+    /// temp-table, a buffer, a dataset, a data-source, a query or a browse
+    /// (they give out the buffer of a table): written with its keyword
+    /// (`BUFFER tt:HANDLE`), or a declared one. A declared widget counts,
+    /// because a browse is one.
     fn table_receiver(&self, at: usize) -> bool {
         let tokens = self.parsed().tokens;
         let Some(receiver) = at.checked_sub(2) else {
@@ -286,7 +294,12 @@ impl Navigation<'_, '_> {
         if receiver > 0
             && matches!(
                 tokens[receiver - 1].kind,
-                Kind::Buffer | Kind::TempTable | Kind::Dataset
+                Kind::Buffer
+                    | Kind::TempTable
+                    | Kind::Dataset
+                    | Kind::Query
+                    | Kind::Browse
+                    | Kind::DataSource
             )
         {
             return true;
@@ -296,7 +309,11 @@ impl Navigation<'_, '_> {
         self.model.semantic.symbols.iter().any(|(_, symbol)| {
             matches!(
                 symbol.kind,
-                SymbolKind::TempTable | SymbolKind::Buffer | SymbolKind::Dataset
+                SymbolKind::TempTable
+                    | SymbolKind::Buffer
+                    | SymbolKind::Dataset
+                    | SymbolKind::DataSource
+                    | SymbolKind::Widget
             ) && *symbol.name == *name
         })
     }
