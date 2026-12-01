@@ -85,9 +85,17 @@ fn counts(session: &mut Session) -> Counts {
 }
 
 fn init_params(outline_includes: bool) -> Value {
+    init_params_with(outline_includes, false)
+}
+
+/// `completes`: the client declares `textDocument.completion`, so each open
+/// starts the first completion base in the background.
+fn init_params_with(outline_includes: bool, completes: bool) -> Value {
+    let completion = if completes { json!({}) } else { Value::Null };
     json!({
         "capabilities": {
             "textDocument": {
+                "completion": completion,
                 "inlayHint": {},
                 "codeLens": {},
                 "semanticTokens": {
@@ -117,8 +125,23 @@ fn features_of_one_revision(
     rounds: usize,
     outline_includes: bool,
 ) -> Counts {
+    features_of_one_revision_with(root, path, text, rounds, outline_includes, false)
+}
+
+/// As [`features_of_one_revision`]. With `completes`, the counts are taken
+/// after the background job of the first completion base has ended: the text
+/// carries `OXABL-TEST-COUNT:completion.prewarm`, which makes the daemon log it.
+fn features_of_one_revision_with(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    rounds: usize,
+    outline_includes: bool,
+    completes: bool,
+) -> Counts {
     std::fs::write(path, text).unwrap();
-    let (mut session, _) = Session::start_with_params(root, init_params(outline_includes));
+    let (mut session, _) =
+        Session::start_with_params(root, init_params_with(outline_includes, completes));
     let before = counts(&mut session);
     session.open(path, text);
     let uri = file_uri(path);
@@ -208,6 +231,20 @@ fn features_of_one_revision(
             }
         }
     }
+    if completes {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !session
+            .stderr()
+            .contains("oxabl-test: completion base prewarm made")
+        {
+            assert!(
+                std::time::Instant::now() < end,
+                "the first completion base was not made: {}",
+                session.stderr()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     counts(&mut session).since(before)
 }
 
@@ -253,6 +290,34 @@ fn a_buffer_that_expands_to_itself_is_lexed_and_parsed_once() {
         assert!(
             counts.lexed >= len && counts.lexed < len + len / 2,
             "{rounds} rounds (outline_includes={outline_includes}) lex the buffer of {len} bytes once: {counts:?}"
+        );
+    }
+}
+
+/// A client that declares completion pays one more analysis for each open: the
+/// first completion base, made in the background. The buffer is parsed once for
+/// the features and once for that base, and lexed once for the features, once
+/// for the parse of the base and once for the tokens it keeps. Never more,
+/// however many requests follow.
+#[test]
+fn a_client_that_completes_parses_a_buffer_once_more_for_its_first_base() {
+    let mut text = String::from("/* OXABL-TEST-COUNT:completion.prewarm */\n");
+    text.push_str(&program(200));
+    let len = text.len() as u64;
+    for rounds in [1, 3] {
+        let dir = workspace(false);
+        let path = dir.path().join("main.p");
+        let counts = features_of_one_revision_with(dir.path(), &path, &text, rounds, true, true);
+        assert_eq!(
+            (counts.parses, counts.parsed),
+            (2, 2 * len),
+            "{rounds} rounds parse the buffer of {len} bytes once for the features and once \
+             for the first completion base: {counts:?}"
+        );
+        assert!(
+            counts.lexed >= 3 * len && counts.lexed < 3 * len + len,
+            "{rounds} rounds lex the buffer three times ({} bytes): {counts:?}",
+            3 * len
         );
     }
 }
