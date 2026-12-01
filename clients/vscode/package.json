@@ -1156,9 +1156,20 @@
                     "type": "string",
                     "pattern": "^[0-9a-f]{64}$",
                     "description": "The SHA-256 of `openedge.properties` that was approved. The extension sets it after its question; the launch fails when the file has another hash."
+                  },
+                  "expectParameterFiles": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "description": "The `-pf` files of the agent that were approved: the path of each with its SHA-256, or `null` for a file that was not read. The extension sets it after its question; the launch fails when the agent names other files, or a file has another hash or another state (read or not read)."
                   }
                 },
-                "description": "Run with the PROPATH, the startup parameters (`agentStartupParam`, with its `-pf` files and `-db` connections) and the database connections of the agent of an ABL application of a PASOE instance, read from `openedge.properties`. The entries of `propath` go in front of the agent's PROPATH. The `-pf` and `-db` words of a command that comes from `oxabl.toml` are left out, because the agent connects the databases. In a `command` of this file they stay: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins. It does not attach to the agent."
+                "description": "Run with the PROPATH, the startup parameters (`agentStartupParam`, with its `-pf` files and `-db` connections) and the database connections of the agent of an ABL application of a PASOE instance, read from `openedge.properties`. The entries of `propath` go in front of the agent's PROPATH. The `-pf` and `-db` words and a `PROSTARTUP` of a command that comes from `oxabl.toml` are left out, because the agent connects the databases. In a `command` of this file they stay: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins. It does not attach to the agent."
               },
               "terminateCommand": {
                 "type": "array",

@@ -1425,6 +1425,7 @@ fn run_read_pasoe(
         avm_instance,
         variables: &named,
         expect_sha256: None,
+        expect_parameter_files: None,
     };
     match oxabl_dap::pasoe::resolve(&request) {
         Ok(agent) => match serde_json::to_string(&agent) {

@@ -333,15 +333,12 @@ impl<W: Write> Adapter<W> {
             avm_instance: pasoe.avm_instance.as_deref(),
             variables: &pasoe.variables,
             expect_sha256: pasoe.expect_sha256.as_deref(),
+            expect_parameter_files: pasoe.expect_parameter_files.as_ref(),
         };
         let agent = pasoe::resolve(&request)?;
         self.out.output("console", &pasoe_summary(&agent));
-        if arguments
-            .command
-            .iter()
-            .any(|word| word == "-db" || word == "-pf")
-        {
-            self.out.output("console", COMMAND_CONNECTS);
+        for warning in pasoe_warnings(arguments, &agent) {
+            self.out.output("console", warning);
         }
         arguments.propath.extend(agent.propath.iter().cloned());
         Ok(agent.startup)
@@ -699,10 +696,52 @@ fn capabilities() -> Value {
 }
 
 // The AVM keeps the first connection of a database and gives only a warning (1012) for a second
-// `-db` of the same name, so the command's connection would shadow the agent's.
-const COMMAND_CONNECTS: &str = "oxabl: the command also has -db or -pf words, and they come before \
-    the agent's. The AVM keeps the first connection of a database and only warns about the \
-    second, so the command's connection wins over the agent's.\n";
+// `-db` of the same name, so a connection of the command (a `-db`, a `-pf` file or a `PROSTARTUP`
+// file, which the AVM reads before the command line) would shadow the agent's.
+const COMMAND_CONNECTS: &str = "oxabl: the command also has -db, -pf or PROSTARTUP words, and \
+    they come before the agent's. The AVM keeps the first connection of a database and only \
+    warns about the second, so the command's connection wins over the agent's.\n";
+
+// The AVM gives the options that come before a `-db` to that connection, so a user and a password
+// of the command reach the first database of the agent.
+const COMMAND_USER: &str = "oxabl: the command has -U or -P words, and they come before the \
+    agent's. The AVM gives the options that come before a -db to that connection, so they can \
+    reach the first database of the agent.\n";
+
+// The AVM takes the last value of `-p`. A `-pf` file of the agent comes after the command's
+// `-p <wrapper>`, so a `-p` in a file that this machine cannot read would run another program with
+// no debugger. `-debugReady` and `-param` come after the agent's words and win.
+const UNREAD_PARAMETER_FILE: &str = "oxabl: a -pf file of the agent was not read here. The AVM \
+    takes the last value of -p, and that file comes after the wrapper, so a -p in it would change \
+    the program that runs, and the debugger would not stop. The debugger's -debugReady and -param \
+    come after the file and win.\n";
+
+// What a launch with `pasoe` tells the editor about the words that come before or after the
+// agent's and can change which database connects or which program runs.
+fn pasoe_warnings(arguments: &LaunchArguments, agent: &pasoe::Agent) -> Vec<&'static str> {
+    let has = |wanted: &[&str]| {
+        arguments
+            .command
+            .iter()
+            .any(|word| wanted.contains(&word.as_str()))
+    };
+    let prostartup = arguments.env.contains_key("PROSTARTUP")
+        || arguments
+            .command
+            .iter()
+            .any(|word| word.contains("PROSTARTUP="));
+    let mut warnings = Vec::new();
+    if has(&["-db", "-pf"]) || prostartup {
+        warnings.push(COMMAND_CONNECTS);
+    }
+    if has(&["-U", "-P"]) {
+        warnings.push(COMMAND_USER);
+    }
+    if agent.parameter_files.iter().any(|file| !file.readable) {
+        warnings.push(UNREAD_PARAMETER_FILE);
+    }
+    warnings
+}
 
 // What the editor is told about the agent that a launch read. A `-pf` file that this machine
 // cannot read is counted: its connections are not in the number of connections found.

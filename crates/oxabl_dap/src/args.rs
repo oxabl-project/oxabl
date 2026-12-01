@@ -75,6 +75,10 @@ pub struct PasoeArguments {
     /// The SHA-256 of `openedge.properties` that the person approved. A client that asks before it
     /// launches sets it, and the launch fails when the file has changed since.
     pub expect_sha256: Option<String>,
+    /// The `-pf` files of the agent that the person was shown, each with the SHA-256 that this
+    /// client read, or `null` for a file that the client could not read. The launch fails when
+    /// the files that it reads now are not these, with these hashes and these `null`s.
+    pub expect_parameter_files: Option<BTreeMap<String, Option<String>>>,
 }
 
 /// One pair of the path map: a directory of the editor and the same directory as the AVM sees it.

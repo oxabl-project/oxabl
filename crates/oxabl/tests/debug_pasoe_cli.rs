@@ -606,6 +606,167 @@ fn a_file_that_changed_after_the_question_stops_the_launch_and_a_shell_character
     );
 }
 
+// The `-pf` files of the agent as a client shows them to the person: the hash of each that was
+// read and `null` for each that was not.
+fn shown_parameter_files(instance: &Instance) -> serde_json::Map<String, Value> {
+    let read = read_pasoe(instance, "alpha", &[]);
+    assert!(read.ok, "{}", read.stderr);
+    read.json["parameterFiles"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|file| {
+            let path = file["path"].as_str().expect("a path").to_string();
+            (path, file["sha256"].clone())
+        })
+        .collect()
+}
+
+fn refused_launch(project: &Project, instance: &Instance, expected: Value) -> String {
+    let pasoe = json!({
+        "instance": instance.root().to_string_lossy(),
+        "application": "alpha",
+        "expectParameterFiles": expected,
+    });
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let response = dap.request("launch", launch_arguments(project, pasoe));
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        !Path::new(&format!("{}.argv", project.path("avm"))).exists(),
+        "an AVM was started"
+    );
+    response["message"].as_str().unwrap_or("").to_string()
+}
+
+#[test]
+fn a_parameter_file_that_is_not_the_one_that_was_shown_stops_the_launch() {
+    let project = Project::new();
+    let instance = Instance::new();
+    let shown = shown_parameter_files(&instance);
+    assert!(shown.len() >= 2, "{shown:?}");
+    assert!(shown.values().all(Value::is_string), "{shown:?}");
+
+    // The files are the ones that were shown: the launch goes on.
+    let pasoe = json!({
+        "instance": instance.root().to_string_lossy(),
+        "application": "alpha",
+        "expectParameterFiles": shown,
+    });
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", launch_arguments(&project, pasoe));
+    dap.disconnect();
+    fs::remove_file(format!("{}.argv", project.path("avm"))).expect("the first launch ran");
+
+    // A file with another hash.
+    fs::write(instance.path("nested.pf"), "-db deep -H other -S 8\n").expect("change");
+    let message = refused_launch(&project, &instance, json!(shown));
+    assert!(
+        message.contains("nested.pf") && message.contains("is not the file that was shown"),
+        "{message}"
+    );
+    fs::write(
+        instance.path("nested.pf"),
+        "-db deep -H dh -S 7 -ld deeplog\n",
+    )
+    .expect("restore");
+
+    // A file that was shown as read and cannot be read now.
+    fs::remove_file(instance.path("nested.pf")).expect("remove");
+    let message = refused_launch(&project, &instance, json!(shown));
+    assert!(
+        message.contains("shown as read and cannot be read now"),
+        "{message}"
+    );
+    fs::write(
+        instance.path("nested.pf"),
+        "-db deep -H dh -S 7 -ld deeplog\n",
+    )
+    .expect("restore");
+
+    // A file that was shown as not read and is read now.
+    let mut unread = shown.clone();
+    unread.insert(instance.path("nested.pf"), Value::Null);
+    let message = refused_launch(&project, &instance, json!(unread));
+    assert!(
+        message.contains("shown as not read and is read now"),
+        "{message}"
+    );
+
+    // A file that the agent names and the person was not shown, and one that was shown and the
+    // agent no longer names.
+    let mut fewer = shown.clone();
+    fewer.remove(&instance.path("nested.pf"));
+    let message = refused_launch(&project, &instance, json!(fewer));
+    assert!(
+        message.contains("nested.pf") && message.contains("was not shown for approval"),
+        "{message}"
+    );
+    let mut more = shown.clone();
+    more.insert("/not/named.pf".to_string(), Value::Null);
+    let message = refused_launch(&project, &instance, json!(more));
+    assert!(
+        message.contains("/not/named.pf") && message.contains("does not name it now"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_launch_says_what_the_words_around_the_agents_can_do() {
+    let project = Project::new();
+    let instance = Instance::new();
+    fs::remove_file(project.dir.path().join("main.p")).expect("remove");
+    // A `-pf` of the agent that this machine cannot read, a command with a user and a PROSTARTUP.
+    instance.change("-pf {PF} -db direct", "-pf /nowhere/agent.pf -db direct");
+    let pasoe = json!({"instance": instance.root().to_string_lossy(), "application": "alpha"});
+    let mut arguments = launch_arguments(&project, pasoe);
+    arguments["command"]
+        .as_array_mut()
+        .expect("a command")
+        .extend([json!("-U"), json!("me")]);
+    arguments["env"] = json!({"PROSTARTUP": "/some/start.pf"});
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    let main = instance.root().join("code/main.p").display().to_string();
+    dap.set_breakpoints(&main, &[16]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    let told = dap.output("console");
+    assert!(told.contains("1 -pf files not read here"), "{told}");
+    assert!(told.contains("PROSTARTUP words"), "{told}");
+    assert!(told.contains("-U or -P words"), "{told}");
+    assert!(
+        told.contains("a -p in it would change the program that runs"),
+        "{told}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_launch_with_no_command_words_around_the_agents_has_no_warning() {
+    let project = Project::new();
+    let instance = Instance::new();
+    fs::remove_file(project.dir.path().join("main.p")).expect("remove");
+    let pasoe = json!({"instance": instance.root().to_string_lossy(), "application": "alpha"});
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", launch_arguments(&project, pasoe));
+    dap.event("initialized");
+    let main = instance.root().join("code/main.p").display().to_string();
+    dap.set_breakpoints(&main, &[16]);
+    dap.ok("configurationDone", Value::Null);
+    dap.event("stopped");
+    let told = dap.output("console");
+    assert!(told.contains("0 -pf files not read here"), "{told}");
+    for text in ["PROSTARTUP", "-U or -P", "a -p in it", "command also has"] {
+        assert!(!told.contains(text), "{text}: {told}");
+    }
+    dap.disconnect();
+}
+
 #[test]
 fn a_file_with_a_byte_order_mark_and_comments_in_a_parameter_file_is_read() {
     let instance = Instance::new();

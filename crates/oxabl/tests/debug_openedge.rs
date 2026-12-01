@@ -1598,6 +1598,21 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     if let Some(path) = &avm_instance {
         pasoe["avmInstance"] = json!(path);
     }
+    // What a client shows the person: the launch goes on only with the files that were read.
+    pasoe["expectSha256"] = agent["fileSha256"].clone();
+    pasoe["expectParameterFiles"] = Value::Object(
+        agent["parameterFiles"]
+            .as_array()
+            .expect("parameter files")
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().expect("a path").to_string(),
+                    file["sha256"].clone(),
+                )
+            })
+            .collect(),
+    );
     let mut arguments = setup.launch_arguments(json!({"program": setup.avm("pasoe_probe.p")}));
     // The environment's command may carry its own `-pf` file that connects databases. Then the
     // count of connected databases would be the same without the agent's parameters, and the test
