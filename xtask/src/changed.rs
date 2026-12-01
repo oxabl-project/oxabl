@@ -103,6 +103,7 @@ pub const AREAS: [Area; 4] = [
             "*_cli",
             "!build_*",
             "check_*",
+            "debug_openedge",
             "skill_*",
             "class_members_ws",
             "analyze_collector",

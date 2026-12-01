@@ -529,6 +529,14 @@ enum Cli {
         allow_build: bool,
     },
 
+    /// Run a Debug Adapter Protocol server over stdio, to debug a classic AVM
+    /// session from any editor that speaks DAP.
+    ///
+    /// `launch` starts an AVM from a command list and stops it when the editor
+    /// ends the session. `attach` connects to an AVM that runs with
+    /// `-debugReady <port>`. The standard output carries only protocol messages.
+    DebugAdapter,
+
     /// Check for a newer oxabl release and install it.
     // Hidden: the advertised surface stays at the commands every build has,
     // and a binary without the `self-update` feature only explains itself.
@@ -1101,6 +1109,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         }),
         Cli::Lsp => run_lsp(),
         Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
+        Cli::DebugAdapter => run_debug_adapter(),
         Cli::SelfUpdate {
             check,
             json,
@@ -1234,6 +1243,15 @@ fn run_lsp() -> ExitCode {
             eprintln!("oxabl lsp: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_debug_adapter() -> ExitCode {
+    let input = std::io::BufReader::new(std::io::stdin());
+    if oxabl_dap::serve(input, std::io::stdout()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

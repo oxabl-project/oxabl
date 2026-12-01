@@ -1,0 +1,364 @@
+//! The call stack of the fake debugger and the rules that move it one statement at a time.
+//!
+//! Stopped means "about to run the statement of `line`". A call leaves the caller on its call
+//! line until the callee returns, then the caller moves on to its next statement, as the AVM does
+//! (the rest of the `RUN` line is skipped).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::source::{Source, UnitKind};
+use super::statement::{Effect, parse};
+
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub source: usize,
+    pub unit: usize,
+    /// 0 before the first statement of the program.
+    pub line: u32,
+}
+
+/// What one statement did besides moving the stack.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub printed: Option<String>,
+    pub pause: Option<Duration>,
+    /// The program ended.
+    pub ended: bool,
+}
+
+pub struct Machine {
+    sources: Vec<Source>,
+    pub stack: Vec<Frame>,
+    // The persistent procedure that a handle variable names.
+    handles: HashMap<String, usize>,
+    // The procedure that a trigger of an event runs, and the source it is in.
+    triggers: HashMap<String, (String, usize)>,
+    // The class of an object variable.
+    objects: HashMap<String, String>,
+    propath: Vec<PathBuf>,
+    // What `top` gives when the program has ended and the stack is empty.
+    floor: Frame,
+}
+
+impl Machine {
+    /// A machine stopped before the first statement of `target`.
+    pub fn start(target: &str, propath: Vec<PathBuf>) -> Result<Machine, String> {
+        let source =
+            Source::load(target).ok_or_else(|| format!("{target} was not found. (293)"))?;
+        Ok(Machine {
+            sources: vec![source],
+            stack: vec![Frame {
+                source: 0,
+                unit: 0,
+                line: 0,
+            }],
+            handles: HashMap::new(),
+            triggers: HashMap::new(),
+            objects: HashMap::new(),
+            propath,
+            floor: Frame {
+                source: 0,
+                unit: 0,
+                line: 0,
+            },
+        })
+    }
+
+    #[must_use]
+    pub fn source(&self, index: usize) -> &Source {
+        &self.sources[index]
+    }
+
+    /// The index of the source for a path, loading it when it is not loaded yet. `None` for a
+    /// file that does not exist.
+    pub fn source_for_path(&mut self, path: &str) -> Option<usize> {
+        if let Some(at) = self.sources.iter().position(|source| source.path == path) {
+            return Some(at);
+        }
+        let source = Source::load(path)?;
+        self.sources.push(source);
+        Some(self.sources.len() - 1)
+    }
+
+    /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the
+    /// program or to an entry of the PROPATH.
+    pub fn resolve_path(&mut self, path: &str) -> Option<usize> {
+        if Path::new(path).is_absolute() {
+            return self.source_for_path(path);
+        }
+        self.find_file_named(0, path)
+    }
+
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+
+    #[must_use]
+    pub fn top(&self) -> &Frame {
+        self.stack.last().unwrap_or(&self.floor)
+    }
+
+    /// Runs the statement the top frame is about to run.
+    pub fn execute(&mut self) -> Outcome {
+        let top = self.top().clone();
+        if top.line == 0 {
+            return self.enter_main(top.source);
+        }
+        let effect = parse(self.sources[top.source].text(top.line));
+        let mut outcome = Outcome::default();
+        let called = match effect {
+            Effect::Message(text) => {
+                outcome.printed = Some(text);
+                false
+            }
+            Effect::Pause(time) => {
+                outcome.pause = Some(time);
+                false
+            }
+            Effect::Quit => {
+                self.stack.clear();
+                outcome.ended = true;
+                return outcome;
+            }
+            effect => self.call(&top, effect),
+        };
+        if !called {
+            self.advance();
+        }
+        outcome.ended = self.stack.is_empty();
+        outcome
+    }
+
+    // The virtual step from "before the program" to its first statement.
+    fn enter_main(&mut self, source: usize) -> Outcome {
+        let first = self.sources[source].first_exec_of(0);
+        match first {
+            Some(line) => {
+                let top = self.stack.len() - 1;
+                self.stack[top].line = line;
+                Outcome::default()
+            }
+            None => {
+                self.stack.clear();
+                Outcome {
+                    ended: true,
+                    ..Outcome::default()
+                }
+            }
+        }
+    }
+
+    // Moves the top frame past its current statement. The `END` line of a procedure, method or
+    // constructor returns to the caller, which then moves past its call.
+    fn advance(&mut self) {
+        let Some(top) = self.stack.last().cloned() else {
+            return;
+        };
+        let source = &self.sources[top.source];
+        let unit = &source.units[top.unit];
+        let returns = unit.kind != UnitKind::Main && top.line == unit.last;
+        let next = match returns {
+            true => None,
+            false => source.next_exec_after(top.line),
+        };
+        match next {
+            Some(line) => {
+                let at = self.stack.len() - 1;
+                self.stack[at].line = line;
+            }
+            None => {
+                self.stack.pop();
+                if !self.stack.is_empty() {
+                    self.advance();
+                }
+            }
+        }
+    }
+
+    // Pushes the frame that the statement calls. `false` when it calls nothing that has a
+    // statement to run.
+    fn call(&mut self, caller: &Frame, effect: Effect) -> bool {
+        match effect {
+            Effect::Run {
+                name,
+                handle,
+                persistent_set,
+            } => self.call_run(caller, &name, handle, persistent_set),
+            Effect::New { class, variable } => {
+                if let Some(variable) = variable {
+                    self.objects
+                        .insert(variable.to_ascii_lowercase(), class.clone());
+                }
+                self.call_constructor(&class)
+            }
+            Effect::Method { variable, name } => self.call_method(&variable, &name),
+            Effect::Super => self.call_super(caller),
+            Effect::Apply { event } => self.call_trigger(&event),
+            Effect::OnTrigger { event, procedure } => {
+                self.triggers
+                    .insert(event.to_ascii_lowercase(), (procedure, caller.source));
+                false
+            }
+            Effect::None | Effect::Message(_) | Effect::Pause(_) | Effect::Quit => false,
+        }
+    }
+
+    fn call_run(
+        &mut self,
+        caller: &Frame,
+        name: &str,
+        handle: Option<String>,
+        persistent_set: Option<String>,
+    ) -> bool {
+        let owner = match &handle {
+            Some(handle) => self.handles.get(&handle.to_ascii_lowercase()).copied(),
+            None => Some(caller.source),
+        };
+        if let Some(owner) = owner
+            && let Some(unit) = self.sources[owner].find_unit(name, &[UnitKind::Procedure])
+        {
+            return self.push(owner, unit);
+        }
+        if handle.is_some() {
+            return false;
+        }
+        let Some(found) = self.find_file(caller.source, name) else {
+            return false;
+        };
+        if let Some(variable) = persistent_set {
+            self.handles.insert(variable.to_ascii_lowercase(), found);
+        }
+        self.push(found, 0)
+    }
+
+    fn call_constructor(&mut self, class: &str) -> bool {
+        let Some(at) = self.class_source(class) else {
+            return false;
+        };
+        match self.sources[at].find_unit(class, &[UnitKind::Constructor]) {
+            Some(unit) => self.push(at, unit),
+            None => false,
+        }
+    }
+
+    fn call_method(&mut self, variable: &str, name: &str) -> bool {
+        let Some(class) = self.objects.get(&variable.to_ascii_lowercase()).cloned() else {
+            return false;
+        };
+        // The method of the class, or the nearest one that a base class has.
+        let mut next = Some(class);
+        for _ in 0..16 {
+            let Some(class) = next.take() else {
+                return false;
+            };
+            let Some(at) = self.class_source(&class) else {
+                return false;
+            };
+            if let Some(unit) = self.sources[at].find_unit(name, &[UnitKind::Method]) {
+                return self.push(at, unit);
+            }
+            next = self.sources[at].base_class.clone();
+        }
+        false
+    }
+
+    fn call_super(&mut self, caller: &Frame) -> bool {
+        let Some(base) = self.sources[caller.source].base_class.clone() else {
+            return false;
+        };
+        self.call_constructor(&base)
+    }
+
+    fn call_trigger(&mut self, event: &str) -> bool {
+        let Some((procedure, at)) = self.triggers.get(&event.to_ascii_lowercase()).cloned() else {
+            return false;
+        };
+        match self.sources[at].find_unit(&procedure, &[UnitKind::Procedure]) {
+            Some(unit) => self.push(at, unit),
+            None => false,
+        }
+    }
+
+    // A unit with no statement to run is not entered: the call returns at once.
+    fn push(&mut self, source: usize, unit: usize) -> bool {
+        match self.sources[source].first_exec_of(unit) {
+            Some(line) => {
+                self.stack.push(Frame { source, unit, line });
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn class_source(&mut self, class: &str) -> Option<usize> {
+        let file = format!("{}.cls", class.replace('.', "/"));
+        self.find_file_named(0, &file)
+    }
+
+    fn find_file(&mut self, from: usize, name: &str) -> Option<usize> {
+        let file = match name.contains('.') {
+            true => name.to_string(),
+            false => format!("{name}.p"),
+        };
+        self.find_file_named(from, &file)
+    }
+
+    // The directory of the calling source, the directory of the program, then the PROPATH.
+    fn find_file_named(&mut self, from: usize, file: &str) -> Option<usize> {
+        let mut places: Vec<PathBuf> = vec![self.sources[from].directory().to_path_buf()];
+        places.push(self.sources[0].directory().to_path_buf());
+        places.extend(self.propath.iter().cloned());
+        for place in places {
+            let path = place.join(file);
+            if let Some(text) = path.to_str()
+                && Path::new(text).is_file()
+            {
+                return self.source_for_path(text);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, text: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    fn directory(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fake-avm-machine-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_call_returns_to_the_line_after_the_call() {
+        let dir = directory("call");
+        let main = write(
+            &dir,
+            "a.p",
+            "PROCEDURE sub1:\n    i = 1.\nEND PROCEDURE.\nRUN sub1.\nj = 2.\n",
+        );
+        let mut machine = Machine::start(&main, Vec::new()).unwrap();
+        machine.execute();
+        assert_eq!(machine.top().line, 4);
+        machine.execute();
+        assert_eq!(machine.depth(), 2);
+        assert_eq!(machine.top().line, 2);
+        machine.execute();
+        assert_eq!(machine.top().line, 3);
+        machine.execute();
+        assert_eq!((machine.depth(), machine.top().line), (1, 5));
+        assert!(machine.execute().ended);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

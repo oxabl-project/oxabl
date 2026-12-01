@@ -1,0 +1,55 @@
+//! A fake AVM that speaks the classic debug protocol, for black-box tests of the debug adapter.
+//!
+//! It stands in for `_progres -b -debugReady <port> -param <program> -p <wrapper>`: the wrapper
+//! is only named (the fake shows it as the frame below the program), and the program is a source
+//! file that the fake runs in a small model of ABL (`statement.rs`): `RUN` of an internal
+//! procedure, an external file or a persistent procedure, `NEW`, a method call, `SUPER`, a trigger
+//! with `ON ... RUN` and `APPLY`, `MESSAGE` and `PAUSE`. Every other line is a statement that
+//! does nothing; `DEFINE` lines, headers, comments and blank lines are not executable.
+//!
+//! It is as strict about the start-up as the AVM: it announces its first stop only after the key
+//! on its standard input and two commands, clears the breakpoints at that stop, and answers a
+//! `cont` that comes before it with error 11823. It moves a breakpoint on a line with no
+//! statement to the next statement, and drops one in a file that does not exist; the real AVM
+//! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
+//! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
+//! it looks for files that the program runs.
+
+mod machine;
+mod server;
+mod source;
+mod statement;
+mod wire;
+
+use std::path::PathBuf;
+
+/// The form `-debugReady <port>` among the arguments; `None` for any other form.
+pub fn run(args: &[String]) -> Option<Result<(), String>> {
+    let port = value_of(args, "-debugReady")?;
+    Some(start(args, port))
+}
+
+fn start(args: &[String], port: &str) -> Result<(), String> {
+    let port: u16 = port
+        .parse()
+        .map_err(|_| format!("-debugReady needs a port, not {port}"))?;
+    let target = value_of(args, "-param").ok_or("-param <program> is missing")?;
+    let wrapper = value_of(args, "-p").ok_or("-p <wrapper> is missing")?;
+    let propath = std::env::var("PROPATH")
+        .unwrap_or_default()
+        .split([',', ':'])
+        .filter(|entry| !entry.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    server::serve(server::Config {
+        port,
+        target: target.to_string(),
+        wrapper: wrapper.to_string(),
+        propath,
+    })
+}
+
+fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args.iter().position(|arg| arg == flag)?;
+    args.get(at + 1).map(String::as_str)
+}

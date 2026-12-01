@@ -1,0 +1,154 @@
+//! The arguments of the requests the adapter serves. A client adds fields of its own (`name`,
+//! `type`, `__sessionId`), so unknown fields are not an error.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+/// `launch`: start an AVM that the adapter owns.
+///
+/// `command` is the AVM command as a plain list, as `[build.workers].command` of `oxabl.toml` is.
+/// The placeholders `{wrapper}` (the wrapper program, as the AVM sees it), `{root}` and
+/// `{propath}` are replaced in each argument, and the adapter adds `-debugReady <port>` and
+/// `-param <target>` at the end.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LaunchArguments {
+    pub command: Vec<String>,
+    /// The file to run, as the AVM sees it. Exactly one of `program` and `class`.
+    pub program: Option<String>,
+    /// The type name of a class to start with `NEW`.
+    pub class: Option<String>,
+    /// The directory the AVM process starts in, on this machine. Default: the adapter's own.
+    pub cwd: Option<String>,
+    /// The work directory as the AVM sees it, for `{root}`. Default: `cwd`.
+    pub root: Option<String>,
+    pub propath: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// Where the adapter writes the wrapper program, on this machine. Default: a new directory
+    /// in the temporary directory.
+    pub wrapper_path: Option<String>,
+    /// The path of the wrapper as the AVM sees it. Default: `wrapperPath`.
+    pub wrapper_avm_path: Option<String>,
+    /// The host of the AVM's debug port. Default: this machine.
+    pub host: Option<String>,
+    /// The debug port. Default: a free port of this machine.
+    pub port: Option<u16>,
+    /// The code page of the AVM's stream: `utf-8` (default) or `latin1`.
+    pub encoding: Option<String>,
+    pub stop_on_entry: bool,
+    /// How long to wait for the first stop, in seconds. Default 60.
+    pub start_timeout_seconds: Option<u32>,
+}
+
+/// `attach`: connect to an AVM that runs with `-debugReady`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AttachArguments {
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub encoding: Option<String>,
+    /// Report a stop when the AVM first stops. Default: false (run on).
+    pub stop_on_entry: bool,
+    pub start_timeout_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct Source {
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SourceBreakpoint {
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct SetBreakpointsArguments {
+    pub source: Source,
+    pub breakpoints: Option<Vec<SourceBreakpoint>>,
+    /// The old form of `breakpoints`.
+    pub lines: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StackTraceArguments {
+    pub start_frame: Option<u32>,
+    pub levels: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DisconnectArguments {
+    pub terminate_debuggee: Option<bool>,
+}
+
+/// Reads the arguments of a request. A request with no arguments gets the defaults.
+///
+/// # Errors
+///
+/// The text that says which field is wrong. serde does not name the field of a wrong type, so
+/// each field is read alone (every field has a default) to find it.
+pub fn read<T: for<'de> Deserialize<'de> + Default>(arguments: &Value) -> Result<T, String> {
+    if arguments.is_null() {
+        return Ok(T::default());
+    }
+    match serde_json::from_value(arguments.clone()) {
+        Ok(read) => Ok(read),
+        Err(error) => {
+            let field = arguments.as_object().and_then(|object| {
+                object.iter().find_map(|(name, value)| {
+                    let alone =
+                        Value::Object([(name.clone(), value.clone())].into_iter().collect());
+                    serde_json::from_value::<T>(alone)
+                        .err()
+                        .map(|_| name.clone())
+                })
+            });
+            Err(match field {
+                Some(name) => format!("bad arguments: {name}: {error}"),
+                None => format!("bad arguments: {error}"),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn launch_arguments_take_camel_case_and_ignore_what_a_client_adds() {
+        let launch: LaunchArguments = read(&json!({
+            "command": ["_progres", "-p", "{wrapper}"],
+            "program": "/w/a.p",
+            "stopOnEntry": true,
+            "startTimeoutSeconds": 5,
+            "__sessionId": "x",
+            "type": "oxabl"
+        }))
+        .unwrap();
+        assert_eq!(launch.command.len(), 3);
+        assert!(launch.stop_on_entry);
+        assert_eq!(launch.start_timeout_seconds, Some(5));
+    }
+
+    #[test]
+    fn a_wrong_type_names_the_field() {
+        let error = read::<LaunchArguments>(&json!({"command": "x"})).unwrap_err();
+        assert!(error.contains("command"), "{error}");
+        let error = read::<AttachArguments>(&json!({"port": 70000})).unwrap_err();
+        assert!(error.contains("port") || error.contains("70000"), "{error}");
+    }
+
+    #[test]
+    fn no_arguments_give_the_defaults() {
+        let attach: AttachArguments = read(&Value::Null).unwrap();
+        assert!(attach.port.is_none() && !attach.stop_on_entry);
+    }
+}

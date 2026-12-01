@@ -100,7 +100,7 @@ Only update a baseline when the person asks; it hides findings.
 - Without a schema, `LINT0003` (unknown field) and most strict rules on database tables (e.g. `LK001`, `TX001`, `DB001`, `NL003`) stay silent, and `explain` cannot pick indexes. A clean `check` with no schema says nothing about field names.
 - `check DIR` checks `.i` files only for context-free strict rules. A file you name is always checked, whatever its extension; an `.i` is then a fragment (no unused-variable rules). `--include-findings` reports findings inside includes per including program.
 - `oxabl build --plan` writes its graph under `.oxabl/build` (by default). Keep it out of commits.
-- `oxabl lsp` is for editors and `oxabl mcp` for an agent host. `check --watch` never ends. Do not run any of them in a shell.
+- `oxabl lsp` is for editors, `oxabl debug-adapter` for debuggers and `oxabl mcp` for an agent host. `check --watch` never ends. Do not run any of them in a shell.
 
 ## More
 

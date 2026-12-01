@@ -24,6 +24,11 @@
 //!   of `<name>` as `COMPILE <name> SAVE [INTO <dir>]` does, beside the source
 //!   it found on the PROPATH or below `<dir>`.
 //!
+//! A third form stands in for a debugged AVM: `oxabl_fake_avm ... -p <wrapper>
+//! -debugReady <port> -param <program>` listens on the port and speaks the
+//! classic debug protocol while it runs `<program>` in a small model of ABL
+//! (`debug/mod.rs`).
+//!
 //! A compile reads the unit, its includes and the classes it uses on the
 //! request's PROPATH, and writes a text r-code file that lists what it read
 //! with a hash of each, and a time. Text in a source asks for a fault:
@@ -81,6 +86,7 @@
 //! `bounds`, `bad-hash`, `bad-count`, `error` (an `ERROR` line) or `exit`.
 
 mod compile;
+mod debug;
 mod faults;
 mod frame;
 mod hashing;
@@ -121,6 +127,9 @@ fn check_program(path: &Path) -> Result<(), String> {
 
 /// The runtime and compile forms; `None` for the worker form.
 fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
+    if let Some(result) = debug::run(args) {
+        return Some(result);
+    }
     match args {
         [start, target] if start == "-p" || start == "-new" => {
             Some(compile::runtime::run(start, target))

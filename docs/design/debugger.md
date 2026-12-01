@@ -263,7 +263,7 @@ A breakpoint with the source path hits in r-code, but the listing of a stop in r
 
 ## The crate `oxabl_debug`
 
-`oxabl_debug` has no dependency. It uses no salsa and no daemon, and it starts no process. The debug adapter of the next steps builds on it.
+`oxabl_debug` has no dependency. It uses no salsa and no daemon, and it starts no process. The debug adapter (`oxabl_dap`) builds on it.
 
 | Module | Content |
 | --- | --- |
@@ -300,7 +300,7 @@ A question that gets no answer in time, or a frame that is not its answer, ends 
 
 Every wait has a time limit, and each loop has a bound. A frame over `frame_bytes_max` is dropped, and the session goes on.
 
-The debug adapter of D2 runs the client on one thread. A DAP message (`pause`, `setBreakpoints`, `continue`) reaches that thread through a channel, and the thread calls `poll` with a short time limit between the messages. `pause` is `interrupt`. `setBreakpoints` while the program runs is `set_breakpoints`, and the adapter answers the editor at once with the pending table and sends a DAP `breakpoint` event for each change that `BreakpointsChanged` reports. While the program runs, the latency of a message is at most the time limit of `poll`. A question blocks the thread for up to `reply_timeout`, so a message that arrives meanwhile waits that long, and only when the AVM does not answer: a stopped AVM answers in milliseconds. `pause` is not affected, because a question needs a stopped program. `Config::new(encoding)` gives the defaults: `reply_timeout` 5 s, `start_timeout` 60 s and `frame_bytes_max` 4 MiB (`FRAME_BYTES_MAX`). The encoding has no default, because it is the code page of the AVM's stream. `TcpLink` is not split, so the client has one owner.
+The debug adapter (`oxabl_dap`) runs the client on one thread. A DAP message (`pause`, `setBreakpoints`, `continue`) reaches that thread through a channel, and the thread calls `poll` with a short time limit between the messages. `pause` is `interrupt`. `setBreakpoints` while the program runs is `set_breakpoints`, and the adapter answers the editor at once with the pending table and sends a DAP `breakpoint` event for each change that `BreakpointsChanged` reports. While the program runs, the latency of a message is at most the time limit of `poll`. A question blocks the thread for up to `reply_timeout`, so a message that arrives meanwhile waits that long, and only when the AVM does not answer: a stopped AVM answers in milliseconds. `pause` is not affected, because a question needs a stopped program. `Config::new(encoding)` gives the defaults: `reply_timeout` 5 s, `start_timeout` 60 s and `frame_bytes_max` 4 MiB (`FRAME_BYTES_MAX`). The encoding has no default, because it is the code page of the AVM's stream. `TcpLink` is not split, so the client has one owner.
 
 ### Tests
 
@@ -309,6 +309,133 @@ The black-box tests are in `crates/oxabl_debug/tests/integration/`. They run the
 The fake plays a script of steps: wait for a command, wait for the key, wait for silence, send frames, send frames in pieces, close. It shares no code with the crate: it reads commands with its own code, so a bug in the crate's framing cannot hide behind the same bug. The frames are those of the observed runs, made synthetic. A command that is not the next one of the script, a key pressed before the commands that precede it, or a command that comes before the first stop fails the play, and the test reads that failure.
 
 The tests cover the start-up order, a breakpoint that moves, a breakpoint refused in an include, a stack in an include, a string with `;`, a long value, a frame cut in two, an interrupt, the exit and the errors. They also cover the use of the client by an adapter: a wait that ends between `MSG_ENTER` and its listing, a `break` while the program runs, a reply that comes after the stop, a question that times out, and an end of the program during a question. A seeded test damages frames and checks that the parser never panics. The fuzz target `reply` (`fuzz/fuzz_targets/reply.rs`) checks that the frames do not depend on the cuts and that no input panics.
+
+## The debug adapter
+
+`oxabl debug-adapter` is a Debug Adapter Protocol (DAP) server over standard input and output. The crate is `oxabl_dap`, on top of `oxabl_debug`. The standard output carries only protocol messages: the output of the AVM process goes to the editor as `output` events.
+
+### Architecture
+
+One thread runs the loop and owns the client of the AVM and the output to the editor, so no lock guards either. Everything that the loop waits for comes through one bounded queue (64 items): the messages of the editor (a thread reads them), the output of the AVM process (two threads) and the result of the start (a thread). While the program runs, the loop polls the AVM for at most 20 ms between two items, so a message of the editor waits at most that long. While the program is stopped, it polls for 1 ms every 50 ms, to see the end of the program.
+
+| Module | Content |
+| --- | --- |
+| `framing` | The `Content-Length` messages. A header line is at most 4096 bytes, a header block at most 32 lines, a body at most 4 MiB. An error here is fatal: the next byte is not known to start a message. |
+| `message` | A request is parsed from JSON and checked; a body that is not a request gets a failure response with the `seq` it had. |
+| `args` | The arguments of `launch`, `attach`, `setBreakpoints`, `stackTrace` and `disconnect`. A field of a wrong type is named in the error. |
+| `debuggee` | The command of a launch, the wrapper program, and the AVM process with the threads that forward its output. |
+| `session` | The start (a thread of its own: it connects, waits for the first stop, and sends the result to the loop) and the state of a session. |
+| `book` | The breakpoints of the editor by file, the ids, and what the editor was told about each. |
+| `stops` | The reason and the frames of a stop. |
+| `adapter`, `requests` | The phases and the requests. |
+
+The phases are `Idle`, `Starting` (the start thread runs), `Debugging` and `Over` (the program ended; the adapter tells the editor `exited` and `terminated` once the process and its output are done, or after 5 s). A request that needs a session answers with a failure in the other phases.
+
+### Requests
+
+| Request | What the adapter does |
+| --- | --- |
+| `initialize` | Gives the capabilities: `configurationDone`, `terminate`, `terminateDebuggee`. |
+| `launch` | Starts an AVM (below). It answers after the first stop, and then sends `initialized`: the AVM drops the breakpoints at its first stop, so the editor can send them only after it. A launch that fails answers with the output of the process first, so the editor shows why. |
+| `attach` | Connects to `host:port` of an AVM that runs with `-debugReady`, and waits for its first stop. It writes no key: the AVM must stop when a client connects (a wrapper that has read its key, or a program that reads the socket between statements). |
+| `setBreakpoints` | Replaces the breakpoints of one file and sends the union of all files in one `break`. The answer has a breakpoint for each line, with the adapter's own id, which stays the same for the same file and line. |
+| `configurationDone` | Runs the program on (`cont`), or reports a stop with the reason `entry` when `stopOnEntry` is set. |
+| `continue`, `next`, `stepIn`, `stepOut` | `cont`, `next`, `step`, `step-out`. A request while the program runs fails. |
+| `pause` | `interrupt`. The `stopped` event has the reason `pause`. |
+| `threads` | One thread, id 1. |
+| `stackTrace` | `show stack-ide`, newest frame first, without the wrapper. |
+| `scopes`, `variables` | Empty until D3. |
+| `terminate` | For a launch: stops the process and closes the debug connection, then `exited` and `terminated`. For an attach: a failure. |
+| `disconnect` | Ends the adapter. It stops the process of a launch (`terminateDebuggee`, default true for a launch and false for an attach). |
+| any other | A failure that names the request. |
+
+The end of the editor's input also stops the AVM process of a launch.
+
+### Launch
+
+The arguments of `launch` are a plain list, so the command can come from `[build.workers].command` of `oxabl.toml`:
+
+| Argument | Meaning |
+| --- | --- |
+| `command` | The AVM command as a list. `{wrapper}` (the wrapper program as the AVM sees it), `{root}` and `{propath}` are replaced in each argument. The adapter adds `-debugReady <port> -param <target>` at the end. |
+| `program` or `class` | What to run, as the AVM sees it. A class is started with `NEW` (`DYNAMIC-NEW`). Exactly one of the two. |
+| `cwd`, `root` | The directory of the process on this machine, and the work directory as the AVM sees it (`{root}`, default `cwd`). |
+| `propath` | Entries joined with `,`, in the variable `PROPATH` of the process and in `{propath}`. A command behind `docker exec` needs `env PROPATH={propath}` in front of the AVM executable: the variable does not reach the container. |
+| `env` | More variables for the process. |
+| `wrapperPath`, `wrapperAvmPath` | Where the adapter writes the wrapper on this machine (default: a new directory in the temporary directory, removed at the end), and the path of the wrapper as the AVM sees it. |
+| `host`, `port` | The debug port as this machine reaches it. Default: `127.0.0.1` and a free port. |
+| `encoding` | The code page of the AVM's stream: `utf-8` (default) or `latin1`. |
+| `stopOnEntry` | Stop before the first statement. Default false. |
+| `startTimeoutSeconds` | The wait for the first stop. Default 60. |
+
+The wrapper (`debuggee.rs`) reads `SESSION:PARAMETER`, waits for one key with `READKEY`, and runs the target with `RUN VALUE` (or `DYNAMIC-NEW` for `class:<name>`). The adapter starts the process, connects (a refused connection is tried again every 50 ms until the timeout: the AVM listens a moment after it starts), runs the start-up order of the client, and writes the key. A first stop that is in the wrapper means that the target did not run (a compile error, a name that is not found): the launch fails with the output of the process. The stack hides the frames of the wrapper, found by its file name.
+
+### Breakpoints
+
+A breakpoint is `verified` only when the AVM took it. A listing describes one file, so a breakpoint in a file other than the one of the AVM's last stop is `Pending` (`verified: false`, with a message) until the program stops in that file; the adapter then sends a `breakpoint` event with `reason: changed`. Such a breakpoint still works. A breakpoint on a line with no statement moves, and the editor gets the new line. A breakpoint set while the program runs gets its answer later, with a `breakpoint` event.
+
+### Reasons and frames
+
+| Stop | Reason |
+| --- | --- |
+| The first stop, with `stopOnEntry` | `entry`. The AVM says line 0, and the editor gets line 1. |
+| A status `Stopped at …` | `breakpoint` |
+| After `pause` | `pause` (the AVM sends its status after the listing, and the client drops it, so the adapter knows from the request) |
+| After a step | `step` |
+
+A stop in the wrapper (the program left its last line) is not shown: the adapter runs on. The editor gets the file and line of fields 7 and 8 of `STACK-IDE`, so a frame in an include file is shown in the include.
+
+### Observed on OpenEdge 12.8.9
+
+The opt-in suite `crates/oxabl/tests/debug_openedge.rs` runs the scenarios on a real AVM (the container of the environment, `docker exec`). The facts below come from it, and the fake AVM (`oxabl_fake_avm`) has the same rules:
+
+- The first stop is at line 0 of the target. `next` and `step` from there go to the first executable line, with no statement run.
+- `step` at `RUN sub1` stops at the first statement of `sub1`, with the caller below it. `next` at that line stops on the next line of the caller, and a breakpoint inside `sub1` still stops it. `step-out` stops at the line after the call.
+- `RUN pers.p PERSISTENT SET h` does not stop in `pers.p`, and `RUN proc IN h` stops in the procedure, in the frame `proc` of `pers.p`, with the caller below it.
+- `NEW Child("x")` steps into the constructor (frame `Child` of `Child.cls`), `SUPER(...)` into the constructor of the base class (a third frame), and a method call into the method of the class that declares it (`Base:Twice` for a call on a `Child`).
+- A trigger (`ON CHOOSE OF h PERSISTENT RUN onChoose IN THIS-PROCEDURE`, then `APPLY "CHOOSE" TO h`) runs as the procedure `onChoose` under the line of the `APPLY`.
+- `next` on the last statement of the target ends the program: `MSG_EXIT`, with no stop in the wrapper.
+- A class that the wrapper starts with `DYNAMIC-NEW` stops in its constructor (`App:App`).
+- A target that does not compile prints its errors on the standard output of the process, and the first stop is in the wrapper.
+- `interrupt` stops a program that is in `PAUSE 0.1` inside a `DO` loop, on the line of the `END` of the loop.
+- The AVM listens on all addresses of its host: the container is reached by its address on the network of the host.
+- Killing the client of `docker exec` does not stop the AVM in the container. When the debug connection closes, the AVM runs the program to its end and exits. So `terminate` also closes the connection.
+- The output of the program (`MESSAGE` in batch mode) is on the standard output of the process, with `Use port <n> for the Debugger to connect to. (11725)` first.
+
+### Using the adapter
+
+Any DAP client can start `oxabl debug-adapter` as a subprocess that speaks DAP on its standard input and output. The VS Code extension configures it in D5. For Neovim with `nvim-dap`:
+
+```lua
+local dap = require("dap")
+dap.adapters.oxabl = { type = "executable", command = "oxabl", args = { "debug-adapter" } }
+dap.configurations.abl = {
+  {
+    type = "oxabl",
+    request = "launch",
+    name = "Run the current program",
+    command = { "_progres", "-b", "-q", "-pf", "connect.pf", "-p", "{wrapper}" },
+    program = "${file}",
+    cwd = "${workspaceFolder}",
+    propath = { "${workspaceFolder}" },
+  },
+  {
+    type = "oxabl",
+    request = "attach",
+    name = "Attach to an AVM with -debugReady",
+    host = "127.0.0.1",
+    port = function() return tonumber(vim.fn.input("Debug port: ")) end,
+  },
+}
+```
+
+### Tests
+
+`crates/oxabl/tests/debug_adapter_cli.rs` runs the real `oxabl debug-adapter` over its standard input and output with a test client (`common/dap.rs`) and no editor. The AVM is `oxabl_fake_avm`, started as the `launch` command, or started by the test for an `attach`. The fake (`crates/oxabl_fake_avm/src/debug/`) shares no code with the crate: it runs a small model of ABL (the programs of `crates/oxabl/tests/fixtures/debug`) with `RUN` of internal, external and persistent procedures, `NEW`, `SUPER`, method calls, triggers, `MESSAGE` and `PAUSE`, and it is as strict about the start-up as the AVM is (no stop before the key and two commands, breakpoints cleared at the first stop, error 11823 for an early `cont`, an entry with no trailing blank sets nothing). The tests cover a stop at a breakpoint and the run to the end, stepping over and into `RUN`, persistent procedures, constructors and methods, triggers, a breakpoint that moves, a breakpoint in a file that is not current, a breakpoint set while the program runs, `pause`, `stopOnEntry`, `terminate`, a launch that fails, `attach`, malformed messages, a broken header, and the end of the editor's input.
+
+The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targets/dap.rs`): the messages of a stream never depend on where it is cut, and no input panics. `crates/oxabl_dap/tests/robustness.rs` damages requests with a seeded generator in `cargo test`, and a unit test of `framing` reads streams in every piece size. The target never runs the adapter, because a `launch` in its input would start a process.
+
+`crates/oxabl/tests/debug_openedge.rs` is the opt-in suite for a real AVM (`#[ignore]`; the variables are in its header and in `docs/overview.md`).
 
 ## What is not known
 
@@ -328,6 +455,9 @@ The tests cover the start-up order, a breakpoint that moves, a breakpoint refuse
 - Table and dataset parameters, and the buffers of a dataset.
 - A path that holds `;`.
 - Windows, PASOE and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
+- How to stop an AVM that a kill does not reach (behind `docker exec`) without letting its program run on. A closed connection makes it run to its end.
+- Whether a `-debugReady` AVM that was not started through the wrapper stops at its next statement when a client connects: `attach` relies on it, and the test only shows it for the fake.
+- The stop of `interrupt` in a loop is on the `END` line of the loop in the one run of D2. The line of the statement that a stop in a `PAUSE` shows was not studied.
 
 ## Plan
 
@@ -337,11 +467,11 @@ The work is tracked in issue #461.
 | --- | --- |
 | D0 | The observations of this document. |
 | D1 | `oxabl_debug`: the client, the session, the fake AVM and the tests. |
-| D2 | `oxabl debug-adapter`: DAP over standard input and output. Launch a program with the wrapper, attach to a `-debugReady` AVM, set breakpoints in `.p`, `.w` and `.cls`, continue, pause, step in, over and out, the call stack. |
+| D2 | `oxabl debug-adapter` (`oxabl_dap`): DAP over standard input and output. Launch a program with the wrapper, attach to a `-debugReady` AVM, set breakpoints in `.p`, `.w` and `.cls`, continue, pause, step in, over and out, the call stack. Done. |
 | D3 | Variables, parameters, arrays, buffers and their fields, temp-tables, datasets, object properties with the class hierarchy, watch and evaluate. |
 | D4 | Include files: breakpoints in a `.i` and stops shown in it, through the map of the expanded unit. Path maps for an AVM on another machine or in a container. |
 | D5 | The VS Code extension: `contributes.debuggers`, launch configurations from `oxabl.toml`, end-to-end scenarios against the fake AVM. |
 | D5b | Debug PASOE code in a classic session, with the PROPATH and connections of an agent. |
 | D6 | Conditional breakpoints, set a variable, handles, a stop on `CATCH`, `STOP` or error, several sessions, Windows. |
 
-Each step has black-box tests against the fake AVM. An opt-in suite against a real AVM, like `build_openedge.rs`, comes with D2.
+Each step has black-box tests against the fake AVM. The opt-in suite against a real AVM, `debug_openedge.rs`, came with D2.
