@@ -1,0 +1,187 @@
+//! `oxabl rename`: rename the name at a place of a file, in every file of the
+//! workspace, from the command line (`docs/design/rename.md`).
+//!
+//! The edits are the language server's: `oxabl_daemon::tools::rename_place`
+//! over a session in this process that reads the disk. The command fails
+//! closed. A refusal writes nothing and exits 1 with each reason. The files are
+//! written only when every one of them still holds the text that was analysed,
+//! each through a temporary file and a rename, and a failed write puts the
+//! files written before it back.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use oxabl_pipeline::{ConfigOverrides, PipelineConfig};
+use oxabl_workspace::SourceDecoding;
+
+use crate::write_atomic;
+
+pub(crate) struct Options<'a> {
+    /// `FILE:LINE:COLUMN`, the line and the column counted from 1.
+    pub place: &'a str,
+    pub new_name: &'a str,
+    pub root: Option<&'a Path>,
+    pub check: bool,
+}
+
+/// The directory of the nearest `oxabl.toml` above `file`, else its directory.
+fn workspace_root(file: &Path) -> PathBuf {
+    let start = file.parent().unwrap_or(Path::new("."));
+    start
+        .ancestors()
+        .find(|dir| dir.join("oxabl.toml").is_file())
+        .unwrap_or(start)
+        .to_path_buf()
+}
+
+/// `FILE:LINE:COLUMN` as its three parts.
+fn parse_place(place: &str) -> Result<(&str, u32, u32), String> {
+    let mut parts = place.rsplitn(3, ':');
+    let (column, line, file) = (parts.next(), parts.next(), parts.next());
+    match (file, line.map(str::parse), column.map(str::parse)) {
+        (Some(file), Some(Ok(line)), Some(Ok(column))) if !file.is_empty() => {
+            Ok((file, line, column))
+        }
+        _ => Err(format!("`{place}` is not FILE:LINE:COLUMN")),
+    }
+}
+
+/// The text of each file with the spans replaced, in the encoding the file is
+/// stored in.
+struct Planned {
+    path: PathBuf,
+    original: Vec<u8>,
+    renamed: Vec<u8>,
+}
+
+fn plan(
+    edits: &oxabl_daemon::rename::RenameEdits,
+    new_name: &str,
+    decoding: SourceDecoding,
+) -> Result<Vec<Planned>, String> {
+    let mut planned = Vec::new();
+    for (path, spans) in &edits.files {
+        let analysed = edits
+            .texts
+            .get(path)
+            .ok_or_else(|| format!("the text of {} is not known", path.display()))?;
+        let stored = decoding
+            .read_file(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if stored.text != **analysed {
+            return Err(format!(
+                "{} changed on disk during the rename: nothing was written",
+                path.display()
+            ));
+        }
+        let original = std::fs::read(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let mut text = stored.text.clone();
+        for span in spans.iter().rev() {
+            text.replace_range(span.start as usize..span.end as usize, new_name);
+        }
+        let renamed = stored
+            .encode(&text)
+            .map_err(|error| format!("cannot encode {}: {error}", path.display()))?;
+        planned.push(Planned {
+            path: path.clone(),
+            original,
+            renamed,
+        });
+    }
+    Ok(planned)
+}
+
+/// Write every planned file, or none: a failure restores the files written.
+fn write_all(planned: &[Planned]) -> Result<(), String> {
+    for (done, file) in planned.iter().enumerate() {
+        if let Err(error) = write_atomic(&file.path, &file.renamed) {
+            let mut failed = format!("cannot write {}: {error}", file.path.display());
+            for written in &planned[..done] {
+                if let Err(undo) = write_atomic(&written.path, &written.original) {
+                    failed.push_str(&format!(
+                        "; and cannot restore {}: {undo}",
+                        written.path.display()
+                    ));
+                }
+            }
+            return Err(failed);
+        }
+    }
+    Ok(())
+}
+
+/// Exit codes: 0 renamed (or, with `--check`, renamable), 1 refused, 2 usage
+/// or an I/O or analysis failure.
+pub(crate) fn run(options: &Options<'_>) -> ExitCode {
+    let (file, line, column) = match parse_place(options.place) {
+        Ok(parts) => parts,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let file_path = std::fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
+    let root = match options.root.map(std::fs::canonicalize) {
+        Some(Ok(root)) => root,
+        Some(Err(error)) => {
+            eprintln!("error: cannot read the workspace root: {error}");
+            return ExitCode::from(2);
+        }
+        None => workspace_root(&file_path),
+    };
+    let host = oxabl_daemon::SessionHost::new();
+    let place = (file_path.to_string_lossy().into_owned(), line, column);
+    let outcome = oxabl_daemon::tools::rename_place(
+        &host,
+        &root,
+        (&place.0, place.1, place.2),
+        options.new_name,
+    );
+    let edits = match outcome {
+        Err(reason) => {
+            eprintln!("error: {reason}");
+            return ExitCode::from(2);
+        }
+        Ok(Err(reasons)) => {
+            eprintln!("refused: cannot rename to `{}`:", options.new_name);
+            for reason in reasons {
+                eprintln!("  - {reason}");
+            }
+            return ExitCode::from(1);
+        }
+        Ok(Ok(edits)) => edits,
+    };
+    let decoding = PipelineConfig::resolve_style_only(&root, &ConfigOverrides::default())
+        .0
+        .decoding;
+    let planned = match plan(&edits, options.new_name, decoding) {
+        Ok(planned) => planned,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let places: usize = edits.files.values().map(Vec::len).sum();
+    if !options.check
+        && let Err(message) = write_all(&planned)
+    {
+        eprintln!("error: {message}");
+        return ExitCode::from(2);
+    }
+    for file in &planned {
+        println!("{}", file.path.display());
+    }
+    let verb = if options.check {
+        "would rename"
+    } else {
+        "renamed"
+    };
+    eprintln!(
+        "{verb} `{}` to `{}`: {places} place(s) in {} file(s)",
+        edits.old_name,
+        options.new_name,
+        planned.len()
+    );
+    ExitCode::SUCCESS
+}

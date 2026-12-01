@@ -199,6 +199,50 @@ pub fn descriptors() -> Value {
     ])
 }
 
+/// What a rename from the command line asks and gets: the edits, or every reason
+/// the rename is refused, with the root of the workspace the paths are under.
+pub type RenameResult = Result<crate::rename::RenameEdits, Vec<String>>;
+
+/// Rename the name at `line` and `column` (counted from 1) of `path` to
+/// `new_name`, with no editor attached: the session reads the disk. `path` is
+/// absolute or relative to `root`. Blocks while a workspace pass runs. This is
+/// the entry of `oxabl rename`; the language server uses
+/// [`crate::rename::rename_at`] over its open buffers.
+pub fn rename_place(
+    host: &SessionHost,
+    root: &std::path::Path,
+    place: (&str, u32, u32),
+    new_name: &str,
+) -> Result<RenameResult, String> {
+    let (path, line, column) = place;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let unit = Unit::open(host, root, &cancel)?;
+    let file = unit.file(path)?;
+    let text = unit.read(&file)?;
+    let offset = text::Lines::new(text).offset(line, column)?;
+    unit.attempts(|| {
+        match crate::rename::rename_at(
+            host,
+            root,
+            &file,
+            &crate::rename::Ask {
+                file: &file,
+                offset,
+                new_name: Some(new_name),
+            },
+            &cancel,
+        ) {
+            Ok(outcome) => Some(Ok(outcome)),
+            Err(crate::references::ReferenceError::Modified) => None,
+            Err(crate::references::ReferenceError::Failed(reason)) => Some(Err(reason)),
+            Err(crate::references::ReferenceError::Refused(reason)) => Some(Ok(Err(vec![reason]))),
+            Err(crate::references::ReferenceError::Cancelled) => {
+                Some(Err("the rename was cancelled".to_string()))
+            }
+        }
+    })
+}
+
 fn path_property() -> Value {
     json!({
         "type": "string",

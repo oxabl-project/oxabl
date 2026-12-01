@@ -110,6 +110,7 @@ mod outline_includes;
 mod parity;
 pub mod position;
 mod references;
+mod rename;
 mod reverse;
 pub mod schema_hover;
 mod schema_view;
@@ -147,9 +148,11 @@ pub use outline_includes::{
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
 pub use references::{
-    CallItem, CallItemKind, Gap, IncomingCall, ItemKey, Occurrence, Outgoing, OutgoingCall, Reach,
-    ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, Outgoing,
+    OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
+    dedupe_spans, fold_gaps,
 };
+pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
     SchemaTable, SchemaView, TextPosition, TextRange, schema_database, schema_table, schema_view,

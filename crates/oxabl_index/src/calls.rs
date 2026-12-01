@@ -173,6 +173,16 @@ pub struct DynamicCalls {
     pub subscribed: std::collections::BTreeSet<String>,
     /// That form with a name that is computed: any method.
     pub subscribed_computed: bool,
+    /// `DYNAMIC-FUNCTION`: any user-defined function, by a name that the call
+    /// computes or writes in a string.
+    pub dynamic_function: bool,
+    /// The folded names of the routines that a call names through a handle
+    /// that the file does not follow or a super procedure (`RUN p IN
+    /// hParameter`).
+    pub unfollowed: std::collections::BTreeSet<String>,
+    /// A call of that kind with no name (`RUN SUPER`), or a list of calls cut
+    /// at [`MAX_SITES`]: any routine can be called.
+    pub unfollowed_any: bool,
 }
 
 impl DynamicCalls {
@@ -190,6 +200,15 @@ impl DynamicCalls {
         self.reflection |= other.reflection;
         self.subscribed.extend(other.subscribed.iter().cloned());
         self.subscribed_computed |= other.subscribed_computed;
+        self.dynamic_function |= other.dynamic_function;
+        self.unfollowed.extend(other.unfollowed.iter().cloned());
+        self.unfollowed_any |= other.unfollowed_any;
+    }
+
+    /// Whether a call through a handle that is not followed or a super
+    /// procedure can call a routine named `name`.
+    pub fn unfollowed_names(&self, name: &str) -> bool {
+        self.unfollowed_any || self.unfollowed.contains(&name.to_ascii_lowercase())
     }
 
     /// Whether a `Subscribe` of the workspace can run a method named `name`.
@@ -251,12 +270,30 @@ impl FileCalls {
             }
         });
         expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
-        out.dynamic = dynamic;
+        for site in &out.sites {
+            if let CallTarget::Unknown { name, reason } = &site.target
+                && matches!(
+                    reason,
+                    UnknownCall::Handle | UnknownCall::Super | UnknownCall::Method
+                )
+            {
+                match name {
+                    Some(name) => {
+                        dynamic
+                            .unfollowed
+                            .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+                    }
+                    None => dynamic.unfollowed_any = true,
+                }
+            }
+        }
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if out.sites.len() > MAX_SITES {
             out.sites.truncate(MAX_SITES);
             out.truncated = true;
+            dynamic.unfollowed_any = true;
         }
+        out.dynamic = dynamic;
         out
     }
 }
@@ -814,6 +851,7 @@ fn expression_calls(
         match t.kind {
             Kind::DynamicFunction | Kind::DynamicInvoke if next == Some(Kind::LeftParen) => {
                 dynamic.dynamic_invoke |= t.kind == Kind::DynamicInvoke;
+                dynamic.dynamic_function |= t.kind == Kind::DynamicFunction;
                 out.push(unknown(UnknownCall::Dynamic));
                 continue;
             }

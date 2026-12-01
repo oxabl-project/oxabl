@@ -27,6 +27,7 @@ mod explain;
 mod fix_cmd;
 mod mcp;
 mod paths;
+mod rename_cmd;
 mod schema_cache;
 mod self_update;
 mod skill;
@@ -507,6 +508,36 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
+    /// Rename the name at a place of a file in every file of the workspace.
+    // Hidden: the advertised surface stays settled; the language server's
+    // rename is the product, this is the same edit for scripts and checks.
+    ///
+    /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
+    /// the language server's rename: they cover a variable, a parameter, a
+    /// buffer, a temp-table and its fields, a procedure, a function, a method or
+    /// a property with its overrides, and a name declared in an include. The
+    /// command fails closed: when a use may hide where oxabl cannot see it, the
+    /// new name is not a name or is a keyword, or it clashes with a declared name,
+    /// nothing is written and each reason is printed. The files are written
+    /// together or not at all. Exit codes: 0 renamed, 1 refused, 2 usage or
+    /// failure.
+    #[command(hide = true)]
+    Rename {
+        /// `FILE:LINE:COLUMN` of the name to rename.
+        place: String,
+
+        /// The new name, written as given.
+        new_name: String,
+
+        /// Workspace root. Defaults to the directory of the nearest `oxabl.toml`
+        /// above the file.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Write nothing: list the files that would change.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the language server over stdio (LSP), publishing live diagnostics.
     Lsp,
     /// Run a Model Context Protocol server over stdio, so a coding agent can ask
@@ -911,7 +942,11 @@ fn main() -> ExitCode {
     // soon schedules its check after it has done its work.
     let after = matches!(
         cli,
-        Cli::Check { .. } | Cli::Format { .. } | Cli::Fix { .. } | Cli::Build { .. }
+        Cli::Check { .. }
+            | Cli::Format { .. }
+            | Cli::Fix { .. }
+            | Cli::Rename { .. }
+            | Cli::Build { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -1098,6 +1133,17 @@ fn dispatch(cli: Cli) -> ExitCode {
             stdout,
             style: style.as_deref(),
             jobs: job_count(jobs),
+        }),
+        Cli::Rename {
+            place,
+            new_name,
+            root,
+            check,
+        } => rename_cmd::run(&rename_cmd::Options {
+            place: &place,
+            new_name: &new_name,
+            root: root.as_deref(),
+            check,
         }),
         Cli::Lsp => run_lsp(),
         Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),

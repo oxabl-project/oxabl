@@ -215,7 +215,15 @@ fn dynamic_calls_are_read_by_kind() {
     // A call through a handle or a super procedure is no fact of this kind:
     // it can reach only a routine.
     assert!(dynamic("RUN doWork IN h.\nRUN SUPER.\nRUN VALUE(c) IN h.\n").run_value);
-    assert!(dynamic("RUN doWork IN h.\nRUN SUPER.\n").is_empty());
+    let handled = dynamic("RUN doWork IN h.\nRUN SUPER.\n");
+    assert!(!handled.run_value && !handled.dynamic_function && !handled.dynamic_invoke);
+    // The names of such calls are kept for a rename, which refuses on them.
+    assert!(handled.unfollowed_names("DOWORK") && handled.unfollowed_any);
+    let named = dynamic("RUN doWork IN h.\n");
+    assert!(named.unfollowed_names("dowork") && !named.unfollowed_names("other"));
+    assert!(!named.unfollowed_any);
+    assert!(dynamic("MESSAGE DYNAMIC-FUNCTION(c).\n").dynamic_function);
+    assert!(!dynamic("RUN doWork.\n").unfollowed_names("doWork"));
 
     // A persistent trigger can run a program by a computed name.
     let trigger = dynamic("DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN VALUE(c).\n");
@@ -232,8 +240,9 @@ fn dynamic_calls_are_read_by_kind() {
     let property = dynamic("x = DYNAMIC-PROPERTY(o, \"Total\").\n");
     assert!(property.dynamic_property && !property.dynamic_invoke);
     // A DYNAMIC-FUNCTION can reach only a function, and every routine is
-    // marked anyway.
-    assert!(dynamic("x = DYNAMIC-FUNCTION(\"f\", 1).\n").is_empty());
+    // marked anyway. A rename counts it.
+    let function = dynamic("x = DYNAMIC-FUNCTION(\"f\", 1).\n");
+    assert!(function.dynamic_function && !function.run_value && !function.dynamic_invoke);
 
     // A reflection call, by any method that gives a class or a member.
     for call in [
@@ -255,10 +264,15 @@ fn dynamic_calls_are_read_by_kind() {
     let computed = dynamic("p:Changed:Subscribe(THIS-OBJECT, cName).\n");
     assert!(computed.subscribed_computed && computed.subscribes("anything"));
     // The symbolic form names no string.
-    assert!(dynamic("p:Changed:Subscribe(OnSym).\n").is_empty());
+    let sym = dynamic("p:Changed:Subscribe(OnSym).\n");
+    assert!(
+        sym.subscribed.is_empty() && !sym.subscribed_computed,
+        "{sym:?}"
+    );
 
     // A method of another name is no reflection.
-    assert!(dynamic("x = o:GetName().\nGetClass = 1.\n").is_empty());
+    let other = dynamic("x = o:GetName().\nGetClass = 1.\n");
+    assert!(!other.reflection, "{other:?}");
 
     // A CALL object runs a program or a method by a name it computes.
     let call = dynamic("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE CALL h.\n");

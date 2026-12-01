@@ -81,6 +81,7 @@ pub fn server_capabilities(encoding: PositionEncodingKind) -> ServerCapabilities
             work_done_progress_options: Default::default(),
         }),
         references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(crate::rename::capability()),
         call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
         implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
         completion_provider: Some(crate::completion::capability()),
@@ -219,6 +220,7 @@ mod tests {
         );
         assert!(caps.diagnostic_provider.is_none());
         assert_eq!(caps.references_provider, Some(OneOf::Left(true)));
+        assert_eq!(caps.rename_provider, Some(crate::rename::capability()));
         assert_eq!(
             caps.call_hierarchy_provider,
             Some(CallHierarchyServerCapability::Simple(true))

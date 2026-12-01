@@ -33,7 +33,7 @@ use crate::{GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, S
 /// file or undeclared procedure the name at the cursor refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Referent {
-    keys: Vec<Key>,
+    pub(crate) keys: Vec<Key>,
     /// The name as declared, or the file name of a program.
     pub name: String,
     /// Where other files can name it. Empty when only the analysed unit can.
@@ -192,6 +192,12 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
 /// referent. Any procedure or function can be run by a call that no search
 /// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
 /// callback), so each of them always shows the first.
+/// The standing gap of every routine: calls through a handle that a file gets
+/// from elsewhere are not followed. A rename does not refuse on it, because it
+/// refuses on the named calls of that kind that the index records
+/// ([`oxabl_index::calls::DynamicCalls::unfollowed_names`]).
+pub const HANDLE_GAP: &str = "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared variable, SESSION) is not followed";
+
 const HANDLE_SHORT: &str = "calls through a handle are not followed";
 const RUN_VALUE_SHORT: &str = "a RUN VALUE can run it";
 const DYNAMIC_NEW_SHORT: &str = "a DYNAMIC-NEW can create it";
@@ -229,7 +235,7 @@ pub struct Occurrence {
     pub place: Target,
     /// Whether this is a declaration of the referent rather than a use.
     pub declaration: bool,
-    expanded: VirtualSpan,
+    pub(crate) expanded: VirtualSpan,
 }
 
 /// The references one unit holds.
@@ -339,6 +345,10 @@ pub struct Search {
     /// while this is not empty. Find references does not show them: it lists
     /// the places and does not claim a number.
     pub counts: Vec<String>,
+    /// What can reach the referent and that no search follows, as a rename
+    /// must count it: a rename that left such a place unchanged would break
+    /// it. Wider than [`counts`](Self::counts) for a routine.
+    pub hidden: Vec<String>,
 }
 
 impl Referent {
@@ -401,6 +411,12 @@ impl Referent {
                 counts.push(short.to_string());
             }
         };
+        let mut hidden: Vec<String> = Vec::new();
+        let mut hide = |short: &str| {
+            if !hidden.iter().any(|known| known == short) {
+                hidden.push(short.to_string());
+            }
+        };
         let mut queue: VecDeque<Reach> = self.reach.iter().cloned().collect();
         let mut done: Vec<Reach> = Vec::new();
         while let Some(reach) = queue.pop_front() {
@@ -436,6 +452,20 @@ impl Referent {
                 Reach::Routine { program } => {
                     handles = true;
                     note(HANDLE_SHORT);
+                    if dynamic.run_value {
+                        hide(RUN_VALUE_SHORT);
+                    }
+                    if dynamic.dynamic_function {
+                        hide("a DYNAMIC-FUNCTION can call it");
+                    }
+                    if dynamic.unfollowed_names(&self.name) {
+                        hide(
+                            "a call through a handle that oxabl cannot follow, or a super procedure, can call it",
+                        );
+                    }
+                    if unknown_calls {
+                        hide(UNKNOWN_FILE_SHORT);
+                    }
                     add(
                         &Subject::file(&program),
                         &[EdgeKind::ProgramReference],
@@ -565,11 +595,7 @@ impl Referent {
             )));
         }
         if handles {
-            gaps.push(Gap::standing(
-                "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared \
-                 variable, SESSION) is not followed"
-                    .to_string(),
-            ));
+            gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
         let unanalysed = graph.unanalysed().len();
         if unanalysed > 0 {
@@ -583,10 +609,19 @@ impl Referent {
                 "{degraded} file(s) of the workspace have an incomplete dependency set"
             )));
         }
+        // What a count notes for a member is what a rename must refuse.
+        if self.is_member() {
+            for short in &counts {
+                if short != HANDLE_SHORT {
+                    hide(short);
+                }
+            }
+        }
         Search {
             units: ordered,
             gaps,
             counts,
+            hidden,
         }
     }
 }
@@ -925,8 +960,26 @@ impl Navigation<'_, '_> {
     /// [`references`](Self::references), with what the unit resolves kept in
     /// `memo` for the next referent of the same unit. The answer is the same.
     pub fn references_with(&self, referent: &Referent, memo: &mut ReferenceMemo) -> UnitReferences {
+        self.references_counting(referent, memo, false)
+    }
+
+    /// [`references_with`](Self::references_with). With `resolved_elsewhere`, a
+    /// call of the referent's name that go to definition resolves to another
+    /// declaration is not counted as one that can call the referent: a rename
+    /// of a member with its overrides adds the references of each of them.
+    pub(crate) fn references_counting(
+        &self,
+        referent: &Referent,
+        memo: &mut ReferenceMemo,
+        resolved_elsewhere: bool,
+    ) -> UnitReferences {
         let (occurrences, unplaced, unresolved_names) = self.occurrences(referent, memo);
-        let unresolved_calls = self.unresolved_calls(referent, &occurrences);
+        let elsewhere = if resolved_elsewhere {
+            self.resolved_spans(referent, memo)
+        } else {
+            Vec::new()
+        };
+        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere);
         let mut gaps = Vec::new();
         let root = self.root_path().unwrap_or_default();
         if unplaced > 0 {
@@ -1126,6 +1179,27 @@ impl Navigation<'_, '_> {
         (found, unplaced, unresolved)
     }
 
+    /// The places in this unit that spell the referent's name and that go to
+    /// definition resolves to something, in the form of an occurrence.
+    fn resolved_spans(&self, referent: &Referent, memo: &mut ReferenceMemo) -> Vec<(u32, u32)> {
+        let symbols = &self.model.semantic.symbols;
+        let mut spans = Vec::new();
+        for (at, site) in symbols.sites().iter().enumerate() {
+            if !self.spells(site.span, &referent.name) {
+                continue;
+            }
+            let named = memo
+                .site_keys
+                .get_mut(at)
+                .map(|slot| slot.get_or_insert_with(|| self.site_keys(&site.target, site.span)));
+            if named.is_some_and(|keys| keys.as_ref().is_some_and(|keys| !keys.is_empty())) {
+                let span = self.narrow(site.span, &referent.name);
+                spans.push((span.start, span.end));
+            }
+        }
+        spans
+    }
+
     /// Whether the text at `span` is `name`, or a qualified name that ends in
     /// it (`x.name`, `x:name`), ignoring case.
     fn spells(&self, span: VirtualSpan, name: &str) -> bool {
@@ -1205,7 +1279,12 @@ impl Navigation<'_, '_> {
 
     /// The calls in this unit of a routine named like `referent` whose target
     /// is not known and that no occurrence covers.
-    fn unresolved_calls(&self, referent: &Referent, occurrences: &[Occurrence]) -> usize {
+    fn unresolved_calls(
+        &self,
+        referent: &Referent,
+        occurrences: &[Occurrence],
+        elsewhere: &[(u32, u32)],
+    ) -> usize {
         let reasons: &[UnknownCall] = if referent.reach.iter().any(|reach| {
             matches!(reach, Reach::Member { .. })
                 || matches!(reach, Reach::Included { kind, .. } if is_member_kind(*kind))
@@ -1219,6 +1298,7 @@ impl Navigation<'_, '_> {
         let mut covered: Vec<(u32, u32)> = occurrences
             .iter()
             .map(|occurrence| (occurrence.expanded.start, occurrence.expanded.end))
+            .chain(elsewhere.iter().copied())
             .collect();
         covered.sort_unstable();
         self.calls()
@@ -1982,7 +2062,7 @@ pub(crate) fn is_class_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cls"))
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
