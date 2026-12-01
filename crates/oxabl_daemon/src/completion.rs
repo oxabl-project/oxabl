@@ -264,7 +264,18 @@ impl Bases {
 
     fn keep(slot: &mut Slot, base: Arc<Base>) {
         match &slot.newest {
-            Some(newest) if newest.id > base.id => {}
+            // A base that ends after a newer one (a request and a prewarm job
+            // that ran at the same time) is the one its own answer's items
+            // name, so a resolve still finds it as the second base.
+            Some(newest) if newest.id > base.id => {
+                if slot
+                    .previous
+                    .as_ref()
+                    .is_none_or(|previous| previous.id < base.id)
+                {
+                    slot.previous = Some(base);
+                }
+            }
             _ => slot.previous = slot.newest.replace(base),
         }
     }
@@ -928,6 +939,24 @@ mod tests {
         bases.slots().get_mut(&key_of(4)).unwrap().unread = false;
         assert!(!bases.outranked(&key_of(0)));
         assert!(bases.outranked(&key_of(99)), "no slot: nothing to make");
+    }
+
+    #[test]
+    fn a_base_that_ends_after_a_newer_one_is_still_found_by_its_id() {
+        let bases = Bases::default();
+        bases.slots().insert(key(), Slot::default());
+        // The job that started later ends first.
+        bases.store_made(&key(), made(4));
+        bases.store_made(&key(), made(2));
+        assert!(bases.by_id(2).is_some(), "the request's own base is lost");
+        assert!(bases.by_id(4).is_some());
+        assert_eq!(bases.newest(&key(), (0, 0)).unwrap().id, 4);
+        bases.store_made(&key(), made(3));
+        assert!(
+            bases.by_id(3).is_some(),
+            "the newer of two late bases stays"
+        );
+        assert_eq!(bases.newest(&key(), (0, 0)).unwrap().id, 4);
     }
 
     fn made(id: u64) -> Arc<Base> {
