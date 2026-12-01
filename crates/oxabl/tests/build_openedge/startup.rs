@@ -3,8 +3,8 @@
 //! startup program fails. The worker runs the source that its key holds (not a
 //! stale `.r` beside it), a program that prints an error message fails the
 //! build also when the program handles the error, the output of the program
-//! cannot join the protocol, and the includes of the program resolve on the
-//! build PROPATH.
+//! cannot join the protocol, the includes of the program resolve on the
+//! build PROPATH, and a program that is r-code runs as r-code.
 
 use serde_json::Value;
 
@@ -131,6 +131,39 @@ fn startup_stale_rcode() {
     eprintln!("EVIDENCE {}", unit(&with, "src/usealias.p"));
     assert_eq!(unit(&with, "src/usealias.p")["status"], "ok", "{with}");
     assert!(workspace.exists("build/r/usealias.r"));
+}
+
+/// A startup program that is r-code runs from a private copy that keeps the
+/// extension `.r`, so the AVM loads the copy as r-code and does not compile it.
+/// The source of the program is gone, so only the r-code can make the alias.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn startup_rcode() {
+    let target = setup();
+    let mut workspace = compile_workspace(&target);
+    workspace.write("src/startup.p", &startup_program(&target.databases[0]));
+    workspace.build(&[], 0);
+    std::fs::copy(
+        workspace.path("build/r/startup.r"),
+        workspace.path("src/startup.r"),
+    )
+    .expect("the build compiled the startup program");
+    workspace.remove("src/startup.p");
+    workspace.drop_rcode();
+    workspace.write("src/usealias.p", USER);
+    workspace.set_startup(Some("src/startup.r"));
+
+    let output = workspace.build(&["--json"], 0);
+
+    let with = report(&output);
+    eprintln!("EVIDENCE {}", unit(&with, "src/usealias.p"));
+    assert_eq!(unit(&with, "src/usealias.p")["status"], "ok", "{with}");
+    assert!(workspace.exists("build/r/usealias.r"));
+    let key = unit(&workspace.plan(), "src/usealias.p")["key"].clone();
+    assert!(
+        key.is_string(),
+        "an r-code startup program gives a key: {key}"
+    );
 }
 
 /// A `FIND` that fails in the main block of the startup program prints an error

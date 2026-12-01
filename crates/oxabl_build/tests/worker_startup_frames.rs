@@ -26,15 +26,17 @@ fn a_hello_without_a_startup_program_has_two_fields() {
 }
 
 #[test]
-fn a_hello_carries_the_path_and_then_each_propath_entry() {
+fn a_hello_carries_the_path_the_private_directory_and_then_each_propath_entry() {
     let spec = StartupSpec {
         path: "src/startup.p".into(),
+        dir: "/w/.oxabl/build/startup".into(),
+        host_dir: "/h/.oxabl/build/startup".into(),
         propath: vec!["src/inc".into(), "$DLC/tty".into()],
     };
 
     assert_eq!(
         hello(Some(&spec)),
-        "OXW1\tHELLO\t1\ttok\tsrc/startup.p\tsrc/inc\t$DLC/tty\n"
+        "OXW1\tHELLO\t1\ttok\tsrc/startup.p\t/w/.oxabl/build/startup\tsrc/inc\t$DLC/tty\n"
     );
 }
 

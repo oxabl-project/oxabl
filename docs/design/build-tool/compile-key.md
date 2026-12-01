@@ -998,11 +998,14 @@ the program makes are in the `databases` section as for an alias of the `.pf`; t
 after the program ran. The stored environment record lists `startup: <path>` and one
 `startup reads: <file>` for each file.
 
-The environment is unknown (K6, with the reason `startup-untracked: <path>` or
-`unreadable-startup-read: <file>`) when the program is not a
+The environment is unknown (K6, with the reason `startup-untracked: <path>`,
+`unreadable-startup-read: <file>` or `startup-changed: <path>`) when the program is not a
 source file below the root that the refresh tracks (a `.r` file is the exception: it includes
-nothing; a program that the worker finds only on its PROPATH is untracked), or when a file it
-includes cannot be read. No unit gets a key then. The worker runs the program on the PROPATH that
+nothing; a program that the worker finds only on its PROPATH is untracked), when a file it
+includes cannot be read, when the analysis of the program holds a `RUN` of a program file or is
+not complete (the program that it runs is not in the key, and its `.r` may run), or when the
+SHA-256 of the file on the host is not the digest the worker reported (the file changed after
+the worker read it). No unit gets a key then. The worker runs the program on the PROPATH that
 the plan resolves its includes with, so the includes that the plan hashes are the includes that
 the program reads; an include that resolves in the OpenEdge installation is not hashed.
 
@@ -1356,7 +1359,7 @@ source.
 | K3 | ... has an unresolved class, unless its reason is *absent from workspace* or *external*, its name starts with a prefix of `[build.external_packages]` (compared ignoring ASCII case), and one of the library entries listed for that prefix is on the unit PROPATH (so the library's bytes are in the key). | `unresolved-class: <name> in <path>` |
 | K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
 | K5 | A file in the closure, or the unit, is absent, cannot be read, or has no canonical path. | `outside-workspace: <path>`, `unreadable: <path>` |
-| K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database), or the startup program is not a source file below the root, or a file it includes cannot be read ([The startup program](#the-startup-program)). | `environment-unknown`, `startup-untracked: <path>`, `unreadable-startup-read: <path>` |
+| K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database), or the startup program is not a source file below the root, runs a program file, or changed after the worker read it, or a file it includes cannot be read ([The startup program](#the-startup-program)). | `environment-unknown`, `startup-untracked: <path>`, `startup-changed: <path>`, `unreadable-startup-read: <path>` |
 | K7 | The unit is skipped (`not-on-propath`, `shadowed-by`, `output-collision`, `package-mismatch`, `package-root-not-on-propath`). | the skip reason |
 | K8 | The unit's closure holds a class name that K3 accepted as external, and a class unit or class edge target in the whole graph has that name ([Class conflicts](#class-conflicts)). | `class-conflict: <name>` |
 | K9 | The build has more than one PROPATH id, the unit is a class unit or its closure reaches a class source, and a named edge it reaches is not uniform ([Per-unit PROPATH classes](#per-unit-propath-classes)). | `per-unit-propath-classes: <name> (<files>)`, `per-unit-propath-classes: {<include>} in <class> (<files>)` |

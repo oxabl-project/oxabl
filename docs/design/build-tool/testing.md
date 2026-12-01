@@ -80,16 +80,21 @@ the protocol says; the fake implements that on its own.
   source) by class name while the PROPATH of the requests stays the same and the bound file
   does not change. A request with another PROPATH empties it. So stray r-code bound once
   stays bound, and the rebind before a later pass over a cycle is needed in the fake too.
-- **Startup program.** A `HELLO` with a third field names a program, below the working directory
+- **Startup program.** A `HELLO` with a third field names a program, and one with a fourth the private
+  directory for its copy. The fake writes the bytes it read to `oxstartup<id><extension>` there, with
+  the extension of the file, removes the copy after the run and logs `startup copy <path>`; a `HELLO`
+  with no directory fails. The program is below the working directory
   or on the `propath` of the environment, which the fake reads once (it reports the size and the
   SHA-256 of those bytes in `STARTUP begin`) and then line by line: `FAKE-ALIAS <alias> <ldb>`
   makes an alias (it is in the `DB` line of the database), `FAKE-FAIL <text>` fails with that
   text, `FAKE-FAIL-HEX <hex>` with those bytes (in the `cpinternal` of the environment),
   `FAKE-STOP` raises `STOP`, `FAKE-QUIT` ends the process after `STARTUP begin`, `FAKE-OUT
-  <text>` prints a line and `FAKE-PUT <text>` text with no line feed. Like the worker, the fake
+  <text>` prints a line, `FAKE-PUT <text>` text with no line feed and `FAKE-APPEND <file> <text>` adds a
+  line to a file, as an editor that saves it during the build does. A line may start with `//`: the plan
+  reads the program, so a test writes valid ABL and an effect goes in a comment. Like the worker, the fake
   fails the program when a line of its output starts with `**` or ends with a number in
   parentheses. The fake models the rule, not the AVM: that the AVM sends the messages of a
-  failed `FIND` to the redirected output is a fact that only the real-AVM cases show. The fake
+  failed `FIND` to the redirected output, and that the copy of a `.r` file keeps its extension in the ABL, are facts that only the real-AVM cases show. The fake
   logs `startup <path>` to `FAKE_AVM_LOG` when it runs, so a test sees the order against the
   compiles, and `startup propath <entries>` when the `HELLO` brings a PROPATH. Its not-found
   text is the driver's, and a test compares the two.
@@ -763,6 +768,7 @@ tick of the last hash leaves every stat field equal, and no black-box test can m
 | `startup_alias` | A program that uses a table through an alias made at run time compiles when `[build.workers].startup` makes the alias (`CREATE ALIAS`), and has a key; the same build without the startup program fails with errors 855 and 725 and the plan names `startup` in the environment change. Measured on OpenEdge 12.8.9: a relative name given to `FILE-INFO:FILE-NAME` is searched on the PROPATH, so the worker writes the path below its working directory out. |
 | `startup_failure` | A startup program that ends with `RETURN ERROR` stops the build with exit code 2 before any compile, and the message holds the program's text. |
 | `startup_stale_rcode` | A `.r` of an older startup program beside its source does not run: the alias of the new source exists and a user of it compiles. Measured on OpenEdge 12.8.9: `RUN` of a full path to a `.p` and a PROPATH run both execute a stale `.r` beside it. |
+| `startup_rcode` | A startup program that is r-code (its source is gone) runs from a copy that keeps `.r`, makes the alias, and gives a key. |
 | `startup_find_error` | A `FIND` that fails in the main block of the startup program prints error 565 and the program goes on, and `RUN ... NO-ERROR` has `ERROR-STATUS:ERROR = no`; the worker reads the redirected output, fails the build with exit code 2 and the message holds `(565)`. |
 | `startup_alias_for_a_database_that_is_not_connected` | `CREATE ALIAS ... FOR DATABASE <not connected>` prints error 1660 and the program goes on; the build fails with exit code 2. |
 | `startup_output_without_a_line_feed` | A program that ends with `PUT "x".` and has a handled `FIND ... NO-ERROR` starts, and a user of its alias compiles. |

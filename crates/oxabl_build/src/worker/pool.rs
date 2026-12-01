@@ -87,11 +87,6 @@ impl PoolSpec {
                 "[build.workers].count must be at least 1".into(),
             ));
         }
-        let startup = configured
-            .startup
-            .as_deref()
-            .map(|path| StartupSpec::from_config(workspace, path))
-            .transpose()?;
         let command = settings.worker_command.clone();
         let host_root = settings.root.clone();
         let worker_root = configured
@@ -99,6 +94,11 @@ impl PoolSpec {
             .clone()
             .unwrap_or_else(|| host_root.to_string_lossy().to_string());
         let worker_root = worker_root.trim_end_matches('/').to_string();
+        let startup = configured
+            .startup
+            .as_deref()
+            .map(|path| StartupSpec::from_config(workspace, path, &worker_root))
+            .transpose()?;
         let count = workers
             .or(configured.count.map(|n| n as usize))
             .unwrap_or_else(default_count);
@@ -198,6 +198,21 @@ fn disagreement(sets: &[(usize, String)], expected: &str) -> String {
     }
 }
 
+/// Makes the private directory of the startup program, when there is one.
+fn prepare_startup(spec: &PoolSpec) -> Result<(), PoolError> {
+    let Some(startup) = &spec.startup else {
+        return Ok(());
+    };
+    startup
+        .prepare_directory(spec.start_timeout)
+        .map_err(|error| {
+            PoolError::Infra(format!(
+                "cannot prepare {} for the startup program: {error}",
+                startup.host_dir.display()
+            ))
+        })
+}
+
 impl Pool {
     /// Starts `spec.count` workers at the same time and checks that they
     /// agree. A configuration error, a cancel or an environment mismatch
@@ -210,6 +225,7 @@ impl Pool {
             })?;
         let logs = Logs::create(&spec.state_dir, &spec.build_id)
             .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
+        prepare_startup(spec)?;
         let slots: Vec<Slot> = thread::scope(|scope| {
             let handles: Vec<_> = (1..=spec.count)
                 .map(|number| {
@@ -412,6 +428,7 @@ impl Pool {
             })?;
         let logs = Logs::create_view(&spec.state_dir, &spec.build_id)
             .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
+        prepare_startup(spec)?;
         match start_slot(spec, &program, &logs, cancel, 1) {
             Ok((session, profile, warnings)) => {
                 let restart = Arc::new(Restart {

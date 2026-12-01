@@ -278,10 +278,12 @@ END PROCEDURE.
 /* Runs the startup program before the environment is reported, so its
    aliases show in the DB lines. It copies the program, hashes the copy and
    reports STARTUP begin with its size and SHA-256 before it runs the copy,
-   or STARTUP failed with the messages, and quits. pcEntries holds the PROPATH
-   of the run, separated by tabs. */
+   or STARTUP failed with the messages, and quits. pcDir is the private
+   directory for the copy, and pcEntries holds the PROPATH of the run,
+   separated by tabs. */
 PROCEDURE startup:
     DEFINE INPUT  PARAMETER pcPath    AS CHARACTER NO-UNDO.
+    DEFINE INPUT  PARAMETER pcDir     AS CHARACTER NO-UNDO.
     DEFINE INPUT  PARAMETER pcEntries AS CHARACTER NO-UNDO.
     DEFINE OUTPUT PARAMETER plOk      AS LOGICAL   NO-UNDO.
 
@@ -292,12 +294,16 @@ PROCEDURE startup:
     DEFINE VARIABLE cText    AS CHARACTER NO-UNDO.
 
     plOk = FALSE.
+    IF pcDir = "" THEN DO:
+        RUN startupFailed("HELLO names no private directory for the program").
+        RETURN.
+    END.
     RUN findStartup(pcPath, OUTPUT cFound).
     IF cFound = ? THEN DO:
         RUN startupFailed("the program is not below " + gcCwd + " and not on the PROPATH").
         RETURN.
     END.
-    RUN privateName(OUTPUT cPrivate).
+    RUN privateName(pcDir, cFound, OUTPUT cPrivate).
     RUN copyStartup(cFound, cPrivate, OUTPUT cSize, OUTPUT cSha, OUTPUT cText).
     IF cText = "" THEN DO:
         RUN sendLine("STARTUP" + gcTab + "begin" + gcTab + cSize + gcTab + cSha).
@@ -314,6 +320,7 @@ END PROCEDURE.
 PROCEDURE hello:
     DEFINE INPUT PARAMETER pcToken   AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcStartup AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcDir     AS CHARACTER NO-UNDO.
     DEFINE INPUT PARAMETER pcEntries AS CHARACTER NO-UNDO.
 
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
@@ -326,7 +333,7 @@ PROCEDURE hello:
 
     giCount = 0.
     IF pcStartup <> "" THEN DO:
-        RUN startup(pcStartup, pcEntries, OUTPUT lOk).
+        RUN startup(pcStartup, pcDir, pcEntries, OUTPUT lOk).
         IF NOT lOk THEN RETURN.
     END.
     RUN sendLine("HELLO" + gcTab + "1" + gcTab + toWire(pcToken)).
@@ -1518,7 +1525,8 @@ PROCEDURE dispatch:
             ELSE
                 RUN hello(fromWire(ENTRY(4, pcLine, gcTab)),
                           IF NUM-ENTRIES(pcLine, gcTab) >= 5 THEN fromWire(ENTRY(5, pcLine, gcTab)) ELSE "",
-                          wireTail(pcLine, 6)).
+                          IF NUM-ENTRIES(pcLine, gcTab) >= 6 THEN fromWire(ENTRY(6, pcLine, gcTab)) ELSE "",
+                          wireTail(pcLine, 7)).
         END.
         WHEN "SCHEMA" THEN
             RUN schemaImage(fromWire(ENTRY(3, pcLine, gcTab)),

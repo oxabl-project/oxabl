@@ -1,7 +1,7 @@
 //! The request loop of one fake worker.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::compile::Compiler;
 use crate::faults::Faults;
@@ -96,6 +96,7 @@ impl Session {
         &self,
         out: &mut impl Write,
         path: &str,
+        dir: &str,
         entries: &[String],
     ) -> io::Result<Option<Vec<(String, String)>>> {
         log::append(self.faults.log.as_deref(), &format!("startup {path}"));
@@ -117,7 +118,21 @@ impl Session {
             .filter(|entry| !entry.is_empty())
             .map(str::to_string)
             .collect();
-        match startup::run(path, &session_path) {
+        let log = self.faults.log.as_deref();
+        let mut copied = |copy: &Path| {
+            let name = copy.file_name().map(|n| n.to_string_lossy().into_owned());
+            log::append(
+                log,
+                &format!("startup copy {dir}/{}", name.unwrap_or_default()),
+            );
+        };
+        if dir.is_empty() {
+            let codepage = self.field("cpinternal");
+            let text = b"HELLO names no private directory for the program";
+            emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), text])?;
+            return Ok(None);
+        }
+        match startup::run(path, &session_path, Path::new(dir), &mut copied) {
             Outcome::Done {
                 size,
                 sha256,
@@ -159,7 +174,14 @@ impl Session {
             Some(path) => match self.run_startup(
                 out,
                 &String::from_utf8_lossy(path),
-                &request.fields[3..]
+                &request
+                    .fields
+                    .get(3)
+                    .map_or_else(String::new, |dir| String::from_utf8_lossy(dir).into_owned()),
+                &request
+                    .fields
+                    .get(4..)
+                    .unwrap_or_default()
                     .iter()
                     .map(|entry| String::from_utf8_lossy(entry).into_owned())
                     .collect::<Vec<_>>(),

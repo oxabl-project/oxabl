@@ -212,6 +212,7 @@ fn hello_lines(
     let mut fields = vec![b"1".to_vec(), codec.encode(token)?];
     if let Some(startup) = startup {
         fields.push(codec.encode(&startup.path)?);
+        fields.push(codec.encode(&startup.dir)?);
         for entry in &startup.propath {
             fields.push(codec.encode(entry)?);
         }

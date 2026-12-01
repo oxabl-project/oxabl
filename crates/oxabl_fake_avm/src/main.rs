@@ -26,11 +26,14 @@
 //!
 //! A `HELLO` with a third field names a startup program, which the fake runs
 //! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
-//! <text>`, `FAKE-FAIL-HEX <hex>`, `FAKE-STOP`, `FAKE-QUIT`, `FAKE-OUT <text>`
-//! and `FAKE-PUT <text>` lines). It reads the file once and reports the size
-//! and SHA-256 of those bytes. It finds the file below the working directory
-//! or on the `propath` of the environment. The aliases it makes show in the
-//! `DB` lines. `startup <path>` goes to `FAKE_AVM_LOG` when it runs, and
+//! <text>`, `FAKE-FAIL-HEX <hex>`, `FAKE-STOP`, `FAKE-QUIT`, `FAKE-OUT <text>`,
+//! `FAKE-PUT <text>` and `FAKE-APPEND <file> <text>` lines). It reads the file
+//! once and reports the size and SHA-256 of those bytes. It finds the file
+//! below the working directory or on the `propath` of the environment. The
+//! `HELLO` names a private directory: the fake writes the bytes it read to
+//! `oxstartup<id><extension>` there, keeping the extension of the file, and
+//! removes the copy when the program ends (`startup copy <path>` in the log).
+//! The aliases it makes show in the `DB` lines. `startup <path>` goes to `FAKE_AVM_LOG` when it runs, and
 //! `startup propath <entries>` when the `HELLO` brings a PROPATH for it.
 //!
 //! A compile reads the unit, its includes and the classes it uses on the

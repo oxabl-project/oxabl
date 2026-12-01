@@ -9,8 +9,11 @@
 
    The program does not run from the file that the configuration names. A
    source that has a .r beside it runs the .r, so the worker copies the bytes
-   it hashed to a file of its own, in the temporary directory, under a name
-   that no .r can have, and runs that. */
+   it hashed to a file of its own, in the private directory that oxabl names
+   in HELLO (under the build state directory, never in the root and never in
+   the session's temporary directory), under a name that has no .r beside it,
+   and runs that. The copy keeps the extension of the file it came from, so
+   the copy of an r-code file is r-code. */
 
 DEFINE STREAM sStart.
 
@@ -38,13 +41,38 @@ PROCEDURE findStartup:
     END.
 END PROCEDURE.
 
-/* A name for the private files of this run: hex digits only. */
+/* The extension of the file pcFound, with its dot: the copy keeps it, so the
+   AVM reads the copy of an r-code file as r-code. A name that has no short
+   alphanumeric extension gets .p. */
+PROCEDURE extensionOf:
+    DEFINE INPUT  PARAMETER pcFound AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER pcExt   AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE cName  AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE iDot   AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE iSlash AS INTEGER   NO-UNDO.
+
+    pcExt = ".p".
+    iSlash = R-INDEX(pcFound, "/").
+    cName = SUBSTRING(pcFound, iSlash + 1).
+    iDot = R-INDEX(cName, ".").
+    IF iDot = 0 THEN RETURN.
+    cName = LOWER(SUBSTRING(cName, iDot + 1)).
+    IF LENGTH(cName) >= 1 AND LENGTH(cName) <= 4
+       AND TRIM(cName, "0123456789abcdefghijklmnopqrstuvwxyz") = "" THEN
+        pcExt = "." + cName.
+END PROCEDURE.
+
+/* A name for the private files of this run, in the directory pcDir that
+   oxabl made for them: hex digits only, with the extension of pcFound. */
 PROCEDURE privateName:
-    DEFINE OUTPUT PARAMETER pcName AS CHARACTER NO-UNDO.
+    DEFINE INPUT  PARAMETER pcDir   AS CHARACTER NO-UNDO.
+    DEFINE INPUT  PARAMETER pcFound AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER pcName  AS CHARACTER NO-UNDO.
 
     DEFINE VARIABLE cGuid AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cChar AS CHARACTER NO-UNDO.
-    DEFINE VARIABLE cDir  AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cExt  AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cId   AS CHARACTER NO-UNDO INITIAL "".
     DEFINE VARIABLE i     AS INTEGER   NO-UNDO.
 
@@ -53,9 +81,8 @@ PROCEDURE privateName:
         cChar = SUBSTRING(cGuid, i, 1).
         IF INDEX("0123456789abcdef", cChar) > 0 THEN cId = cId + cChar.
     END.
-    cDir = RIGHT-TRIM(SESSION:TEMP-DIRECTORY, "/").
-    IF cDir = "" THEN cDir = ".".
-    pcName = cDir + "/oxstartup" + cId + ".p".
+    RUN extensionOf(pcFound, OUTPUT cExt).
+    pcName = RIGHT-TRIM(pcDir, "/") + "/oxstartup" + cId + cExt.
 END PROCEDURE.
 
 /* Copies the program to pcPrivate and hashes the bytes it copied, so the file

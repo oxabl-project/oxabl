@@ -108,7 +108,7 @@ Oxabl to the worker:
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `HELLO` | `version` `token` [`startup` `entry`...] | Start of the session. `version` is `1`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured, ASCII. Each `entry` after it is one entry of the PROPATH that the program runs on, ASCII, with `$DLC` as in a `PROPATH` request; none means the session's own PROPATH. The worker runs the program before it answers ([The startup program](#the-startup-program)). |
+| `HELLO` | `version` `token` [`startup` `dir` `entry`...] | Start of the session. `version` is `1`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured, ASCII. `dir` after it is the private directory for the worker's copy of the program (`<state>/startup`, as the worker spells it, ASCII; oxabl made it with mode 0700). Each `entry` after it is one entry of the PROPATH that the program runs on, ASCII, with `$DLC` as in a `PROPATH` request; none means the session's own PROPATH. The worker runs the program before it answers ([The startup program](#the-startup-program)). |
 | `SCHEMA` | `ldb` `part` `parts` | Image the share `part` (from 0) of `parts` of one database ([Schema image](#schema-image)). |
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
@@ -162,7 +162,7 @@ protocol line` and quits. Every family of lines that has a body ends in a count 
 ## Handshake
 
 1. Oxabl starts the command and sends `HELLO 1 <token>`, with the startup program as a third
-   field when one is configured.
+   field and its private directory as a fourth when a program is configured.
 2. With a startup program, the worker finds it (a path below its working directory first, then
    the PROPATH), copies and hashes it, answers `STARTUP begin <size> <sha256>` and runs the copy
    ([The startup program](#the-startup-program)).
@@ -216,8 +216,10 @@ The worker runs it inside the `HELLO` request, before it writes the environment,
 1. The worker looks for the path below its working directory, then on its PROPATH. When there is no
    such file it answers `STARTUP failed` and quits.
 2. It reads the file once into memory, hashes the bytes (SHA-256), and writes them to a private
-   file `<temp directory>/oxstartup<random hex>.p`. The AVM runs a `.r` beside a source before the
-   source, so the worker never runs the file it found: it runs the copy, whose name has no `.r`.
+   file `<dir>/oxstartup<random hex><extension>` (`dir` is the field of `HELLO`; a `HELLO` with
+   none fails). The extension is the one of the file it found, so the copy of a `.r` file is
+   r-code and the copy of a source is a source. The AVM runs a `.r` beside a source before the
+   source, so the worker never runs the file it found: it runs the copy, which has no `.r` beside it.
    It answers `STARTUP begin <size> <sha256>`. The key holds that digest, so it names the bytes
    that run, also when the file changes during the handshake.
 3. It makes the PROPATH of the run from the `entry` fields of `HELLO` (see

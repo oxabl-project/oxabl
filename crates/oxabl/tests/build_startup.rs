@@ -6,6 +6,8 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, SystemTime};
 
 use common::built::Built;
 use serde_json::Value;
@@ -17,7 +19,7 @@ fn workspace(workers: usize) -> Built {
     workspace.workers(&format!(
         "count = {workers}\nstartup = {STARTUP:?}\nstart_timeout = \"10s\""
     ));
-    workspace.write(STARTUP, "FAKE-ALIAS zz ledger\n");
+    workspace.write(STARTUP, "// FAKE-ALIAS zz ledger\n");
     for name in ["a", "b", "c", "d"] {
         workspace.write(&format!("src/{name}.p"), "MESSAGE \"x\".\n");
     }
@@ -118,7 +120,7 @@ fn a_startup_program_that_fails_fails_the_build_with_its_message() {
     let workspace = workspace(1);
     workspace.write(
         STARTUP,
-        "FAKE-ALIAS zz ledger\nFAKE-FAIL no connection to ledger\n",
+        "// FAKE-ALIAS zz ledger\n// FAKE-FAIL no connection to ledger\n",
     );
 
     assert_failed_with(&workspace, "no connection to ledger");
@@ -127,7 +129,7 @@ fn a_startup_program_that_fails_fails_the_build_with_its_message() {
 #[test]
 fn a_startup_program_that_raises_stop_fails_the_build() {
     let workspace = workspace(1);
-    workspace.write(STARTUP, "FAKE-STOP\n");
+    workspace.write(STARTUP, "// FAKE-STOP\n");
 
     assert_failed_with(&workspace, "STOP condition");
 }
@@ -135,7 +137,7 @@ fn a_startup_program_that_raises_stop_fails_the_build() {
 #[test]
 fn a_startup_program_that_quits_fails_the_build_without_a_second_start() {
     let workspace = workspace(1);
-    workspace.write(STARTUP, "FAKE-QUIT\n");
+    workspace.write(STARTUP, "// FAKE-QUIT\n");
 
     assert_failed_with(&workspace, "ended the worker");
 
@@ -184,7 +186,7 @@ fn a_change_of_the_startup_program_changes_the_key_of_every_unit() {
     let workspace = workspace(1);
     let before = keys(&workspace.plan());
 
-    workspace.write(STARTUP, "FAKE-ALIAS zz other\n");
+    workspace.write(STARTUP, "// FAKE-ALIAS zz other\n");
     let after = keys(&workspace.plan());
 
     for (path, key) in &before {
@@ -196,7 +198,7 @@ fn a_change_of_the_startup_program_changes_the_key_of_every_unit() {
 fn a_change_of_an_include_of_the_startup_program_changes_the_key_of_every_unit() {
     let workspace = workspace(1);
     workspace.write("src/inc/alias.i", "/* one */\n");
-    workspace.write(STARTUP, "{inc/alias.i}\nFAKE-ALIAS zz ledger\n");
+    workspace.write(STARTUP, "{inc/alias.i}\n// FAKE-ALIAS zz ledger\n");
     let before = keys(&workspace.plan());
 
     workspace.write("src/inc/alias.i", "/* two */\n");
@@ -235,7 +237,7 @@ fn the_keys_differ_with_and_without_a_startup_program() {
 #[test]
 fn a_source_startup_program_the_build_does_not_track_leaves_no_key() {
     let workspace = workspace(1);
-    workspace.write("tools/startup.p", "FAKE-ALIAS zz ledger\n");
+    workspace.write("tools/startup.p", "// FAKE-ALIAS zz ledger\n");
     workspace.workers("count = 1\nstartup = \"tools/startup.p\"");
 
     let plan = workspace.plan();
@@ -264,7 +266,7 @@ fn an_error_message_in_the_output_of_the_startup_program_fails_the_worker() {
         let workspace = workspace(1);
         workspace.write(
             STARTUP,
-            &format!("FAKE-ALIAS zz ledger\nFAKE-OUT starting\nFAKE-OUT {line}\n"),
+            &format!("// FAKE-ALIAS zz ledger\n// FAKE-OUT starting\n// FAKE-OUT {line}\n"),
         );
 
         assert_failed_with(&workspace, line);
@@ -276,7 +278,7 @@ fn output_that_is_no_error_message_does_not_fail_the_worker() {
     let workspace = workspace(1);
     workspace.write(
         STARTUP,
-        "FAKE-OUT connecting (to ledger)\nFAKE-OUT 3 aliases\nFAKE-PUT no line feed\nFAKE-ALIAS zz ledger\n",
+        "// FAKE-OUT connecting (to ledger)\n// FAKE-OUT 3 aliases\n// FAKE-PUT no line feed\n// FAKE-ALIAS zz ledger\n",
     );
 
     workspace.build().succeeded();
@@ -288,7 +290,7 @@ fn output_that_is_no_error_message_does_not_fail_the_worker() {
 fn the_text_of_a_failure_is_read_in_the_code_page_of_the_worker() {
     let workspace = workspace(1);
     workspace.set_environment(&serde_json::json!({"env": {"cpinternal": "ISO8859-1"}}));
-    workspace.write(STARTUP, "FAKE-FAIL-HEX 636166e9\n");
+    workspace.write(STARTUP, "// FAKE-FAIL-HEX 636166e9\n");
 
     assert_failed_with(&workspace, "caf\u{e9}");
 }
@@ -296,7 +298,7 @@ fn the_text_of_a_failure_is_read_in_the_code_page_of_the_worker() {
 #[test]
 fn a_path_that_is_not_ascii_is_a_usage_error() {
     let workspace = workspace(1);
-    workspace.write("src/st\u{e4}rtup.p", "FAKE-ALIAS zz ledger\n");
+    workspace.write("src/st\u{e4}rtup.p", "// FAKE-ALIAS zz ledger\n");
     workspace.workers("count = 1\nstartup = \"src/st\u{e4}rtup.p\"");
 
     let run = workspace.build();
@@ -316,7 +318,7 @@ fn a_worker_that_is_lost_after_its_start_runs_the_startup_program_again() {
     workspace.workers(&format!(
         "count = 1\nstartup = {STARTUP:?}\nstart_timeout = \"10s\""
     ));
-    workspace.write(STARTUP, "FAKE-ALIAS zz ledger\n");
+    workspace.write(STARTUP, "// FAKE-ALIAS zz ledger\n");
     workspace.write("src/crashy.p", "/* FAKE-CRASH-ONCE */\nMESSAGE \"c\".\n");
 
     workspace.build().succeeded();
@@ -353,7 +355,7 @@ fn the_program_runs_on_the_build_propath_of_its_directory() {
         "",
     );
     workspace.workers(&format!("count = 1\nstartup = {STARTUP:?}"));
-    workspace.write(STARTUP, "FAKE-ALIAS zz ledger\n");
+    workspace.write(STARTUP, "// FAKE-ALIAS zz ledger\n");
     workspace.write("src/a.p", "MESSAGE \"x\".\n");
 
     workspace.build().succeeded();
@@ -368,7 +370,11 @@ fn the_program_runs_on_the_build_propath_of_its_directory() {
 fn a_program_outside_the_root_runs_on_the_session_propath_and_gives_no_key() {
     let workspace = workspace(1);
     let other = tempfile::tempdir().expect("a directory outside the root");
-    std::fs::write(other.path().join("elsewhere.p"), "FAKE-ALIAS zz ledger\n").unwrap();
+    std::fs::write(
+        other.path().join("elsewhere.p"),
+        "// FAKE-ALIAS zz ledger\n",
+    )
+    .unwrap();
     workspace.set_environment(&serde_json::json!({
         "env": { "propath": other.path().to_string_lossy() }
     }));
@@ -424,7 +430,7 @@ fn a_view_runs_the_startup_program_before_it_compiles() {
 #[test]
 fn a_view_fails_with_the_message_of_a_failing_startup_program() {
     let workspace = workspace(1);
-    workspace.write(STARTUP, "FAKE-FAIL no connection to ledger\n");
+    workspace.write(STARTUP, "// FAKE-FAIL no connection to ledger\n");
 
     let run = workspace.build_with(&["--view", "listing", "src/a.p"]);
 
@@ -455,7 +461,7 @@ fn the_digest_that_the_worker_reports_is_in_the_environment() {
     let before = probed(&workspace);
     let hash_before = workspace.sha256(STARTUP);
 
-    workspace.write(STARTUP, "FAKE-ALIAS zz ledger\nFAKE-OUT changed\n");
+    workspace.write(STARTUP, "// FAKE-ALIAS zz ledger\n// FAKE-OUT changed\n");
     let after = probed(&workspace);
 
     let digest = |report: &Value| report["environment"]["startup"]["digest"].clone();
@@ -465,5 +471,185 @@ fn the_digest_that_the_worker_reports_is_in_the_environment() {
     assert_ne!(
         before["environment"]["identity"],
         after["environment"]["identity"]
+    );
+}
+
+/// The path the fake logged for the copy of the program, one per worker.
+fn copies(workspace: &Built) -> Vec<String> {
+    workspace
+        .log_lines()
+        .into_iter()
+        .filter_map(|(_, line)| line.strip_prefix("startup copy ").map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn the_copy_of_the_startup_program_keeps_the_extension_of_the_file() {
+    for (path, extension) in [("src/startup.r", ".r"), ("src/startup.p", ".p")] {
+        let workspace = workspace(1);
+        workspace.write(path, "// FAKE-ALIAS zz ledger\n");
+        workspace.workers(&format!("count = 1\nstartup = {path:?}"));
+
+        workspace.build().succeeded();
+
+        let copies = copies(&workspace);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert!(copies[0].ends_with(extension), "{path}: {copies:?}");
+    }
+}
+
+#[test]
+fn the_copy_is_in_a_private_directory_below_the_state_directory() {
+    let workspace = workspace(1);
+    let directory = workspace.path(".oxabl/build/startup");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    workspace.build().succeeded();
+
+    let copies = copies(&workspace);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let expected = format!("{}/oxstartup", directory.display());
+    assert!(
+        copies[0].starts_with(&expected),
+        "{copies:?} not in {expected}"
+    );
+    let mode = std::fs::metadata(&directory).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "mode {mode:o}");
+    let outside: Vec<_> = walkdir_files(workspace.root())
+        .into_iter()
+        .filter(|path| path.contains("oxstartup") && !path.contains(".oxabl/build/startup"))
+        .collect();
+    assert_eq!(outside, Vec::<String>::new(), "no private file in the root");
+}
+
+/// Every file below `root`, as a path text.
+fn walkdir_files(root: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap().flatten() {
+            let path = entry.path();
+            match path.is_dir() {
+                true => stack.push(path),
+                false => found.push(path.to_string_lossy().into_owned()),
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_pool_removes_the_old_leftovers_of_the_startup_program_and_keeps_the_rest() {
+    let workspace = workspace(1);
+    let directory = workspace.path(".oxabl/build/startup");
+    std::fs::create_dir_all(&directory).unwrap();
+    let write = |name: &str, age_seconds: u64| {
+        let file = std::fs::File::create(directory.join(name)).unwrap();
+        let modified = SystemTime::now() - Duration::from_secs(age_seconds);
+        file.set_modified(modified).unwrap();
+    };
+    write("oxstartupold1.p", 3 * 3600);
+    write("oxstartupold2.p.out", 3 * 3600);
+    write("oxstartupfresh.p", 5);
+    write("notes.txt", 3 * 3600);
+
+    workspace.build().succeeded();
+
+    let mut left: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["notes.txt", "oxstartupfresh.p"]);
+}
+
+fn assert_unkeyed(workspace: &Built, reason: &str) {
+    assert_unkeyed_for(workspace, reason, "");
+}
+
+fn assert_unkeyed_for(workspace: &Built, reason: &str, case: &str) {
+    let plan = workspace.plan();
+    let unit = plan["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["path"] == "src/a.p")
+        .unwrap();
+    assert!(unit["key"].is_null(), "{case}: {unit}");
+    assert!(
+        unit["unkeyable"].to_string().contains(reason),
+        "{case}: {unit}"
+    );
+}
+
+#[test]
+fn a_startup_program_that_changes_after_the_worker_read_it_leaves_no_key() {
+    let workspace = workspace(1);
+    workspace.write(
+        STARTUP,
+        &format!("// FAKE-ALIAS zz ledger\n// FAKE-APPEND {STARTUP} MESSAGE \"saved\".\n"),
+    );
+
+    assert_unkeyed(&workspace, "startup-changed: src/startup.p");
+}
+
+#[test]
+fn a_startup_program_that_does_not_change_has_keys() {
+    let workspace = workspace(1);
+    workspace.write(
+        STARTUP,
+        "// FAKE-ALIAS zz ledger\n// FAKE-APPEND src/a.p MESSAGE \"saved\".\n",
+    );
+
+    let plan = workspace.plan();
+
+    key_of(&plan, "src/a.p");
+}
+
+#[test]
+fn a_startup_program_that_runs_a_program_file_leaves_no_key() {
+    for run in [
+        "RUN aliases.p.",
+        "RUN missing.p.",
+        "RUN VALUE(\"aliases.p\").",
+    ] {
+        let workspace = workspace(1);
+        workspace.write("src/aliases.p", "MESSAGE \"x\".\n");
+        workspace.write(STARTUP, &format!("// FAKE-ALIAS zz ledger\n{run}\n"));
+
+        assert_unkeyed_for(
+            &workspace,
+            "startup-untracked: src/startup.p runs a program file",
+            run,
+        );
+    }
+}
+
+#[test]
+fn a_startup_program_that_runs_only_an_internal_procedure_has_keys() {
+    let workspace = workspace(1);
+    workspace.write(
+        STARTUP,
+        "// FAKE-ALIAS zz ledger\nRUN setup.\nPROCEDURE setup:\nEND PROCEDURE.\n",
+    );
+
+    let plan = workspace.plan();
+
+    key_of(&plan, "src/a.p");
+}
+
+#[test]
+fn a_startup_program_that_oxabl_cannot_read_whole_leaves_no_key() {
+    let workspace = workspace(1);
+    workspace.write(
+        STARTUP,
+        "// FAKE-ALIAS zz ledger\nDEFINE VARIABLE.\nRUN (((.\n",
+    );
+
+    assert_unkeyed(
+        &workspace,
+        "startup-untracked: src/startup.p is not read whole by oxabl",
     );
 }
