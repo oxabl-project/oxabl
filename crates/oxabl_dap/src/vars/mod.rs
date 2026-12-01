@@ -38,9 +38,16 @@ pub const HANDLES_MAX: usize = 4096;
 /// no count, gets this many and a last entry that says how many were left out.
 pub const PAGE_MAX: usize = 1000;
 
-/// The frames whose lists one stop keeps. A deeper stack asks again for the frames that did not
-/// fit.
+/// The frames whose lists one stop keeps. A full table drops its oldest frame that is not a
+/// method. A frame of a method is never dropped, because listing it again would run the getters of
+/// its object a second time in one stop: when the table holds only methods, a new frame is
+/// refused with `FRAMES_FULL`.
 pub const FRAMES_KEPT_MAX: usize = 16;
+
+/// Why a frame is not read when the table of kept frames holds `FRAMES_KEPT_MAX` frames of methods.
+pub const FRAMES_FULL: &str = "too many frames opened in this stop: the lists of a method frame are \
+    read once for each stop, so the adapter keeps them, and it keeps no more than 16 frames. Step \
+    or continue, and ask again";
 
 /// The value that an item shows when a set in another frame may have changed it and this stop
 /// does not ask for it again.
@@ -52,6 +59,11 @@ pub const NOT_READ_AGAIN: &str = "(set in another frame; not read again)";
 // after 131,071 stops.
 const PLACE_BITS: u32 = 13;
 const GENERATION_MAX: u32 = (1 << 17) - 1;
+
+// The name before the first `[` or `.` of a target or an expression.
+fn base_name(target: &str) -> &str {
+    target.find(['[', '.']).map_or(target, |end| &target[..end])
+}
 
 /// What a `variablesReference` stands for.
 #[derive(Debug, Clone)]
@@ -162,18 +174,41 @@ impl Handles {
         self.frames.get(&frame)
     }
 
-    /// Keeps the lists of a frame. A full table drops the frame it has kept the longest, and only
-    /// that one: a stop that reads a frame again would run the getters of a method's object again.
-    pub fn keep_frame(&mut self, frame: usize, data: FrameData) {
+    /// Whether `keep_frame` can take one more frame: the table has room, or it holds a frame that
+    /// is not a method and can be dropped. The caller asks before it reads the lists of a frame,
+    /// because the read of a method's frame runs the getters of its object.
+    #[must_use]
+    pub fn has_room_for_frame(&self) -> bool {
+        self.frames.len() < FRAMES_KEPT_MAX || self.droppable_frame().is_some()
+    }
+
+    // The frame that this stop read first and that is known not to be a method. A frame whose
+    // stack was not read is not known to be one, so it is never dropped.
+    fn droppable_frame(&self) -> Option<usize> {
+        self.frame_order
+            .iter()
+            .copied()
+            .find(|frame| self.is_method_frame(*frame) == Some(false))
+    }
+
+    /// Keeps the lists of a frame. A full table drops the frame that is not a method and that it
+    /// has kept the longest, and never a method's frame: a stop that read a method's frame again
+    /// would run the getters of its object again. When the table holds only methods, the frame is
+    /// not kept and the answer is `FRAMES_FULL`.
+    ///
+    /// # Errors
+    /// `FRAMES_FULL` when the table is full of frames that cannot be dropped.
+    pub fn keep_frame(&mut self, frame: usize, data: FrameData) -> Result<(), &'static str> {
+        if !self.frames.contains_key(&frame) && self.frames.len() >= FRAMES_KEPT_MAX {
+            let Some(oldest) = self.droppable_frame() else {
+                return Err(FRAMES_FULL);
+            };
+            self.forget_frame(oldest);
+        }
         if self.frames.insert(frame, data).is_none() {
             self.frame_order.push_back(frame);
         }
-        while self.frames.len() > FRAMES_KEPT_MAX {
-            let Some(oldest) = self.frame_order.pop_front() else {
-                break;
-            };
-            self.frames.remove(&oldest);
-        }
+        Ok(())
     }
 
     /// Notes that the item is a data member of the frame (a variable of a class, which a read
@@ -272,9 +307,41 @@ impl Handles {
     /// Says that the target may have changed in the frame and that this stop does not read it
     /// again: everything that the stop kept for the target shows `NOT_READ_AGAIN` for its value.
     /// The frame keeps its lists, so no question lists it a second time.
+    ///
+    /// The frame may list the storage under more than one row (a local and a member of the same
+    /// name), and the AVM's answer for a name is for one row only. So every row and item of the
+    /// base name shows the text, whatever its setting: no row of that name shows a value that may
+    /// be stale. A field has no row of its own, and its buffer row is not changed.
     pub fn mark_unread(&mut self, frame: usize, word: Option<AssignKind>, target: &str) {
         let value = oxabl_debug::Value::Bare(NOT_READ_AGAIN.to_string());
         self.patch_value(frame, word, target, &value);
+        if word == Some(AssignKind::Field) {
+            return;
+        }
+        let base = base_name(target);
+        if let Some(data) = self.frames.get_mut(&frame) {
+            data.note_unread(base, &value);
+        }
+        let is_base = |item: &Item| base_name(&item.expr).eq_ignore_ascii_case(base);
+        for node in &mut self.nodes {
+            if let Node::Items { frame: of, items } = node
+                && *of == frame
+            {
+                for item in items.iter_mut().filter(|item| is_base(item)) {
+                    item.value = NOT_READ_AGAIN.to_string();
+                }
+            }
+        }
+        for (of, item) in self.shown.values_mut() {
+            if *of == frame && is_base(item) {
+                item.value = NOT_READ_AGAIN.to_string();
+            }
+        }
+        for ((of, _), item) in &mut self.data_members {
+            if *of == frame && is_base(item) {
+                item.value = NOT_READ_AGAIN.to_string();
+            }
+        }
     }
 
     /// The AVM indexes of the visible frames, in the order of the ids that `stackTrace` gave.
@@ -301,6 +368,57 @@ impl Handles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Frames 0..count in the order read; `methods` of them are frames of methods.
+    fn handles_with_frames(count: usize, methods: &[usize]) -> Handles {
+        let mut handles = Handles::default();
+        handles.keep_visible_frames((0..count + 2).collect(), methods.to_vec());
+        for frame in 0..count {
+            handles
+                .keep_frame(frame, FrameData::default())
+                .expect("room");
+        }
+        handles
+    }
+
+    #[test]
+    fn a_full_table_drops_the_oldest_procedure_frame_and_never_a_method_frame() {
+        // Frames 0, 1 and 2 are methods; 3 is the oldest procedure frame.
+        let mut handles = handles_with_frames(FRAMES_KEPT_MAX, &[0, 1, 2]);
+        assert!(handles.has_room_for_frame());
+        handles
+            .keep_frame(FRAMES_KEPT_MAX, FrameData::default())
+            .expect("a procedure frame goes");
+        assert!(handles.frame(3).is_none(), "the oldest procedure frame");
+        for kept in [0, 1, 2, 4, FRAMES_KEPT_MAX] {
+            assert!(handles.frame(kept).is_some(), "{kept}");
+        }
+        assert_eq!(handles.kept_frames().len(), FRAMES_KEPT_MAX);
+    }
+
+    #[test]
+    fn a_table_of_method_frames_refuses_a_new_frame_and_keeps_the_bound() {
+        let methods: Vec<usize> = (0..FRAMES_KEPT_MAX + 1).collect();
+        let mut handles = handles_with_frames(FRAMES_KEPT_MAX, &methods);
+        assert!(!handles.has_room_for_frame());
+        let refused = handles.keep_frame(FRAMES_KEPT_MAX, FrameData::default());
+        assert_eq!(refused, Err(FRAMES_FULL));
+        assert_eq!(handles.kept_frames().len(), FRAMES_KEPT_MAX);
+        assert!(handles.frame(0).is_some(), "the first method frame stays");
+        // A frame the table holds can be kept again (replaced) in a full table.
+        assert!(handles.keep_frame(0, FrameData::default()).is_ok());
+    }
+
+    #[test]
+    fn a_frame_of_an_unread_stack_is_never_dropped() {
+        let mut handles = Handles::default();
+        for frame in 0..FRAMES_KEPT_MAX {
+            handles
+                .keep_frame(frame, FrameData::default())
+                .expect("room");
+        }
+        assert!(!handles.has_room_for_frame());
+    }
 
     #[test]
     fn a_reference_names_its_place_and_zero_is_no_children() {
@@ -348,7 +466,7 @@ mod tests {
     #[test]
     fn a_stop_keeps_its_frames_and_data_members_until_the_next_one() {
         let mut handles = Handles::default();
-        handles.keep_frame(1, FrameData::default());
+        handles.keep_frame(1, FrameData::default()).expect("room");
         let tag = Item {
             expr: "oHolder:Tag".into(),
             ..Item::named("Tag", "x", Expand::None)
@@ -369,17 +487,20 @@ mod tests {
     }
 
     #[test]
-    fn a_full_table_of_frames_drops_the_oldest_frame_and_only_that_one() {
+    fn a_full_table_of_procedure_frames_drops_the_oldest_frame_and_only_that_one() {
         let mut handles = Handles::default();
+        handles.keep_visible_frames((0..=FRAMES_KEPT_MAX).collect(), Vec::new());
         for frame in 0..=FRAMES_KEPT_MAX {
-            handles.keep_frame(frame, FrameData::default());
+            handles
+                .keep_frame(frame, FrameData::default())
+                .expect("room");
         }
         assert!(handles.frame(0).is_none(), "the oldest frame went");
         for frame in 1..=FRAMES_KEPT_MAX {
             assert!(handles.frame(frame).is_some(), "frame {frame} stays");
         }
         // Keeping a frame again does not make it newer, and does not drop another.
-        handles.keep_frame(5, FrameData::default());
+        handles.keep_frame(5, FrameData::default()).expect("room");
         assert!(handles.frame(1).is_some());
     }
 
@@ -429,7 +550,7 @@ mod tests {
         let parameter = handles.items(0, vec![settable("iNum", Some(AssignKind::Parameter), "1")]);
         handles.note_shown(first, 0, settable("[1]", variable, "1"));
         handles.note_data_member(0, settable("iNum", variable, "1"));
-        handles.keep_frame(0, FrameData::default());
+        handles.keep_frame(0, FrameData::default()).expect("room");
         handles.patch_value(0, variable, "iNum", &oxabl_debug::Value::Bare("9".into()));
         assert_eq!(value_of(&handles, first, "iNum"), "9");
         // Another frame, and another word, name other storage.
