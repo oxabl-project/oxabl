@@ -54,6 +54,9 @@ impl Stored<'_> {
         };
         if result.status != SUCCESS {
             verdict.reasons.push(Reason::Failed);
+            // A failed unit rebuilds anyway; the closure change says what
+            // may let it compile now, such as an include that appeared.
+            verdict.reasons.extend(since_refresh);
             return verdict;
         }
         match key {
