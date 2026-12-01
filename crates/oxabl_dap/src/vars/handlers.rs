@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::item::{Expand, Item};
 use super::read::{self, Children, Plan, Scopes};
-use super::{Handles, Node, PAGE_MAX, expr};
+use super::{FRAMES_FULL, Handles, Node, PAGE_MAX, expr};
 use crate::adapter::Adapter;
 use crate::args::{self, EvaluateArguments, ScopesArguments, VariablesArguments};
 use crate::session::Session;
@@ -21,17 +21,21 @@ const NOT_READ: &str = "the variables of this frame were not read in this stop: 
 
 // Reads the lists of a frame, once for each stop: the scopes and `evaluate` both need them, and
 // the AVM runs the getter of each property of the object of a frame when it lists the frame.
-// The members that the lists show as variables are the first that `evaluate` may read.
-fn ensure_frame(session: &mut Session, frame: usize) -> Result<(), SessionError> {
+// The members that the lists show as variables are the first that `evaluate` may read. The inner
+// error is the reason when the table of kept frames holds only methods: the frame is then not
+// read at all, because a read that could not be kept would be made again.
+fn ensure_frame(session: &mut Session, frame: usize) -> Result<Result<(), String>, SessionError> {
     if session.vars.frame(frame).is_some() {
-        return Ok(());
+        return Ok(Ok(()));
+    }
+    if !session.vars.has_room_for_frame() {
+        return Ok(Err(FRAMES_FULL.to_string()));
     }
     let data = read::at_frame(&mut session.client, frame, read::fetch_frame)?;
     for item in data.this_object_data_members() {
         session.vars.note_data_member(frame, item);
     }
-    session.vars.keep_frame(frame, data);
-    Ok(())
+    Ok(session.vars.keep_frame(frame, data).map_err(str::to_string))
 }
 
 // What `evaluate` does when it needs the lists of a frame that this stop has not read. A hover
@@ -49,7 +53,7 @@ fn frame_for_evaluate(
     if hover || session.vars.is_method_frame(frame) != Some(false) {
         return Ok(Err(NOT_READ.to_string()));
     }
-    ensure_frame(session, frame).map(Ok)
+    ensure_frame(session, frame)
 }
 
 // A scope with its items, or nothing for an empty list.
@@ -146,7 +150,7 @@ fn wanted(filter: Option<&str>, indexed: bool) -> bool {
 }
 
 // The session, when the program is stopped: a question needs a stopped AVM.
-fn require_stopped(session: &Session) -> Result<(), String> {
+pub(super) fn require_stopped(session: &Session) -> Result<(), String> {
     match session.client.state() {
         State::Stopped => Ok(()),
         _ => Err(NOT_STOPPED.to_string()),
@@ -196,8 +200,10 @@ impl<W: Write> Adapter<W> {
         let arguments: ScopesArguments = args::read(arguments)?;
         let frame = self.frame_of(arguments.frame_id)?;
         let session = self.session()?;
-        if let Err(error) = ensure_frame(session, frame) {
-            return Err(self.fail(error));
+        match ensure_frame(session, frame) {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => return Err(reason),
+            Err(error) => return Err(self.fail(error)),
         }
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
@@ -245,6 +251,13 @@ impl<W: Write> Adapter<W> {
                     Ok(mut children) => {
                         for item in std::mem::take(&mut children.data_members) {
                             session.vars.note_data_member(frame, item);
+                        }
+                        for item in &children.items {
+                            session.vars.note_shown(
+                                arguments.variables_reference,
+                                frame,
+                                item.clone(),
+                            );
                         }
                         (frame, children)
                     }
@@ -340,6 +353,8 @@ fn page_of(items: Vec<Item>, window: &Window) -> Children {
 fn hover_opens(item: &Item) -> bool {
     match &item.expand {
         Expand::None | Expand::Buffer(_) | Expand::Dataset(_) => true,
+        // A handle's attributes are asked with `display`, which a hover does not need.
+        Expand::Handle(_) | Expand::Refused(_) => false,
         Expand::Array { .. } => item.kind == "data",
         Expand::Object { .. } => false,
     }

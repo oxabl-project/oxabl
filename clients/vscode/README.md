@@ -738,6 +738,22 @@ container the PROPATH (`-e PROPATH={propath}`), because the variables of the
 process do not reach it. The debugger ends an AVM in a container with `kill
 -KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
 
+A breakpoint can have a condition, a hit count and a log message (right-click the
+red circle, **Edit Breakpoint**). A condition compares variables, parameters,
+fields of the current record and array items with literals, with `AND`, `OR` and
+`NOT` (`ipNum > 3 AND ttItem.itemName = "one"`). Text that differs from its literal
+only in case is not decided, because the debugger cannot see whether a variable is
+`CASE-SENSITIVE`: the program stops and the Debug Console says why. The hit count is `= n`, `>= n` or
+`% n`. A message has `{expression}` parts, and the breakpoint with a message
+writes it to the Debug Console and never stops. The debugger reads these texts
+itself and never runs program code to decide a stop. A text that it does not read
+(a function, a method, a property) is not set, and the breakpoint says why. In a
+class file a condition cannot read a value. See `docs/design/debugger.md`.
+
+You can debug more than one program at once, for example with a compound launch.
+Each session has its own debug port, wrapper and Debug Console. Two configurations
+that name the same `port` or `wrapperPath` cannot run together.
+
 F5 with no `launch.json` debugs the active file. A `launch.json` with
 `"type": "oxabl"` sets more. Its snippets (**Add Configuration**) give a launch
 with the command of `oxabl.toml`, a class, a command of your own, a command in a
@@ -773,6 +789,29 @@ container, and an attach.
   ]
 }
 ```
+
+To debug code that a PASOE agent runs, set `pasoe` in the configuration:
+
+```json
+{
+  "type": "oxabl",
+  "request": "launch",
+  "name": "Debug with the erp agent",
+  "program": "${file}",
+  "pasoe": { "instance": "/psc/wrk/erp", "application": "erp" }
+}
+```
+
+The debugger reads `conf/openedge.properties` in the instance directory (and only reads: it starts,
+stops and changes nothing, and it does not attach to the agent). The AVM that it starts gets the PROPATH
+of the agent (after the entries of `propath`), the startup parameters of the agent (`agentStartupParam`,
+with its `-pf` files and `-db` connections) and runs `program` or `class` under the debugger. The
+dialog of the first launch shows what it read: the file, the PROPATH and its section, the parameters
+(the value of `-P` is hidden), the connections, the `-pf` files and the lines that it did not
+understand. A `-pf` file that this machine cannot read (an instance in a container) is named, and the
+dialog asks at every launch. `avmInstance` is the instance directory as the AVM sees it (for
+`${CATALINA_BASE}`); `variables` gives a value for any other `${NAME}` of the file, and a reference with
+no value stops the launch; so does a value that the reader could not split the same way as the agent (a comma in a PROPATH entry, white space or a quote in a startup parameter). The AVM keeps the first connection of a database and only warns about a second one, so with a command from `oxabl.toml` the extension leaves out its `-pf` and `-db` words (the dialog lists them) and the agent's parameters connect the databases. In a `command` of `launch.json`, the words stay and the command's connection wins over the agent's. The extension also gives the adapter the hash of the file that the dialog showed, and the launch fails when the file changed after the question.
 
 A field that you set wins over the command of `oxabl.toml`; `env` adds to it. With
 `command` set, nothing is read from `oxabl.toml`. `program` is a procedure (a

@@ -15,15 +15,39 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use crate::breakpoints::{self, Authority, Breakpoint};
-use crate::command::{BreakpointRequest, Command, CommandError, PropSetting};
+use crate::command::{AssignKind, BreakpointRequest, Command, CommandError, PropSetting};
 use crate::frame::{Encoding, FRAME_BYTES_MAX, FrameBuffer, FrameError};
 use crate::link::Link;
 use crate::reply::{
-    ArrayItem, ClassInfo, Field, Listing, NamedKind, Parameter, ParseError, Reply, StackFrame,
-    Status, StatusKind, Variable, Watchpoint, parse_frame,
+    ArrayItem, ClassInfo, Displayed, Field, Listing, NamedKind, Parameter, ParseError, Reply,
+    StackFrame, Status, StatusKind, Variable, Watchpoint, parse_frame,
 };
 
 const READ_CHUNK_BYTES: usize = 16 * 1024;
+
+/// The most names that one call of `displays` asks about.
+pub const DISPLAYS_MAX: usize = 64;
+
+/// What the AVM said to a batch of `assign` or `display` commands.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Answers {
+    /// The values, in the order that the AVM answered.
+    pub displayed: Vec<Displayed>,
+    /// The error frames: the text and the message number at its end. They are not tied to a
+    /// command, because the AVM leaves some failures unanswered.
+    pub errors: Vec<(String, Option<u32>)>,
+}
+
+impl Answers {
+    /// The value that came back for a name, whatever the case of its letters (the AVM echoes the
+    /// name as it was sent, but a client that compares them must not depend on that).
+    #[must_use]
+    pub fn value_of(&self, expression: &str) -> Option<&Displayed> {
+        self.displayed
+            .iter()
+            .find(|shown| shown.expression.eq_ignore_ascii_case(expression))
+    }
+}
 
 // The statuses of a refused `up` and `down`.
 const REFUSED_UP_NUMBER: u32 = 3070;
@@ -587,6 +611,104 @@ impl<L: Link> Client<L> {
             Reply::Watchpoints(rows) => Ok(rows),
             other => Err(other),
         })
+    }
+
+    /// Sets a variable, a parameter, a field or an array item of the selected frame to a
+    /// constant (`assign`). The AVM answers nothing when it takes the value and an error frame when
+    /// it does not, and D6b saw that it can also answer nothing to a command that failed, so the
+    /// call sends `show stack-ide` after it and reads up to that answer: an error frame before it
+    /// is the answer to the `assign`.
+    ///
+    /// The AVM assigns a property too, and runs its setter. The caller must not name one.
+    ///
+    /// # Errors
+    ///
+    /// `State` unless stopped; `Command` for a target or a value that would split the command;
+    /// `Avm` with the AVM's text when it refused the value.
+    pub fn assign(
+        &mut self,
+        kind: Option<AssignKind>,
+        target: &str,
+        value: &str,
+    ) -> Result<(), SessionError> {
+        let command = Command::Assign {
+            kind,
+            target: target.to_owned(),
+            value: value.to_owned(),
+        };
+        let answers = self.ask_all("assign", &[command])?;
+        match answers.errors.into_iter().next() {
+            Some((text, number)) => Err(SessionError::Avm { text, number }),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads the values of names with `display`, in the selected frame, with no watch kept. Each
+    /// value that the AVM gave comes back with the name as it was sent; a name that the AVM
+    /// refused, and one that it left unanswered, has none. The AVM answers some failures with
+    /// nothing at all (a path through a property whose handle is not valid), so the call reads up
+    /// to the answer of a `show stack-ide` that follows the questions.
+    ///
+    /// `display` reads a property by running its getter. The caller names variables, parameters,
+    /// fields and attributes of handles that are variables, and no property.
+    ///
+    /// # Errors
+    ///
+    /// As `assign`, and `Command` for more than `DISPLAYS_MAX` names.
+    pub fn displays(&mut self, expressions: &[String]) -> Result<Answers, SessionError> {
+        if expressions.len() > DISPLAYS_MAX {
+            return Err(SessionError::Command(CommandError::InvalidArgument {
+                command: "display",
+                reason: "too many names in one call",
+            }));
+        }
+        let commands: Vec<Command> = expressions
+            .iter()
+            .map(|expression| Command::Display {
+                expression: expression.clone(),
+            })
+            .collect();
+        self.ask_all("display", &commands)
+    }
+
+    // Sends the commands and then `show stack-ide`, and reads the frames up to the stack. What
+    // came before it is the answer to the commands: values from `display`, and error texts.
+    fn ask_all(
+        &mut self,
+        operation: &'static str,
+        commands: &[Command],
+    ) -> Result<Answers, SessionError> {
+        self.require(State::Stopped, operation)?;
+        // Check each before one is sent: a refused command would leave the others unanswered.
+        for command in commands {
+            command.text().map_err(SessionError::Command)?;
+        }
+        for command in commands {
+            self.send(command)?;
+        }
+        self.send(&Command::ShowStackIde)?;
+        let deadline = Instant::now() + self.config.reply_timeout;
+        let mut answers = Answers::default();
+        for _ in 0..FRAMES_PER_WAIT_MAX {
+            match self.next_reply_or_close(deadline, operation)? {
+                Reply::StackIde(_)
+                | Reply::Status(Status {
+                    kind: StatusKind::EmptyStack,
+                    ..
+                }) => return Ok(answers),
+                Reply::Displayed(shown) => answers.displayed.push(shown),
+                reply @ Reply::Error { .. } => {
+                    if self.break_replies_due > 0 {
+                        return Err(self.error_while_break_due(reply, false));
+                    }
+                    if let Reply::Error { text, number } = reply {
+                        answers.errors.push((text, number));
+                    }
+                }
+                other => self.absorb(other)?,
+            }
+        }
+        Err(self.close_on_timeout(operation))
     }
 
     /// Ends the session: every later call fails with `State`. For a caller that knows that the

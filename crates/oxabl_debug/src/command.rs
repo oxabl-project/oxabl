@@ -22,6 +22,15 @@ pub struct BreakpointRequest {
     pub line: u32,
 }
 
+/// The word that `assign` takes before its target. The AVM looks for the target among that kind
+/// of data only (`PARAMETER iLoc` is an error for a local).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignKind {
+    Variable,
+    Parameter,
+    Field,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     SetProp(Vec<PropSetting>),
@@ -57,6 +66,20 @@ pub enum Command {
         name: String,
     },
     Watch {
+        expression: String,
+    },
+    /// `assign [VARIABLE | PARAMETER | FIELD] <target> = <constant>`. The AVM answers nothing
+    /// when it takes the value, and an error frame when it does not. A property is a target that
+    /// it accepts, and it runs the setter: the caller never names one.
+    Assign {
+        kind: Option<AssignKind>,
+        target: String,
+        value: String,
+    },
+    /// `display <name>`: the value of a variable, a parameter, a field, an array item or an
+    /// attribute of a handle, in an error frame (`MSG_ERROR`) of the form `(<where>) <name> =
+    /// <value>`. A method is not a name for it. It reads a property by running its getter.
+    Display {
         expression: String,
     },
 }
@@ -111,6 +134,14 @@ impl Command {
                 format!("GET-ARRAY {}", token("GET-ARRAY", array)?)
             }
             Command::Watch { expression } => format!("watch {}", expression_text(expression)?),
+            Command::Assign {
+                kind,
+                target,
+                value,
+            } => assign_text(*kind, target, value)?,
+            Command::Display { expression } => {
+                format!("display {}", token("display", expression)?)
+            }
         })
     }
 
@@ -160,6 +191,29 @@ fn break_text(requests: &[BreakpointRequest]) -> Result<String, CommandError> {
         text.push_str(&format!("B;{};E;{path};{}; ;", index + 1, request.line));
     }
     Ok(text)
+}
+
+fn assign_text(
+    kind: Option<AssignKind>,
+    target: &str,
+    value: &str,
+) -> Result<String, CommandError> {
+    let target = token("assign", target)?;
+    // The value is one constant: a line break or a NUL would end the command, and the AVM would
+    // read the rest as another one.
+    if value.trim().is_empty() || value.contains(['\0', '\n', '\r']) {
+        return Err(invalid(
+            "assign",
+            "a value is empty or holds NUL or a line break",
+        ));
+    }
+    let word = match kind {
+        Some(AssignKind::Variable) => "VARIABLE ",
+        Some(AssignKind::Parameter) => "PARAMETER ",
+        Some(AssignKind::Field) => "FIELD ",
+        None => "",
+    };
+    Ok(format!("assign {word}{target} = {value}"))
 }
 
 fn path(value: &str) -> Result<&str, CommandError> {

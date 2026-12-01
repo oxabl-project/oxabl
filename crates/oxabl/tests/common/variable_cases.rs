@@ -33,6 +33,53 @@ pub const SHARE: &str = "share.p";
 /// `iSum = 1.` in `share.p`, before the call of `ShareB:Probe`.
 pub const SHARE_LINE: u32 = 7;
 
+/// The program whose variables the tests set, with `Setter.cls`.
+pub const SETVALS: &str = "setvals.p";
+/// `iAfter = iNum + 1.` in `setvals.p`: the variables of the main block, before the call.
+pub const SET_MAIN_LINE: u32 = 36;
+/// `iLoc = 5.` in `sub` of `setvals.p`.
+pub const SET_SUB_LINE: u32 = 19;
+/// `iSeen = 1.` in `Setter:Look`.
+pub const SET_LOOK_LINE: u32 = 12;
+/// `RETURN Prop.` in `Setter:Shadow`, whose local `Prop` has the name of a property.
+pub const SET_SHADOW_LINE: u32 = 20;
+/// The program with an object of `SetDerived`, whose property `Tag` has the name of a private
+/// variable of its base class `SetBase`.
+pub const HIDE: &str = "sethide.p";
+/// `RETURN Tag.` in `SetBase:Show`.
+pub const HIDE_LINE: u32 = 6;
+/// The program with an object of `ReadDerived`, whose properties `aTag` (an array) and `oTag` (an
+/// object) have the names of private variables of its base class `ReadBase`, and whose getters
+/// count in `Gets`.
+pub const READ_HIDE: &str = "readhide.p";
+/// `MESSAGE` in `ReadBase:Show`.
+pub const READ_HIDE_LINE: u32 = 10;
+/// The program whose method `ReadShadow:Shadow` has a local array with the name of an array
+/// property of the object.
+pub const READ_SHADOW: &str = "readlocal.p";
+/// `MESSAGE` in `ReadShadow:Shadow`.
+pub const READ_SHADOW_LINE: u32 = 13;
+
+/// The program whose procedure `inner` has a local `iX` with the name of a variable of the
+/// program.
+pub const SHARE_LOCAL: &str = "shadow.p";
+/// `iX = iX + 0.` in `inner` of `shadow.p`.
+pub const SHARE_LOCAL_LINE: u32 = 4;
+/// The program whose procedure `inner` has a parameter and an array parameter with the names of
+/// a variable and an array of the program.
+pub const SHARE_PARAM: &str = "shareparam.p";
+/// `iP = iP + 0.` in `inner` of `shareparam.p`.
+pub const SHARE_PARAM_LINE: u32 = 7;
+/// The program whose method `Counted:Peek` has a local `iSeen` with the name of a variable of the
+/// program, and whose display of `iSeen` the fake AVM leaves unanswered.
+pub const UNREAD: &str = "unread.p";
+
+/// The program whose method `ShadowSet:Outer` has a local `iVal` with the name of a member of the
+/// object, and calls `ShadowSet:Inner`, which sets the member.
+pub const SHADOW_SET: &str = "shadowset.p";
+/// `iVal = 1.` in `ShadowSet:Inner`.
+pub const SHADOW_SET_LINE: u32 = 18;
+
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
     body["scopes"].as_array().expect("scopes").clone()
@@ -364,10 +411,8 @@ pub fn method_frames(dap: &mut Dap) {
     assert_eq!(text(&locals[0], "name"), "cOut");
     let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Memo"), "value"), "\"holder\"");
-    assert_eq!(
-        text(named(&members, "Memo"), "evaluateName"),
-        "THIS-OBJECT:Memo"
-    );
+    // The name is the plain one: the AVM reads `THIS-OBJECT:Memo` in the class of the object.
+    assert_eq!(text(named(&members, "Memo"), "evaluateName"), "Memo");
     assert_eq!(text(named(&members, "Tag"), "value"), "\"tag\"");
     assert!(
         members
@@ -713,6 +758,10 @@ pub fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property(dap: &mut D
             "{context}: {message}"
         );
     }
+    // A set sends no watch, but it is a read through the AVM in the frame too: it is refused
+    // for the same reason.
+    let locals = reference_of(&top, "Locals");
+    refused(dap, locals, "iB", "3", "dsshared");
     // The next stop lists the frame again: the getter ran once more for that list and for
     // nothing else, so the refused reads sent no command.
     assert_eq!(dap.step("next")["reason"], "step");
@@ -774,4 +823,413 @@ pub fn nothing_lists_a_method_that_stopped_in_an_include(dap: &mut Dap) {
     let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Runs"), "value"), "0");
     assert_eq!(text(named(&members, "Hits"), "value"), "1");
+}
+
+/// Sets a value, as the editor does when the person edits it in the Variables view.
+pub fn set(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
+    dap.request(
+        "setVariable",
+        json!({"variablesReference": reference, "name": name, "value": value}),
+    )
+}
+
+fn set_ok(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
+    let response = set(dap, reference, name, value);
+    assert_eq!(response["success"], true, "{name} = {value}: {response}");
+    // The value that the editor shows is the one that the AVM gave back after the set.
+    assert_eq!(
+        response["body"]["readBack"], true,
+        "{name} = {value}: {response}"
+    );
+    response["body"].clone()
+}
+
+fn refused(dap: &mut Dap, reference: i64, name: &str, value: &str, why: &str) {
+    let response = set(dap, reference, name, value);
+    assert_eq!(response["success"], false, "{name} = {value}: {response}");
+    let message = text(&response, "message");
+    assert!(message.contains(why), "{name} = {value}: {message}");
+}
+
+pub fn locals_of(dap: &mut Dap, frame_id: u64) -> (i64, Vec<Value>) {
+    let scopes = scopes(dap, frame_id);
+    let reference = reference_of(&scopes, "Locals");
+    (reference, variables(dap, reference))
+}
+
+/// Stopped at `setvals.p` line 36. The person sets a variable of each type that a constant
+/// fits, the value that the editor shows is the one that the AVM holds, and the program goes on
+/// with it. A value that the adapter cannot write as a constant is refused with its reason, and
+/// a type that `assign` does not take is refused before anything is sent.
+pub fn set_scalars(dap: &mut Dap) {
+    let (locals_ref, locals) = locals_of(dap, 1);
+    assert_eq!(text(named(&locals, "iNum"), "value"), "1");
+    let body = set_ok(dap, locals_ref, "iNum", "41");
+    assert_eq!(text(&body, "value"), "41");
+    assert_eq!(text(&body, "type"), "INTEGER");
+    assert_eq!(
+        text(&set_ok(dap, locals_ref, "cText", "omega"), "value"),
+        "\"omega\""
+    );
+    let spaced = set_ok(dap, locals_ref, "cText", "\"two words\"");
+    assert_eq!(text(&spaced, "value"), "\"two words\"");
+    assert_eq!(
+        text(&set_ok(dap, locals_ref, "dRate", "3.25"), "value"),
+        "3.25"
+    );
+    assert_eq!(text(&set_ok(dap, locals_ref, "lFlag", "no"), "value"), "no");
+    // The lists that this stop kept show the new values: the editor reads the scope again, and
+    // a hover answers from them.
+    let again = variables(dap, locals_ref);
+    assert_eq!(text(named(&again, "iNum"), "value"), "41");
+    assert_eq!(text(named(&again, "cText"), "value"), "\"two words\"");
+    assert_eq!(text(named(&again, "lFlag"), "value"), "no");
+    assert_eq!(text(&evaluate(dap, "iNum"), "result"), "41");
+    // The unknown value.
+    assert_eq!(text(&set_ok(dap, locals_ref, "dRate", "?"), "value"), "?");
+    set_ok(dap, locals_ref, "dRate", "2.5");
+
+    refused(dap, locals_ref, "iNum", "abc", "whole number");
+    refused(dap, locals_ref, "iNum", "4 + 1", "whole number");
+    refused(dap, locals_ref, "lFlag", "maybe", "yes, no");
+    refused(dap, locals_ref, "cText", "\"a~nb\"", "line break");
+    refused(dap, locals_ref, "lcBig", "x", "LONGCHAR");
+    refused(dap, locals_ref, "oSet", "x", "object");
+    refused(dap, locals_ref, "hQuery", "5", "handle");
+    // A name that this stop did not show.
+    refused(dap, locals_ref, "iNoSuch", "1", "not known");
+    // The AVM refuses a number that does not fit in an INTEGER, and its text is the error.
+    refused(dap, locals_ref, "iNum", "99999999999", "too large");
+    assert_eq!(text(&evaluate(dap, "iNum"), "result"), "41");
+
+    // The program goes on with the value that was set.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let (_, next) = locals_of(dap, 1);
+    assert_eq!(text(named(&next, "iAfter"), "value"), "42");
+    assert_eq!(text(named(&next, "cText"), "value"), "\"two words\"");
+    assert_eq!(text(named(&next, "lFlag"), "value"), "no");
+}
+
+/// Stopped at `setvals.p` line 36. A field of a temp-table and an item of an array are set, and
+/// the AVM is asked again when the editor opens them.
+pub fn set_fields_and_items(dap: &mut Dap) {
+    let (_, locals) = locals_of(dap, 1);
+    let array = reference(named(&locals, "aInt"));
+    let items = variables_with(dap, array, json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[2]"), "value"), "20");
+    assert_eq!(text(&set_ok(dap, array, "[2]", "30"), "value"), "30");
+    refused(dap, array, "[2]", "x", "whole number");
+    let items = variables_with(dap, array, json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[1]"), "value"), "10");
+    assert_eq!(text(named(&items, "[2]"), "value"), "30");
+
+    let scopes = scopes(dap, 1);
+    let tables = variables(dap, reference_of(&scopes, "Temp-tables"));
+    let fields = reference(named(&tables, "ttSet"));
+    let rows = variables(dap, fields);
+    assert_eq!(text(named(&rows, "sNum"), "value"), "1");
+    assert_eq!(text(&set_ok(dap, fields, "sNum", "5"), "value"), "5");
+    assert_eq!(
+        text(&set_ok(dap, fields, "sText", "later"), "value"),
+        "\"later\""
+    );
+    let rows = variables(dap, fields);
+    assert_eq!(text(named(&rows, "sNum"), "value"), "5");
+    assert_eq!(text(named(&rows, "sText"), "value"), "\"later\"");
+    // A scope that lists buffers and temp-tables sets nothing itself.
+    refused(
+        dap,
+        reference_of(&scopes, "Temp-tables"),
+        "ttSet",
+        "x",
+        "not a variable",
+    );
+}
+
+/// Stopped in `sub` of `setvals.p`, line 19. A parameter and a local are set, and so is a
+/// variable of the caller; the next stop in the caller shows what the AVM holds.
+pub fn set_parameters_and_caller_frames(dap: &mut Dap) {
+    let scopes_top = scopes(dap, 1);
+    let parameters = reference_of(&scopes_top, "Parameters");
+    let shown = variables(dap, parameters);
+    assert_eq!(text(named(&shown, "ioNum"), "type"), "INPUT-OUTPUT INTEGER");
+    assert_eq!(text(&set_ok(dap, parameters, "ioNum", "9"), "value"), "9");
+    let locals = reference_of(&scopes_top, "Locals");
+    assert_eq!(text(&set_ok(dap, locals, "iLoc", "8"), "value"), "8");
+    assert_eq!(text(&evaluate(dap, "ioNum"), "result"), "9");
+    assert_eq!(text(&evaluate(dap, "iLoc"), "result"), "8");
+
+    // The caller's frame is the second: its variable is set in its own frame.
+    let (caller_locals, _) = locals_of(dap, 2);
+    assert_eq!(
+        text(&set_ok(dap, caller_locals, "iAfter", "77"), "value"),
+        "77"
+    );
+    // `iAfter` is a variable of the program, so the frame of `sub` lists it as well: what this
+    // stop kept for that frame says the new value, in the lists that `evaluate` reads and in the
+    // scope that the editor opened before the set.
+    let in_sub = dap.ok(
+        "evaluate",
+        json!({"expression": "iAfter", "frameId": 1, "context": "hover"}),
+    );
+    assert_eq!(text(&in_sub, "result"), "77", "{in_sub}");
+    let sub_locals = variables(dap, locals);
+    assert_eq!(text(named(&sub_locals, "iAfter"), "value"), "77");
+    assert_eq!(dap.step("stepOut")["reason"], "step");
+    let (_, back) = locals_of(dap, 1);
+    assert_eq!(text(named(&back, "iAfter"), "value"), "77");
+}
+
+/// Stopped at `setvals.p` line 36. `assign` of a property runs its setter, and the adapter never
+/// runs program code for the person: a property of an object, and every member that the view
+/// showed through an object, are refused, and `Sets`, which the setter counts in, stays at 0.
+pub fn a_property_of_an_object_is_never_set(dap: &mut Dap) {
+    let (_, locals) = locals_of(dap, 1);
+    let object = reference(named(&locals, "oSet"));
+    let members = variables(dap, object);
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    refused(dap, object, "Prop", "5", "not a variable");
+    refused(dap, object, "Plain", "\"x\"", "not a variable");
+    refused(dap, object, "Sets", "5", "not a variable");
+    // Into the method, whose frame lists the object again from the AVM.
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.step("stepIn")["reason"], "step");
+    assert_eq!(dap.frames()[0].0, "Setter:Look");
+    let top = scopes(dap, 1);
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"plain\"");
+}
+
+/// Stopped in `Setter:Look`, line 12. In the frame of a method the lists show the members of
+/// `THIS-OBJECT`: a variable of the object is set, a property is refused, and the setter has not
+/// run when the program stops again.
+pub fn a_property_of_this_object_is_never_set(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    refused(dap, this, "Prop", "5", "property");
+    assert_eq!(
+        text(&set_ok(dap, this, "Plain", "\"changed\""), "value"),
+        "\"changed\""
+    );
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"changed\"");
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+}
+
+/// Stopped at `setvals.p` line 36. A handle that holds an id opens as the attributes of what it
+/// names, read with `display`; a handle that holds nothing does not open; nothing sets a handle
+/// or one of its attributes, and a hover gives no tree for it.
+pub fn handles_open_as_their_attributes(dap: &mut Dap) {
+    let (locals_ref, locals) = locals_of(dap, 1);
+    let query = named(&locals, "hQuery");
+    assert!(reference(query) > 0, "{query}");
+    assert_eq!(reference(named(&locals, "hNone")), 0);
+    assert_eq!(text(named(&locals, "hNone"), "value"), "?");
+    let attributes = variables(dap, reference(query));
+    assert_eq!(text(named(&attributes, "TYPE"), "value"), "\"QUERY\"");
+    assert_eq!(text(named(&attributes, "IS-OPEN"), "value"), "yes");
+    assert_eq!(
+        text(named(&attributes, "PREPARE-STRING"), "value"),
+        "\"FOR EACH ttSet\""
+    );
+    assert_eq!(text(named(&attributes, "NUM-BUFFERS"), "value"), "1");
+    assert!(read_only(named(&attributes, "TYPE")));
+    let buffer = variables(dap, reference(named(&locals, "hBuf")));
+    assert_eq!(text(named(&buffer, "TYPE"), "value"), "\"BUFFER\"");
+    assert_eq!(text(named(&buffer, "NAME"), "value"), "\"ttSet\"");
+    assert_eq!(text(named(&buffer, "TABLE"), "value"), "\"ttSet\"");
+    assert_eq!(text(named(&buffer, "NUM-FIELDS"), "value"), "2");
+    // No method is an attribute, and no attribute is set.
+    for method in ["GET-FIRST", "QUERY-CLOSE", "GET-NEXT"] {
+        assert!(
+            attributes.iter().all(|row| row["name"] != method),
+            "{method}"
+        );
+    }
+    refused(dap, reference(query), "IS-OPEN", "no", "not a variable");
+    refused(dap, locals_ref, "hQuery", "1", "handle");
+    let hover = evaluate(dap, "hQuery");
+    assert_eq!(reference(&hover), 0, "{hover}");
+}
+
+/// Stopped in `SetBase:Show`, line 6, of an object of `SetDerived`. The derived class has a
+/// property `Tag`, and the base class a private variable `Tag`. The AVM reads `THIS-OBJECT:Tag`
+/// in the class of the object, so the property: a set through that name runs its setter
+/// (observed on 12.8.9). A plain `Tag` is read in the class of the method. The adapter sets the
+/// member by its plain name, and `Sets`, which the setter of the derived class counts in, stays
+/// at 0.
+pub fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Tag"), "value"), "5");
+    let body = set_ok(dap, this, "Tag", "7");
+    assert_eq!(text(&body, "value"), "7");
+    // The object in the frame of the caller lists the members of its derived class.
+    let (_, locals) = locals_of(dap, 2);
+    let derived = variables(dap, reference(named(&locals, "oDer")));
+    assert_eq!(text(named(&derived, "Sets"), "value"), "0");
+    assert_eq!(text(&evaluate(dap, "Tag"), "result"), "7");
+}
+
+/// Stopped in `Setter:Shadow`, line 20. The local `Prop` has the name of the property `Prop` of
+/// the object: it is not set (the AVM reads a name in the class of the object, and a property
+/// would run its setter), and the member `Plain` has no other row of its name, so it is set.
+pub fn a_local_that_has_the_name_of_a_property_is_not_set(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let locals = reference_of(&top, "Locals");
+    let this = reference_of(&top, "THIS-OBJECT");
+    assert_eq!(text(named(&variables(dap, locals), "Prop"), "value"), "3");
+    refused(dap, locals, "Prop", "9", "property");
+    refused(dap, this, "Prop", "9", "property");
+    assert_eq!(
+        text(&set_ok(dap, this, "Plain", "\"later\""), "value"),
+        "\"later\""
+    );
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"later\"");
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+}
+
+/// Stopped in `ReadBase:Show`, line 10, of an object of `ReadDerived`. The derived class has the
+/// properties `aTag` (an array) and `oTag` (an object), and the base class private variables of
+/// those names. The AVM reads `THIS-OBJECT:aTag` in the class of the object: `GET-ARRAY` and
+/// `GET-CLASS-INFO` of that name ran the getters of the derived class and gave their values
+/// (observed on 12.8.9, 99 and "derived"), which the list of the frame does not show. Every read
+/// of a member uses its plain name, which is read in the class of the frame: the values are the
+/// ones of the base class and `Gets`, which the getters of the derived class count in, stays 0.
+pub fn a_member_is_read_by_its_plain_name_in_the_class_of_the_frame(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Gets"), "value"), "0");
+    // The array opens with the values of the variable of the base class.
+    let array = named(&members, "aTag");
+    assert_eq!(text(array, "type"), "INTEGER[3]");
+    assert_eq!(text(array, "evaluateName"), "aTag");
+    let items = variables_with(dap, reference(array), json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[1]"), "value"), "11");
+    assert_eq!(text(named(&items, "[2]"), "value"), "12");
+    // The object opens as the object of the base class.
+    let object = named(&members, "oTag");
+    assert_eq!(text(object, "evaluateName"), "oTag");
+    let fields = variables(dap, reference(object));
+    assert_eq!(text(named(&fields, "Caption"), "value"), "\"base\"");
+    // The name that a person writes in a watch or a hover reads the same.
+    assert_eq!(text(&evaluate(dap, "THIS-OBJECT:aTag[2]"), "result"), "12");
+    assert_eq!(text(&evaluate(dap, "aTag[2]"), "result"), "12");
+    let hovered = evaluate(dap, "THIS-OBJECT:oTag");
+    assert!(
+        text(&hovered, "result").starts_with("ReadInner (id "),
+        "{hovered}"
+    );
+    // The next stop lists the frame again. No getter of the derived class ran for any read.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Gets"), "value"), "0");
+}
+
+/// Stopped in `ReadShadow:Shadow`, line 13. The local array `aProp` has the name of an array
+/// property of the object, which the list shows as well. The plain name reads the local, so the
+/// local opens with its own values, and the member has no form that the AVM reads in the class of
+/// the frame: it opens as the reason, and nothing is asked.
+pub fn a_member_that_a_local_shares_its_name_with_is_not_read(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&top, "Locals"));
+    let items = variables_with(
+        dap,
+        reference(named(&locals, "aProp")),
+        json!({"filter": "indexed"}),
+    );
+    assert_eq!(text(named(&items, "[1]"), "value"), "21");
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    let member = named(&members, "aProp");
+    assert!(reference(member) > 0, "{member}");
+    let children = variables(dap, reference(member));
+    assert_eq!(children.len(), 1, "{children:?}");
+    let reason = text(&children[0], "value");
+    assert!(reason.contains("shares its name"), "{reason}");
+    // A hover or a watch of the member by the long name is refused with the reason too.
+    for expression in ["THIS-OBJECT:aProp[2]", "THIS-OBJECT:aProp"] {
+        let response = dap.request(
+            "evaluate",
+            json!({"expression": expression, "context": "hover"}),
+        );
+        assert_eq!(response["success"], false, "{expression}: {response}");
+        assert!(text(&response, "message").contains("shares its name"));
+    }
+}
+
+/// Stopped in `inner` of `shadow.p`, line 4. The local `iX` and the variable `iX` of the program
+/// are two rows of one frame with one name. The AVM answers the name for the local (observed on
+/// 12.8.9: `assign VARIABLE iX = 9` changed the local and `display iX` read it), and the editor
+/// names a row by its name only, so no set of either row is made, and nothing is sent.
+pub fn a_name_that_two_rows_of_a_frame_share_is_not_set(dap: &mut Dap) {
+    let (locals, rows) = locals_of(dap, 1);
+    let values: Vec<String> = rows
+        .iter()
+        .filter(|row| row["name"] == "iX")
+        .map(|row| text(row, "value"))
+        .collect();
+    assert_eq!(values, ["2", "1"], "{rows:?}");
+    refused(dap, locals, "iX", "9", "shares its name");
+    let (_, after) = locals_of(dap, 1);
+    let values: Vec<String> = after
+        .iter()
+        .filter(|row| row["name"] == "iX")
+        .map(|row| text(row, "value"))
+        .collect();
+    assert_eq!(values, ["2", "1"], "{after:?}");
+}
+
+/// Stopped in `inner` of `shareparam.p`, line 7. The parameters `iP` and `aP` have the names of
+/// a variable and an array of the program, which the frame lists as well. The AVM reads the
+/// parameter for a name and sets the variable for `assign VARIABLE` (observed on 12.8.9: `display
+/// p` gave the parameter after `assign VARIABLE p = 5`, and `GET-ARRAY p` gave the parameter's
+/// array), so no row of such a name is set, and the array that the variable's row opens to is
+/// not read. A set in the caller's frame, where the name is one row, is true to the AVM there,
+/// and the lists of the frame of `inner` are read again and show the program's variable.
+pub fn a_parameter_that_has_the_name_of_a_variable_is_not_set(dap: &mut Dap) {
+    // The stack is known before a set looks at the other frames.
+    assert_eq!(dap.frames()[0].0, "inner");
+    let top = scopes(dap, 1);
+    let locals = reference_of(&top, "Locals");
+    let parameters = reference_of(&top, "Parameters");
+    let local_rows = variables(dap, locals);
+    let parameter_rows = variables(dap, parameters);
+    assert_eq!(text(named(&local_rows, "iP"), "value"), "1");
+    assert_eq!(text(named(&parameter_rows, "iP"), "value"), "7");
+    refused(dap, locals, "iP", "9", "shares its name");
+    refused(dap, parameters, "iP", "9", "shares its name");
+    // The parameter's array is the one that a read gives, and it opens; the variable's row does
+    // not open to it.
+    let items = variables_with(
+        dap,
+        reference(named(&parameter_rows, "aP")),
+        json!({"filter": "indexed"}),
+    );
+    assert_eq!(text(named(&items, "[1]"), "value"), "7");
+    let variable = named(&local_rows, "aP");
+    assert!(reference(variable) > 0, "{variable}");
+    let children = variables(dap, reference(variable));
+    assert_eq!(children.len(), 1, "{children:?}");
+    assert!(text(&children[0], "value").contains("shares its name"));
+
+    // The caller sets its own `iP`: the one row of that name in its frame.
+    let (caller_locals, _) = locals_of(dap, 2);
+    assert_eq!(text(&set_ok(dap, caller_locals, "iP", "5"), "value"), "5");
+    // The frame of `inner` lists the variable again, and the value is the variable's, not the
+    // parameter's that `display iP` would have given.
+    let (_, local_rows) = locals_of(dap, 1);
+    assert_eq!(text(named(&local_rows, "iP"), "value"), "5");
+    let again = scopes(dap, 1);
+    let parameter_rows = variables(dap, reference_of(&again, "Parameters"));
+    assert_eq!(text(named(&parameter_rows, "iP"), "value"), "7");
 }

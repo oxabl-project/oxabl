@@ -10,9 +10,11 @@ use std::fs;
 
 use common::dap::{Dap, Project};
 use common::variable_cases::{
-    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
-    IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES, named,
-    reference_of, scopes, text, variables,
+    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, HIDE, HIDE_LINE, IN_DESCRIBE_LINE,
+    IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, READ_HIDE, READ_HIDE_LINE, READ_SHADOW,
+    READ_SHADOW_LINE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE, SET_SHADOW_LINE, SET_SUB_LINE,
+    SETVALS, SHADOW_SET, SHADOW_SET_LINE, SHARE, SHARE_LINE, SHARE_LOCAL, SHARE_LOCAL_LINE,
+    SHARE_PARAM, SHARE_PARAM_LINE, UNREAD, VALUES, named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -438,5 +440,449 @@ fn nothing_lists_a_method_that_stopped_in_an_include() {
     launch(&mut dap, &project, INCLUDE);
     stop_at(&mut dap, &project, "incbody.i", 1);
     cases::nothing_lists_a_method_that_stopped_in_an_include(&mut dap);
+    dap.disconnect();
+}
+
+/// A session of `setvals.p` that logs the commands that the fake AVM gets, stopped at `line` of
+/// `file`.
+fn logged_set_session(program: &str, file: &str, line: u32) -> (Dap, Project, String) {
+    logged_set_session_for(program, file, line, true)
+}
+
+fn logged_set_session_for(
+    program: &str,
+    file: &str,
+    line: u32,
+    takes_invalidated: bool,
+) -> (Dap, Project, String) {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let mut dap = Dap::spawn();
+    let initialized = dap.ok(
+        "initialize",
+        json!({"adapterID": "oxabl", "supportsInvalidatedEvent": takes_invalidated}),
+    );
+    assert_eq!(initialized["supportsSetVariable"], true, "{initialized}");
+    // No form of the `break` message stops on an error, a `STOP` or a throw (D6b): no filter.
+    assert_eq!(initialized["exceptionBreakpointFilters"], json!([]));
+    let mut arguments = project.launch_arguments(program);
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, file, line);
+    (dap, project, log)
+}
+
+fn sent_commands(log: &str) -> Vec<String> {
+    fs::read_to_string(log)
+        .expect("the fake logs the commands it gets")
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_variable_is_set_to_a_constant_and_the_program_goes_on_with_it() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SETVALS, SET_MAIN_LINE);
+    cases::set_scalars(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "assign VARIABLE iNum = 41"),
+        "{sent:?}"
+    );
+    never_names_this_object(&sent);
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign VARIABLE cText = \"two words\""),
+        "{sent:?}"
+    );
+    // A refused value, an object, a handle and a LONGCHAR were never sent.
+    let assigns: Vec<&String> = sent.iter().filter(|l| l.starts_with("assign")).collect();
+    for never in ["abc", "oSet", "hQuery", "lcBig", "~n", "iNoSuch"] {
+        assert!(
+            assigns.iter().all(|line| !line.contains(never)),
+            "{never}: {assigns:?}"
+        );
+    }
+    dap.disconnect();
+}
+
+#[test]
+fn a_field_of_a_temp_table_and_an_item_of_an_array_are_set() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SETVALS, SET_MAIN_LINE);
+    cases::set_fields_and_items(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign VARIABLE aInt[2] = 30"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|line| line == "assign FIELD ttSet.sNum = 5"),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_parameter_a_local_and_a_variable_of_the_caller_are_set() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SETVALS, SET_SUB_LINE);
+    cases::set_parameters_and_caller_frames(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "assign PARAMETER ioNum = 9"),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_property_is_never_assigned_because_assign_runs_its_setter() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SETVALS, SET_MAIN_LINE);
+    cases::a_property_of_an_object_is_never_set(&mut dap);
+    dap.disconnect();
+    let (mut dap, _project, log_this) = logged_set_session(SETVALS, "Setter.cls", SET_LOOK_LINE);
+    cases::a_property_of_this_object_is_never_set(&mut dap);
+    for file in [log, log_this] {
+        for line in sent_commands(&file)
+            .iter()
+            .filter(|l| l.starts_with("assign"))
+        {
+            assert!(
+                !line.contains("Prop") && !line.contains("Sets") && !line.contains("oSet"),
+                "{line}"
+            );
+        }
+    }
+    dap.disconnect();
+}
+
+// No command that the adapter sends names `THIS-OBJECT` (a set, a read-back, `GET-ARRAY`,
+// `GET-CLASS-INFO`, `display`, `watch`): the AVM reads that name in the class of the object, where
+// a property of a derived class can have the name of the member.
+fn never_names_this_object(sent: &[String]) {
+    for line in sent {
+        assert!(!line.to_ascii_uppercase().contains("THIS-OBJECT"), "{line}");
+    }
+}
+
+#[test]
+fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name() {
+    let (mut dap, _project, log) = logged_set_session(HIDE, "SetBase.cls", HIDE_LINE);
+    cases::a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|line| line == "assign Tag = 7"), "{sent:?}");
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn a_member_is_read_by_its_plain_name_in_the_class_of_the_frame() {
+    let (mut dap, _project, log) = logged_set_session(READ_HIDE, "ReadBase.cls", READ_HIDE_LINE);
+    cases::a_member_is_read_by_its_plain_name_in_the_class_of_the_frame(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|l| l == "GET-ARRAY aTag"), "{sent:?}");
+    assert!(sent.iter().any(|l| l == "GET-CLASS-INFO oTag"), "{sent:?}");
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn a_member_that_a_local_shares_its_name_with_is_not_read() {
+    let (mut dap, _project, log) =
+        logged_set_session(READ_SHADOW, "ReadShadow.cls", READ_SHADOW_LINE);
+    cases::a_member_that_a_local_shares_its_name_with_is_not_read(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|l| l == "GET-ARRAY aProp"), "{sent:?}");
+    // The locals were read once each, and the members never: the only reads of the name.
+    assert_eq!(
+        sent.iter().filter(|l| l.ends_with("aProp")).count(),
+        1,
+        "{sent:?}"
+    );
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn a_local_that_has_the_name_of_a_property_is_not_set() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, "Setter.cls", SET_SHADOW_LINE);
+    cases::a_local_that_has_the_name_of_a_property_is_not_set(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "assign Plain = \"later\""),
+        "{sent:?}"
+    );
+    for line in sent.iter().filter(|l| l.starts_with("assign")) {
+        assert!(!line.contains("Prop"), "{line}");
+    }
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn the_editor_is_told_to_ask_for_the_variables_again_after_a_set_when_it_takes_the_event() {
+    let (mut dap, _project, _log) = logged_set_session(SETVALS, SETVALS, SET_MAIN_LINE);
+    let scopes = scopes(&mut dap, 1);
+    let locals = reference_of(&scopes, "Locals");
+    variables(&mut dap, locals);
+    let response = cases::set(&mut dap, locals, "iNum", "41");
+    assert_eq!(response["success"], true, "{response}");
+    let event = dap.event("invalidated");
+    assert_eq!(event["areas"], json!(["variables"]));
+    // A refused set changes nothing: no event.
+    let refused = cases::set(&mut dap, locals, "lcBig", "x");
+    assert_eq!(refused["success"], false);
+    assert!(
+        dap.event_within("invalidated", std::time::Duration::from_millis(400))
+            .is_none()
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn no_invalidated_event_goes_to_an_editor_that_did_not_ask_for_it() {
+    let (mut dap, _project, _log) = logged_set_session_for(SETVALS, SETVALS, SET_MAIN_LINE, false);
+    let scopes = scopes(&mut dap, 1);
+    let locals = reference_of(&scopes, "Locals");
+    variables(&mut dap, locals);
+    let response = cases::set(&mut dap, locals, "iNum", "41");
+    assert_eq!(response["success"], true, "{response}");
+    assert!(
+        dap.event_within("invalidated", std::time::Duration::from_millis(400))
+            .is_none()
+    );
+    dap.disconnect();
+}
+
+// The AVM leaves some reads unanswered. The set is real then, and the editor is told that the value
+// it shows is the one that was typed.
+#[test]
+fn a_value_that_the_avm_does_not_read_back_is_shown_as_typed_and_said_so() {
+    let (mut dap, _project, log) = logged_set_session("silent.p", "silent.p", 4);
+    let scopes = scopes(&mut dap, 1);
+    let locals = reference_of(&scopes, "Locals");
+    variables(&mut dap, locals);
+    let response = cases::set(&mut dap, locals, "iSilent", "5");
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["body"]["readBack"], false, "{response}");
+    assert_eq!(response["body"]["value"], "5");
+    dap.wait_for_output("console", "gave no value back");
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|l| l == "assign VARIABLE iSilent = 5"));
+    dap.disconnect();
+}
+
+#[test]
+fn a_handle_opens_as_its_attributes_and_no_method_is_sent() {
+    let (mut dap, _project, log) = logged_set_session(SETVALS, SETVALS, SET_MAIN_LINE);
+    cases::handles_open_as_their_attributes(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().any(|line| line == "display hQuery:TYPE"),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .filter(|line| line.starts_with("display"))
+            .all(|line| line.contains(":")),
+        "{sent:?}"
+    );
+    for line in &sent {
+        for method in ["GET-", "QUERY-CLOSE", "QUERY-OPEN", "SET-BUFFERS", "DELETE"] {
+            assert!(!line.to_ascii_uppercase().contains(method), "{line}");
+        }
+    }
+    assert!(
+        sent.iter().all(|line| !line.starts_with("assign")),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_name_that_two_rows_of_a_frame_share_is_not_set() {
+    let (mut dap, _project, log) = logged_set_session(SHARE_LOCAL, SHARE_LOCAL, SHARE_LOCAL_LINE);
+    cases::a_name_that_two_rows_of_a_frame_share_is_not_set(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(
+        sent.iter().all(|line| !line.starts_with("assign")),
+        "{sent:?}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_parameter_that_has_the_name_of_a_variable_is_not_set() {
+    let (mut dap, _project, log) = logged_set_session(SHARE_PARAM, SHARE_PARAM, SHARE_PARAM_LINE);
+    cases::a_parameter_that_has_the_name_of_a_variable_is_not_set(&mut dap);
+    // Only the caller's `iP` was assigned.
+    let sent = sent_commands(&log);
+    let assigns: Vec<&String> = sent.iter().filter(|l| l.starts_with("assign")).collect();
+    assert_eq!(assigns, ["assign VARIABLE iP = 5"], "{sent:?}");
+    dap.disconnect();
+}
+
+// A set in another frame can leave a method frame that this stop kept with no value for a name
+// (the AVM gives no answer for `display`). The lists of a method run the getters of its object, and
+// a stop reads them once: the frame keeps its lists, and the item shows that it is not read again.
+#[test]
+fn a_set_in_another_frame_never_lists_a_method_frame_again() {
+    let (mut dap, _project, log) = logged_set_session(UNREAD, "Counted.cls", IN_PEEK_LINE);
+    // The stack is known before a set looks at the other frames.
+    assert_eq!(dap.frames()[0].0, "Counted:Peek");
+    let top = scopes(&mut dap, 1);
+    let members = variables(&mut dap, reference_of(&top, "THIS-OBJECT"));
+    // `Hits` is the count that its own getter returns: the list of the frame ran it once.
+    let runs = text(named(&members, "Hits"), "value");
+    assert_eq!(runs, "1", "listing the frame runs the getter: {members:?}");
+    let locals = reference_of(&top, "Locals");
+    assert_eq!(
+        text(named(&variables(&mut dap, locals), "iSeen"), "value"),
+        "0"
+    );
+    // The caller sets its own `iSeen`, which the method lists as a local of its own.
+    let (caller_locals, _) = cases::locals_of(&mut dap, 2);
+    let response = cases::set(&mut dap, caller_locals, "iSeen", "5");
+    assert_eq!(response["success"], true, "{response}");
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+    let next = scopes(&mut dap, 1);
+    let members = variables(&mut dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Hits"), "value"), runs, "{members:?}");
+    assert_eq!(
+        text(
+            named(&variables(&mut dap, reference_of(&next, "Locals")), "iSeen"),
+            "value"
+        ),
+        "(set in another frame; not read again)"
+    );
+    assert_eq!(listed(&log), before, "the method frame was listed again");
+    dap.disconnect();
+}
+
+// A caller method has a local and a member with one name. A set of the member in the method that
+// it called changes the member's storage, and the AVM's answer for the name is for one row only.
+// No row of that name in the caller shows a value that may be stale, and the frame is not listed
+// again (its lists run the getters of the object).
+#[test]
+fn a_set_marks_every_row_of_the_name_in_a_kept_method_frame() {
+    let (mut dap, _project, log) = logged_set_session(SHADOW_SET, "ShadowSet.cls", SHADOW_SET_LINE);
+    assert_eq!(dap.frames()[0].0, "ShadowSet:Inner");
+    assert_eq!(dap.frames()[1].0, "ShadowSet:Outer");
+    let caller = scopes(&mut dap, 2);
+    let members = variables(&mut dap, reference_of(&caller, "THIS-OBJECT"));
+    let runs = text(named(&members, "Hits"), "value");
+    let locals = variables(&mut dap, reference_of(&caller, "Locals"));
+    assert_eq!(text(named(&locals, "iVal"), "value"), "3", "{locals:?}");
+
+    let top = scopes(&mut dap, 1);
+    let response = cases::set(&mut dap, reference_of(&top, "THIS-OBJECT"), "iVal", "9");
+    assert_eq!(response["success"], true, "{response}");
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+
+    let marker = "(set in another frame; not read again)";
+    let caller = scopes(&mut dap, 2);
+    let locals = variables(&mut dap, reference_of(&caller, "Locals"));
+    assert_eq!(text(named(&locals, "iVal"), "value"), marker, "{locals:?}");
+    let members = variables(&mut dap, reference_of(&caller, "THIS-OBJECT"));
+    assert_eq!(
+        text(named(&members, "iVal"), "value"),
+        marker,
+        "{members:?}"
+    );
+    assert_eq!(text(named(&members, "Hits"), "value"), runs, "{members:?}");
+    assert_eq!(listed(&log), before, "the method frame was listed again");
+    dap.disconnect();
+}
+
+// A program with `depth` methods of one class that call each other, and the program that calls
+// the first. The last method has `iEnd = 1.` on the line `CHAIN_END_LINE`.
+fn chain_program(project: &Project, depth: usize) -> u32 {
+    let mut class = String::from(
+        "CLASS Chain:\n    DEFINE PUBLIC VARIABLE Runs AS INTEGER NO-UNDO.\n    DEFINE PUBLIC VARIABLE oSelf AS Chain NO-UNDO.\n    DEFINE PUBLIC PROPERTY Hits AS INTEGER NO-UNDO\n        GET():\n            Runs = Runs + 1.\n            RETURN Runs.\n        END GET.\n",
+    );
+    let mut line = 0;
+    for number in 1..=depth {
+        class.push_str(&format!("    METHOD PUBLIC VOID M{number}():\n"));
+        if number < depth {
+            class.push_str(&format!("        oSelf:M{}().\n", number + 1));
+        } else {
+            class.push_str("        DEFINE VARIABLE iEnd AS INTEGER NO-UNDO.\n");
+            line = u32::try_from(class.matches('\n').count() + 1).expect("a small class");
+            class.push_str("        iEnd = 1.\n");
+        }
+        class.push_str("    END METHOD.\n");
+    }
+    class.push_str("END CLASS.\n");
+    fs::write(project.path("Chain.cls"), class).expect("a class");
+    fs::write(
+        project.path("chain.p"),
+        "DEFINE VARIABLE oChain AS Chain NO-UNDO.\noChain = NEW Chain().\noChain:oSelf = oChain.\noChain:M1().\n",
+    )
+    .expect("a program");
+    line
+}
+
+// The table of kept frames holds 16. A frame of a method is never dropped, because a second list
+// would run the getters of its object again in the same stop. With 16 method frames kept, a new
+// frame is refused with a reason, and nothing is sent to the AVM for it.
+#[test]
+fn a_table_full_of_method_frames_refuses_a_new_frame_and_never_lists_a_kept_one_again() {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let line = chain_program(&project, 17);
+    let mut dap = Dap::spawn();
+    let mut arguments = project.launch_arguments("chain.p");
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, "Chain.cls", line);
+    // 17 methods and the main block.
+    assert_eq!(dap.frames().len(), 18, "{:?}", dap.frames());
+    // The oldest frame first: the person opens the callers, and the newest method last.
+    let mut hits = Vec::new();
+    for frame in (2..=17).rev() {
+        let scopes = scopes(&mut dap, frame);
+        let members = variables(&mut dap, reference_of(&scopes, "THIS-OBJECT"));
+        hits.push(text(named(&members, "Hits"), "value"));
+    }
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+    assert_eq!(before, 16);
+    for frame in [1, 18] {
+        let response = dap.request("scopes", json!({"frameId": frame}));
+        assert_eq!(response["success"], false, "frame {frame}: {response}");
+        let message = text(&response, "message");
+        assert!(message.contains("too many frames"), "{message}");
+    }
+    assert_eq!(listed(&log), before, "a refused frame was listed");
+    // The oldest method frame is still kept, and listing it again would run its getter.
+    let scopes = scopes(&mut dap, 17);
+    let members = variables(&mut dap, reference_of(&scopes, "THIS-OBJECT"));
+    assert_eq!(
+        text(named(&members, "Hits"), "value"),
+        hits[0],
+        "{members:?}"
+    );
+    assert_eq!(listed(&log), before, "a kept method frame was listed again");
     dap.disconnect();
 }
