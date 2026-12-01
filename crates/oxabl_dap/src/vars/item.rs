@@ -54,6 +54,9 @@ pub enum Expand {
         expr: String,
         depth: u32,
     },
+    /// A value that has children and that the adapter does not ask the AVM for: the reason is
+    /// the only child. The AVM would read the name in a class where it is another member.
+    Refused(String),
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +154,17 @@ impl Item {
         }
     }
 
+    /// Refuses every read of the children of the item: an array, an object or a handle opens as
+    /// the reason, and nothing is sent. For a member whose plain name is also the name of
+    /// another row of the frame (the AVM would read that row) and for a name that has no form
+    /// the AVM reads in the class of the frame.
+    pub fn refuse_reads(&mut self, reason: &str) {
+        self.forbid(reason);
+        if !matches!(self.expand, Expand::None) {
+            self.expand = Expand::Refused(reason.to_string());
+        }
+    }
+
     // A handle that holds an id opens as the attributes of what it names. The caller says that the
     // name is a local or a parameter: a handle that a property holds would run its getter.
     fn open_handle(&mut self, type_name: &str, value: &Value) {
@@ -159,6 +173,27 @@ impl Item {
         if type_name.eq_ignore_ascii_case("HANDLE") && holds_id && self.expand == Expand::None {
             self.expand = Expand::Handle(self.expr.clone());
         }
+    }
+
+    /// A member of `THIS-OBJECT`, by its plain name: the name that the AVM reads in the class of
+    /// the frame. `THIS-OBJECT:name` is read in the class of the object, so in a method of a
+    /// base class it names the property of a derived class that has the name of a private or
+    /// protected member of the base, and runs its getter or setter (observed on 12.8.9, "Names").
+    #[must_use]
+    pub fn from_this_member(variable: &Variable) -> Item {
+        let mut item = Item::from_variable(variable, "");
+        // No word, and the items of an array member are not set.
+        item.setting = scalar_setting(
+            variable.kind == MemberKind::Variable,
+            variable.access == Access::ReadWrite,
+            &variable.type_name,
+            &variable.name,
+            None,
+        );
+        if let Expand::Array { set, .. } = &mut item.expand {
+            *set = None;
+        }
+        item
     }
 
     #[must_use]
@@ -176,21 +211,14 @@ impl Item {
             MemberKind::Property => "property",
             MemberKind::Variable => "data",
         };
-        // A member of `THIS-OBJECT` is named with its plain name and no word. `THIS-OBJECT:x`
-        // is read in the class of the object, so in a method of a base class it names the
-        // property of a derived class that has the same name, and the AVM runs its setter
-        // (observed on 12.8.9). The plain name is read in the class of the frame. A plain name
-        // that a local or a parameter shares is refused when the scopes are made
-        // (`FrameData::scopes`).
-        let word = prefix.is_empty().then_some(AssignKind::Variable);
         item.setting = scalar_setting(
             variable.kind == MemberKind::Variable,
             variable.access == Access::ReadWrite,
             &variable.type_name,
             &variable.name,
-            word,
+            Some(AssignKind::Variable),
         );
-        if variable.kind == MemberKind::Variable && word.is_some() {
+        if variable.kind == MemberKind::Variable {
             item.allow_items(AssignKind::Variable);
         }
         item
@@ -327,7 +355,7 @@ impl Item {
     fn expand_chars(&self) -> usize {
         let chars = |text: &str| text.chars().count();
         match &self.expand {
-            Expand::None => 0,
+            Expand::None | Expand::Refused(_) => 0,
             Expand::Buffer(name) | Expand::Dataset(name) | Expand::Handle(name) => chars(name),
             Expand::Array { expr, .. } | Expand::Object { expr, .. } => chars(expr),
         }
@@ -510,17 +538,16 @@ mod tests {
                 set: Some(AssignKind::Variable),
             }
         );
-        let objects = Item::from_variable(
-            &var(
-                "aObj",
-                "Progress.Lang.Object",
-                Some("Base"),
-                2,
-                Value::Bare("[2]".into()),
-            ),
-            "THIS-OBJECT:",
-        );
-        assert_eq!(objects.expr, "THIS-OBJECT:aObj");
+        // A member is named by its plain name: `THIS-OBJECT:name` is read in the class of the
+        // object, which can be another member.
+        let objects = Item::from_this_member(&var(
+            "aObj",
+            "Progress.Lang.Object",
+            Some("Base"),
+            2,
+            Value::Bare("[2]".into()),
+        ));
+        assert_eq!(objects.expr, "aObj");
         assert_eq!(objects.type_text, "Base[2]");
     }
 
@@ -698,17 +725,15 @@ mod tests {
         );
         // A member of `THIS-OBJECT` takes no word and its plain name, and a property is never
         // set.
-        let member = Item::from_variable(
-            &var("Tag", "CHARACTER", None, 0, Value::Bare("?".into())),
-            "THIS-OBJECT:",
-        );
+        let member =
+            Item::from_this_member(&var("Tag", "CHARACTER", None, 0, Value::Bare("?".into())));
         assert_eq!(
             allowed(&member),
             Some((None, "Tag".into(), setvar::Kind::Character))
         );
         let mut property = var("Prop", "INTEGER", None, 0, Value::Bare("1".into()));
         property.kind = MemberKind::Property;
-        let property = Item::from_variable(&property, "THIS-OBJECT:");
+        let property = Item::from_this_member(&property);
         assert!(matches!(&property.setting, Setting::Refused(r) if r.contains("property")));
         for (ty, why) in [
             ("LONGCHAR", "LONGCHAR"),
@@ -785,12 +810,12 @@ mod tests {
         // An array that is a property gives items that are not set.
         let mut prop = var("aProp", "INTEGER", None, 3, Value::Bare("[3]".into()));
         prop.kind = MemberKind::Property;
-        let prop = Item::from_variable(&prop, "THIS-OBJECT:");
+        let prop = Item::from_this_member(&prop);
         let Expand::Array { element, set, .. } = &prop.expand else {
             panic!("an array");
         };
         assert!(matches!(
-            Item::from_array_item(&row, "THIS-OBJECT:aProp", element, *set).setting,
+            Item::from_array_item(&row, "aProp", element, *set).setting,
             Setting::Refused(_)
         ));
     }
@@ -802,10 +827,8 @@ mod tests {
         let unset = Item::from_local(&var("hN", "HANDLE", None, 0, Value::Unknown));
         assert_eq!(unset.expand, Expand::None);
         // A member of an object can be a property: it never opens as a handle.
-        let member = Item::from_variable(
-            &var("hM", "HANDLE", None, 0, Value::Bare("1002".into())),
-            "THIS-OBJECT:",
-        );
+        let member =
+            Item::from_this_member(&var("hM", "HANDLE", None, 0, Value::Bare("1002".into())));
         assert_eq!(member.expand, Expand::None);
         let parameter = Parameter {
             mode: ParameterMode::Input,

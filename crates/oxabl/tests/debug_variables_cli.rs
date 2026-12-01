@@ -11,9 +11,9 @@ use std::fs;
 use common::dap::{Dap, Project};
 use common::variable_cases::{
     self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, HIDE, HIDE_LINE, IN_DESCRIBE_LINE,
-    IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE,
-    SET_SHADOW_LINE, SET_SUB_LINE, SETVALS, SHARE, SHARE_LINE, VALUES, named, reference_of, scopes,
-    text, variables,
+    IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, READ_HIDE, READ_HIDE_LINE, READ_SHADOW,
+    READ_SHADOW_LINE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE, SET_SHADOW_LINE, SET_SUB_LINE,
+    SETVALS, SHARE, SHARE_LINE, VALUES, named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -557,13 +557,11 @@ fn a_property_is_never_assigned_because_assign_runs_its_setter() {
     dap.disconnect();
 }
 
-// No command of a set or a read-back names `THIS-OBJECT`: the AVM reads that name in the class of
-// the object, where a property of a derived class can have the name of the member.
+// No command that the adapter sends names `THIS-OBJECT` (a set, a read-back, `GET-ARRAY`,
+// `GET-CLASS-INFO`, `display`, `watch`): the AVM reads that name in the class of the object, where
+// a property of a derived class can have the name of the member.
 fn never_names_this_object(sent: &[String]) {
-    for line in sent
-        .iter()
-        .filter(|l| l.starts_with("assign") || l.starts_with("display"))
-    {
+    for line in sent {
         assert!(!line.to_ascii_uppercase().contains("THIS-OBJECT"), "{line}");
     }
 }
@@ -574,6 +572,34 @@ fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name() {
     cases::a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name(&mut dap);
     let sent = sent_commands(&log);
     assert!(sent.iter().any(|line| line == "assign Tag = 7"), "{sent:?}");
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn a_member_is_read_by_its_plain_name_in_the_class_of_the_frame() {
+    let (mut dap, _project, log) = logged_set_session(READ_HIDE, "ReadBase.cls", READ_HIDE_LINE);
+    cases::a_member_is_read_by_its_plain_name_in_the_class_of_the_frame(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|l| l == "GET-ARRAY aTag"), "{sent:?}");
+    assert!(sent.iter().any(|l| l == "GET-CLASS-INFO oTag"), "{sent:?}");
+    never_names_this_object(&sent);
+    dap.disconnect();
+}
+
+#[test]
+fn a_member_that_a_local_shares_its_name_with_is_not_read() {
+    let (mut dap, _project, log) =
+        logged_set_session(READ_SHADOW, "ReadShadow.cls", READ_SHADOW_LINE);
+    cases::a_member_that_a_local_shares_its_name_with_is_not_read(&mut dap);
+    let sent = sent_commands(&log);
+    assert!(sent.iter().any(|l| l == "GET-ARRAY aProp"), "{sent:?}");
+    // The locals were read once each, and the members never: the only reads of the name.
+    assert_eq!(
+        sent.iter().filter(|l| l.ends_with("aProp")).count(),
+        1,
+        "{sent:?}"
+    );
     never_names_this_object(&sent);
     dap.disconnect();
 }

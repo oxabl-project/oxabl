@@ -6,7 +6,7 @@
 //! the lists of the frame and from what the Variables view showed (`docs/design/debugger.md`,
 //! "`evaluate`").
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use oxabl_debug::{
     Answers, AssignKind, Client, Link, MemberKind, NamedKind, Parameter, SessionError, State,
@@ -150,6 +150,14 @@ pub struct Children {
 
 const OBJECT_ROOT: &str = "Progress.Lang.Object";
 
+// Why a member that shares its name is not read. The AVM reads a plain name in the class of the
+// frame, where a local or a parameter of that name comes first, and `THIS-OBJECT:name` in the
+// class of the object, where a property of a derived class can have the name of a member of the
+// class of the frame (`debugger.md`, "Names").
+const SHARED_NAME: &str = "shares its name with another row of this frame (a local, a parameter \
+    or another member), so the AVM would read that row: the plain name is the only form that is \
+    read in the class of the frame, and THIS-OBJECT:name is read in the class of the object";
+
 // In the frame of a method, `list variables` gives the locals, then the members of
 // `THIS-OBJECT` from the root class down. The root class is the first of them: its two
 // properties (observed on 12.8.9, always the first rows of the members, in a method, a
@@ -175,7 +183,7 @@ fn split_variables(rows: &[Variable]) -> (Vec<Item>, Vec<Item>) {
     let members = rows[start..]
         .iter()
         .filter(|row| !is_root_link(row))
-        .map(|row| Item::from_variable(row, "THIS-OBJECT:"))
+        .map(Item::from_this_member)
         .collect();
     (locals, members)
 }
@@ -229,15 +237,6 @@ impl FrameData {
             .filter(|row| row.kind == MemberKind::Property)
             .map(|row| lower(&row.name))
             .collect();
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        let names = self
-            .variables
-            .iter()
-            .map(|row| &row.name)
-            .chain(self.parameters.iter().map(|row| &row.name));
-        for name in names {
-            *counts.entry(lower(name)).or_default() += 1;
-        }
         for item in parameters.iter_mut().chain(locals.iter_mut()) {
             if properties.contains(&lower(&item.name)) {
                 item.forbid(
@@ -247,19 +246,24 @@ impl FrameData {
             }
         }
         for item in members.iter_mut() {
-            let shared = counts.get(&lower(&item.name)).copied().unwrap_or(0) > 1;
-            if shared {
-                item.forbid(
-                    "shares its name with a local, a parameter or another member of this frame: \
-                     the plain name would name another one, and THIS-OBJECT:name is read in the \
-                     class of the object, where a property of a derived class can have that name",
-                );
+            if self.shares_name(&item.name) {
+                item.refuse_reads(SHARED_NAME);
             }
         }
     }
 
+    // Whether more than one row of the frame (a local, a parameter or a member) has the name.
+    // The adapter names a member by its plain name, so it could be reading another row.
+    fn shares_name(&self, name: &str) -> bool {
+        let same = |other: &str| other.eq_ignore_ascii_case(name);
+        let rows = self.variables.iter().filter(|row| same(&row.name)).count()
+            + self.parameters.iter().filter(|row| same(&row.name)).count();
+        rows > 1
+    }
+
     /// The members of `THIS-OBJECT` that are variables and not properties, as the scope shows
-    /// them.
+    /// them, with the name that the adapter sends (the plain name). A member whose name another
+    /// row of the frame has is left out: a read of it is refused.
     #[must_use]
     pub fn this_object_data_members(&self) -> Vec<Item> {
         let Some(start) = members_start(&self.variables) else {
@@ -267,8 +271,8 @@ impl FrameData {
         };
         self.variables[start..]
             .iter()
-            .filter(|row| row.kind == MemberKind::Variable)
-            .map(|row| Item::from_variable(row, "THIS-OBJECT:"))
+            .filter(|row| row.kind == MemberKind::Variable && !self.shares_name(&row.name))
+            .map(Item::from_this_member)
             .collect()
     }
 
@@ -476,6 +480,7 @@ pub fn children<L: Link>(
         Expand::Handle(name) => handle(client, watches, name, start, limit),
         Expand::Object { expr, depth } => object(client, expr, *depth, start, limit),
         Expand::Dataset(name) => dataset(client, watches, name, start, limit),
+        Expand::Refused(reason) => Ok(error_children(reason.clone())),
     };
     match found {
         Err(error) => avm_text(client, error).map(error_children),
@@ -998,32 +1003,57 @@ fn plan_name(data: &FrameData, name: &str) -> Plan {
 fn plan_members(data: &FrameData, handles: &Handles, frame: usize, parts: &[&str]) -> Plan {
     let root_part = parts.first().copied().unwrap_or("");
     let root = base_name(root_part);
-    let this_object = root.eq_ignore_ascii_case("THIS-OBJECT");
+    if root.eq_ignore_ascii_case("THIS-OBJECT") {
+        return plan_this_object(data, handles, frame, parts);
+    }
     // A handle or a dataset takes one attribute.
     let one_member = parts.len() == 2 && !root_part.contains('[') && !parts[1].contains('[');
-    if !this_object {
-        if is_handle(data, root) {
-            return plan_handle(data, root, one_member, parts);
+    if is_handle(data, root) {
+        return plan_handle(data, root, one_member, parts);
+    }
+    if data.is_dataset(root) {
+        return plan_attribute(one_member, parts, "a dataset", &DATASET_READ_ATTRIBUTES);
+    }
+    let is_object = match (data.variable(root), data.parameter(root)) {
+        // A property that holds the object runs its getter on the way.
+        (Some(variable), _) => {
+            variable.kind == MemberKind::Variable
+                && (variable.class.is_some() || variable.type_name == OBJECT_ROOT)
         }
-        if data.is_dataset(root) {
-            return plan_attribute(one_member, parts, "a dataset", &DATASET_READ_ATTRIBUTES);
-        }
-        let is_object = match (data.variable(root), data.parameter(root)) {
-            // A property that holds the object runs its getter on the way.
-            (Some(variable), _) => {
-                variable.kind == MemberKind::Variable
-                    && (variable.class.is_some() || variable.type_name == OBJECT_ROOT)
-            }
-            (None, Some(parameter)) => parameter.type_name == OBJECT_ROOT,
-            (None, None) => return not_in_frame(root),
-        };
-        if !is_object {
-            return Plan::Refuse(format!(
-                "{root} is not an object, a handle or a dataset, so it has no members to read"
-            ));
-        }
+        (None, Some(parameter)) => parameter.type_name == OBJECT_ROOT,
+        (None, None) => return not_in_frame(root),
+    };
+    if !is_object {
+        return Plan::Refuse(format!(
+            "{root} is not an object, a handle or a dataset, so it has no members to read"
+        ));
     }
     plan_view(handles, frame, root_part, &parts[1..])
+}
+
+// `THIS-OBJECT:member...`. The AVM reads `THIS-OBJECT:name` in the class of the object, so in a
+// method of a base class it can reach a property of a derived class that has the name of a
+// member of the base class, and run its getter. The member that the view showed is kept under
+// its plain name, which the AVM reads in the class of the frame: the answer is that item, and
+// what it opens to is asked with the plain name. A name that another row shares has no item.
+fn plan_this_object(data: &FrameData, handles: &Handles, frame: usize, parts: &[&str]) -> Plan {
+    let Some(first) = parts.get(1).copied() else {
+        return not_in_frame("THIS-OBJECT");
+    };
+    let name = base_name(first);
+    if data.shares_name(name) {
+        return Plan::Refuse(format!("{name} {SHARED_NAME}"));
+    }
+    let Some(item) = handles.data_member(frame, name) else {
+        return Plan::Refuse(format!(
+            "THIS-OBJECT:{name} is not known to be a variable of its class: expand THIS-OBJECT \
+             in the Variables view first (a property can run its code when it is read)"
+        ));
+    };
+    if parts.len() == 2 {
+        return Plan::Answer(Box::new(item.clone()));
+    }
+    plan_view(handles, frame, first, &parts[2..])
 }
 
 fn is_handle(data: &FrameData, name: &str) -> bool {
@@ -1171,7 +1201,7 @@ mod tests {
         assert_eq!(locals.len(), 1);
         assert_eq!(locals[0].name, "cOut");
         assert_eq!(members.len(), 1);
-        assert_eq!(members[0].expr, "THIS-OBJECT:Memo");
+        assert_eq!(members[0].expr, "Memo");
     }
 
     // The rows of `list variables` in a static method of a class that has no base class, as
@@ -1202,7 +1232,7 @@ mod tests {
         };
         let members = data.this_object_data_members();
         assert_eq!(members.len(), 1);
-        assert_eq!(members[0].expr, "THIS-OBJECT:iStat");
+        assert_eq!(members[0].expr, "iStat");
     }
 
     #[test]
@@ -1332,10 +1362,73 @@ mod tests {
         for item in data.this_object_data_members() {
             handles.note_data_member(0, item);
         }
+        // The item is read with the plain name: `GET-ARRAY THIS-OBJECT:aVar` is read in the
+        // class of the object.
+        match plan(&data, &handles, 0, "THIS-OBJECT:aVar[3]") {
+            Plan::ArrayItem {
+                index: 3, array, ..
+            } => assert_eq!(array, "aVar"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // The AVM reads a plain name in the class of the frame and `THIS-OBJECT:name` in the class of
+    // the object: no read of a member sends the second form, and a member that another row
+    // shares the name of is not read at all.
+    #[test]
+    fn a_member_is_read_with_its_plain_name_or_not_at_all() {
+        let [next, prev] = root_links();
+        let mut object = row(
+            "oTag",
+            "Progress.Lang.Object",
+            Some("Inner"),
+            MemberKind::Variable,
+        );
+        object.value = Value::Bare("1004  (Class Inner)".into());
+        let mut shared = row("aBoth", "INTEGER", None, MemberKind::Variable);
+        shared.extent = 3;
+        shared.value = Value::Bare("[3]".into());
+        let mut local_shared = shared.clone();
+        local_shared.kind = MemberKind::Variable;
+        let mut own = array_row("aTag", MemberKind::Variable);
+        own.extent = 3;
+        let data = frame_with(vec![local_shared, next, prev, own, object, shared]);
+        let scopes = data.scopes();
+        let tag = named(&scopes.this_object, "aTag");
+        assert_eq!(tag.expr, "aTag");
+        assert!(matches!(&tag.expand, Expand::Array { expr, .. } if expr == "aTag"));
+        let object = named(&scopes.this_object, "oTag");
+        assert_eq!(
+            object.expand,
+            Expand::Object {
+                expr: "oTag".into(),
+                depth: 0
+            }
+        );
+        // The member that a local shares its name with has a reason in place of children.
+        let both = named(&scopes.this_object, "aBoth");
+        assert!(
+            matches!(&both.expand, Expand::Refused(reason) if reason.contains("shares its name"))
+        );
+        // The local of that name still opens: the plain name reads it.
         assert!(matches!(
-            plan(&data, &handles, 0, "THIS-OBJECT:aVar[3]"),
-            Plan::ArrayItem { index: 3, .. }
+            &named(&scopes.locals, "aBoth").expand,
+            Expand::Array { expr, .. } if expr == "aBoth"
         ));
+        let mut handles = Handles::default();
+        let kept = data.this_object_data_members();
+        assert!(kept.iter().all(|item| item.name != "aBoth"));
+        for item in kept {
+            handles.note_data_member(0, item);
+        }
+        match plan(&data, &handles, 0, "THIS-OBJECT:aTag[2]") {
+            Plan::ArrayItem { array, .. } => assert_eq!(array, "aTag"),
+            other => panic!("{other:?}"),
+        }
+        let text = refusal(plan(&data, &handles, 0, "THIS-OBJECT:aBoth[2]"));
+        assert!(text.contains("shares its name"), "{text}");
+        let text = refusal(plan(&data, &handles, 0, "THIS-OBJECT:aBoth"));
+        assert!(text.contains("shares its name"), "{text}");
     }
 
     #[test]
@@ -1462,7 +1555,7 @@ mod tests {
         ));
         // A property is never answered through THIS-OBJECT, and never watched.
         assert!(
-            refusal(plan(&data, &handles, 0, "THIS-OBJECT:Memo")).contains("expand its object")
+            refusal(plan(&data, &handles, 0, "THIS-OBJECT:Memo")).contains("expand THIS-OBJECT")
         );
         // A property is shown from the list, as the scope shows it.
         assert!(matches!(plan(&data, &handles, 0, "Memo"), Plan::Answer(_)));

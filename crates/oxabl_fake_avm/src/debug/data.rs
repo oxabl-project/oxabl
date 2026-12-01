@@ -18,10 +18,11 @@ pub struct Slot {
     pub extent: usize,
     pub visibility: Visibility,
     pub property: bool,
-    /// The slot of the same layer that the getter of this property counts its reads in.
-    pub counter: Option<usize>,
-    /// The slot of the same layer that the setter of this property counts its runs in.
-    pub setter: Option<usize>,
+    /// The layer and slot of the variable that the getter of this property counts its reads in:
+    /// a variable of the class of the property or of one of its base classes.
+    pub counter: Option<(usize, usize)>,
+    /// The layer and slot of the variable that the setter of this property counts its runs in.
+    pub setter: Option<(usize, usize)>,
     pub values: Vec<Val>,
     /// The mode of a parameter.
     pub mode: Option<String>,
@@ -486,7 +487,10 @@ impl Machine {
             next = self.sources[at].base_class.clone();
             names.push((name, at));
         }
-        let mut layers = Vec::new();
+        let mut layers: Vec<Layer> = Vec::new();
+        // The variables of each class, to find the counter of a getter or a setter: the class
+        // of the property first, then its bases.
+        let mut declared: Vec<Vec<&Var>> = Vec::new();
         for (name, at) in names.into_iter().rev() {
             let vars: Vec<&Var> = self.sources[at]
                 .decls
@@ -494,18 +498,24 @@ impl Machine {
                 .iter()
                 .filter(|var| var.unit == 0)
                 .collect();
-            let mut slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
-            for (slot, var) in slots.iter_mut().zip(&vars) {
-                let place = |counter: &Option<String>| {
-                    counter.as_ref().and_then(|counter| {
-                        vars.iter()
-                            .position(|other| other.name.eq_ignore_ascii_case(counter))
-                    })
-                };
+            let slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
+            declared.push(vars);
+            layers.push(Layer { class: name, slots });
+        }
+        for (layer, vars) in declared.iter().enumerate() {
+            let place = |counter: &Option<String>| {
+                let counter = counter.as_ref()?;
+                (0..=layer).rev().find_map(|at| {
+                    declared[at]
+                        .iter()
+                        .position(|other| other.name.eq_ignore_ascii_case(counter))
+                        .map(|slot| (at, slot))
+                })
+            };
+            for (slot, var) in layers[layer].slots.iter_mut().zip(vars) {
                 slot.counter = place(&var.getter_counter);
                 slot.setter = place(&var.setter_counter);
             }
-            layers.push(Layer { class: name, slots });
         }
         let id = self.world.next_object_id();
         self.world.objects.push(Object { id, layers });
@@ -535,16 +545,17 @@ impl Machine {
     pub fn read_member(&self, object: usize, layer: usize, slot: usize) -> Option<Val> {
         let entry = self.world.objects.get(object)?.layers.get(layer)?;
         let slot = entry.slots.get(slot)?;
-        let Some(counter) = slot.counter else {
+        let Some((counter_layer, counter)) = slot.counter else {
             return slot.values.first().cloned();
         };
-        let Some(Val::Int(count)) = entry.slots.get(counter)?.values.first() else {
+        let held = self.world.objects.get(object)?.layers.get(counter_layer)?;
+        let Some(Val::Int(count)) = held.slots.get(counter)?.values.first() else {
             return None;
         };
         self.world
             .getter_runs
             .borrow_mut()
-            .push((object, layer, counter));
+            .push((object, counter_layer, counter));
         Some(Val::Int(count + 1))
     }
 
