@@ -10,6 +10,7 @@ pub mod fake_binary;
 pub mod fake_exe;
 pub mod fake_github;
 pub mod fake_runtime;
+pub mod include_cases;
 pub mod key_spec;
 pub mod keyed;
 pub mod openedge;

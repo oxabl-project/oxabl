@@ -10,9 +10,9 @@ use std::fs;
 
 use common::dap::{Dap, Project};
 use common::variable_cases::{
-    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_INC_LINE,
-    IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES,
-    named, reference_of, scopes, text, variables,
+    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
+    IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES, named,
+    reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -436,7 +436,7 @@ fn nothing_lists_a_method_that_stopped_in_an_include() {
     let project = Project::new();
     let mut dap = Dap::spawn();
     launch(&mut dap, &project, INCLUDE);
-    stop_at(&mut dap, &project, "Inc.cls", IN_INC_LINE);
+    stop_at(&mut dap, &project, "incbody.i", 1);
     cases::nothing_lists_a_method_that_stopped_in_an_include(&mut dap);
     dap.disconnect();
 }

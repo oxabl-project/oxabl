@@ -15,6 +15,7 @@ use oxabl_debug::{Client, Config, Encoding, SessionError, Stop, TcpLink};
 use crate::book::Book;
 use crate::debuggee::Debuggee;
 use crate::inbound::Inbound;
+use crate::sources::Sources;
 use crate::vars::{Handles, Watches};
 
 /// The key that the wrapper waits for.
@@ -186,6 +187,8 @@ pub struct Session {
     pub vars: Handles,
     /// The expressions that were handed to `watch`.
     pub watches: Watches,
+    /// The files of the stops: the path map, and the files that have none.
+    pub sources: Sources,
 }
 
 impl Session {

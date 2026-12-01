@@ -35,35 +35,64 @@ impl View {
     }
 }
 
+/// One line the editor asked for, and the reason that the AVM is not asked about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub number: u32,
+    pub refusal: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FileSet {
+    // The path of the AVM. The requests of a file that has no such path are all refused.
+    remote: String,
+    lines: Vec<Line>,
+    // The lines of the file on this machine, when it can be read.
+    extent: Option<u32>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Book {
-    files: BTreeMap<String, Vec<u32>>,
+    // By the path of the editor.
+    files: BTreeMap<String, FileSet>,
     ids: HashMap<(String, u32), i64>,
     next_id: i64,
     // What the editor was last told, by id.
     told: HashMap<i64, (bool, u32, Option<String>)>,
+    // Breakpoints that a stop in r-code showed to work: the AVM lists no breakpoint for the
+    // debug-list file of such a stop, so the table never confirms them.
+    confirmed: HashSet<(String, u32)>,
 }
 
 impl Book {
-    /// Replaces the breakpoints of one file.
+    /// Replaces the breakpoints of one file. `remote` is the path of the AVM for it, or the
+    /// reason that there is none: each of its lines is then refused and never sent.
     ///
     /// # Errors
     ///
     /// The text of the refusal when the set would hold more than `BREAKPOINTS_MAX`.
-    pub fn set_file(&mut self, path: &str, lines: Vec<u32>) -> Result<(), String> {
+    pub fn set_file(
+        &mut self,
+        path: &str,
+        remote: Result<String, String>,
+        lines: Vec<Line>,
+        extent: Option<u32>,
+    ) -> Result<(), String> {
         let others: usize = self
             .files
             .iter()
             .filter(|(other, _)| other.as_str() != path)
-            .map(|(_, lines)| lines.len())
+            .map(|(_, set)| set.lines.len())
             .sum();
         if others + lines.len() > BREAKPOINTS_MAX {
             return Err(format!("more than {BREAKPOINTS_MAX} breakpoints"));
         }
         // The ids and the told states of lines that are gone go with them, so the tables never
         // hold more than the set does.
-        let kept: HashSet<u32> = lines.iter().copied().collect();
+        let kept: HashSet<u32> = lines.iter().map(|line| line.number).collect();
         let told = &mut self.told;
+        self.confirmed
+            .retain(|(file, line)| file != path || kept.contains(line));
         self.ids.retain(|(file, line), id| {
             let keep = file != path || kept.contains(line);
             if !keep {
@@ -74,43 +103,110 @@ impl Book {
         if lines.is_empty() {
             self.files.remove(path);
         } else {
-            self.files.insert(path.to_string(), lines);
+            let (remote, lines) = match remote {
+                Ok(remote) => (remote, lines),
+                Err(reason) => {
+                    let refused = lines
+                        .into_iter()
+                        .map(|line| Line {
+                            refusal: Some(reason.clone()),
+                            ..line
+                        })
+                        .collect();
+                    (String::new(), refused)
+                }
+            };
+            self.files.insert(
+                path.to_string(),
+                FileSet {
+                    remote,
+                    lines,
+                    extent,
+                },
+            );
         }
         assert!(self.ids.len() <= BREAKPOINTS_MAX);
         Ok(())
     }
 
-    /// The whole set, in the order that `views` reads the table back.
+    /// Notes that a stop in r-code at `line` of the program named `stem` (the name of its r-code
+    /// without the extension) was a breakpoint of the files that have that name. The breakpoints
+    /// on that line work, whatever the AVM lists.
+    pub fn confirm_in_rcode(&mut self, stem: &str, line: u32) {
+        for (path, set) in &self.files {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            let file_stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            if !file_stem.eq_ignore_ascii_case(stem) {
+                continue;
+            }
+            for entry in &set.lines {
+                if entry.number == line && entry.refusal.is_none() {
+                    self.confirmed.insert((path.clone(), line));
+                }
+            }
+        }
+    }
+
+    /// The editor paths that hold breakpoints.
+    #[must_use]
+    pub fn editor_files(&self) -> Vec<&str> {
+        self.files.keys().map(String::as_str).collect()
+    }
+
+    /// The whole set that the AVM is asked about, in the order that `views` reads the table back.
     #[must_use]
     pub fn requests(&self) -> Vec<BreakpointRequest> {
         self.files
-            .iter()
-            .flat_map(|(path, lines)| {
-                lines.iter().map(|&line| BreakpointRequest {
-                    path: path.clone(),
-                    line,
-                })
+            .values()
+            .flat_map(|set| {
+                set.lines
+                    .iter()
+                    .filter(|line| line.refusal.is_none())
+                    .map(|line| BreakpointRequest {
+                        path: set.remote.clone(),
+                        line: line.number,
+                    })
             })
             .collect()
     }
 
-    /// The breakpoints of a table that answers `requests()`, with their ids.
+    /// The breakpoints of a table that answers `requests()`, with their ids, in the order of the
+    /// files and lines. A line that was refused before the request has its own view.
     pub fn views(&mut self, table: &[Breakpoint]) -> Vec<View> {
-        table
+        let order: Vec<(String, u32, Option<String>, Option<u32>)> = self
+            .files
             .iter()
-            .map(|breakpoint| {
-                let id = self.id_of(&breakpoint.path, breakpoint.requested_line);
-                let (verified, line, message) = status_of(breakpoint);
-                View {
-                    id,
-                    path: breakpoint.path.clone(),
-                    requested_line: breakpoint.requested_line,
-                    verified,
-                    line,
-                    message,
-                }
+            .flat_map(|(path, set)| {
+                set.lines
+                    .iter()
+                    .map(|line| (path.clone(), line.number, line.refusal.clone(), set.extent))
             })
-            .collect()
+            .collect();
+        let mut sent = table.iter();
+        let mut views = Vec::with_capacity(order.len());
+        for (path, line, refusal, extent) in order {
+            let id = self.id_of(&path, line);
+            let (verified, shown, message) = match (refusal, sent.next()) {
+                (Some(reason), _) => (false, line, Some(reason)),
+                (None, Some(breakpoint))
+                    if breakpoint.status == BreakpointStatus::Pending
+                        && self.confirmed.contains(&(path.clone(), line)) =>
+                {
+                    (true, line, None)
+                }
+                (None, Some(breakpoint)) => status_of(breakpoint, extent),
+                (None, None) => (false, line, Some(NOT_CONFIRMED.to_string())),
+            };
+            views.push(View {
+                id,
+                path,
+                requested_line: line,
+                verified,
+                line: shown,
+                message,
+            });
+        }
+        views
     }
 
     fn id_of(&mut self, path: &str, line: u32) -> i64 {
@@ -146,17 +242,22 @@ impl Book {
     }
 }
 
-fn status_of(breakpoint: &Breakpoint) -> (bool, u32, Option<String>) {
+const NOT_CONFIRMED: &str =
+    "Not confirmed yet: the AVM reports a breakpoint when the program stops in its file.";
+
+// The AVM moves a line of an include that has no statement to a line of the expanded unit, and
+// that line can be past the end of the include: such a breakpoint is not placed.
+fn status_of(breakpoint: &Breakpoint, extent: Option<u32>) -> (bool, u32, Option<String>) {
     let requested = breakpoint.requested_line;
     match breakpoint.status {
-        BreakpointStatus::Pending => (
+        BreakpointStatus::Moved { line, .. } if extent.is_some_and(|lines| line > lines) => (
             false,
             requested,
-            Some(
-                "Not confirmed yet: the AVM reports a breakpoint when the program stops in its file."
-                    .to_string(),
-            ),
+            Some(format!(
+                "The AVM could not place this breakpoint: it moved it to line {line}, past the end of the file."
+            )),
         ),
+        BreakpointStatus::Pending => (false, requested, Some(NOT_CONFIRMED.to_string())),
         BreakpointStatus::Verified { .. } => (true, requested, None),
         BreakpointStatus::Moved { line, .. } => (true, line, None),
         BreakpointStatus::Refused => (
@@ -171,6 +272,16 @@ fn status_of(breakpoint: &Breakpoint) -> (bool, u32, Option<String>) {
 mod tests {
     use super::*;
 
+    fn lines(numbers: &[u32]) -> Vec<Line> {
+        numbers
+            .iter()
+            .map(|&number| Line {
+                number,
+                refusal: None,
+            })
+            .collect()
+    }
+
     fn entry(path: &str, line: u32, status: BreakpointStatus) -> Breakpoint {
         Breakpoint {
             path: path.to_string(),
@@ -182,8 +293,10 @@ mod tests {
     #[test]
     fn the_set_of_all_files_is_sent_and_a_file_is_replaced_as_a_whole() {
         let mut book = Book::default();
-        book.set_file("/w/b.p", vec![3]).unwrap();
-        book.set_file("/w/a.p", vec![5, 7]).unwrap();
+        book.set_file("/w/b.p", Ok("/w/b.p".to_string()), lines(&[3]), None)
+            .unwrap();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[5, 7]), None)
+            .unwrap();
         let lines: Vec<(String, u32)> = book
             .requests()
             .into_iter()
@@ -197,7 +310,8 @@ mod tests {
                 ("/w/b.p".to_string(), 3)
             ]
         );
-        book.set_file("/w/a.p", Vec::new()).unwrap();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), Vec::new(), None)
+            .unwrap();
         assert_eq!(book.requests().len(), 1);
     }
 
@@ -206,7 +320,8 @@ mod tests {
         let mut book = Book::default();
         for round in 0..50_u32 {
             let line = round + 1;
-            book.set_file("/w/a.p", vec![line]).unwrap();
+            book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[line]), None)
+                .unwrap();
             let views = book.views(&[entry("/w/a.p", line, BreakpointStatus::Pending)]);
             book.tell(&views);
         }
@@ -214,17 +329,23 @@ mod tests {
         assert_eq!(book.told.len(), 1);
         // A line that stays keeps its id.
         let kept = book.views(&[entry("/w/a.p", 50, BreakpointStatus::Pending)])[0].id;
-        book.set_file("/w/a.p", vec![50, 51]).unwrap();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[50, 51]), None)
+            .unwrap();
         let again = book.views(&[entry("/w/a.p", 50, BreakpointStatus::Pending)])[0].id;
         assert_eq!(kept, again);
-        book.set_file("/w/a.p", Vec::new()).unwrap();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), Vec::new(), None)
+            .unwrap();
         assert!(book.ids.is_empty() && book.told.is_empty());
     }
 
     #[test]
     fn an_id_stays_with_its_breakpoint_across_requests() {
         let mut book = Book::default();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[5]), None)
+            .unwrap();
         let first = book.views(&[entry("/w/a.p", 5, BreakpointStatus::Pending)]);
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[9, 5]), None)
+            .unwrap();
         let second = book.views(&[
             entry("/w/a.p", 9, BreakpointStatus::Pending),
             entry("/w/a.p", 5, BreakpointStatus::Pending),
@@ -236,6 +357,13 @@ mod tests {
     #[test]
     fn a_status_becomes_a_verified_flag_a_line_and_a_message() {
         let mut book = Book::default();
+        book.set_file(
+            "/w/a.p",
+            Ok("/w/a.p".to_string()),
+            lines(&[1, 2, 3, 4]),
+            None,
+        )
+        .unwrap();
         let views = book.views(&[
             entry("/w/a.p", 1, BreakpointStatus::Pending),
             entry("/w/a.p", 2, BreakpointStatus::Verified { id: 1 }),
@@ -260,6 +388,8 @@ mod tests {
     #[test]
     fn changes_give_only_what_the_editor_was_not_told() {
         let mut book = Book::default();
+        book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&[5]), None)
+            .unwrap();
         let pending = [entry("/w/a.p", 5, BreakpointStatus::Pending)];
         let told = book.views(&pending);
         book.tell(&told);
@@ -274,8 +404,94 @@ mod tests {
     #[test]
     fn the_set_is_bounded() {
         let mut book = Book::default();
-        let lines: Vec<u32> = (1..=u32::try_from(BREAKPOINTS_MAX + 1).unwrap()).collect();
-        assert!(book.set_file("/w/a.p", lines).is_err());
+        let lines_of: Vec<u32> = (1..=u32::try_from(BREAKPOINTS_MAX + 1).unwrap()).collect();
+        assert!(
+            book.set_file("/w/a.p", Ok("/w/a.p".to_string()), lines(&lines_of), None)
+                .is_err()
+        );
         assert!(book.requests().is_empty());
+    }
+
+    #[test]
+    fn a_file_with_no_remote_path_is_refused_and_never_sent() {
+        let mut book = Book::default();
+        book.set_file(
+            "/home/me/lib/x.i",
+            Err("no root holds it".to_string()),
+            lines(&[4]),
+            None,
+        )
+        .unwrap();
+        book.set_file(
+            "/home/me/erp/a.p",
+            Ok("/avm/a.p".to_string()),
+            lines(&[7]),
+            None,
+        )
+        .unwrap();
+        let requests = book.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/avm/a.p");
+        // The table answers only what was sent.
+        let views = book.views(&[entry("/avm/a.p", 7, BreakpointStatus::Verified { id: 1 })]);
+        assert_eq!(views.len(), 2);
+        assert_eq!(views[0].path, "/home/me/erp/a.p");
+        assert!(views[0].verified);
+        assert_eq!(views[1].path, "/home/me/lib/x.i");
+        assert!(!views[1].verified);
+        assert_eq!(views[1].message.as_deref(), Some("no root holds it"));
+        assert_ne!(views[0].id, views[1].id);
+    }
+
+    #[test]
+    fn a_line_that_is_refused_alone_keeps_the_others_in_the_request() {
+        let mut book = Book::default();
+        let both = vec![
+            Line {
+                number: 2,
+                refusal: None,
+            },
+            Line {
+                number: 99,
+                refusal: Some("past the end".to_string()),
+            },
+        ];
+        book.set_file("/h/x.i", Ok("/avm/x.i".to_string()), both, None)
+            .unwrap();
+        assert_eq!(book.requests().len(), 1);
+        let views = book.views(&[entry("/avm/x.i", 2, BreakpointStatus::Pending)]);
+        assert_eq!(
+            views.iter().map(|v| v.verified).collect::<Vec<_>>(),
+            [false, false]
+        );
+        assert_eq!(views[1].message.as_deref(), Some("past the end"));
+    }
+
+    #[test]
+    fn a_move_past_the_end_of_the_file_is_not_a_placed_breakpoint() {
+        let mut book = Book::default();
+        book.set_file(
+            "/h/x.i",
+            Ok("/avm/x.i".to_string()),
+            lines(&[2, 4]),
+            Some(4),
+        )
+        .unwrap();
+        let views = book.views(&[
+            entry("/avm/x.i", 2, BreakpointStatus::Verified { id: 1 }),
+            entry("/avm/x.i", 4, BreakpointStatus::Moved { id: 2, line: 6 }),
+        ]);
+        assert!(views[0].verified);
+        assert!(!views[1].verified);
+        assert_eq!(views[1].line, 4);
+        assert!(views[1].message.as_deref().unwrap_or("").contains("line 6"));
+        // The same move of a file whose length is not known is taken as the AVM says.
+        book.set_file("/h/x.i", Ok("/avm/x.i".to_string()), lines(&[2, 4]), None)
+            .unwrap();
+        let unknown = book.views(&[
+            entry("/avm/x.i", 2, BreakpointStatus::Verified { id: 1 }),
+            entry("/avm/x.i", 4, BreakpointStatus::Moved { id: 2, line: 6 }),
+        ]);
+        assert!(unknown[1].verified && unknown[1].line == 6);
     }
 }

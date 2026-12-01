@@ -1,9 +1,11 @@
 //! What a stop looks like to the editor: its reason and its call stack.
 
-use oxabl_debug::{StackFrame, Status, StatusKind, Stop};
+use oxabl_debug::breakpoints::same_file;
+use oxabl_debug::{Breakpoint, BreakpointStatus, StackFrame, Status, StatusKind, Stop};
 use serde_json::{Value, json};
 
 use crate::session::RanBecause;
+use crate::sources::Sources;
 
 /// The `reason` of a `stopped` event.
 ///
@@ -28,6 +30,32 @@ pub fn reason(stop: &Stop, first: bool, pause_requested: bool, ran: RanBecause) 
         (false, RanBecause::Step) => "step",
         (false, RanBecause::Continue) => "breakpoint",
     }
+}
+
+/// Whether a stop on a breakpoint is in a file and at a line that no breakpoint of the table
+/// names. The AVM matches a breakpoint by the name of its file whatever the directory (a
+/// breakpoint in `a/util.i` also stops in `b/util.i`), so such a stop can be the other file's.
+/// A stop in a debug-list file (r-code) says nothing about the source, and is never unrequested.
+#[must_use]
+pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
+    if is_debug_list(&stop.listing.file) {
+        return false;
+    }
+    let line = stop.listing.stopped_line;
+    !table.iter().any(|breakpoint| {
+        let at = match breakpoint.status {
+            BreakpointStatus::Moved { line, .. } => line,
+            _ => breakpoint.requested_line,
+        };
+        at == line && same_file(&breakpoint.path, &stop.listing.file)
+    })
+}
+
+/// Whether a file of a stop is no source file by its extension: for r-code with a debug list the
+/// AVM names the debug-list file as the file of the stop.
+#[must_use]
+pub fn is_debug_list(file: &str) -> bool {
+    !has_extension(file, &[".p", ".w", ".cls", ".i", ".t", ".v"])
 }
 
 /// The file name of a path of either kind.
@@ -103,24 +131,27 @@ pub fn method_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> 
 
 /// The frames of a `stackTrace` response, the current one first, with the wrapper left out. The
 /// editor gets the file and the line of the source (the include file inside an include), never
-/// the line of the expanded listing.
+/// the line of the expanded listing. The file is a path of the editor, from the path map.
 #[must_use]
-pub fn frames(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<Value> {
+pub fn frames(
+    rows: &[StackFrame],
+    wrapper: Option<&str>,
+    sources: &mut Sources,
+    editor_files: &[&str],
+) -> Vec<Value> {
     visible(rows, wrapper)
         .enumerate()
         .map(|(position, (_, row))| {
+            // The AVM says line 0 before the first statement.
+            let (source, line) = sources.frame_source(row, editor_files);
             let mut frame = json!({
                 "id": position + 1,
                 "name": frame_name(row),
-                // The AVM says line 0 before the first statement.
-                "line": row.source_line.max(1),
+                "line": line,
                 "column": 1,
             });
-            if !row.source_file.is_empty() {
-                frame["source"] = json!({
-                    "name": file_name(&row.source_file),
-                    "path": row.source_file,
-                });
+            if let Some(source) = source {
+                frame["source"] = source;
             }
             frame
         })
@@ -190,7 +221,12 @@ mod tests {
             row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
             row(true, "/w/Kid.cls", "Kid", "Greet", 14),
         ];
-        let frames = frames(&rows, Some("oxabl_debug_wrapper.p"));
+        let frames = frames(
+            &rows,
+            Some("oxabl_debug_wrapper.p"),
+            &mut Sources::default(),
+            &[],
+        );
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0]["name"], "Kid:Greet");
         assert_eq!(frames[0]["line"], 14);
@@ -225,7 +261,10 @@ mod tests {
             row(true, "/w/Kid.cls", "Kid", "Greet", 14),
         ];
         assert_eq!(visible_indexes(&between, wrapper), [0, 2]);
-        assert_eq!(frames(&between, wrapper).len(), 2);
+        assert_eq!(
+            frames(&between, wrapper, &mut Sources::default(), &[]).len(),
+            2
+        );
     }
 
     #[test]
@@ -271,6 +310,9 @@ mod tests {
     #[test]
     fn line_zero_shows_as_line_one() {
         let rows = vec![row(true, "/w/a.p", "/w/a.p", "*NO_LABEL*", 0)];
-        assert_eq!(frames(&rows, None)[0]["line"], 1);
+        assert_eq!(
+            frames(&rows, None, &mut Sources::default(), &[])[0]["line"],
+            1
+        );
     }
 }

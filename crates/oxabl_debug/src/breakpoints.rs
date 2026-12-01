@@ -74,7 +74,10 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
         .map(|(index, _)| index)
         .collect();
     let mut entries: Vec<ListedBreakpoint> = listing.breakpoints.clone();
-    entries.sort_by_key(|entry| entry.id);
+    entries.sort_by_key(|entry| (entry.id, entry.line));
+    // The AVM lists a breakpoint of an include once for each place the include is expanded in,
+    // with the same id and line each time.
+    entries.dedup();
 
     pair_exact(table, &mut candidates, &mut entries);
 
@@ -123,12 +126,30 @@ fn pair_exact(
 }
 
 /// The same file, as the editor and the AVM name it: equal, or one is the other made relative to
-/// PROPATH (`t1.p` and `/work/t1.p`, `./t1.p` and `t1.p`).
+/// PROPATH (`t1.p` and `/work/t1.p`, `./t1.p` and `t1.p`). A Windows path (a drive letter, or
+/// backslashes and no `/`) has `\` as a separator and no case.
 #[must_use]
 pub fn same_file(left: &str, right: &str) -> bool {
-    let left = left.strip_prefix("./").unwrap_or(left);
-    let right = right.strip_prefix("./").unwrap_or(right);
-    left == right || ends_with_component(left, right) || ends_with_component(right, left)
+    let windows = is_windows(left) || is_windows(right);
+    let fold = |path: &str| -> String {
+        let text = if windows {
+            path.replace('\\', "/").to_ascii_lowercase()
+        } else {
+            path.to_string()
+        };
+        text.strip_prefix("./").unwrap_or(&text).to_string()
+    };
+    let (left, right) = (fold(left), fold(right));
+    left == right || ends_with_component(&left, &right) || ends_with_component(&right, &left)
+}
+
+fn is_windows(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive || (path.contains('\\') && !path.contains('/'))
 }
 
 fn ends_with_component(path: &str, tail: &str) -> bool {

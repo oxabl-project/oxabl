@@ -12,6 +12,7 @@ use super::data::{Slot, World};
 use super::source::{Source, UnitKind};
 use super::statement::{Arg, ArgMode, Effect, Run, parse};
 use super::val::Val;
+use super::wire::same_file;
 
 #[derive(Debug, Clone)]
 pub struct Frame {
@@ -64,8 +65,8 @@ pub struct Machine {
 impl Machine {
     /// A machine stopped before the first statement of `target`.
     pub fn start(target: &str, propath: Vec<PathBuf>) -> Result<Machine, String> {
-        let source =
-            Source::load(target).ok_or_else(|| format!("{target} was not found. (293)"))?;
+        let source = Source::load(target, &propath)
+            .ok_or_else(|| format!("{target} was not found. (293)"))?;
         let mut world = World::default();
         world.programs.insert(0, Machine::program_slots(&source));
         Ok(Machine {
@@ -90,13 +91,37 @@ impl Machine {
         if let Some(at) = self.sources.iter().position(|source| source.path == path) {
             return Some(at);
         }
-        let source = Source::load(path)?;
+        let source = Source::load(path, &self.propath)?;
         let at = self.sources.len();
         self.world
             .programs
             .insert(at, Machine::program_slots(&source));
         self.sources.push(source);
         Some(at)
+    }
+
+    /// Where the AVM sets a breakpoint that is asked for in `path` at `line`: the file and the
+    /// line in it, which moves to the next line that runs a statement. A file that is known by
+    /// its name counts, whatever its directory. `None` when no file by that name has such a line.
+    pub fn place_breakpoint(&mut self, path: &str, line: u32) -> Option<(String, u32)> {
+        let known = self.sources.iter().find_map(|source| {
+            source
+                .files()
+                .into_iter()
+                .filter(|file| same_file(path, file))
+                .find_map(|file| Some((file.to_string(), source.first_exec_in(file, line)?)))
+        });
+        if known.is_some() {
+            return known;
+        }
+        // A file that no program has run yet: an include or a program that the AVM reads when it
+        // is asked.
+        let at = self.resolve_path(path)?;
+        let source = self.source(at);
+        Some((
+            source.path.clone(),
+            source.first_exec_in(&source.path, line)?,
+        ))
     }
 
     /// The source of a path as the AVM resolves it: as it is, or relative to the directory of the

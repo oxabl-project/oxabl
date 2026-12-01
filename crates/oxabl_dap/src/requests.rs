@@ -7,11 +7,45 @@ use oxabl_debug::{Event, Resume, SessionError, State, Stop};
 use serde_json::{Value, json};
 
 use crate::adapter::{Adapter, Over, Phase};
-use crate::args::{self, SetBreakpointsArguments, StackTraceArguments};
+use crate::args::{self, SetBreakpointsArguments, SourceArguments, StackTraceArguments};
+use crate::book::Line;
 use crate::session::{RanBecause, Session};
 use crate::stops;
 
 const NO_SESSION: &str = "no debug session: send launch or attach first";
+
+/// The most bytes of a file that the check of a breakpoint line reads.
+const LINE_COUNT_MAX: u64 = 8 << 20;
+
+// A breakpoint stop in r-code lists no breakpoint of its own: the program and the line of the
+// newest frame say which breakpoints of the editor were hit.
+fn confirm_in_rcode(session: &mut Session) {
+    let Ok(rows) = session.client.stack() else {
+        return;
+    };
+    if let Some(row) = rows.iter().find(|row| row.current) {
+        let name = stops::file_name(&row.program);
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        session.book.confirm_in_rcode(stem, row.source_line);
+    }
+}
+
+// The lines of a file on this machine, or `None` when it cannot be read whole.
+fn line_count(path: &str) -> Option<u32> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LINE_COUNT_MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if u64::try_from(bytes.len()).ok()? > LINE_COUNT_MAX {
+        return None;
+    }
+    let newlines = bytes.iter().filter(|&&byte| byte == b'\n').count();
+    let open_last = bytes.last().is_some_and(|&byte| byte != b'\n');
+    u32::try_from(newlines + usize::from(open_last)).ok()
+}
 
 impl<W: Write> Adapter<W> {
     // The session, or the reason there is none.
@@ -43,14 +77,31 @@ impl<W: Write> Adapter<W> {
     pub fn set_breakpoints(&mut self, arguments: &Value) -> Result<Value, String> {
         let arguments: SetBreakpointsArguments = args::read(arguments)?;
         let path = arguments.source.path.ok_or("source.path is missing")?;
-        let lines: Vec<u32> = match (arguments.breakpoints, arguments.lines) {
+        let numbers: Vec<u32> = match (arguments.breakpoints, arguments.lines) {
             (Some(list), _) => list.into_iter().map(|point| point.line).collect(),
             (None, Some(lines)) => lines,
             (None, None) => Vec::new(),
         };
         let session = self.session()?;
+        // A line that the AVM cannot take is not sent: the AVM moves a line past the end of an
+        // include to a line of the unit, and says nothing.
+        let remote = session.sources.paths().to_remote(&path);
+        let count = match (&remote, numbers.is_empty()) {
+            (Ok(_), false) => line_count(&path),
+            _ => None,
+        };
+        let extent = count;
+        let lines: Vec<Line> = numbers
+            .into_iter()
+            .map(|number| Line {
+                number,
+                refusal: count.filter(|&count| number > count).map(|count| {
+                    format!("Line {number} is past the end of the file ({count} lines).")
+                }),
+            })
+            .collect();
         let before = session.book.clone();
-        session.book.set_file(&path, lines)?;
+        session.book.set_file(&path, remote, lines, extent)?;
         let requests = session.book.requests();
         let answer = session.client.set_breakpoints(&requests).map(<[_]>::to_vec);
         match answer {
@@ -71,6 +122,18 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    /// `source`: the reason that a file of the AVM has no copy, or the text of a file.
+    pub fn source(&mut self, arguments: &Value) -> Result<Value, String> {
+        let arguments: SourceArguments = args::read(arguments)?;
+        let source = arguments.source.unwrap_or_default();
+        let reference = arguments
+            .source_reference
+            .or(source.source_reference)
+            .unwrap_or(0);
+        let session = self.session()?;
+        session.sources.content(source.path.as_deref(), reference)
+    }
+
     pub fn stack_trace(&mut self, arguments: &Value) -> Result<Value, String> {
         let arguments: StackTraceArguments = args::read(arguments)?;
         let session = self.session()?;
@@ -82,7 +145,14 @@ impl<W: Write> Adapter<W> {
             Ok(rows) => rows,
             Err(error) => return Err(self.fail(error)),
         };
-        let all = stops::frames(&rows, wrapper.as_deref());
+        let files: Vec<String> = session
+            .book
+            .editor_files()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let all = stops::frames(&rows, wrapper.as_deref(), &mut session.sources, &files);
         let indexes = stops::visible_indexes(&rows, wrapper.as_deref());
         let methods = stops::method_indexes(&rows, wrapper.as_deref());
         if let Ok(session) = self.session() {
@@ -172,6 +242,26 @@ impl<W: Write> Adapter<W> {
         let reason = stops::reason(stop, false, session.pause_requested, session.ran_because);
         session.pause_requested = false;
         session.vars.clear();
+        let unrequested =
+            reason == "breakpoint" && stops::unrequested(stop, session.client.breakpoints());
+        if unrequested {
+            let shown = session
+                .sources
+                .paths()
+                .to_local(&stop.listing.file)
+                .unwrap_or_else(|| stop.listing.file.clone());
+            let note = format!(
+                "The program stopped at line {} of {shown}, where you set no breakpoint. The AVM matches a breakpoint by the name of its file, so a file with the same name in another directory stops it too.\n",
+                stop.listing.stopped_line
+            );
+            self.out.output("console", &note);
+        }
+        let Phase::Debugging(session) = &mut self.phase else {
+            return;
+        };
+        if reason == "breakpoint" && stops::is_debug_list(&stop.listing.file) {
+            confirm_in_rcode(session);
+        }
         let changes = session.book.changes(session.client.breakpoints());
         for view in changes {
             self.out.event(
@@ -291,6 +381,7 @@ mod tests {
             outputs_open: 0,
             vars: crate::vars::Handles::default(),
             watches: crate::vars::Watches::default(),
+            sources: crate::sources::Sources::default(),
         }));
         adapter.on_event(Event::Stopped(stop));
         let Phase::Debugging(session) = &adapter.phase else {

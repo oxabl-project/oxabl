@@ -266,3 +266,79 @@ fn two_requests_that_end_on_one_line_take_the_ids_in_the_order_of_the_request() 
     );
     assert_eq!(rig.finish(), Ok(()));
 }
+
+#[test]
+fn an_include_that_the_avm_lists_twice_does_not_give_a_dropped_line_to_the_repeat() {
+    // The AVM lists the breakpoint of an include once for each place that matches, with the same
+    // id and line. Line 4 got an entry of its own, moved to a line that the include has not.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/dbg1.p;36; ;B;2;E;/work/inc1.i;2; ;B;3;E;/work/inc1.i;40; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[(36, 1)])]),
+        expect("cont"),
+        send(&[
+            &stopped_status(46, "dbg1.p"),
+            ENTER,
+            &listing("inc1.i", 14829, 3, &[(2, 2), (2, 2), (-11, 3)]),
+        ]),
+    ]);
+    must(rig.client.set_breakpoints(&[
+        request("dbg1.p", 36),
+        request("inc1.i", 2),
+        request("inc1.i", 40),
+    ]));
+    must(rig.client.resume(Resume::Continue));
+    must(rig.client.wait_stop(Duration::from_secs(5)));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Verified { id: 2 },
+            BreakpointStatus::Refused,
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_repeated_entry_that_is_not_the_line_of_a_request_is_not_taken_for_the_unplaced_one() {
+    // The same listing with no entry for the second request: the repeat of line 2 is dropped, so
+    // the second request has no entry and stays pending, and is not moved to line 2.
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;40; ;"),
+        send(&[&listing("dbg1.p", 44151, 0, &[])]),
+        expect("cont"),
+        send(&[
+            &stopped_status(46, "dbg1.p"),
+            ENTER,
+            &listing("inc1.i", 14829, 2, &[(2, 1), (2, 1)]),
+        ]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("inc1.i", 2), request("inc1.i", 40)]),
+    );
+    must(rig.client.resume(Resume::Continue));
+    must(rig.client.wait_stop(Duration::from_secs(5)));
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Pending
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_windows_path_matches_with_either_separator_and_no_case() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;C:\\Work\\A.p;5; ;"),
+        send(&[&listing("c:/work/a.p", 1, 0, &[(5, 1)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[BreakpointRequest {
+        path: "C:\\Work\\A.p".to_owned(),
+        line: 5,
+    }]));
+    assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 1 }]);
+    assert_eq!(rig.finish(), Ok(()));
+}

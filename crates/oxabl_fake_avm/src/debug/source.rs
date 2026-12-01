@@ -2,7 +2,8 @@
 //! and constructor starts and ends. The rules are a small model of ABL, enough for the stepping
 //! tests, and are not the compiler's.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use super::declare::Decls;
 
@@ -36,6 +37,20 @@ pub struct Source {
     pub class_name: Option<String>,
     pub base_class: Option<String>,
     pub decls: Decls,
+    // The file and the line in it of each expanded line. A line of an include is in the include.
+    origin: Vec<(String, u32)>,
+    // The include file of each expansion, in the order of the expanded text.
+    expansions: Vec<String>,
+    /// Set when the program asks to run as r-code (`FAKE-RCODE <debug list> <r-code>`).
+    pub rcode: Option<RCode>,
+}
+
+/// A program that the fake runs as r-code: the AVM names the debug-list file as the file of
+/// every line that is not in an include, and names the r-code as the program.
+#[derive(Debug, Clone)]
+pub struct RCode {
+    pub listing: String,
+    pub program: String,
 }
 
 /// The first word of a statement, in upper case.
@@ -138,16 +153,28 @@ struct Scan {
 }
 
 impl Source {
-    /// Reads and models the file, or `None` when it cannot be read.
-    pub fn load(path: &str) -> Option<Source> {
+    /// Reads and models the file, or `None` when it cannot be read. `dirs` are searched for the
+    /// includes, after the directory of the file that holds the reference.
+    pub fn load(path: &str, dirs: &[PathBuf]) -> Option<Source> {
         let text = std::fs::read_to_string(path).ok()?;
-        Some(Source::parse(path, &text))
+        Some(Source::parse_with(path, &text, dirs))
     }
 
+    #[cfg(test)]
     pub fn parse(path: &str, text: &str) -> Source {
+        Source::parse_with(path, text, &[])
+    }
+
+    pub fn parse_with(path: &str, text: &str, dirs: &[PathBuf]) -> Source {
+        let mut expander = Expander {
+            dirs,
+            out: Expanded::default(),
+        };
+        expander.expand(path, text, &Args::default(), 0);
+        let expanded = expander.out;
         let mut source = Source {
             path: path.to_string(),
-            lines: text.lines().map(str::to_string).collect(),
+            lines: expanded.lines,
             exec: Vec::new(),
             units: vec![Unit {
                 name: String::new(),
@@ -158,6 +185,9 @@ impl Source {
             class_name: None,
             base_class: None,
             decls: Decls::default(),
+            origin: expanded.origin,
+            expansions: expanded.expansions,
+            rcode: rcode_marker(path, text),
         };
         let mut scan = Scan::default();
         for number in 1..=source.lines.len() {
@@ -168,17 +198,50 @@ impl Source {
         source
     }
 
-    /// The file that a stop on line `number` reports as the file of its line: the include named
-    /// by `FAKE-INCLUDE <name>` in a comment of that line, as a path beside this file. The fake
-    /// expands no include, so a program says where a line would be.
-    pub fn include_of(&self, number: u32) -> Option<String> {
-        let text = self
-            .lines
-            .get(usize::try_from(number).ok()?.checked_sub(1)?)?;
-        let (_, rest) = text.split_once("FAKE-INCLUDE")?;
-        let name = rest.split_whitespace().next()?;
-        let dir = Path::new(&self.path).parent()?;
-        Some(dir.join(name).to_string_lossy().into_owned())
+    /// The file of an expanded line and the line in that file.
+    #[must_use]
+    pub fn origin(&self, line: u32) -> (&str, u32) {
+        let at = usize::try_from(line).unwrap_or(0);
+        match at.checked_sub(1).and_then(|at| self.origin.get(at)) {
+            Some((file, number)) => (file, *number),
+            None => (&self.path, line),
+        }
+    }
+
+    /// The files that hold a line of this source: the file itself and its includes.
+    #[must_use]
+    pub fn files(&self) -> Vec<&str> {
+        let mut files: Vec<&str> = vec![&self.path];
+        for (file, _) in &self.origin {
+            if !files.contains(&file.as_str()) {
+                files.push(file);
+            }
+        }
+        files
+    }
+
+    /// How many times the file is expanded in this source. The main file counts once.
+    #[must_use]
+    pub fn expansions_of(&self, file: &str) -> usize {
+        match file == self.path {
+            true => 1,
+            false => self.expansions.iter().filter(|name| *name == file).count(),
+        }
+    }
+
+    /// The first line at or after `from`, in `file` (as that file counts), that runs a statement.
+    #[must_use]
+    pub fn first_exec_in(&self, file: &str, from: u32) -> Option<u32> {
+        self.origin
+            .iter()
+            .enumerate()
+            .filter(|(at, (name, number))| {
+                name == file
+                    && *number >= from.max(1)
+                    && self.exec.get(*at).copied().unwrap_or(false)
+            })
+            .map(|(_, (_, number))| *number)
+            .min()
     }
 
     fn scan_line(&mut self, scan: &mut Scan, number: usize, line: &str) {
@@ -305,13 +368,6 @@ impl Source {
         (1..=self.line_count()).find(|&at| self.is_exec(at) && self.unit_at(at) == unit)
     }
 
-    /// The first line at or after `line` that runs a statement: where the AVM moves a breakpoint
-    /// that is on a line with none.
-    #[must_use]
-    pub fn first_exec_from(&self, line: u32) -> Option<u32> {
-        (line.max(1)..=self.line_count()).find(|&at| self.is_exec(at))
-    }
-
     /// The unit of that name and one of the kinds, case-blind.
     #[must_use]
     pub fn find_unit(&self, name: &str, kinds: &[UnitKind]) -> Option<usize> {
@@ -324,6 +380,163 @@ impl Source {
     pub fn directory(&self) -> &Path {
         Path::new(&self.path).parent().unwrap_or(Path::new("."))
     }
+}
+
+#[derive(Default)]
+struct Expanded {
+    lines: Vec<String>,
+    origin: Vec<(String, u32)>,
+    expansions: Vec<String>,
+}
+
+/// The arguments of an include reference: `{1}` and `{&name}`.
+#[derive(Default, Clone)]
+struct Args {
+    positional: Vec<String>,
+    named: HashMap<String, String>,
+}
+
+const INCLUDE_DEPTH_MAX: u8 = 8;
+
+// Splits the inside of a reference on blanks, keeping a quoted text whole.
+fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c.is_whitespace() => {
+                if !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+            }
+            (_, c) => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+// `{name args}` alone on a line (a comment may follow): the name and the arguments.
+fn include_reference(line: &str) -> Option<(String, Args)> {
+    let text = line.trim();
+    let inner = text.strip_prefix('{')?;
+    let end = inner.find('}')?;
+    let after = inner[end + 1..].trim();
+    if !(after.is_empty() || after.starts_with("/*") || after.starts_with("//")) {
+        return None;
+    }
+    let mut words = words(&inner[..end]).into_iter();
+    let name = words.next()?;
+    if name.starts_with('&') || name.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut args = Args::default();
+    for word in words {
+        match word.strip_prefix('&').and_then(|w| w.split_once('=')) {
+            Some((key, value)) => {
+                args.named
+                    .insert(key.to_ascii_lowercase(), value.to_string());
+            }
+            None => args.positional.push(word),
+        }
+    }
+    Some((name, args))
+}
+
+// Replaces `{&name}` and `{n}` by the argument, and leaves any other brace as it is.
+fn substitute(line: &str, args: &Args) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('}') else {
+            rest = &rest[open..];
+            break;
+        };
+        let inner = &rest[open + 1..open + close];
+        let value = match inner.strip_prefix('&') {
+            Some(name) => args.named.get(&name.to_ascii_lowercase()),
+            None => inner
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| args.positional.get(n)),
+        };
+        match value {
+            Some(value) => out.push_str(value),
+            None => out.push_str(&rest[open..=open + close]),
+        }
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+// The text of `path` with each include reference replaced by the lines of the include, between
+// two blank lines, as the listing of the AVM has it: the lines after a reference move by the
+// lines of the include plus one.
+struct Expander<'a> {
+    dirs: &'a [PathBuf],
+    out: Expanded,
+}
+
+impl Expander<'_> {
+    fn expand(&mut self, path: &str, text: &str, args: &Args, depth: u8) {
+        let directory = Path::new(path).parent().map(Path::to_path_buf);
+        for (index, raw) in text.lines().enumerate() {
+            let number = u32::try_from(index + 1).unwrap_or(u32::MAX);
+            let line = substitute(raw, args);
+            let found = include_reference(&line).and_then(|(name, inner_args)| {
+                if depth >= INCLUDE_DEPTH_MAX {
+                    return None;
+                }
+                let places = directory.iter().chain(self.dirs.iter());
+                places.map(|place| place.join(&name)).find_map(|candidate| {
+                    let included = std::fs::read_to_string(&candidate).ok()?;
+                    let name = candidate.to_string_lossy().into_owned();
+                    Some((name, included, inner_args.clone()))
+                })
+            });
+            let Some((included_path, included, inner_args)) = found else {
+                self.out.lines.push(line);
+                self.out.origin.push((path.to_string(), number));
+                continue;
+            };
+            self.out.lines.push(String::new());
+            self.out.origin.push((path.to_string(), number));
+            self.out.expansions.push(included_path.clone());
+            self.expand(&included_path, &included, &inner_args, depth + 1);
+            self.out.lines.push(String::new());
+            self.out.origin.push((path.to_string(), number));
+        }
+    }
+}
+
+// `FAKE-RCODE <debug list> <r-code>`, each beside the program unless it is absolute.
+fn rcode_marker(path: &str, text: &str) -> Option<RCode> {
+    let (_, rest) = text.split_once("FAKE-RCODE")?;
+    let mut names = rest.split_whitespace();
+    let (listing, program) = (names.next()?, names.next()?);
+    let beside = |name: &str| -> String {
+        match Path::new(name).is_absolute() {
+            true => name.to_string(),
+            false => Path::new(path)
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(name)
+                .to_string_lossy()
+                .into_owned(),
+        }
+    };
+    Some(RCode {
+        listing: beside(listing),
+        program: beside(program.trim_end_matches("*/")),
+    })
 }
 
 #[cfg(test)]
@@ -363,9 +576,9 @@ mod tests {
     #[test]
     fn a_breakpoint_line_without_a_statement_moves_forward() {
         let source = Source::parse("/w/a.p", PROGRAM);
-        assert_eq!(source.first_exec_from(1), Some(5));
-        assert_eq!(source.first_exec_from(7), Some(8));
-        assert_eq!(source.first_exec_from(10), None);
+        assert_eq!(source.first_exec_in("/w/a.p", 1), Some(5));
+        assert_eq!(source.first_exec_in("/w/a.p", 7), Some(8));
+        assert_eq!(source.first_exec_in("/w/a.p", 10), None);
     }
 
     #[test]
@@ -386,5 +599,55 @@ mod tests {
                 .is_some()
         );
         assert!(!source.is_exec(5));
+    }
+
+    fn directory(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fake-avm-source-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_include_sits_between_two_blank_lines_and_keeps_its_own_file_and_lines() {
+        let dir = directory("include");
+        std::fs::write(dir.join("inc.i"), "/* c */\ni = i + {1}.\nj = {&k}.\n").unwrap();
+        let path = dir.join("a.p").to_string_lossy().into_owned();
+        let text = "DEFINE VARIABLE i AS INTEGER NO-UNDO.\n{inc.i 5 }\n{inc.i &k=7}\nj = 2.\n";
+        let source = Source::parse_with(&path, text, &[]);
+        let inc = dir.join("inc.i").to_string_lossy().into_owned();
+        // 1 + (1 + 3 + 1) + (1 + 3 + 1) + 1 lines.
+        assert_eq!(source.line_count(), 12);
+        assert_eq!(source.origin(4), (inc.as_str(), 2));
+        assert_eq!(source.text(4), "i = i + 5.");
+        assert_eq!(source.text(10), "j = 7.");
+        assert_eq!(source.origin(12), (path.as_str(), 4));
+        assert_eq!(source.origin(2), (path.as_str(), 2));
+        assert_eq!(source.expansions_of(&inc), 2);
+        assert_eq!(source.expansions_of(&path), 1);
+        // The comment line of the include is no statement; the next line of it is.
+        assert_eq!(source.first_exec_in(&inc, 1), Some(2));
+        assert_eq!(source.first_exec_in(&path, 2), Some(4));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_include_and_a_cycle_stay_as_lines() {
+        let dir = directory("cycle");
+        std::fs::write(dir.join("loop.i"), "{loop.i}\n").unwrap();
+        let path = dir.join("a.p").to_string_lossy().into_owned();
+        let source = Source::parse_with(&path, "{nothing.i}\n{loop.i}\n", &[]);
+        assert_eq!(source.text(1), "{nothing.i}");
+        // The cycle ends at the depth limit.
+        assert!(source.line_count() < 40);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_rcode_marker_names_a_debug_list_and_a_program_beside_the_source() {
+        let source = Source::parse("/w/a.p", "/* FAKE-RCODE rc/a.dbg rc/a.r */\ni = 1.\n");
+        let rcode = source.rcode.unwrap();
+        assert_eq!(rcode.listing, "/w/rc/a.dbg");
+        assert_eq!(rcode.program, "/w/rc/a.r");
     }
 }

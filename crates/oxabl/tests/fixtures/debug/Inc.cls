@@ -8,7 +8,7 @@ CLASS Inc:
 
     METHOD PUBLIC INTEGER Peek():
         DEFINE VARIABLE iSeen AS INTEGER NO-UNDO.
-        {incbody.i} /* FAKE-INCLUDE incbody.i */
+        {incbody.i}
         RETURN iSeen.
     END METHOD.
 END CLASS.

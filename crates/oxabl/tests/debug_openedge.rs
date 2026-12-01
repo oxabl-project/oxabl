@@ -17,7 +17,8 @@
 //! Run: `OXABL_OPENEDGE_COMMAND='[...]' OXABL_OPENEDGE_WORKSPACE=/path ... cargo test -p oxabl
 //! --test debug_openedge -- --ignored --nocapture --test-threads 1`.
 //!
-//! The editor's paths are the AVM's paths here: the adapter has no path map yet.
+//! The editor's paths are the AVM's paths here, except in the tests of the path map, which name
+//! the work directory through a link that the test makes beside it.
 //!
 //! The tests of the variables run the cases of `common/variable_cases.rs`, the same assertions
 //! that `debug_variables_cli.rs` runs against the fake AVM, and two that only a real AVM can show:
@@ -31,7 +32,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use common::dap::{Dap, frame};
+use common::dap::{Dap, copy_tree, frame};
+use common::include_cases as inc;
 use common::variable_cases as cases;
 use serde_json::{Value, json};
 
@@ -67,10 +69,7 @@ impl Setup {
         );
         fs::create_dir_all(&host).expect("the work directory");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debug");
-        for entry in fs::read_dir(source).expect("the fixtures") {
-            let entry = entry.expect("an entry");
-            fs::copy(entry.path(), host.join(entry.file_name())).expect("a copy");
-        }
+        copy_tree(&source, &host);
         let command: Vec<String> = serde_json::from_str(&var("OXABL_OPENEDGE_COMMAND"))
             .expect("OXABL_OPENEDGE_COMMAND is a JSON array of strings");
         Setup {
@@ -746,5 +745,267 @@ fn a_long_value_is_read_whole_through_the_row_wrapping_and_shown_cut() {
     let shown = cases::text(cases::named(&locals, "cBig"), "value");
     assert_eq!(shown.chars().count(), 1000 + 1, "the cut and its sign");
     assert!(shown.starts_with("\"xxx") && shown.ends_with('…'));
+    dap.disconnect();
+}
+
+// ---- Include files, r-code and path maps ----
+
+/// A launched session of `program`, run through a case of `common/include_cases.rs`.
+fn include_case(program: &str, case: fn(&mut Dap, inc::Paths)) {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm(program)}));
+    case(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn one_breakpoint_in_an_include_stops_in_every_unit_that_expands_it() {
+    include_case(
+        inc::TWO_UNITS,
+        inc::one_breakpoint_stops_in_every_unit_that_expands_the_include,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn stepping_goes_through_include_lines_and_back_to_the_unit() {
+    include_case(
+        inc::TWO_UNITS,
+        inc::stepping_goes_through_include_lines_and_back,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_include_with_arguments_stops_in_its_own_file() {
+    include_case(
+        inc::ARGS,
+        inc::an_include_with_arguments_stops_in_its_own_file,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn nested_includes_stop_in_their_own_files() {
+    include_case(inc::NESTED, inc::nested_includes_stop_in_their_own_files);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_unplaced_line_of_an_include_is_not_given_to_a_repeated_entry() {
+    include_case(
+        inc::TWO_UNITS,
+        inc::an_unplaced_line_is_not_given_to_a_repeated_entry,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_file_with_the_same_name_stops_and_the_adapter_says_so() {
+    include_case(
+        inc::SAME_NAME,
+        inc::a_file_with_the_same_name_stops_and_the_adapter_says_so,
+    );
+}
+
+impl Setup {
+    /// Compiles `rc_prog.p` with a debug list into `rc/`, in the AVM, with the command of the
+    /// environment. The program is written by the test: `COMPILE` needs no more than the AVM.
+    fn compile_rcode(&self) {
+        let compile = format!(
+            "PROPATH = \"{root},\" + PROPATH.\n\
+             OS-CREATE-DIR VALUE(\"{root}/rc\").\n\
+             COMPILE VALUE(\"{root}/rc_prog.p\") SAVE INTO VALUE(\"{root}/rc\") \
+             DEBUG-LIST VALUE(\"{root}/rc/rc_prog.dbg\").\n",
+            root = self.worker
+        );
+        fs::write(self.host.join("compile_rc.p"), compile).expect("a program");
+        let command: Vec<String> = self
+            .command
+            .iter()
+            .map(|arg| {
+                arg.replace("{program}", &self.avm("compile_rc.p"))
+                    .replace("{root}", &self.worker)
+            })
+            .collect();
+        let output = std::process::Command::new(&command[0])
+            .args(&command[1..])
+            .output()
+            .expect("the AVM runs");
+        assert!(
+            output.status.success() && self.host.join("rc/rc_prog.r").is_file(),
+            "the compile failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(self.host.join("rc/rc_prog.dbg").is_file());
+    }
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn r_code_shows_its_source_and_confirms_its_breakpoint() {
+    let setup = Setup::new();
+    setup.compile_rcode();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("rc/rc_prog.r")}));
+    inc::r_code_shows_its_source_and_confirms_its_breakpoint(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn r_code_with_no_source_says_so_in_the_source_answer() {
+    let setup = Setup::new();
+    setup.compile_rcode();
+    let mut dap = Dap::spawn();
+    // No PROPATH entry holds the source, and no breakpoint is in a file with its name.
+    setup.start(
+        &mut dap,
+        json!({"program": setup.avm("rc/rc_prog.r"), "propath": []}),
+    );
+    inc::r_code_with_no_source_says_so_in_the_source_answer(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+/// A link to the work directory, as the editor's own root, removed on drop.
+struct EditorRoot {
+    link: PathBuf,
+}
+
+impl EditorRoot {
+    fn new(setup: &Setup) -> EditorRoot {
+        let name = setup
+            .host
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a directory name");
+        let link = setup.host.with_file_name(format!("{name}-editor"));
+        std::os::unix::fs::symlink(&setup.host, &link).expect("a link");
+        EditorRoot { link }
+    }
+
+    fn path(&self, file: &str) -> String {
+        format!("{}/{file}", self.link.to_string_lossy())
+    }
+}
+
+impl Drop for EditorRoot {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.link) {
+            eprintln!("cannot remove {}: {error}", self.link.display());
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_path_map_with_another_editor_root_translates_breakpoints_frames_and_output() {
+    let setup = Setup::new();
+    let editor = EditorRoot::new(&setup);
+    let map = json!([{
+        "localRoot": editor.link.to_string_lossy(),
+        "remoteRoot": setup.worker,
+    }]);
+    let mut dap = Dap::spawn();
+    setup.start(
+        &mut dap,
+        json!({"program": editor.path(inc::TWO_UNITS), "pathMappings": map}),
+    );
+    // The include of two units, with every path as the editor writes it.
+    inc::one_breakpoint_stops_in_every_unit_that_expands_the_include(&mut dap, &|file| {
+        editor.path(file)
+    });
+    dap.disconnect();
+
+    // The output of a program that does not compile names the file as the AVM does, and the
+    // editor reads its own root.
+    fs::write(
+        setup.host.join("bad.p"),
+        "DEFINE VARIABLE i AS INTEGER NO-UNDO.\ni = = 1.\n",
+    )
+    .expect("a program");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request(
+        "launch",
+        setup.launch_arguments(json!({"program": editor.path("bad.p"), "pathMappings": map})),
+    );
+    assert_eq!(response["success"], false, "{response}");
+    dap.wait_for_output("stdout", "Could not understand line 2");
+    let out = dap.output("stdout");
+    assert!(out.contains(&editor.path("bad.p")), "{out}");
+    assert!(!out.contains(&format!("{}/bad.p", setup.worker)), "{out}");
+    dap.disconnect();
+}
+
+/// A directory beside the work directory, with one file in it. Both are removed on drop, by name.
+struct Library {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.file).and_then(|()| fs::remove_dir(&self.dir)) {
+            eprintln!("cannot remove {}: {error}", self.dir.display());
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_frame_in_a_file_outside_the_path_map_has_a_reference_that_says_why() {
+    let setup = Setup::new();
+    let editor = EditorRoot::new(&setup);
+    // `inc_b.p` is in a directory that no root of the map holds, and the PROPATH finds it there.
+    let name = setup
+        .host
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("a name");
+    let dir = setup.host.with_file_name(format!("{name}-lib"));
+    fs::create_dir(&dir).expect("a directory");
+    let file = dir.join("inc_b.p");
+    fs::rename(setup.host.join("inc_b.p"), &file).expect("a move");
+    let _library = Library {
+        dir: dir.clone(),
+        file,
+    };
+    let worker_lib = format!("{}-lib", setup.worker);
+    let arguments = setup.launch_arguments(json!({
+        "program": editor.path("inc_a.p"),
+        "pathMappings": [{"localRoot": editor.link.to_string_lossy(), "remoteRoot": setup.worker}],
+        "propath": [setup.worker, worker_lib],
+    }));
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    dap.set_breakpoints(&editor.path("inc_a.p"), &[4]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    dap.step("stepIn");
+    let body = dap.ok("stackTrace", json!({"threadId": 1}));
+    let top = &body["stackFrames"][0];
+    assert_eq!(top["name"], "inc_b.p", "{body}");
+    assert!(top["source"].get("path").is_none(), "{top}");
+    let reference = top["source"]["sourceReference"]
+        .as_i64()
+        .expect("a reference");
+    let answer = dap.request("source", json!({"sourceReference": reference}));
+    assert_eq!(answer["success"], false, "{answer}");
+    let message = answer["message"].as_str().unwrap_or("");
+    assert!(
+        message.contains("-lib/inc_b.p") && message.contains("remoteRoot"),
+        "{message}"
+    );
+    // The caller is a file of the editor.
+    assert_eq!(
+        body["stackFrames"][1]["source"]["path"],
+        editor.path("inc_a.p")
+    );
     dap.disconnect();
 }
