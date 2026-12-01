@@ -56,6 +56,8 @@ const hasConfig = (dir: string): boolean => fs.existsSync(path.join(dir, "oxabl.
  */
 export class Debugger implements vscode.DebugConfigurationProvider, vscode.DebugAdapterDescriptorFactory {
   private readonly approvals: Once;
+  /** The questions that wait for an answer, by project and key (see `asked`). */
+  private readonly asking = new Map<string, Promise<boolean>>();
 
   constructor(private readonly deps: DebugDeps) {
     this.approvals = new Once(deps.memory, "debug");
@@ -217,12 +219,30 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if (this.approvals.shown(root, key)) {
       return true;
     }
-    const { message, detail } = attachApprovalText(config);
-    if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, "Attach")) !== "Attach") {
-      return false;
+    return this.asked(`attach\n${root}\n${key}`, async () => {
+      const { message, detail } = attachApprovalText(config);
+      if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, "Attach")) !== "Attach") {
+        return false;
+      }
+      await this.approvals.mark(root, key);
+      return true;
+    });
+  }
+
+  /**
+   * Two sessions that start together (a compound launch) can need the same question. One question
+   * holds for the sessions that wait for it: the key is the whole of what runs (the command, the
+   * variables, the directory and the `-pf` files), so an answer for one is an answer for the other.
+   * A session with another key asks its own question, and no answer of one approves another.
+   */
+  private asked(id: string, question: () => Promise<boolean>): Promise<boolean> {
+    const waiting = this.asking.get(id);
+    if (waiting) {
+      return waiting;
     }
-    await this.approvals.mark(root, key);
-    return true;
+    const started = question().finally(() => this.asking.delete(id));
+    this.asking.set(id, started);
+    return started;
   }
 
   /** The project of the program, else of the directory of the configuration, of the active file, or the only project of the window. */
@@ -304,14 +324,16 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if (this.approvals.shown(root, key)) {
       return true;
     }
-    const { message, detail } = debugApprovalText(root, config, source, unverified);
-    const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, "Debug");
-    if (choice !== "Debug") {
-      return false;
-    }
-    if (unverified.length === 0) {
-      await this.approvals.mark(root, key);
-    }
-    return true;
+    return this.asked(`launch\n${root}\n${key}`, async () => {
+      const { message, detail } = debugApprovalText(root, config, source, unverified);
+      const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, "Debug");
+      if (choice !== "Debug") {
+        return false;
+      }
+      if (unverified.length === 0) {
+        await this.approvals.mark(root, key);
+      }
+      return true;
+    });
   }
 }

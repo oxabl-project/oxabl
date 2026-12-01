@@ -17,6 +17,7 @@ pub mod openedge;
 #[cfg(feature = "remote-cache")]
 pub mod remote;
 pub mod remote_double;
+pub mod rule_cases;
 pub mod runtime_cases;
 pub mod variable_cases;
 pub mod zip_writer;

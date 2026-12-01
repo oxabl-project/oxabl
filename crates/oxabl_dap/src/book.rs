@@ -7,8 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use oxabl_debug::breakpoints::same_file;
 use oxabl_debug::{Breakpoint, BreakpointRequest, BreakpointStatus};
 use serde_json::{Value, json};
+
+use crate::rules::Rule;
 
 /// The most breakpoints the adapter holds in all files. A request over it is refused.
 pub const BREAKPOINTS_MAX: usize = 4096;
@@ -40,6 +43,19 @@ impl View {
 pub struct Line {
     pub number: u32,
     pub refusal: Option<String>,
+    /// The condition, the hit count and the log message, which the adapter decides at each stop.
+    pub rule: Option<Rule>,
+}
+
+/// A breakpoint of the book that a stop may be the stop of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopAt {
+    /// The file of the editor and the line that the editor asked for.
+    pub key: (String, u32),
+    pub rule: Option<Rule>,
+    /// The AVM placed the breakpoint on the line of the stop. When it did not (the listing of
+    /// the breakpoint cannot be trusted), the breakpoint only may be the cause.
+    pub certain: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +78,9 @@ pub struct Book {
     // Breakpoints that a stop in r-code showed to work: the AVM lists no breakpoint for the
     // debug-list file of such a stop, so the table never confirms them.
     confirmed: HashSet<(String, u32)>,
+    // How many times a breakpoint with a rule was reached, by file of the editor and requested
+    // line. It restarts when the rule of the line changes, and with the breakpoint.
+    hits: HashMap<(String, u32), u64>,
 }
 
 impl Book {
@@ -90,6 +109,24 @@ impl Book {
         // The ids and the told states of lines that are gone go with them, so the tables never
         // hold more than the set does.
         let kept: HashSet<u32> = lines.iter().map(|line| line.number).collect();
+        let before: HashMap<u32, Option<Rule>> = self
+            .files
+            .get(path)
+            .map(|set| {
+                set.lines
+                    .iter()
+                    .map(|line| (line.number, line.rule.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let after: HashMap<u32, Option<Rule>> = lines
+            .iter()
+            .map(|line| (line.number, line.rule.clone()))
+            .collect();
+        self.hits.retain(|(file, line), _| {
+            file != path
+                || (matches!(after.get(line), Some(Some(_))) && before.get(line) == after.get(line))
+        });
         let told = &mut self.told;
         self.confirmed
             .retain(|(file, line)| file != path || kept.contains(line));
@@ -207,6 +244,45 @@ impl Book {
         views
     }
 
+    /// The breakpoints that a stop in `file` at `line` may belong to, from the table that answers
+    /// `requests()` (the same order). A breakpoint whose listing cannot be trusted is listed as
+    /// not certain: the AVM may have stopped for it.
+    #[must_use]
+    pub fn at_stop(&self, table: &[Breakpoint], file: &str, line: u32) -> Vec<StopAt> {
+        let placed = self.files.iter().flat_map(|(path, set)| {
+            set.lines
+                .iter()
+                .filter(|entry| entry.refusal.is_none())
+                .map(move |entry| (path, entry))
+        });
+        let mut found = Vec::new();
+        for ((path, entry), listed) in placed.zip(table) {
+            if !same_file(&listed.path, file) {
+                continue;
+            }
+            let certain = match listed.status {
+                BreakpointStatus::Verified { .. } => entry.number == line,
+                BreakpointStatus::Moved { line: moved, .. } => moved == line,
+                BreakpointStatus::Unclear => false,
+                BreakpointStatus::Pending | BreakpointStatus::Refused => continue,
+            };
+            if certain || listed.status == BreakpointStatus::Unclear {
+                found.push(StopAt {
+                    key: (path.clone(), entry.number),
+                    rule: entry.rule.clone(),
+                    certain,
+                });
+            }
+        }
+        found
+    }
+
+    /// The count of hits of a breakpoint with a rule.
+    pub fn hits_of(&mut self, key: &(String, u32)) -> &mut u64 {
+        assert!(self.hits.len() <= BREAKPOINTS_MAX);
+        self.hits.entry(key.clone()).or_insert(0)
+    }
+
     fn id_of(&mut self, path: &str, line: u32) -> i64 {
         if let Some(&id) = self.ids.get(&(path.to_string(), line)) {
             return id;
@@ -279,6 +355,7 @@ mod tests {
             .map(|&number| Line {
                 number,
                 refusal: None,
+                rule: None,
             })
             .collect()
     }
@@ -451,10 +528,12 @@ mod tests {
             Line {
                 number: 2,
                 refusal: None,
+                rule: None,
             },
             Line {
                 number: 99,
                 refusal: Some("past the end".to_string()),
+                rule: None,
             },
         ];
         book.set_file("/h/x.i", Ok("/avm/x.i".to_string()), both, None)

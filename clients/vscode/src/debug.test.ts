@@ -12,6 +12,9 @@ const state = vi.hoisted(() => ({
   trusted: true,
   /** What the person answers to the next question; `undefined` is Escape. */
   answer: "Debug" as string | undefined,
+  /** When set, the answer to a question is `decide(detail)`, and every question waits for `hold`. */
+  decide: undefined as ((detail: string) => string | undefined) | undefined,
+  hold: undefined as Promise<void> | undefined,
   questions: [] as { message: string; detail: string }[],
   messages: [] as string[],
   started: [] as unknown[],
@@ -34,7 +37,10 @@ vi.mock("vscode", () => ({
     showWarningMessage: async (message: string, options?: { detail?: string }) => {
       if (options?.detail !== undefined) {
         state.questions.push({ message, detail: options.detail });
-        return state.answer;
+        if (state.hold) {
+          await state.hold;
+        }
+        return state.decide ? state.decide(options.detail) : state.answer;
       }
       state.messages.push(message);
       return undefined;
@@ -135,6 +141,8 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 beforeEach(() => {
   state.trusted = true;
   state.answer = "Debug";
+  state.decide = undefined;
+  state.hold = undefined;
   state.questions.length = 0;
   state.messages.length = 0;
   state.started.length = 0;
@@ -533,5 +541,99 @@ describe("F5 and the play button", () => {
       await debuggerOfAbl.debugActiveFile();
     }
     expect(state.started).toEqual([]);
+  });
+});
+
+describe("two sessions that start together", () => {
+  const own = { ...base, command: ["_progres", "-b", "-pf", "db.pf", "-p", "{wrapper}"] };
+  const at = (debuggerOfAbl: Debugger, program: string, config: Record<string, unknown> = {}) =>
+    debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...own, cwd: project, program: path.join(project, "src", program), ...config });
+
+  /** Holds every question until `release` is called, so that the sessions overlap. */
+  function holdQuestions(): () => void {
+    let release = () => {};
+    state.hold = new Promise<void>((resolve) => (release = resolve));
+    return release;
+  }
+
+  it("ask one question for one command, and both start", async () => {
+    const debuggerOfAbl = make();
+    const release = holdQuestions();
+    const first = at(debuggerOfAbl, "a.p");
+    const second = at(debuggerOfAbl, "b.p");
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    // The second session joins the question that is open: it is the same command.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(state.questions).toHaveLength(1);
+    release();
+    expect(await first).toMatchObject({ program: path.join(project, "src", "a.p") });
+    expect(await second).toMatchObject({ program: path.join(project, "src", "b.p") });
+    expect(state.questions).toHaveLength(1);
+    // The answer is kept, as it is for a session that starts alone.
+    expect(await at(debuggerOfAbl, "c.p")).not.toBeNull();
+    expect(state.questions).toHaveLength(1);
+  });
+
+  it("both stay out when the person refuses the one question", async () => {
+    const debuggerOfAbl = make();
+    state.answer = undefined;
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p"), at(debuggerOfAbl, "b.p")]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect(await both).toEqual([null, null]);
+    // A refusal is not kept: the next launch asks again.
+    state.answer = "Debug";
+    state.hold = undefined;
+    expect(await at(debuggerOfAbl, "a.p")).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+  });
+
+  it("ask their own question for another command, and an answer for one never approves the other", async () => {
+    const debuggerOfAbl = make();
+    state.decide = (detail) => (detail.includes("kill-the-first") ? "Debug" : undefined);
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p", { terminateCommand: ["kill-the-first", "{pid}"] }), at(debuggerOfAbl, "b.p", { terminateCommand: ["kill-the-second", "{pid}"] })]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(2));
+    release();
+    const [first, second] = await both;
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    // Only the approved command is remembered.
+    state.hold = undefined;
+    state.decide = undefined;
+    expect(await at(debuggerOfAbl, "a.p", { terminateCommand: ["kill-the-first", "{pid}"] })).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+    expect(await at(debuggerOfAbl, "b.p", { terminateCommand: ["kill-the-second", "{pid}"] })).not.toBeNull();
+    expect(state.questions).toHaveLength(3);
+  });
+
+  it("ask at every launch when a -pf file cannot be read, also when they start together", async () => {
+    const debuggerOfAbl = make();
+    const config = { command: ["_progres", "-pf", "/in/the/container.pf", "-p", "{wrapper}"] };
+    const release = holdQuestions();
+    const both = Promise.all([at(debuggerOfAbl, "a.p", config), at(debuggerOfAbl, "b.p", config)]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect((await both).every((one) => one !== null)).toBe(true);
+    // No approval is kept: a later session asks.
+    state.hold = undefined;
+    expect(await at(debuggerOfAbl, "a.p", config)).not.toBeNull();
+    expect(state.questions).toHaveLength(2);
+  });
+
+  it("attach to another host with the same host and port ask once", async () => {
+    const debuggerOfAbl = make();
+    const attach = { type: "oxabl", request: "attach", name: "Attach", host: "build.example", port: 24700 };
+    state.answer = "Attach";
+    const release = holdQuestions();
+    const both = Promise.all([
+      debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...attach, cwd: project }),
+      debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...attach, cwd: project }),
+    ]);
+    await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    release();
+    expect((await both).every((one) => one !== null)).toBe(true);
+    expect(state.questions).toHaveLength(1);
   });
 });

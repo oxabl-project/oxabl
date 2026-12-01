@@ -6,6 +6,7 @@ use std::io::{BufReader, Cursor};
 use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::rules::{Num, Reference, Rule, Scope, Val, decide};
 use oxabl_dap::vars::format::VALUE_CHARS_MAX;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, HANDLES_MAX, Handles, items_of_reply, validate};
 use oxabl_debug::{Encoding, parse_frame};
@@ -165,4 +166,60 @@ fn an_expression_that_passes_is_a_reference_and_nothing_else() {
             assert!(checked.matches('[').count() == checked.matches(']').count());
         }
     }
+}
+
+// Values for the references of a rule, chosen from the name: a number, a text, a logical value,
+// the unknown value, or no value.
+struct Anything;
+
+impl Scope for Anything {
+    fn read(&mut self, reference: &Reference) -> Result<Val, String> {
+        let name = reference.to_string();
+        let sum: usize = name.bytes().map(usize::from).sum();
+        match sum % 5 {
+            0 => Ok(Num::parse("12.5").map_or(Val::Unknown, Val::Num)),
+            1 => Ok(Val::Text("Text ".to_string())),
+            2 => Ok(Val::Logical(sum.is_multiple_of(2))),
+            3 => Ok(Val::Unknown),
+            _ => Err(format!("{name} has no value")),
+        }
+    }
+}
+
+#[test]
+fn the_text_of_a_rule_never_panics_and_a_rule_that_parses_is_decided() {
+    let pieces = [
+        "iA", "b.c", "x[2]", "[", "]", "(", ")", "=", "<>", "<", ">=", "AND", "OR", "NOT", " ",
+        "\"", "'", "~", "~\"", "1", "2.50", "-3", "?", "yes", "no", "{", "}", "\\", ":", ";", ",",
+        ".", "\u{e9}", "%", "== 4", ">= 2", "% 3", "\n", "\0",
+    ];
+    let mut random = Generator(0x0f0f_1234_dead_beef);
+    let mut parsed = 0_u32;
+    for _ in 0..30_000 {
+        let length = random.below(24);
+        let text: String = (0..length)
+            .map(|_| pieces[random.below(pieces.len())])
+            .collect();
+        for (condition, hit, log) in [
+            (Some(text.as_str()), None, None),
+            (None, Some(text.as_str()), None),
+            (None, None, Some(text.as_str())),
+            (None, None, Some(&format!("{{{text}}}"))),
+        ] {
+            if let Ok(Some(rule)) = Rule::parse(condition, hit, log) {
+                parsed += 1;
+                let mut hits = 0;
+                for _ in 0..3 {
+                    drop(decide(&rule, &mut hits, &mut Anything));
+                }
+            }
+        }
+    }
+    // The generator reaches rules that parse: the test is not only about refusals.
+    assert!(parsed > 100, "{parsed}");
+    // Over the bounds, a text never parses.
+    let long = "a".repeat(300);
+    assert!(Rule::parse(Some(&long), None, None).is_err());
+    let nested = format!("{}iA{}", "(".repeat(100), ")".repeat(100));
+    assert!(Rule::parse(Some(&nested), None, None).is_err());
 }

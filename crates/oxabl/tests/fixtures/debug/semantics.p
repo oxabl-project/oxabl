@@ -1,0 +1,25 @@
+DEFINE VARIABLE cTag      AS CHARACTER NO-UNDO INITIAL "Beta  ".
+DEFINE VARIABLE iNone     AS INTEGER   NO-UNDO INITIAL ?.
+DEFINE VARIABLE iFive     AS INTEGER   NO-UNDO INITIAL 5.
+DEFINE VARIABLE dRate     AS DECIMAL   NO-UNDO INITIAL 2.5.
+DEFINE VARIABLE lEqCase   AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lEqNull   AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lEqKnown  AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lNeKnown  AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lLtNull   AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lNotLt    AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lAndFalse AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lOrTrue   AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lDecimal  AS LOGICAL   NO-UNDO.
+DEFINE VARIABLE lNullNull AS LOGICAL   NO-UNDO.
+lEqCase = (cTag = "beta").
+lEqNull = (iNone = ?).
+lEqKnown = (iNone = 5).
+lNeKnown = (iNone <> 5).
+lLtNull = (iNone < 5).
+lNotLt = NOT (iNone < 5).
+lAndFalse = (iNone < 5) AND (iFive = 4).
+lOrTrue = (iNone < 5) OR (iFive = 5).
+lDecimal = (dRate = 2.50).
+lNullNull = (iNone = iNone).
+MESSAGE "semantics done".

@@ -738,6 +738,20 @@ container the PROPATH (`-e PROPATH={propath}`), because the variables of the
 process do not reach it. The debugger ends an AVM in a container with `kill
 -KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
 
+A breakpoint can have a condition, a hit count and a log message (right-click the
+red circle, **Edit Breakpoint**). A condition compares variables, parameters,
+fields of the current record and array items with literals, with `AND`, `OR` and
+`NOT` (`ipNum > 3 AND ttItem.itemName = "one"`). The hit count is `= n`, `>= n` or
+`% n`. A message has `{expression}` parts, and the breakpoint with a message
+writes it to the Debug Console and never stops. The debugger reads these texts
+itself and never runs program code to decide a stop. A text that it does not read
+(a function, a method, a property) is not set, and the breakpoint says why. In a
+class file a condition cannot read a value. See `docs/design/debugger.md`.
+
+You can debug more than one program at once, for example with a compound launch.
+Each session has its own debug port, wrapper and Debug Console. Two configurations
+that name the same `port` or `wrapperPath` cannot run together.
+
 F5 with no `launch.json` debugs the active file. A `launch.json` with
 `"type": "oxabl"` sets more. Its snippets (**Add Configuration**) give a launch
 with the command of `oxabl.toml`, a class, a command of your own, a command in a
