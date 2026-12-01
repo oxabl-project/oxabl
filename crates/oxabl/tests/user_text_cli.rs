@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const COMMANDS: [&str; 15] = [
+const COMMANDS: [&str; 16] = [
     "check",
     "format",
     "fix",
@@ -19,6 +19,7 @@ const COMMANDS: [&str; 15] = [
     "analyze",
     "conformance",
     "daemon",
+    "debug-adapter",
 ];
 
 fn oxabl(args: &[&str]) -> String {
