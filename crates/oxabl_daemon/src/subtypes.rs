@@ -237,6 +237,9 @@ pub(crate) struct Build {
     total: AtomicUsize,
     stop: AtomicBool,
     outcome: OnceLock<Outcome>,
+    /// Test builds only: the text of a class file that asks for a hold at the
+    /// end of the build.
+    finish_hold: OnceLock<String>,
 }
 
 #[derive(Default)]
@@ -331,6 +334,7 @@ impl IndexSlot {
             total: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             outcome: OnceLock::new(),
+            finish_hold: OnceLock::new(),
         });
         state.building = Some(Arc::clone(&build));
         Claim::Start(build)
@@ -367,6 +371,14 @@ impl IndexSlot {
             state.building = None;
         }
         let _ = build.outcome.set(outcome.clone());
+        drop(state);
+        // A request that polls sees the outcome now: it must find the line.
+        if let Some(text) = build.finish_hold.get() {
+            oxabl_common::hold_if_injected(
+                oxabl_common::panic_sites::HIERARCHY_INDEX_FINISHED,
+                text,
+            );
+        }
         self.changed.notify_all();
         outcome
     }
@@ -421,10 +433,14 @@ impl IndexSlot {
     }
 }
 
+fn test_lines() -> bool {
+    oxabl_common::INJECTION_ENABLED && std::env::var_os("OXABL_TEST_INDEX_COUNTS").is_some()
+}
+
 /// Test builds only: write a line to stderr when `OXABL_TEST_INDEX_COUNTS` is
 /// set, for the tests that count the builds.
 fn report_test_line(line: &str) {
-    if oxabl_common::INJECTION_ENABLED && std::env::var_os("OXABL_TEST_INDEX_COUNTS").is_some() {
+    if test_lines() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stderr(), "oxabl-test: {line}");
     }
@@ -432,6 +448,10 @@ fn report_test_line(line: &str) {
 
 /// Test builds only: how `build` ended. `built` is a kept index.
 fn report_build(trigger: &str, build: &Build, outcome: &Outcome) {
+    // `finish` calls this under the slot lock: a release build does no work.
+    if !test_lines() {
+        return;
+    }
     let word = match outcome {
         Outcome::Built => "built",
         Outcome::Stopped => "stopped",
@@ -505,9 +525,18 @@ fn run(
     let made = with_hierarchy(&captured.snapshot, captured.overlay.clone(), |unit| {
         let files = classes.with_open_classes(unit, session_root);
         build.total.store(files.len(), Ordering::Relaxed);
-        unit.subtype_index(&files, &stopped, &|| {
-            build.read.fetch_add(1, Ordering::Relaxed);
-        })
+        unit.subtype_index(
+            &files,
+            &stopped,
+            &|| {
+                build.read.fetch_add(1, Ordering::Relaxed);
+            },
+            &|text| {
+                if text.contains(oxabl_common::panic_sites::HIERARCHY_INDEX_FINISHED) {
+                    build.finish_hold.get_or_init(|| text.to_string());
+                }
+            },
+        )
     });
     // `None`: a write cancelled the snapshot, or a newer build stopped this
     // one.

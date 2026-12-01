@@ -812,7 +812,8 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
         }));
     };
     // The first request is in its analysis, which holds, before the rest of
-    // the burst comes: it is never stale, whatever the speed of the machine.
+    // the burst comes, so it is never stale. The hold lasts `HOLD_TIME` (3 s):
+    // the test needs the server to read the rest of the burst within it.
     send_edit_and_ask(&mut session, 0);
     wait_for_analyses(&session, 2);
     for k in 1..count {

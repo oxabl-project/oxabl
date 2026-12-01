@@ -1018,6 +1018,12 @@ impl Batches {
                     job.send(waiter, &outcome);
                 }
             }
+            if let Some(text) = &batch.hold_text {
+                oxabl_common::hold_if_injected(
+                    oxabl_common::panic_sites::LSP_REFERENCE_LENS_CLOSING,
+                    text,
+                );
+            }
             // A resolve that joined after the last answer of its lens.
             self.close(&batch, job, &cancelled());
             exit.batch = None;
@@ -1337,9 +1343,10 @@ struct Title {
     text: String,
     opens: bool,
     locations: Vec<Location>,
-    /// Whether a later request gets the same answer: the title is kept for the
-    /// next resolve. A resolve that comes after the search never takes
-    /// another title from its batch.
+    /// Whether the title is kept for the next resolve. A title that is not
+    /// kept (a failure, a title that opens nothing, an answer that a later
+    /// request can change) goes only to the resolves that wait for it. A
+    /// resolve that comes after the search never takes it from its batch.
     settled: bool,
 }
 

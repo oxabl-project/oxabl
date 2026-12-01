@@ -223,7 +223,9 @@ request in its analysis is known. It asserts the property: every other request
 but the newest is cancelled, and the analyses that began are those of the
 opening request, the first one and the newest one. It does not count how many
 edits the server read before the worker took a job, because that depends on the
-speed of the machine.
+speed of the machine. It does assume that the server reads the rest of the
+burst while the first analysis holds (3 s): a server that is slower than that
+makes the test fail.
 
 `crates/oxabl_pipeline/benches/hints_bench.rs` measures the analysis of a
 procedure file of about 5,400 lines. On a loaded development machine it took

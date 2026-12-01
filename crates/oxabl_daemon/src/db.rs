@@ -2306,12 +2306,14 @@ impl<'a> HierarchyUnit<'a> {
 
     /// The reverse inheritance index of `files`, class files of the
     /// workspace. `None` when `cancelled` says so, checked before each file.
-    /// `read` is called after the facts of each file are read.
+    /// `read` is called after the facts of each file are read. In test builds,
+    /// `marked` gets the text of each file before it is read.
     pub fn subtype_index(
         &self,
         files: &[PathBuf],
         cancelled: &dyn Fn() -> bool,
         read: &dyn Fn(),
+        marked: &dyn Fn(&str),
     ) -> Option<SubtypeIndex> {
         let stopped = Cell::new(false);
         let built = SubtypeIndex::build(
@@ -2338,6 +2340,7 @@ impl<'a> HierarchyUnit<'a> {
                         oxabl_common::panic_sites::HIERARCHY_INDEX,
                         &text,
                     );
+                    marked(&text);
                 }
                 let facts = self.facts(path);
                 read();
@@ -2671,8 +2674,7 @@ pub(crate) fn indexed_class_for_test(
 /// stderr that tells a test the analysis runs.
 fn hold_hints(site: &str, text: &str) {
     oxabl_common::hold_if_injected_with(site, text, || {
-        use std::io::Write as _;
-        writeln!(std::io::stderr(), "OXABL-TEST-HOLD started: {site}").ok();
+        crate::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
     });
 }
 

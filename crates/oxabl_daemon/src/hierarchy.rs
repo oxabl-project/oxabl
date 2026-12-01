@@ -1163,7 +1163,7 @@ fn with_index<T>(
                 let none = ClassList::empty();
                 let files = none.with_open_classes(unit, session_root);
                 let index = unit
-                    .subtype_index(&files, &|| cancel.load(Ordering::Relaxed), &|| {})
+                    .subtype_index(&files, &|| cancel.load(Ordering::Relaxed), &|| {}, &|_| {})
                     .ok_or(ReferenceError::Cancelled)?;
                 answer(unit, &index)
             })??;
