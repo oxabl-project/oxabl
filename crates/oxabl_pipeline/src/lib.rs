@@ -148,8 +148,8 @@ pub use outline_includes::{
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
 pub use references::{
-    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, Outgoing,
-    OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
+    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, OtherBinding,
+    Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
     dedupe_spans, fold_gaps,
 };
 pub use rename::{RenameSubject, check_new_name};

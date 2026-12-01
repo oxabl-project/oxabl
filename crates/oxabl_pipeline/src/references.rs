@@ -248,6 +248,21 @@ pub struct UnitReferences {
     /// super procedure or an object whose class is not known. Any of them can
     /// call the referent.
     pub unresolved_calls: usize,
+    /// For a rename: the places of this unit that spell the name and that the
+    /// unit binds to another declaration. An include that two units share can
+    /// be one of them in a unit that declares its own name.
+    pub elsewhere: Vec<OtherBinding>,
+    /// For a rename: the places of this unit that it binds to the referent.
+    pub bound_here: Vec<OtherBinding>,
+}
+
+/// A place that is written like the referent and that its unit binds to
+/// another declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherBinding {
+    pub place: Target,
+    /// The file of the unit.
+    pub unit: PathBuf,
 }
 
 /// What an item of the call hierarchy is.
@@ -463,6 +478,18 @@ impl Referent {
                             "a call through a handle that oxabl cannot follow, or a super procedure, can call it",
                         );
                     }
+                    if dynamic.supplied_by_super(&self.name) {
+                        hide(
+                            "a program runs `RUN` of this name with no declaration and the workspace \
+                             adds a super procedure, which can supply the routine",
+                        );
+                    }
+                    if dynamic.names_event(&self.name) {
+                        hide(
+                            "a SUBSCRIBE, PUBLISH or RUN-PROCEDURE statement of the workspace can \
+                             name it as an event or a routine, in a string",
+                        );
+                    }
                     if unknown_calls {
                         hide(UNKNOWN_FILE_SHORT);
                     }
@@ -635,6 +662,10 @@ pub struct ReferenceMemo {
     site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
+    /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
+    /// finds written like the referent and bound to another declaration.
+    pub(crate) track_elsewhere: bool,
+    elsewhere: Vec<Target>,
 }
 
 /// What makes two call items one: the file, the name's bytes, the folded name
@@ -1018,10 +1049,28 @@ impl Navigation<'_, '_> {
                 oxabl_index::calls::MAX_SITES
             )));
         }
+        let in_unit = |place: Target| OtherBinding {
+            place,
+            unit: root.clone(),
+        };
+        let elsewhere = std::mem::take(&mut memo.elsewhere)
+            .into_iter()
+            .map(in_unit)
+            .collect();
+        let bound_here = if memo.track_elsewhere {
+            occurrences
+                .iter()
+                .map(|occurrence| in_unit(occurrence.place.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         UnitReferences {
             occurrences,
             gaps,
             unresolved_calls,
+            elsewhere,
+            bound_here,
         }
     }
 
@@ -1123,6 +1172,10 @@ impl Navigation<'_, '_> {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
+                if memo.track_elsewhere && self.spells(site.span, &referent.name) {
+                    let span = self.narrow(site.span, &referent.name);
+                    memo.elsewhere.extend(self.place_or_site(span));
+                }
                 continue;
             }
             let span = if referent
@@ -1220,7 +1273,7 @@ impl Navigation<'_, '_> {
     /// A span of the expanded text in the file that wrote it, or for text a
     /// `{&name}` substitution spliced in, the reference in the root that brought
     /// it in.
-    fn place_or_site(&self, span: VirtualSpan) -> Option<Target> {
+    pub(crate) fn place_or_site(&self, span: VirtualSpan) -> Option<Target> {
         if let Some(place) = self.place(span) {
             return Some(place);
         }

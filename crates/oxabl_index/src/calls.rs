@@ -183,12 +183,28 @@ pub struct DynamicCalls {
     /// A call of that kind with no name (`RUN SUPER`), or a list of calls cut
     /// at [`MAX_SITES`]: any routine can be called.
     pub unfollowed_any: bool,
+    /// The folded names that a `RUN` names with no handle and that the file
+    /// does not declare: a program, or a routine that a super procedure
+    /// supplies.
+    pub plain_runs: std::collections::BTreeSet<String>,
+    /// `ADD-SUPER-PROCEDURE`: a super procedure can supply a routine that a
+    /// program runs and does not declare.
+    pub adds_super_procedure: bool,
+    /// The folded strings in the `SUBSCRIBE`, `UNSUBSCRIBE`, `PUBLISH` and
+    /// `RUN-PROCEDURE` statements: each can name a routine that runs by that
+    /// name when the event comes.
+    pub event_names: std::collections::BTreeSet<String>,
+    /// One of those statements names its event with no string: any routine.
+    pub event_computed: bool,
 }
 
 impl DynamicCalls {
-    /// Whether the file makes no such call.
+    /// Whether the file makes no such call. The names of its plain `RUN`s are
+    /// no call of this kind.
     pub fn is_empty(&self) -> bool {
-        *self == DynamicCalls::default()
+        let mut calls = self.clone();
+        calls.plain_runs.clear();
+        calls == DynamicCalls::default()
     }
 
     /// Join the calls of another file into these.
@@ -203,6 +219,22 @@ impl DynamicCalls {
         self.dynamic_function |= other.dynamic_function;
         self.unfollowed.extend(other.unfollowed.iter().cloned());
         self.unfollowed_any |= other.unfollowed_any;
+        self.plain_runs.extend(other.plain_runs.iter().cloned());
+        self.adds_super_procedure |= other.adds_super_procedure;
+        self.event_names.extend(other.event_names.iter().cloned());
+        self.event_computed |= other.event_computed;
+    }
+
+    /// Whether a super procedure that the workspace adds can supply a routine
+    /// named `name` to a program that runs it with no declaration.
+    pub fn supplied_by_super(&self, name: &str) -> bool {
+        self.adds_super_procedure && self.plain_runs.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether an event statement of the workspace can run a routine named
+    /// `name`.
+    pub fn names_event(&self, name: &str) -> bool {
+        self.event_computed || self.event_names.contains(&name.to_ascii_lowercase())
     }
 
     /// Whether a call through a handle that is not followed or a super
@@ -270,23 +302,8 @@ impl FileCalls {
             }
         });
         expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
-        for site in &out.sites {
-            if let CallTarget::Unknown { name, reason } = &site.target
-                && matches!(
-                    reason,
-                    UnknownCall::Handle | UnknownCall::Super | UnknownCall::Method
-                )
-            {
-                match name {
-                    Some(name) => {
-                        dynamic
-                            .unfollowed
-                            .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
-                    }
-                    None => dynamic.unfollowed_any = true,
-                }
-            }
-        }
+        note_event_names(source, tokens, &mut dynamic);
+        note_site_names(&out.sites, &mut dynamic);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if out.sites.len() > MAX_SITES {
             out.sites.truncate(MAX_SITES);
@@ -767,6 +784,90 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
             return Receiver::Handle;
         }
         return Receiver::Object;
+    }
+}
+
+/// The names that a rename must not change under a call that no search
+/// follows: a call through a handle, a super procedure or an object, and a
+/// `RUN` of a name that no file of the unit declares.
+fn note_site_names(sites: &[CallSite], dynamic: &mut DynamicCalls) {
+    for site in sites {
+        match &site.target {
+            CallTarget::Unknown {
+                name,
+                reason: UnknownCall::Handle | UnknownCall::Super | UnknownCall::Method,
+            } => match name {
+                Some(name) => {
+                    dynamic
+                        .unfollowed
+                        .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+                }
+                None => dynamic.unfollowed_any = true,
+            },
+            CallTarget::Program(name) => {
+                dynamic
+                    .plain_runs
+                    .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The strings of the event statements, and `ADD-SUPER-PROCEDURE`: names that a
+/// routine runs by at run time, in any file of the workspace.
+fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+    const ADD_SUPER: &str = "add-super-procedure";
+    for (at, token) in tokens.iter().enumerate() {
+        let word = text(source, token);
+        // The method can be abbreviated to `add-super`.
+        if (9..=ADD_SUPER.len()).contains(&word.len())
+            && ADD_SUPER[..word.len()].eq_ignore_ascii_case(word)
+        {
+            dynamic.adds_super_procedure = true;
+        }
+        if !matches!(
+            token.kind,
+            Kind::Subscribe | Kind::Unsubscribe | Kind::Publish | Kind::RunProcedure
+        ) || (at > 0 && tokens[at - 1].kind == Kind::Colon)
+        {
+            // Not an event statement: a method of that name, as in
+            // `oEvent:Subscribe(...)`, which `subscribed` covers.
+            continue;
+        }
+        if token.kind == Kind::RunProcedure {
+            // The local name of a subscription: an identifier.
+            match tokens.get(at + 1) {
+                Some(next) if matches!(next.kind, Kind::Identifier | Kind::StringLiteral) => {
+                    let name = text(source, next).trim_matches(['"', '\'']);
+                    dynamic.event_names.insert(name.to_ascii_lowercase());
+                }
+                _ => dynamic.event_computed = true,
+            }
+            continue;
+        }
+        let mut named = false;
+        for next in &tokens[at + 1..] {
+            let ends = next.kind == Kind::Eof
+                || (next.kind == Kind::Period
+                    && source
+                        .as_bytes()
+                        .get(next.end as usize)
+                        .is_none_or(u8::is_ascii_whitespace));
+            if ends {
+                break;
+            }
+            if next.kind == Kind::StringLiteral {
+                named = true;
+                let name = text(source, next).trim_matches(['"', '\'']);
+                dynamic.event_names.insert(name.to_ascii_lowercase());
+            }
+        }
+        // A computed name of a subscription can be any routine. A `PUBLISH`
+        // or an `UNSUBSCRIBE` runs nothing by its own name.
+        if !named && token.kind == Kind::Subscribe {
+            dynamic.event_computed = true;
+        }
     }
 }
 

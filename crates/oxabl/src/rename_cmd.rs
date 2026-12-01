@@ -4,9 +4,10 @@
 //! The edits are the language server's: `oxabl_daemon::tools::rename_place`
 //! over a session in this process that reads the disk. The command fails
 //! closed. A refusal writes nothing and exits 1 with each reason. The files are
-//! written only when every one of them still holds the text that was analysed,
-//! each through a temporary file and a rename, and a failed write puts the
-//! files written before it back.
+//! written only when every one of them still holds the text that was analysed.
+//! Every new file is written next to its old one first. The renames then run
+//! in a tight loop, and a failed one puts the files renamed before it back. A
+//! crash inside that loop can leave part of the files renamed.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 use oxabl_pipeline::{ConfigOverrides, PipelineConfig};
 use oxabl_workspace::SourceDecoding;
 
-use crate::write_atomic;
+use crate::{Staged, stage_atomic, write_atomic};
 
 pub(crate) struct Options<'a> {
     /// `FILE:LINE:COLUMN`, the line and the column counted from 1.
@@ -92,11 +93,29 @@ fn plan(
     Ok(planned)
 }
 
-/// Write every planned file, or none: a failure restores the files written.
+/// Write every planned file. All new files are written next to the old ones
+/// first, so a failure there changes no file. The renames then run in a tight
+/// loop; one that fails puts the files renamed before it back. A crash inside
+/// that loop is the one case that can leave part of the files renamed.
 fn write_all(planned: &[Planned]) -> Result<(), String> {
-    for (done, file) in planned.iter().enumerate() {
-        if let Err(error) = write_atomic(&file.path, &file.renamed) {
-            let mut failed = format!("cannot write {}: {error}", file.path.display());
+    let mut staged = Vec::with_capacity(planned.len());
+    for file in planned {
+        match stage_atomic(&file.path, &file.renamed) {
+            Ok(next) => staged.push(next),
+            Err(error) => {
+                staged.iter().for_each(Staged::discard);
+                return Err(format!(
+                    "cannot write {}: {error}: nothing was changed",
+                    file.path.display()
+                ));
+            }
+        }
+    }
+    let mut staged = staged.into_iter();
+    let mut done = 0;
+    while let Some(next) = staged.next() {
+        if let Err(error) = next.commit() {
+            let mut failed = format!("cannot write {}: {error}", planned[done].path.display());
             for written in &planned[..done] {
                 if let Err(undo) = write_atomic(&written.path, &written.original) {
                     failed.push_str(&format!(
@@ -105,8 +124,10 @@ fn write_all(planned: &[Planned]) -> Result<(), String> {
                     ));
                 }
             }
+            staged.for_each(|rest| rest.discard());
             return Err(failed);
         }
+        done += 1;
     }
     Ok(())
 }

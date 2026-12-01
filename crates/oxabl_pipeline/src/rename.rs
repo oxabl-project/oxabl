@@ -10,10 +10,16 @@
 
 use oxabl_lexer::Kind;
 use oxabl_semantic::NamespaceId;
+use oxabl_semantic::{IndexAnswer, IndexName};
+
+mod label;
+mod scan;
 
 use crate::navigate::Key;
 use crate::references::{file_name as file_name_of, find_selected};
-use crate::{Gap, Navigation, OutlineKind, Reach, ReferenceMemo, Referent, UnitReferences};
+use crate::{
+    Gap, Navigation, Occurrence, OutlineKind, Reach, ReferenceMemo, Referent, UnitReferences,
+};
 
 /// What a rename is about: the referent, and the kind of its declaration.
 #[derive(Debug, Clone)]
@@ -65,11 +71,9 @@ fn refused_reach(reach: &Reach, name: &str) -> Option<String> {
         Reach::Program(_) => Some(format!(
             "`{name}` is a program: renaming it means renaming its file, which a rename does not do"
         )),
-        Reach::Class(_) => Some(format!(
-            "`{name}` is a class: renaming it means renaming its file and each USING and \
-             qualified name, which a rename does not do"
-        )),
-        Reach::Routine { .. } | Reach::Member { .. } | Reach::Included { .. } => None,
+        Reach::Class(_) | Reach::Routine { .. } | Reach::Member { .. } | Reach::Included { .. } => {
+            None
+        }
     }
 }
 
@@ -97,7 +101,13 @@ impl Navigation<'_, '_> {
         file: &std::path::Path,
         offset: u32,
     ) -> Result<RenameSubject, String> {
-        let Some(referent) = self.referent_at(file, offset) else {
+        let referent = self.referent_at(file, offset).or_else(|| {
+            // A function prototype is not a declaration of the model: its
+            // name stands for the function that the file defines.
+            let (path, at) = self.definition_of_prototype(file, offset)?;
+            self.referent_at(&path, at)
+        });
+        let Some(referent) = referent else {
             return Err(
                 "oxabl finds no declaration of the name at the cursor: only a name that \
                         a file of the workspace declares can be renamed"
@@ -137,6 +147,10 @@ impl Navigation<'_, '_> {
             | OutlineKind::Method
             | OutlineKind::Property
             | OutlineKind::Event => Ok(kind),
+            OutlineKind::Class | OutlineKind::Interface | OutlineKind::Enum => Err(format!(
+                "`{name}` is a class: renaming it means renaming its file and each USING and \
+                 qualified name, which a rename does not do"
+            )),
             other => Err(format!(
                 "`{name}` is a {other:?}: a rename of that kind is not supported"
             )),
@@ -175,33 +189,150 @@ impl Navigation<'_, '_> {
 
     /// The references of `subject` in this unit, and as gaps what makes
     /// `new_name` unsafe here: a declared name that the new name would hide or
-    /// join, a schema name it would clash with, and a string that holds the old
-    /// name, which the compiler can read as a name at run time.
+    /// join, a name that the unit writes already, a schema name it would clash
+    /// with, and text that can mean the old name at run time or that the
+    /// search does not read.
     pub fn rename_references(
         &self,
         subject: &RenameSubject,
         new_name: &str,
         memo: &mut ReferenceMemo,
     ) -> UnitReferences {
+        memo.track_elsewhere = true;
         let mut found = self.references_counting(&subject.referent, memo, true);
-        let old = &subject.referent.name;
+        if subject.kind == OutlineKind::Function {
+            self.add_function_prototypes(&subject.referent.name, &mut found);
+        }
         let root = self.root_path().unwrap_or_default();
         let unit = file_name_of(&root);
-        if !new_name.eq_ignore_ascii_case(old) {
-            if let Some(reason) = self.collision(&found, new_name, &unit) {
-                found.gaps.push(Gap::of_referent(reason));
-            }
-            if let Some(reason) = self.schema_clash(new_name) {
-                found.gaps.push(Gap::of_referent(reason));
-            }
+        let mut reasons = Vec::new();
+        if !new_name.eq_ignore_ascii_case(&subject.referent.name) {
+            reasons.extend(self.new_name_reasons(subject, new_name, &found, &unit));
         }
+        reasons.extend(self.old_name_reasons(subject, &unit));
+        found.gaps.extend(reasons.into_iter().map(Gap::of_referent));
+        found
+    }
+
+    /// Why `new_name` is unsafe in this unit.
+    fn new_name_reasons(
+        &self,
+        subject: &RenameSubject,
+        new_name: &str,
+        found: &UnitReferences,
+        unit: &str,
+    ) -> Vec<String> {
+        let mut reasons = Vec::new();
+        reasons.extend(self.collision(found, new_name, unit));
+        reasons.extend(self.schema_clash(new_name));
+        let written = self
+            .writes_identifier(new_name)
+            .then(|| unit.to_string())
+            .or_else(|| self.inactive_holding(new_name));
+        if let Some(file) = written {
+            reasons.push(format!(
+                "`{new_name}` is written in {file}: it can be a field, a member that a \
+                 superclass declares, an abbreviation of a field or a program to run, and \
+                 the rename would change what that writing means"
+            ));
+        }
+        let routine = matches!(subject.kind, OutlineKind::Procedure | OutlineKind::Function);
+        if routine && self.is_program(new_name) {
+            reasons.push(format!(
+                "`{new_name}` is the name of a program of the workspace: a `RUN {new_name}` \
+                 would run the routine and no longer the program"
+            ));
+        }
+        if subject.kind == OutlineKind::Field
+            && let Some(other) = self.sibling_field(&subject.referent.name, new_name)
+        {
+            reasons.push(format!(
+                "`{new_name}` and the field `{other}` of the same temp-table start with one \
+                 another: a field written as an abbreviation of one is also one of the other"
+            ));
+        }
+        reasons
+    }
+
+    /// Why the old name is unsafe to change in this unit: text that can mean
+    /// it and that the search does not read or no rename can change.
+    fn old_name_reasons(&self, subject: &RenameSubject, unit: &str) -> Vec<String> {
+        let old = &subject.referent.name;
+        let mut reasons = Vec::new();
         if self.string_holds(old) {
-            found.gaps.push(Gap::of_referent(format!(
+            reasons.push(format!(
                 "a string in {unit} holds `{old}`: the compiler can read a string as a name at \
                  run time (`BUFFER-FIELD(\"...\")`, `RUN VALUE(\"...\")`, a query string)"
-            )));
+            ));
         }
-        found
+        if let Some(file) = self.inactive_holding(old) {
+            reasons.push(format!(
+                "`{old}` is written in a branch of {file} that the preprocessor does not \
+                 compile now: another set of preprocessor values compiles it"
+            ));
+        }
+        if self.like_names(old) {
+            reasons.push(format!(
+                "a LIKE in {unit} names `{old}`: a rename does not change it"
+            ));
+        }
+        if subject.kind == OutlineKind::Field
+            && let Some(written) = self.abbreviation_of(old)
+        {
+            reasons.push(format!(
+                "{unit} writes `{written}`, which looks like an abbreviation of the field \
+                 `{old}`: the search does not resolve an abbreviation"
+            ));
+        }
+        let table = matches!(
+            subject.kind,
+            OutlineKind::TempTable
+                | OutlineKind::Field
+                | OutlineKind::Buffer
+                | OutlineKind::Dataset
+        );
+        if table && let Some(form) = self.leaves_unit() {
+            reasons.push(format!(
+                "`{old}` leaves {unit} (`{form}`): other code reads the names of a temp-table \
+                 and its fields at run time"
+            ));
+        }
+        reasons
+    }
+
+    /// Add the prototypes (`FORWARD` and the like) of the function that this
+    /// unit defines: the model keeps the name of the definition only.
+    fn add_function_prototypes(&self, name: &str, found: &mut UnitReferences) {
+        if !found.occurrences.iter().any(|o| o.declaration) {
+            return;
+        }
+        for span in self.function_names(name) {
+            let Some(place) = self.place_or_site(span) else {
+                continue;
+            };
+            if !found.occurrences.iter().any(|o| o.place == place) {
+                found.occurrences.push(Occurrence {
+                    place,
+                    declaration: true,
+                    expanded: span,
+                });
+            }
+        }
+        found.occurrences.sort_by(|a, b| {
+            let key =
+                |o: &Occurrence| (o.place.path.clone(), o.place.span.map(|s| (s.start, s.end)));
+            key(a).cmp(&key(b))
+        });
+    }
+
+    /// Whether a program of the workspace is named `name`.
+    fn is_program(&self, name: &str) -> bool {
+        self.run.with_run_index(|index| {
+            matches!(
+                index.program(&IndexName::new(name)),
+                IndexAnswer::Found(_) | IndexAnswer::Unusable
+            )
+        })
     }
 
     /// A name declared in the scope of an occurrence that `new_name` would

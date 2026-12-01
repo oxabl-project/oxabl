@@ -505,6 +505,11 @@ fn a_program_and_a_class_are_not_renamed() {
     assert!(message.contains("is a program"), "{message}");
     let message = refused(&mut session, &file, user, "Calc()", 0, "Other");
     assert!(message.contains("is a class"), "{message}");
+    // From the header of the class itself.
+    let class_file = ws.path("app/Calc.cls");
+    session.open(&class_file, class);
+    let message = refused(&mut session, &class_file, class, "Calc:", 0, "Other");
+    assert!(message.contains("is a class"), "{message}");
 }
 
 #[test]
@@ -870,4 +875,477 @@ fn a_use_that_a_preprocessor_name_writes_makes_the_rename_refuse() {
         "{message}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), SUBSTITUTED);
+}
+
+/// Open `main` and refuse a rename of occurrence `occurrence` of `needle`:
+/// the message of the refusal.
+#[track_caller]
+fn refused_in(
+    files: &[(&str, &str)],
+    main: &str,
+    needle: &str,
+    occurrence: usize,
+    new_name: &str,
+) -> String {
+    let ws = Workspace::new(files);
+    let file = ws.path(main);
+    let text = files.iter().find(|(name, _)| *name == main).unwrap().1;
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    refused(&mut session, &file, text, needle, occurrence, new_name)
+}
+
+const FIELD_AND_VARIABLE: &str = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+    DEFINE VARIABLE cX AS CHARACTER NO-UNDO.\n\
+    CREATE tt.\n\
+    custName = \"f\".\n\
+    cX = \"v\".\n\
+    FOR EACH tt:\n\
+    \x20   MESSAGE custName cX.\n\
+    END.\n";
+
+#[test]
+fn a_new_name_that_a_temp_table_field_has_is_refused() {
+    let message = refused_in(
+        &[("a.p", FIELD_AND_VARIABLE)],
+        "a.p",
+        "cX AS",
+        0,
+        "custName",
+    );
+    assert!(message.contains("is written in"), "{message}");
+    // The temp-table is in an include.
+    let message = refused_in(
+        &[
+            (
+                "tt.i",
+                "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n",
+            ),
+            (
+                "a.p",
+                "{tt.i}\nDEFINE VARIABLE cX AS CHARACTER NO-UNDO.\nCREATE tt.\ncX = \"v\".\n\
+                 FOR EACH tt:\n    MESSAGE custName cX.\nEND.\n",
+            ),
+        ],
+        "a.p",
+        "cX AS",
+        0,
+        "custName",
+    );
+    assert!(message.contains("is written in"), "{message}");
+    // A free name goes through.
+    let ws = Workspace::new(&[("a.p", FIELD_AND_VARIABLE)]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, FIELD_AND_VARIABLE);
+    let files = renamed(
+        &mut session,
+        &file,
+        FIELD_AND_VARIABLE,
+        "cX AS",
+        0,
+        "cValue",
+    );
+    assert_eq!(files[&file].matches("cValue").count(), 3);
+}
+
+#[test]
+fn a_new_name_that_a_superclass_member_has_is_refused() {
+    let a =
+        "CLASS A:\n    DEFINE PUBLIC PROPERTY amount AS INTEGER NO-UNDO GET. SET.\nEND CLASS.\n";
+    let b = "CLASS B INHERITS A:\n\
+        \x20   METHOD PUBLIC VOID run1():\n\
+        \x20       DEFINE VARIABLE cnt AS INTEGER NO-UNDO.\n\
+        \x20       cnt = 1.\n\
+        \x20       amount = 2.\n\
+        \x20       MESSAGE cnt amount.\n\
+        \x20   END METHOD.\n\
+        END CLASS.\n";
+    let message = refused_in(
+        &[("A.cls", a), ("B.cls", b)],
+        "B.cls",
+        "cnt AS",
+        0,
+        "amount",
+    );
+    assert!(message.contains("is written in"), "{message}");
+}
+
+#[test]
+fn a_new_field_name_that_abbreviates_another_field_is_refused() {
+    let text = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custNumber AS INTEGER FIELD code AS CHARACTER.\n\
+        CREATE tt.\n\
+        tt.custN = 5.\n\
+        tt.code = \"a\".\n\
+        MESSAGE tt.custN tt.code.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "code AS", 0, "custN");
+    assert!(message.contains("is written in"), "{message}");
+    // A name that is a prefix of a field of the same table is refused even
+    // when no use writes it yet.
+    let plain = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custNumber AS INTEGER FIELD code AS CHARACTER.\n\
+        CREATE tt.\n\
+        tt.code = \"a\".\n";
+    let message = refused_in(&[("a.p", plain)], "a.p", "code AS", 0, "custN");
+    assert!(message.contains("abbreviation"), "{message}");
+}
+
+#[test]
+fn a_new_routine_name_that_a_run_or_a_program_already_has_is_refused() {
+    let a = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\nRUN helper.\n";
+    let message = refused_in(
+        &[("a.p", a), ("helper.p", "MESSAGE \"external helper\".\n")],
+        "a.p",
+        "doWork:",
+        0,
+        "helper",
+    );
+    assert!(message.contains("is written in"), "{message}");
+    // No run of it in the unit, but a program of that name is on the path.
+    let b = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\nRUN doWork.\n";
+    let message = refused_in(
+        &[("b.p", b), ("helper.p", "MESSAGE \"external helper\".\n")],
+        "b.p",
+        "doWork:",
+        0,
+        "helper",
+    );
+    assert!(message.contains("is the name of a program"), "{message}");
+}
+
+#[test]
+fn a_use_in_a_branch_that_is_not_compiled_makes_the_rename_refuse() {
+    let text = "&GLOBAL-DEFINE DEBUG NO\n\
+        DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\
+        iCount = 1.\n\
+        &IF \"{&DEBUG}\" = \"YES\" &THEN\n\
+        MESSAGE iCount.\n\
+        &ENDIF\n\
+        DISPLAY iCount.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "iCount AS", 0, "nTotal");
+    assert!(message.contains("does not compile"), "{message}");
+    // The same name in the branch of an include.
+    let message = refused_in(
+        &[
+            (
+                "d.i",
+                "&IF \"{&DEBUG}\" = \"YES\" &THEN\nMESSAGE iCount.\n&ENDIF\n",
+            ),
+            (
+                "b.p",
+                "&GLOBAL-DEFINE DEBUG NO\nDEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\
+                 iCount = 1.\n{d.i}\n",
+            ),
+        ],
+        "b.p",
+        "iCount AS",
+        0,
+        "nTotal",
+    );
+    assert!(message.contains("does not compile"), "{message}");
+}
+
+#[test]
+fn a_preprocessor_definition_that_holds_the_name_makes_the_rename_refuse() {
+    for define in ["&GLOBAL-DEFINE", "&SCOPED-DEFINE"] {
+        let text = format!(
+            "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\
+             {define} SHOW MESSAGE iCount.\niCount = 2.\n"
+        );
+        let message = refused_in(&[("a.p", &text)], "a.p", "iCount AS", 0, "nTotal");
+        assert!(
+            message.contains("preprocessor definition"),
+            "{define}: {message}"
+        );
+    }
+    // A body that goes on over lines.
+    let text = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\
+        &SCOPED-DEFINE SHOW MESSAGE ~\n    iCount.\niCount = 2.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "iCount AS", 0, "nTotal");
+    assert!(message.contains("preprocessor definition"), "{message}");
+}
+
+#[test]
+fn a_like_that_names_the_variable_makes_the_rename_refuse() {
+    let text = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n\
+        DEFINE VARIABLE iOther LIKE iCount NO-UNDO.\n\
+        iOther = iCount.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "iCount AS", 0, "nTotal");
+    assert!(message.contains("LIKE"), "{message}");
+}
+
+const FORWARD: &str = "FUNCTION calcIt RETURNS INTEGER (INPUT p AS INTEGER) FORWARD.\n\
+    MESSAGE calcIt(1).\n\
+    FUNCTION calcIt RETURNS INTEGER (INPUT p AS INTEGER):\n\
+    \x20   RETURN p + 1.\n\
+    END FUNCTION.\n";
+
+#[test]
+fn a_function_prototype_is_renamed_with_the_function() {
+    let ws = Workspace::new(&[("a.p", FORWARD)]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, FORWARD);
+    // From the implementation, from the call and from the prototype.
+    for occurrence in 0..3 {
+        let files = renamed(
+            &mut session,
+            &file,
+            FORWARD,
+            "calcIt",
+            occurrence,
+            "calcThat",
+        );
+        let text = &files[&file];
+        assert_eq!(text.matches("calcThat").count(), 3, "{occurrence}: {text}");
+        assert!(!text.contains("calcIt"), "{occurrence}: {text}");
+    }
+}
+
+#[test]
+fn an_abbreviated_use_of_a_field_makes_the_rename_refuse() {
+    let text = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+        CREATE tt.\n\
+        tt.custNa = \"x\".\n\
+        DISPLAY tt.custName.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "custName AS", 0, "clientName");
+    assert!(message.contains("abbreviation"), "{message}");
+    // An unqualified abbreviation in a FOR EACH.
+    let text = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+        CREATE tt.\n\
+        FOR EACH tt:\n    DISPLAY custNa.\nEND.\n\
+        DISPLAY tt.custName.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "custName AS", 0, "clientName");
+    assert!(message.contains("abbreviation"), "{message}");
+}
+
+#[test]
+fn an_include_that_another_unit_binds_to_another_declaration_makes_the_rename_refuse() {
+    let a = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n{x.i}\nMESSAGE iCount.\n";
+    let b = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n{x.i}\nDISPLAY iCount.\n";
+    let message = refused_in(
+        &[("x.i", "iCount = iCount + 1.\n"), ("a.p", a), ("b.p", b)],
+        "a.p",
+        "iCount AS",
+        0,
+        "nTotal",
+    );
+    assert!(message.contains("another declaration"), "{message}");
+    assert!(message.contains("b.p"), "{message}");
+    // An include whose name is the same declaration in each unit (a shared
+    // include with the declaration) is renamed.
+    let d = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\niCount = 1.\n";
+    let ws = Workspace::new(&[
+        ("d.i", d),
+        ("a.p", "{d.i}\nMESSAGE iCount.\n"),
+        ("b.p", "{d.i}\nMESSAGE iCount.\n"),
+    ]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, "{d.i}\nMESSAGE iCount.\n");
+    let files = renamed(
+        &mut session,
+        &file,
+        "{d.i}\nMESSAGE iCount.\n",
+        "iCount.",
+        0,
+        "nTotal",
+    );
+    assert!(files.contains_key(&ws.path("d.i")), "{files:?}");
+}
+
+#[test]
+fn a_super_procedure_in_the_workspace_makes_the_rename_of_a_routine_refuse() {
+    let lib = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\n";
+    let main = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
+        RUN lib.p PERSISTENT SET hLib.\n\
+        SESSION:ADD-SUPER-PROCEDURE(hLib).\n\
+        RUN doWork.\n";
+    let message = refused_in(
+        &[("lib.p", lib), ("main.p", main)],
+        "lib.p",
+        "doWork:",
+        0,
+        "doTask",
+    );
+    assert!(message.contains("super procedure"), "{message}");
+    // A routine that no `RUN` of the workspace names without a declaration
+    // is renamed.
+    let lib = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\n\
+        PROCEDURE other:\n    MESSAGE \"o\".\nEND PROCEDURE.\n";
+    let ws = Workspace::new(&[("lib.p", lib), ("main.p", main)]);
+    let path = ws.path("lib.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, lib);
+    let files = renamed(&mut session, &path, lib, "other:", 0, "another");
+    assert!(files[&path].contains("PROCEDURE another:"), "{files:?}");
+}
+
+#[test]
+fn an_event_name_in_another_file_makes_the_rename_of_a_routine_refuse() {
+    let a = "PROCEDURE onSaved:\n    MESSAGE \"saved\".\nEND PROCEDURE.\n";
+    for (what, b) in [
+        (
+            "SUBSCRIBE",
+            "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n\
+             SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n",
+        ),
+        ("PUBLISH", "PUBLISH \"onSaved\".\n"),
+        (
+            "RUN-PROCEDURE",
+            "DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\n\
+             SUBSCRIBE PROCEDURE h TO \"evt\" ANYWHERE RUN-PROCEDURE onSaved.\n",
+        ),
+    ] {
+        let message = refused_in(&[("a.p", a), ("b.p", b)], "a.p", "onSaved:", 0, "onStored");
+        assert!(message.contains("SUBSCRIBE"), "{what}: {message}");
+    }
+    // Another event name does not stop the rename.
+    let b = "PUBLISH \"somethingElse\".\n";
+    let ws = Workspace::new(&[("a.p", a), ("b.p", b)]);
+    let path = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, a);
+    let files = renamed(&mut session, &path, a, "onSaved:", 0, "onStored");
+    assert!(files[&path].contains("PROCEDURE onStored:"), "{files:?}");
+}
+
+#[test]
+fn a_temp_table_that_leaves_the_unit_makes_the_rename_of_it_and_its_fields_refuse() {
+    let forms = [
+        (
+            "TABLE-HANDLE",
+            "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+             DEFINE VARIABLE hT AS HANDLE NO-UNDO.\n\
+             hT = TEMP-TABLE tt:HANDLE.\n\
+             RUN b.p (INPUT TABLE-HANDLE hT).\n",
+        ),
+        (
+            "TABLE",
+            "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+             RUN b.p (INPUT TABLE tt).\n",
+        ),
+        (
+            "DATASET",
+            "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+             DEFINE DATASET ds FOR tt.\n\
+             RUN b.p (INPUT DATASET ds).\n",
+        ),
+        (
+            "WRITE-JSON",
+            "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+             TEMP-TABLE tt:WRITE-JSON(\"FILE\", \"out.json\").\n",
+        ),
+        (
+            "BUFFER-FIELD",
+            "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+             DEFINE VARIABLE hB AS HANDLE NO-UNDO.\n\
+             hB = BUFFER tt:HANDLE.\n\
+             MESSAGE hB:BUFFER-FIELD(1):NAME.\n",
+        ),
+    ];
+    for (what, text) in forms {
+        let b = "MESSAGE \"b\".\n";
+        let message = refused_in(
+            &[("a.p", text), ("b.p", b)],
+            "a.p",
+            "custName AS",
+            0,
+            "clientName",
+        );
+        assert!(message.contains("leaves"), "{what} field: {message}");
+        let message = refused_in(&[("a.p", text), ("b.p", b)], "a.p", "tt NO-UNDO", 0, "tt2");
+        assert!(message.contains("leaves"), "{what} table: {message}");
+    }
+}
+
+#[test]
+fn a_default_label_that_a_widget_or_a_frame_shows_makes_the_rename_refuse() {
+    let declare = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\ncName = \"x\".\n";
+    for (what, use_it) in [
+        ("DISPLAY", "DISPLAY cName.\n"),
+        ("UPDATE", "UPDATE cName.\n"),
+        ("SET", "SET cName.\n"),
+        ("PROMPT-FOR", "PROMPT-FOR cName.\n"),
+        ("ENABLE", "ENABLE cName.\n"),
+        ("INSERT", "INSERT cName.\n"),
+        ("DEFINE FRAME", "DEFINE FRAME f cName WITH 1 DOWN.\n"),
+        ("FORM", "FORM cName WITH FRAME f.\n"),
+        (
+            "a browse",
+            "DEFINE QUERY q FOR customer.\nDEFINE BROWSE b QUERY q DISPLAY cName WITH 5 DOWN.\n",
+        ),
+        ("a nested DISPLAY", "IF cName = \"y\" THEN DISPLAY cName.\n"),
+        ("a block", "DO:\n    DISPLAY cName.\nEND.\n"),
+        (
+            "a read of :LABEL",
+            "DEFINE VARIABLE hW AS HANDLE NO-UNDO.\nMESSAGE cName:LABEL.\n",
+        ),
+        ("a read of :COLUMN-LABEL", "MESSAGE cName:COLUMN-LABEL.\n"),
+    ] {
+        let text = format!("{declare}{use_it}");
+        let message = refused_in(&[("a.p", &text)], "a.p", "cName AS", 0, "cTitle");
+        assert!(message.contains("default label"), "{what}: {message}");
+        assert!(message.contains("a.p:"), "{what}: {message}");
+    }
+    // An include that shows the variable, in a unit that declares it.
+    let message = refused_in(
+        &[
+            ("show.i", "DISPLAY cName.\n"),
+            ("a.p", &format!("{declare}{{show.i}}\n")),
+        ],
+        "a.p",
+        "cName AS",
+        0,
+        "cTitle",
+    );
+    assert!(message.contains("show.i:1"), "{message}");
+}
+
+#[test]
+fn a_temp_table_field_with_a_default_label_that_a_unit_shows_makes_the_rename_refuse() {
+    let text = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER FIELD other AS INTEGER.\n\
+        CREATE tt.\nFOR EACH tt:\n    DISPLAY tt.custName.\nEND.\n";
+    let message = refused_in(&[("a.p", text)], "a.p", "custName AS", 0, "clientName");
+    assert!(message.contains("default label"), "{message}");
+    // The other field is not shown.
+    let ws = Workspace::new(&[("a.p", text)]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    let files = renamed(&mut session, &file, text, "other AS", 0, "second");
+    assert!(
+        files[&file].contains("FIELD second AS INTEGER"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn a_name_with_a_label_of_its_own_or_that_nothing_shows_is_renamed() {
+    for declare in [
+        "DEFINE VARIABLE cName AS CHARACTER NO-UNDO LABEL \"Name\".\n",
+        "DEFINE VARIABLE cName AS CHARACTER NO-UNDO COLUMN-LABEL \"Nm\".\n",
+        "DEFINE VARIABLE cOther AS CHARACTER NO-UNDO LABEL \"Other\".\n\
+         DEFINE VARIABLE cName LIKE cOther NO-UNDO.\n",
+    ] {
+        let text = format!("{declare}cName = \"x\".\nDISPLAY cName.\nUPDATE cName.\n");
+        let ws = Workspace::new(&[("a.p", &text)]);
+        let file = ws.path("a.p");
+        let mut session = Session::start(&ws.root);
+        session.open(&file, &text);
+        let files = renamed(&mut session, &file, &text, "cName", 0, "cTitle");
+        let renamed_text = &files[&file];
+        assert_eq!(
+            renamed_text.matches("cTitle").count(),
+            4,
+            "{declare}: {renamed_text}"
+        );
+    }
+    // A variable that no statement shows has no visible label.
+    let text = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\ncName = \"x\".\nMESSAGE cName.\n";
+    let ws = Workspace::new(&[("a.p", text)]);
+    let file = ws.path("a.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    let files = renamed(&mut session, &file, text, "cName", 0, "cTitle");
+    assert_eq!(files[&file].matches("cTitle").count(), 3);
 }

@@ -189,3 +189,50 @@ fn crlf_line_ends_and_non_ascii_text_are_kept() {
         crlf.replace("iNum", "iTotal")
     );
 }
+
+#[test]
+fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = project(&[("lib.p", LIB.as_bytes()), ("main.p", MAIN.as_bytes())]);
+    // No file can be created in a directory that is not writable, and the
+    // user of the tests is not root.
+    fs::create_dir(root.join("locked")).unwrap();
+    fs::write(root.join("locked/third.p"), MAIN).unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+    let out = rename(&root, "main.p:3:5", "doTask", &[]);
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("nothing was changed"), "{stderr}");
+    assert_eq!(fs::read_to_string(root.join("lib.p")).unwrap(), LIB);
+    assert_eq!(fs::read_to_string(root.join("main.p")).unwrap(), MAIN);
+    let mut left: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["lib.p", "locked", "main.p", "oxabl.toml"],
+        "a temporary file was left behind"
+    );
+}
+
+#[test]
+fn an_include_that_another_unit_binds_to_another_declaration_is_refused_and_writes_nothing() {
+    let a = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n{x.i}\nMESSAGE iCount.\n";
+    let b = "DEFINE VARIABLE iCount AS INTEGER NO-UNDO.\n{x.i}\nDISPLAY iCount.\n";
+    let x = "iCount = iCount + 1.\n";
+    let (_dir, root) = project(&[
+        ("a.p", a.as_bytes()),
+        ("b.p", b.as_bytes()),
+        ("x.i", x.as_bytes()),
+    ]);
+    let out = rename(&root, "a.p:1:20", "nTotal", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("another declaration"), "{stderr}");
+    assert_eq!(fs::read_to_string(root.join("a.p")).unwrap(), a);
+    assert_eq!(fs::read_to_string(root.join("b.p")).unwrap(), b);
+    assert_eq!(fs::read_to_string(root.join("x.i")).unwrap(), x);
+}

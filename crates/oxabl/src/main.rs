@@ -518,9 +518,12 @@ enum Cli {
     /// a property with its overrides, and a name declared in an include. The
     /// command fails closed: when a use may hide where oxabl cannot see it, the
     /// new name is not a name or is a keyword, or it clashes with a declared name,
-    /// nothing is written and each reason is printed. The files are written
-    /// together or not at all. Exit codes: 0 renamed, 1 refused, 2 usage or
-    /// failure.
+    /// nothing is written and each reason is printed. The command writes every
+    /// new file next to its old one first and then renames them one after
+    /// another. A write that fails puts the files already renamed back. A crash
+    /// during the renames can leave some files renamed, and a crash before them
+    /// can leave `.NAME.oxabl-PID.tmp` files, with every real file whole. Exit
+    /// codes: 0 renamed, 1 refused, 2 usage or failure.
     #[command(hide = true)]
     Rename {
         /// `FILE:LINE:COLUMN` of the name to rename.
@@ -3682,6 +3685,35 @@ fn write_stored(
 /// (owner, group and ACLs of the old file are not copied), and a hard link to the
 /// old file keeps the old text.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_atomic(path, bytes)?.commit()
+}
+
+/// A file written next to the one it will replace, with the mode of that file.
+/// Nothing has changed until [`Staged::commit`] renames it. A crash before
+/// that leaves the old file whole and this file behind as `.NAME.oxabl-PID.tmp`.
+struct Staged {
+    tmp: PathBuf,
+    real: PathBuf,
+}
+
+impl Staged {
+    /// Put the file in place with one rename.
+    fn commit(self) -> std::io::Result<()> {
+        let renamed = std::fs::rename(&self.tmp, &self.real);
+        if renamed.is_err() {
+            self.discard();
+        }
+        renamed
+    }
+
+    /// Remove the file without replacing anything.
+    fn discard(&self) {
+        drop(std::fs::remove_file(&self.tmp));
+    }
+}
+
+/// The first half of [`write_atomic`]: everything but the rename.
+fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
     let real = std::fs::canonicalize(path)?;
     // Opens with no truncation: only the permission check matters.
@@ -3700,13 +3732,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.set_permissions(mode)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &real)
+        file.sync_all()
     })();
-    if written.is_err() {
-        drop(std::fs::remove_file(&tmp));
+    match written {
+        Ok(()) => Ok(Staged { tmp, real }),
+        Err(error) => {
+            drop(std::fs::remove_file(&tmp));
+            Err(error)
+        }
     }
-    written
 }
 
 /// The text of the source file at `path`, decoded as `decoding`.

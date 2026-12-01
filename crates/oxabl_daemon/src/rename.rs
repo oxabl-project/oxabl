@@ -18,6 +18,10 @@ use crate::SessionHost;
 use crate::hierarchy::{Member, NoProgress, member_family};
 use crate::references::{ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references};
 
+/// How many reasons a refusal lists. A workspace of many units can give the
+/// same reason for each.
+const MAX_REASONS: usize = 20;
+
 /// What a rename edits: in each file, the byte spans that hold the old name.
 #[derive(Debug, Clone, Default)]
 pub struct RenameEdits {
@@ -148,6 +152,8 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
     into.locations.extend(other.locations);
     into.gaps.extend(other.gaps);
     into.hidden.extend(other.hidden);
+    into.elsewhere.extend(other.elsewhere);
+    into.bound_here.extend(other.bound_here);
     for (path, text) in other.texts {
         into.texts.entry(path).or_insert(text);
     }
@@ -189,6 +195,7 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         };
         files.entry(target.path.clone()).or_default().push(span);
     }
+    reasons.extend(other_bindings(answer, &files));
     for (path, spans) in &mut files {
         spans.sort_by_key(|span| (span.start, span.end));
         spans.dedup();
@@ -203,8 +210,14 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
     if files.is_empty() {
         reasons.push("no place that names it was found".to_string());
     }
-    reasons.dedup();
+    let mut seen = std::collections::HashSet::new();
+    reasons.retain(|reason| seen.insert(reason.clone()));
     if !reasons.is_empty() {
+        if reasons.len() > MAX_REASONS {
+            let more = reasons.len() - MAX_REASONS;
+            reasons.truncate(MAX_REASONS);
+            reasons.push(format!("and {more} more reason(s)"));
+        }
         return Err(reasons);
     }
     let texts = files
@@ -216,6 +229,43 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         texts,
         old_name: answer.name.clone(),
     })
+}
+
+/// A place that the edit changes and that a unit binds to another declaration,
+/// when no search of the rename binds it to the name in that unit: renaming it
+/// for the other units would break that unit.
+fn other_bindings(answer: &ReferenceAnswer, files: &BTreeMap<PathBuf, Vec<Span>>) -> Vec<String> {
+    let bound: std::collections::HashSet<(&Path, &Path, Option<Span>)> = answer
+        .bound_here
+        .iter()
+        .map(|b| (b.unit.as_path(), b.place.path.as_path(), b.place.span))
+        .collect();
+    let mut reasons = Vec::new();
+    for other in &answer.elsewhere {
+        let Some(span) = other.place.span else {
+            continue;
+        };
+        let edited = files.get(&other.place.path).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|edit| edit.start < span.end && span.start < edit.end)
+        });
+        let key = (
+            other.unit.as_path(),
+            other.place.path.as_path(),
+            other.place.span,
+        );
+        if edited && !bound.contains(&key) {
+            let unit = other.unit.file_name().unwrap_or_default().to_string_lossy();
+            reasons.push(format!(
+                "{} writes `{}` at a place that {unit} binds to another declaration: the \
+                 rename would break {unit}",
+                other.place.path.display(),
+                answer.name,
+            ));
+        }
+    }
+    reasons
 }
 
 /// Why the spans of one file cannot all be replaced: a span that does not hold

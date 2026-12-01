@@ -280,6 +280,45 @@ fn dynamic_calls_are_read_by_kind() {
 }
 
 #[test]
+fn event_statements_and_super_procedures_are_read_for_a_rename() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    let subscribed = dynamic(
+        "SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n\
+         SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE OnOther.\n\
+         PUBLISH \"Fired\".\n",
+    );
+    for name in ["onsaved", "EVT", "onother", "fired"] {
+        assert!(subscribed.names_event(name), "{name}");
+    }
+    assert!(!subscribed.names_event("third") && !subscribed.event_computed);
+    // A subscription by a computed name can run any routine; a publication
+    // or an unsubscription runs none by its own name.
+    assert!(dynamic("SUBSCRIBE PROCEDURE h TO VALUE(c) ANYWHERE.\n").event_computed);
+    assert!(!dynamic("PUBLISH VALUE(c).\nUNSUBSCRIBE TO ALL.\n").event_computed);
+    // The method of a class event is no event statement.
+    let method = dynamic("p:Changed:Subscribe(OnSym).\n");
+    assert!(method.event_names.is_empty() && !method.event_computed);
+    // A statement ends at its period, not at one inside a name.
+    let split = dynamic("SUBSCRIBE PROCEDURE o.h TO \"onSaved\" ANYWHERE.\n");
+    assert!(split.names_event("onsaved"));
+
+    // A super procedure supplies a routine that a program runs and does not
+    // declare.
+    let supers = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\nRUN doWork.\n");
+    assert!(supers.supplied_by_super("DOWORK") && !supers.supplied_by_super("other"));
+    assert!(!dynamic("RUN doWork.\n").supplied_by_super("doWork"));
+    assert!(!dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n").supplied_by_super("doWork"));
+    // A routine that the file declares is no plain program run.
+    let declared = dynamic(
+        "SESSION:ADD-SUPER-PROCEDURE(h).\nPROCEDURE doWork:\nEND PROCEDURE.\nRUN doWork.\n",
+    );
+    assert!(!declared.supplied_by_super("doWork"));
+    let mut joined = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n");
+    joined.absorb(&dynamic("RUN doWork.\nPUBLISH \"x\".\n"));
+    assert!(joined.supplied_by_super("doWork") && joined.names_event("x"));
+}
+
+#[test]
 fn the_dynamic_calls_of_two_files_join() {
     let mut joined = calls("RUN VALUE(c).\n").dynamic;
     joined.absorb(&calls("o = DYNAMIC-NEW \"x\" ().\n").dynamic);

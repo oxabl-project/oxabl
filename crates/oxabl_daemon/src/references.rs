@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
 use oxabl_pipeline::{
-    CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, ReferenceMemo, Referent,
+    CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
 };
 
@@ -104,6 +104,11 @@ pub struct ReferenceAnswer {
     /// referent at its name.
     pub rename_kind: Option<oxabl_pipeline::OutlineKind>,
     pub declarations: Vec<Target>,
+    /// For a rename: places that spell the name and that a unit binds to
+    /// another declaration.
+    pub elsewhere: Vec<oxabl_pipeline::OtherBinding>,
+    /// For a rename: the places that each unit binds to the referent.
+    pub bound_here: Vec<oxabl_pipeline::OtherBinding>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -236,27 +241,32 @@ pub fn answer_batch(
     for (at, local) in locals.into_iter().enumerate() {
         match local {
             Local::Done(answer) => answers[at] = Some(Ok(answer)),
-            Local::Search(referent, part, texts, rename) => searches.push(Pending {
-                at,
-                incoming: matches!(part, Part::Incoming(..)),
-                include_declaration: matches!(
-                    queries[at],
-                    ReferenceQuery::References {
-                        include_declaration: true,
-                        ..
-                    } | ReferenceQuery::Rename { .. }
-                ),
-                rename,
-                hidden: Vec::new(),
-                gaps: referent.gaps.clone(),
-                referent,
-                local: Some(part),
-                texts,
-                units: Vec::new(),
-                volatile: false,
-                pass: None,
-                count_reasons: Vec::new(),
-            }),
+            Local::Search(mut referent, part, texts, rename) => {
+                if rename.is_some() {
+                    reach_includers(&mut referent, &part);
+                }
+                searches.push(Pending {
+                    at,
+                    incoming: matches!(part, Part::Incoming(..)),
+                    include_declaration: matches!(
+                        queries[at],
+                        ReferenceQuery::References {
+                            include_declaration: true,
+                            ..
+                        } | ReferenceQuery::Rename { .. }
+                    ),
+                    rename,
+                    hidden: Vec::new(),
+                    gaps: referent.gaps.clone(),
+                    referent,
+                    local: Some(part),
+                    texts,
+                    units: Vec::new(),
+                    volatile: false,
+                    pass: None,
+                    count_reasons: Vec::new(),
+                });
+            }
         }
     }
     if searches.is_empty() {
@@ -428,6 +438,26 @@ pub fn answer_batch(
     }
 }
 
+/// A rename edits a place in an include for each unit that expands it, so
+/// each unit that includes a file that holds a place of the referent can
+/// bind that place to another declaration. Make those units part of the
+/// search.
+fn reach_includers(referent: &mut Referent, part: &Part) {
+    let Part::References(found) = part else {
+        return;
+    };
+    for occurrence in &found.occurrences {
+        let path = &occurrence.place.path;
+        let reach = Reach::Included {
+            include: path.clone(),
+            kind: oxabl_pipeline::OutlineKind::Variable,
+        };
+        if oxabl_workspace::is_include_fragment(path) && !referent.reach.contains(&reach) {
+            referent.reach.push(reach);
+        }
+    }
+}
+
 /// A query whose referent other files can name, while its search runs.
 struct Pending {
     /// The index of the query.
@@ -480,6 +510,8 @@ impl Pending {
                 Part::References(found) => {
                     unresolved += found.unresolved_calls;
                     gaps.extend(found.gaps);
+                    answer.elsewhere.extend(found.elsewhere);
+                    answer.bound_here.extend(found.bound_here);
                     answer
                         .locations
                         .extend(kept_locations(found.occurrences, include_declaration));
@@ -583,8 +615,21 @@ fn unit_part(
     } else {
         let found = match rename {
             Some(rename) => {
-                unit.navigation
-                    .rename_references(&rename.subject, &rename.new_name, memo)
+                let navigation = unit.navigation;
+                let mut found =
+                    navigation.rename_references(&rename.subject, &rename.new_name, memo);
+                found.gaps.extend(navigation.rename_definition_gaps(
+                    &rename.subject.referent.name,
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found.gaps.extend(navigation.rename_label_gaps(
+                    &rename.subject,
+                    &found.occurrences,
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found
             }
             None => unit.navigation.references_with(referent, memo),
         };
