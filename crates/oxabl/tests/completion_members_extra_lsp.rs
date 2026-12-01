@@ -17,6 +17,8 @@ mod completion;
 use completion::{Case, Files, METHOD, PROPERTY, Ws, label};
 use serde_json::json;
 use session::file_uri;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 const ENUM_MEMBER: u64 = 20;
 const INTERFACE: &str = "INTERFACE app.IPart:
@@ -273,16 +275,48 @@ fn the_members_come_in_one_list_with_the_matching_ones_first() {
     assert_eq!(names.iter().filter(|name| **name == "Describe").count(), 1);
 }
 
-fn open_and_complete(ws: &mut Ws) -> completion::Answer {
-    ws.complete("main.p", "DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:|")
+/// A log line of the daemon's prewarm job for `main.p`, made when the source
+/// holds this marker.
+const PREWARM_COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
+const PREWARM_ENDED: [&str; 2] = [
+    "oxabl-test: completion base prewarm made",
+    "oxabl-test: completion base prewarm not needed",
+];
+
+/// Open `main.p` and wait until the job that makes its first base in the
+/// background has ended. A job that ends after a request may keep a newer base
+/// of its own, with nothing read yet, and then the request after it reads the
+/// class files again.
+fn open_and_wait_for_the_job(ws: &mut Ws, marked: &str) -> completion::Cursor {
+    let cursor = ws.open_marked("main.p", &format!("{PREWARM_COUNT}{marked}"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !ws
+        .session
+        .stderr()
+        .lines()
+        .any(|line| PREWARM_ENDED.iter().any(|ended| line.contains(ended)))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the prewarm job did not end: {}",
+            ws.session.stderr()
+        );
+        sleep(Duration::from_millis(20));
+    }
+    cursor
 }
 
 /// X11.
 #[test]
 fn a_class_file_that_changed_shows_after_its_watched_change_and_not_before() {
     let mut ws = files().start();
-    let first = open_and_complete(&mut ws);
-    first.list().lacks(&["Polish"]);
+    let cursor =
+        open_and_wait_for_the_job(&mut ws, "DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:|");
+    // No job is left to make a base, so the base of this request is the one
+    // the next requests read.
+    ws.complete_at("main.p", cursor, None)
+        .list()
+        .lacks(&["Polish"]);
     let changed = WIDGET.replace(
         "    METHOD PUBLIC VOID Describe():",
         "    METHOD PUBLIC VOID Polish():\n    END METHOD.\n    METHOD PUBLIC VOID Describe():",
@@ -290,7 +324,6 @@ fn a_class_file_that_changed_shows_after_its_watched_change_and_not_before() {
     std::fs::write(ws.path("lib/app/Widget.cls"), changed).unwrap();
     // The base keeps what it read of the class until a file event says it
     // changed: a request reads no class file again.
-    let cursor = completion::split_cursor("DEFINE VARIABLE oW AS app.Widget NO-UNDO.\noW:|").1;
     ws.complete_at("main.p", cursor, None)
         .list()
         .lacks(&["Polish"]);
