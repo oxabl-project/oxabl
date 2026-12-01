@@ -13,7 +13,7 @@
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
-//! it looks for files that the program runs. The fake expands no include: a line with the comment
+//! it looks for the program, when it is a name and not a file, and for the files that it runs. The fake expands no include: a line with the comment
 //! `FAKE-INCLUDE <name>` makes `STACK-IDE` report that file, beside the source, as the file of the line.
 
 mod data;
@@ -40,7 +40,7 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .map_err(|_| format!("-debugReady needs a port, not {port}"))?;
     let target = value_of(args, "-param").ok_or("-param <program> is missing")?;
     let wrapper = value_of(args, "-p").ok_or("-p <wrapper> is missing")?;
-    let propath = std::env::var("PROPATH")
+    let propath: Vec<PathBuf> = std::env::var("PROPATH")
         .unwrap_or_default()
         .split([',', ':'])
         .filter(|entry| !entry.is_empty())
@@ -48,10 +48,26 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .collect();
     server::serve(server::Config {
         port,
-        target: target.to_string(),
+        target: on_propath(target, &propath),
         wrapper: wrapper.to_string(),
         propath,
     })
+}
+
+/// The AVM runs a program by its name, and finds it on the PROPATH, as an absolute path. A name
+/// that is a file as it stands, or that no entry holds, is left as it is.
+fn on_propath(target: &str, propath: &[PathBuf]) -> String {
+    if std::path::Path::new(target).exists() {
+        return target.to_string();
+    }
+    propath
+        .iter()
+        .map(|entry| entry.join(target))
+        .find(|candidate| candidate.is_file())
+        .map_or_else(
+            || target.to_string(),
+            |found| found.to_string_lossy().into_owned(),
+        )
 }
 
 fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

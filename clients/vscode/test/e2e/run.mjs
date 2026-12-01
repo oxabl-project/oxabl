@@ -41,6 +41,7 @@ import { documentHighlight } from "./scenarios/document-highlight.mjs";
 import { folding } from "./scenarios/folding.mjs";
 import { compileViews } from "./scenarios/compile-views.mjs";
 import { runProgram, runUntrusted } from "./scenarios/run.mjs";
+import { debugProgram, debugUntrusted } from "./scenarios/debug.mjs";
 import { expandedUnit } from "./scenarios/expanded-unit.mjs";
 import { includeContext } from "./scenarios/include-context.mjs";
 import { lmTools } from "./scenarios/lm-tools.mjs";
@@ -79,6 +80,8 @@ const SCENARIOS = [
   ["compile-views", compileViews],
   ["run", runProgram],
   ["run-untrusted", runUntrusted],
+  ["debug", debugProgram],
+  ["debug-untrusted", debugUntrusted],
   ["inactive-regions", inactiveRegions],
   ["definition", definition],
   ["multi-root", multiRoot],

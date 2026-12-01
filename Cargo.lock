@@ -2735,6 +2735,7 @@ name = "oxabl_dap"
 version = "0.1.0"
 dependencies = [
  "oxabl_debug",
+ "rustix",
  "serde",
  "serde_json",
 ]
