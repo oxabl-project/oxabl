@@ -9,7 +9,9 @@ use super::error::WorkerError;
 use super::frame::{Reply, Request};
 use super::session::Session;
 use crate::key::predefined::{self, Disagreement};
-use crate::key::{DatabaseInfo, Facts, FileDigest, Library, Parameter, Profile, parameters};
+use crate::key::{
+    DatabaseInfo, Facts, FileDigest, Library, Parameter, Profile, Startup, parameters,
+};
 
 /// What the handshake checks the worker against.
 pub struct Context<'a> {
@@ -18,6 +20,8 @@ pub struct Context<'a> {
     pub preprocessor: &'a PreprocessorConfig,
     /// The logical names the `[workspace.schema]` files stand for.
     pub schema_names: &'a [String],
+    /// `[build.workers].startup`: the program the worker runs first.
+    pub startup: Option<&'a str>,
 }
 
 /// Why a handshake failed.
@@ -38,9 +42,55 @@ fn protocol(message: impl Into<String>) -> Failure {
     Failure::Worker(WorkerError::Protocol(message.into()))
 }
 
-/// The reply to `HELLO` must echo oxabl's version and token.
-fn expect_hello(session: &mut Session, token: &str, deadline: Instant) -> Result<(), Failure> {
-    match session.recv(deadline)? {
+/// What a failed startup program tells the person.
+fn startup_failed(path: &str, text: &[u8]) -> Failure {
+    Failure::Config(format!(
+        "the startup program `{path}` ([build.workers].startup) failed:\n{}",
+        String::from_utf8_lossy(text).trim_end()
+    ))
+}
+
+/// A worker that ends or stalls while its startup program runs is not a
+/// worker to start again: the program is what ended it (a `QUIT`) or what
+/// takes the time.
+fn while_starting<T>(
+    path: Option<&str>,
+    result: Result<T, WorkerError>,
+    began: bool,
+) -> Result<T, Failure> {
+    match (path, result) {
+        (Some(path), Err(WorkerError::Lost(why))) if began => Err(Failure::Config(format!(
+            "the startup program `{path}` ([build.workers].startup) ended the worker before it finished (a QUIT?): {why}"
+        ))),
+        (Some(path), Err(WorkerError::Timeout(_))) if began => Err(Failure::Config(format!(
+            "the startup program `{path}` ([build.workers].startup) did not finish within [build.workers].start_timeout"
+        ))),
+        (_, result) => Ok(result?),
+    }
+}
+
+/// Reads up to the end of the startup program: its `begin`, with the path the
+/// worker found, or its failure. Returns that path as the worker wrote it.
+fn startup_begin(session: &mut Session, path: &str, deadline: Instant) -> Result<Vec<u8>, Failure> {
+    match while_starting(Some(path), session.recv(deadline), false)? {
+        Reply::Startup { state, text } if state == "begin" => Ok(text),
+        Reply::Startup { state, text } if state == "failed" => Err(startup_failed(path, &text)),
+        other => Err(protocol(format!("expected STARTUP, got {other:?}"))),
+    }
+}
+
+/// The reply to `HELLO` must echo oxabl's version and token. With a startup
+/// program, the worker may instead report that it failed.
+fn expect_hello(
+    session: &mut Session,
+    token: &str,
+    startup: Option<&str>,
+    deadline: Instant,
+) -> Result<(), Failure> {
+    match while_starting(startup, session.recv(deadline), true)? {
+        Reply::Startup { state, text } if state == "failed" => {
+            Err(startup_failed(startup.unwrap_or_default(), &text))
+        }
         Reply::Hello {
             version,
             token: echoed,
@@ -240,6 +290,29 @@ fn dlc_libraries(
     Ok(libraries)
 }
 
+/// The digest of the file the startup program ran from, hashed by the worker
+/// that ran it. A file that cannot be hashed makes the environment unknown.
+fn startup_digest(
+    session: &mut Session,
+    configured: Option<&str>,
+    found: Option<Vec<u8>>,
+    deadline: Instant,
+    unknown: &mut Vec<String>,
+) -> Result<Option<Startup>, Failure> {
+    let (Some(path), Some(found)) = (configured, found) else {
+        return Ok(None);
+    };
+    let worker_path = session.codec.decode(&found).map_err(protocol)?;
+    let digest = session.hash(&worker_path, deadline)?;
+    if !matches!(digest, FileDigest::File { .. }) {
+        unknown.push(format!("unhashable-startup: {path}"));
+    }
+    Ok(Some(Startup {
+        path: path.to_string(),
+        digest,
+    }))
+}
+
 /// Runs the whole handshake, then asks for the fingerprints and the hashes.
 /// The schema images are not part of it: the pool asks one worker for each.
 /// Returns the profile and the warnings the worker caused.
@@ -249,8 +322,15 @@ pub fn run(
     token: &str,
     deadline: Instant,
 ) -> Result<(Profile, Vec<String>), Failure> {
-    session.send(&Request::Hello { token })?;
-    expect_hello(session, token, deadline)?;
+    session.send(&Request::Hello {
+        token,
+        startup: context.startup,
+    })?;
+    let found = context
+        .startup
+        .map(|path| startup_begin(session, path, deadline))
+        .transpose()?;
+    expect_hello(session, token, context.startup, deadline)?;
     let raw = read_environment(session, deadline)?;
     let facts = facts(session, raw)?;
     check_facts(&facts, context)?;
@@ -267,12 +347,14 @@ pub fn run(
         &mut unknown,
     )?;
     let libraries = dlc_libraries(session, &facts, deadline, &mut warnings)?;
+    let startup = startup_digest(session, context.startup, found, deadline, &mut unknown)?;
     let profile = Profile {
         facts,
         parameters,
         libraries,
         unknown,
         fingerprints,
+        startup,
     };
     Ok((profile, warnings))
 }

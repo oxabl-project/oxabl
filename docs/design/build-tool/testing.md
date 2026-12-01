@@ -30,6 +30,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 | CLI build and plan | `crates/oxabl/tests/build_*.rs`, one file per behaviour group |
 | Golden key vectors | `crates/oxabl/tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
 | Worker program: golden digest of the compile part, the alias, the driver lint | `crates/oxabl_build/tests/worker_program.rs` |
+| The startup program (`[build.workers].startup`): run once for each worker before the first compile, a failing program, the key | `crates/oxabl/tests/build_startup.rs`; the real-AVM case is `startup_alias` in `crates/oxabl/tests/build_openedge/startup.rs` |
 | Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_compile_messages.rs` |
 | Remote cache | `crates/oxabl/tests/build_remote_*.rs` (only the package that owns the `oxabl` binary gets `CARGO_BIN_EXE_oxabl`) |
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
@@ -79,6 +80,11 @@ the protocol says; the fake implements that on its own.
   source) by class name while the PROPATH of the requests stays the same and the bound file
   does not change. A request with another PROPATH empties it. So stray r-code bound once
   stays bound, and the rebind before a later pass over a cycle is needed in the fake too.
+- **Startup program.** A `HELLO` with a third field names a program, relative to the working
+  directory, which the fake reads line by line: `FAKE-ALIAS <alias> <ldb>` makes an alias (it is
+  in the `DB` line of the database), `FAKE-FAIL <text>` fails with that text, `FAKE-STOP` raises
+  `STOP` and `FAKE-QUIT` ends the process after `STARTUP begin`. It logs `startup <path>` to
+  `FAKE_AVM_LOG` when it runs, so a test sees the order against the compiles.
 - **Startup parameters.** `FAKE_AVM_ENV` gives the command-line parameters and the `.pf`
   contents separately; the fake reports `startup_parameters` with `.pf` contents expanded,
   `-pf <path>` and `(end .pf)` items, as the AVM does.
@@ -746,6 +752,8 @@ tick of the last hash leaves every stat field equal, and no black-box test can m
 | `the_trigger_directory_changes_no_rcode_and_no_key` (scratch) | A table with a create and a delete trigger: a unit that creates and deletes its rows, and a trigger procedure, give r-code equivalent to the build without `-trig` with the trigger directory and with a directory of broken triggers, and the same keys. Pins `-trig` in the drop list. |
 | `the_raw_digest_on_a_served_database` (scratch) | `proutil idxactivate` changes the digest; on a served database the digest equals the single-user one and is the same for 1, 2 and 8 workers; the second build reuses the image; an SQL `CREATE TABLE` (`sqlexp` over TCP) changes the digest. |
 | `startup_pf` | A parameter set only in a `.pf` is in the probe, and its canonical form equals the same parameter on the command line. |
+| `startup_alias` | A program that uses a table through an alias made at run time compiles when `[build.workers].startup` makes the alias (`CREATE ALIAS`), and has a key; the same build without the startup program fails with errors 855 and 725 and the plan names `startup` in the environment change. Measured on OpenEdge 12.8.9: a relative name given to `FILE-INFO:FILE-NAME` is searched on the PROPATH, so the worker writes the path below its working directory out. |
+| `startup_failure` | A startup program that ends with `RETURN ERROR` stops the build with exit code 2 before any compile, and the message holds the program's text. |
 | `param_file_hash` | Changing the bytes of a `-compileroptionsfile` file changes the environment identity. The AVM reads that file at its start and refuses a line that is not an option (error 18408), so the test changes a `#` comment line. |
 | `library_hash` | `HASH` gives the SHA-256 of a `.pl`; a changed `.pl` changes the keys of its users. |
 | `dlc_default_entries` | A unit that uses an `OpenEdge.*` class compiles with no `$DLC` entry in `include_paths`. |

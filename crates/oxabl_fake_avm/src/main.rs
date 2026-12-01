@@ -24,6 +24,11 @@
 //!   of `<name>` as `COMPILE <name> SAVE [INTO <dir>]` does, beside the source
 //!   it found on the PROPATH or below `<dir>`.
 //!
+//! A `HELLO` with a third field names a startup program, which the fake runs
+//! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
+//! <text>`, `FAKE-STOP` and `FAKE-QUIT` lines). The aliases it makes show in
+//! the `DB` lines, and `startup <path>` goes to `FAKE_AVM_LOG` when it runs.
+//!
 //! A compile reads the unit, its includes and the classes it uses on the
 //! request's PROPATH, and writes a text r-code file that lists what it read
 //! with a hash of each, and a time. Text in a source asks for a fault:
@@ -88,6 +93,7 @@ mod log;
 mod model;
 mod schema;
 mod session;
+mod startup;
 
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};

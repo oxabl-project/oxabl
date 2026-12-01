@@ -254,8 +254,37 @@ PROCEDURE putEnv:
     RUN sendLine("ENV" + gcTab + toWire(pcName) + gcTab + toWire(pcValue)).
 END PROCEDURE.
 
+/* Runs the startup program before the environment is reported, so its
+   aliases show in the DB lines. Reports STARTUP begin (with the path it found)
+   and then runs the program, or STARTUP failed with the messages, and quits. */
+PROCEDURE startup:
+    DEFINE INPUT  PARAMETER pcPath AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER plOk   AS LOGICAL   NO-UNDO.
+
+    DEFINE VARIABLE cFound AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cText  AS CHARACTER NO-UNDO.
+
+    plOk = FALSE.
+    RUN findStartup(pcPath, OUTPUT cFound).
+    IF cFound = ? THEN DO:
+        RUN sendLine("STARTUP" + gcTab + "failed" + gcTab
+                     + toWire("the program is not below " + gcCwd + " and not on the PROPATH")).
+        glQuit = TRUE.
+        RETURN.
+    END.
+    RUN sendLine("STARTUP" + gcTab + "begin" + gcTab + toWire(cFound)).
+    RUN runStartup(cFound, OUTPUT cText).
+    IF cText <> "" THEN DO:
+        RUN sendLine("STARTUP" + gcTab + "failed" + gcTab + toWire(cText)).
+        glQuit = TRUE.
+        RETURN.
+    END.
+    plOk = TRUE.
+END PROCEDURE.
+
 PROCEDURE hello:
-    DEFINE INPUT PARAMETER pcToken AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcToken   AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcStartup AS CHARACTER NO-UNDO.
 
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cVersion AS CHARACTER NO-UNDO INITIAL "".
@@ -263,8 +292,13 @@ PROCEDURE hello:
     DEFINE VARIABLE cAliases AS CHARACTER NO-UNDO.
     DEFINE VARIABLE i        AS INTEGER   NO-UNDO.
     DEFINE VARIABLE j        AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE lOk      AS LOGICAL   NO-UNDO.
 
     giCount = 0.
+    IF pcStartup <> "" THEN DO:
+        RUN startup(pcStartup, OUTPUT lOk).
+        IF NOT lOk THEN RETURN.
+    END.
     RUN sendLine("HELLO" + gcTab + "1" + gcTab + toWire(pcToken)).
 
     cDlc = OS-GETENV("DLC").
@@ -1452,7 +1486,8 @@ PROCEDURE dispatch:
             IF fromWire(ENTRY(3, pcLine, gcTab)) <> "1" THEN
                 RUN failWith("unsupported protocol version " + fromWire(ENTRY(3, pcLine, gcTab))).
             ELSE
-                RUN hello(fromWire(ENTRY(4, pcLine, gcTab))).
+                RUN hello(fromWire(ENTRY(4, pcLine, gcTab)),
+                          IF NUM-ENTRIES(pcLine, gcTab) >= 5 THEN fromWire(ENTRY(5, pcLine, gcTab)) ELSE "").
         END.
         WHEN "SCHEMA" THEN
             RUN schemaImage(fromWire(ENTRY(3, pcLine, gcTab)),

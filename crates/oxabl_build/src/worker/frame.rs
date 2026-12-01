@@ -73,8 +73,11 @@ impl Frame {
 /// A message from oxabl to the worker.
 #[derive(Debug)]
 pub enum Request<'a> {
+    /// `startup` is the program the worker runs before it answers: the
+    /// configured path, ASCII.
     Hello {
         token: &'a str,
+        startup: Option<&'a str>,
     },
     Schema {
         ldb: &'a str,
@@ -200,13 +203,22 @@ fn hash_set_lines(id: u64, paths: &[String], codec: &Codec) -> Result<Vec<Vec<u8
     Ok(lines)
 }
 
+/// The line of a `HELLO` request.
+fn hello_lines(token: &str, startup: Option<&str>, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+    let mut fields = vec![b"1".to_vec(), codec.encode(token)?];
+    if let Some(path) = startup {
+        fields.push(codec.encode(path)?);
+    }
+    Ok(vec![line("HELLO", &fields)?])
+}
+
 impl Request<'_> {
     /// The lines to write, each ending in `LF`.
     pub fn lines(&self, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
         let text = |value: &str| codec.encode(value);
         let number = |value: u64| value.to_string().into_bytes();
         match self {
-            Request::Hello { token } => Ok(vec![line("HELLO", &[b"1".to_vec(), text(token)?])?]),
+            Request::Hello { token, startup } => hello_lines(token, *startup, codec),
             Request::Schema { ldb, part, parts } => Ok(vec![line(
                 "SCHEMA",
                 &[text(ldb)?, number(*part as u64), number(*parts as u64)],
@@ -290,6 +302,12 @@ pub enum Reply {
     Hello {
         version: String,
         token: String,
+    },
+    /// The state of the startup program: `begin` (with the path the worker
+    /// found, as the worker sees it) or `failed` (with its messages).
+    Startup {
+        state: String,
+        text: Vec<u8>,
     },
     Env {
         name: String,
@@ -425,6 +443,13 @@ impl Reply {
                 Ok(Reply::Hello {
                     version: ascii(&take(&mut fields))?,
                     token: ascii(&take(&mut fields))?,
+                })
+            }
+            "STARTUP" => {
+                expect(2, &fields)?;
+                Ok(Reply::Startup {
+                    state: ascii(&take(&mut fields))?,
+                    text: take(&mut fields),
                 })
             }
             "ENV" => {

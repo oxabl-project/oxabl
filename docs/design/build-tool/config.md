@@ -133,6 +133,7 @@ start_timeout = "60s"
 unit_timeout = "10m"
 cancel_grace = "30s"
 env = { TERM = "dumb" }
+startup = "tools/startup.p"
 ```
 
 | Key | Default | Meaning |
@@ -144,6 +145,38 @@ env = { TERM = "dumb" }
 | `unit_timeout` | `10m` | Time for one unit. |
 | `cancel_grace` | `30s` | Time for busy workers after a cancel. |
 | `env` | `{}` | Extra environment variables for the command. Never a secret; values are logged. |
+| `startup` | none | An ABL program that each worker runs once, after it starts and before its first compile ([The startup program](#the-startup-program)). |
+
+#### The startup program
+
+A program that refers to a database through an alias made at run time compiles only when the
+alias exists, and a `.pf` file cannot make one. `startup` names a program that makes it:
+
+```abl
+CREATE ALIAS dictdb FOR DATABASE ledger.
+```
+
+- The path is relative to the worker root, or on the PROPATH of the worker; the worker looks below its
+  working directory first. It is ASCII.
+- Each worker runs the program once, in its handshake, before it reports its environment. So the
+  aliases that the program makes show in the `DB` lines and in the environment identity, and the
+  schema image, the fingerprints and every compile see them. The view workers of
+  `oxabl build --view` and `--check-syntax` run it too.
+- A program that ends with an error (`RETURN ERROR` included), raises `STOP`, runs `QUIT` or
+  does not exist fails the worker. The build stops with exit code 2 and the message names the
+  program and holds its messages. A worker whose startup program failed is not started again.
+- The environment identity, and so every compile key, holds the path of the program and the
+  SHA-256 of the file the worker ran, and the plan adds the files that the program includes
+  (the closure of the program in the refreshed graph, each by its content hash). A change of the
+  program or of an include of it changes the key of every unit. A program that is not a source
+  file of the workspace gives no key to any unit (`startup-untracked: <path>`), because oxabl
+  cannot hash what it includes; a `.r` file needs no closure. A project with no startup
+  program has the keys it had before.
+- The program may also change anything else in the session (a database connection, the
+  PROPATH, a super procedure). Only what it does to the aliases is reported. The compiles set
+  their own PROPATH. Make the program deterministic: what it reads that is not an include is
+  not in the key.
+- The `--config-overlay` file may set `startup`, as it may set `command`.
 
 ### `[build.verify]`
 

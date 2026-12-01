@@ -254,6 +254,7 @@
             "env": {},
             "root": null,
             "start_timeout": "1m",
+            "startup": null,
             "unit_timeout": "10m"
           },
           "description": "How workers start."
@@ -384,6 +385,14 @@
           ],
           "default": "1m",
           "description": "Time for one handshake. Default `60s`."
+        },
+        "startup": {
+          "default": null,
+          "description": "An ABL program that each worker runs once, after it starts and before its first compile, to set up the session: a `CREATE ALIAS`, for example. Relative to the worker root, or on the PROPATH. A failing program fails the worker. Default: none.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "unit_timeout": {
           "allOf": [
@@ -1334,6 +1343,7 @@
           "env": {},
           "root": null,
           "start_timeout": "1m",
+          "startup": null,
           "unit_timeout": "10m"
         }
       },

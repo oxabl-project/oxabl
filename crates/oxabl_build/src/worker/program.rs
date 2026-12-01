@@ -1,10 +1,12 @@
 //! The worker program that ships inside oxabl.
 //!
-//! It has three parts. The compile part holds what decides how a unit compiles
+//! It has four parts. The compile part holds what decides how a unit compiles
 //! and is the only part the compile key hashes. The view part compiles a unit
-//! to show a view of it and makes no r-code. The driver part holds the
-//! protocol, the schema image, the hashing and the reports. A test lexes the
-//! driver part and refuses the statements that can change a compile.
+//! to show a view of it and makes no r-code. The startup part runs the
+//! project's startup program, which the environment identity holds. The driver
+//! part holds the protocol, the schema image, the hashing and the reports. A
+//! test lexes the driver part and refuses the statements that can change a
+//! compile.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,11 @@ pub const COMPILE_PART: &str = include_str!("../../resources/oxabl_worker_compil
 /// the messages of the compiler and no r-code. The compile key leaves it out.
 pub const VIEW_PART: &str = include_str!("../../resources/oxabl_worker_view.p");
 
+/// The startup part of the program: it runs `[build.workers].startup`. The
+/// compile key leaves it out, because the environment identity holds the
+/// startup program and its reads.
+pub const STARTUP_PART: &str = include_str!("../../resources/oxabl_worker_startup.p");
+
 /// The driver part of the program.
 pub const DRIVER_PART: &str = include_str!("../../resources/oxabl_worker_driver.p");
 
@@ -34,10 +41,10 @@ const RELEASED_PROGRAM_DIGEST: &str =
     "cdd13b1ffca241532b7ab473551f2f6d3b31a9680baf30b7dbd363603bc9f019";
 
 /// The ABL source of the worker program: the header, the compile part, the
-/// view part and the driver part.
+/// view part, the startup part and the driver part.
 pub fn source() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
-    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{VIEW_PART}{DRIVER_PART}"))
+    SOURCE.get_or_init(|| format!("{HEADER}{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{DRIVER_PART}"))
 }
 
 /// The BLAKE3 hash of the program's bytes. It names the program's directory
