@@ -45,6 +45,49 @@ pub struct LaunchArguments {
     /// command that starts with `docker exec`, `docker exec <container> kill -KILL {pid}`; for
     /// any other command, none.
     pub terminate_command: Option<Vec<String>>,
+    /// The roots of the files on this machine and on the AVM (`pathMappings`, or one pair as
+    /// `localRoot` and `remoteRoot`). With none, every path is its own map: the editor names the
+    /// files as the AVM sees them, whatever `cwd` and `root` are.
+    pub path_mappings: Vec<PathMapping>,
+    pub local_root: Option<String>,
+    pub remote_root: Option<String>,
+}
+
+/// One pair of the path map: a directory of the editor and the same directory as the AVM sees it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathMapping {
+    pub local_root: String,
+    pub remote_root: String,
+}
+
+impl LaunchArguments {
+    /// The pairs of the path map: `pathMappings` and the single pair. `cwd` and `root` make no
+    /// pair: a launch that names files as the AVM sees them keeps working with any `cwd`.
+    ///
+    /// # Errors
+    ///
+    /// The text that says that only one of `localRoot` and `remoteRoot` is set.
+    pub fn path_pairs(&self) -> Result<Vec<(String, String)>, String> {
+        explicit_pairs(&self.path_mappings, &self.local_root, &self.remote_root)
+    }
+}
+
+fn explicit_pairs(
+    mappings: &[PathMapping],
+    local_root: &Option<String>,
+    remote_root: &Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut pairs: Vec<(String, String)> = mappings
+        .iter()
+        .map(|pair| (pair.local_root.clone(), pair.remote_root.clone()))
+        .collect();
+    match (local_root, remote_root) {
+        (Some(local), Some(remote)) => pairs.push((local.clone(), remote.clone())),
+        (None, None) => {}
+        _ => return Err("localRoot and remoteRoot go together: set both or neither".to_string()),
+    }
+    Ok(pairs)
 }
 
 /// `attach`: connect to an AVM that runs with `-debugReady`.
@@ -57,12 +100,40 @@ pub struct AttachArguments {
     /// Report a stop when the AVM first stops. Default: false (run on).
     pub stop_on_entry: bool,
     pub start_timeout_seconds: Option<u32>,
+    pub path_mappings: Vec<PathMapping>,
+    pub local_root: Option<String>,
+    pub remote_root: Option<String>,
+    /// The work directory of the AVM, as the AVM names it. A relative path of a stack frame
+    /// (`./a.p`, which a relative PROPATH entry gives) is resolved in it.
+    pub root: Option<String>,
+    /// The PROPATH of the AVM, as it names the entries. It lets the adapter find the source of
+    /// r-code (a launch takes it from `propath`).
+    pub propath: Vec<String>,
+}
+
+impl AttachArguments {
+    /// The pairs of the path map.
+    ///
+    /// # Errors
+    ///
+    /// The text that says that only one of `localRoot` and `remoteRoot` is set.
+    pub fn path_pairs(&self) -> Result<Vec<(String, String)>, String> {
+        explicit_pairs(&self.path_mappings, &self.local_root, &self.remote_root)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Source {
     pub path: Option<String>,
+    pub source_reference: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SourceArguments {
+    pub source: Option<Source>,
+    pub source_reference: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -180,5 +251,24 @@ mod tests {
     fn no_arguments_give_the_defaults() {
         let attach: AttachArguments = read(&Value::Null).unwrap();
         assert!(attach.port.is_none() && !attach.stop_on_entry);
+    }
+
+    #[test]
+    fn cwd_and_root_make_no_path_pair() {
+        // A launch that names files as the AVM sees them keeps working when `root` is not `cwd`.
+        let launch: LaunchArguments = read(&json!({
+            "cwd": "/home/me/erp",
+            "root": "/u/ws/erp",
+            "program": "/u/ws/erp/a.p"
+        }))
+        .unwrap();
+        assert!(launch.path_pairs().unwrap().is_empty());
+        let mapped: LaunchArguments = read(&json!({
+            "cwd": "/home/me/erp",
+            "root": "/u/ws/erp",
+            "pathMappings": [{"localRoot": "/home/me/erp", "remoteRoot": "/u/ws/erp"}]
+        }))
+        .unwrap();
+        assert_eq!(mapped.path_pairs().unwrap().len(), 1);
     }
 }

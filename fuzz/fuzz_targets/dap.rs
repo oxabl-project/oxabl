@@ -9,6 +9,7 @@ use oxabl_dap::args::{
 };
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::pathmap::PathMap;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
 
 // A reader that gives at most `piece` bytes at a time, as a pipe cuts a stream anywhere.
@@ -54,6 +55,17 @@ fuzz_target!(|data: &[u8]| {
     let whole = messages_of(stream, stream.len().max(1));
     let cut = messages_of(stream, usize::from(control) + 1);
     assert_eq!(whole, cut, "the messages depend on the cut");
+
+    // A path map reads any text as roots and paths, and never panics.
+    let text = String::from_utf8_lossy(stream);
+    let mut lines = text.split('\n');
+    if let (Some(local), Some(remote), Some(path)) = (lines.next(), lines.next(), lines.next())
+        && let Ok(map) = PathMap::new(&[(local.to_string(), remote.to_string())], Some(remote))
+    {
+        let _ = map.to_remote(path);
+        let _ = map.to_local(path);
+        let _ = map.rewrite_output(&text);
+    }
 
     for body in &whole.0 {
         assert!(body.len() <= BODY_BYTES_MAX);

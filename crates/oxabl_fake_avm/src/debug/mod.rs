@@ -13,13 +13,22 @@
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
-//! it looks for the program, when it is a name and not a file, and for the files that it runs. The fake expands no include: a line with the comment
-//! `FAKE-INCLUDE <name>` makes `STACK-IDE` report that file, beside the source, as the file of the line.
+//! it looks for the program, when it is a name and not a file, and for the files that it runs.
+//!
+//! The fake expands includes (`{name}`, `{name 5}`, `{name &key=value}`, alone on a line, nested)
+//! as the listing of the AVM has them: the lines of the include sit between two blank lines, so
+//! the expanded line of a statement is not its source line. The stop and the stack name the file
+//! and the line in it. A breakpoint matches by the file name with no regard to case, as the AVM
+//! was seen to do, and an include that is expanded twice lists its breakpoint twice. A program
+//! with the text `FAKE-RCODE <debug list> <r-code>` runs as r-code: the debug-list file is the
+//! file of its own lines and lists no breakpoint. `OXABL_FAKE_AVM_PRESENT=<real>=<shown>` shows
+//! the files under `<real>` as the same files under `<shown>` (`present.rs`).
 
 mod data;
 mod declare;
 mod inspect;
 mod machine;
+mod present;
 mod server;
 mod source;
 mod statement;
@@ -46,10 +55,16 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .filter(|entry| !entry.is_empty())
         .map(PathBuf::from)
         .collect();
+    // The paths that the AVM is given are in the form that it shows, so a test can name a file
+    // as a container or Windows would.
+    let propath: Vec<PathBuf> = propath
+        .iter()
+        .map(|entry| PathBuf::from(present::inn(&entry.to_string_lossy())))
+        .collect();
     server::serve(server::Config {
         port,
-        target: on_propath(target, &propath),
-        wrapper: wrapper.to_string(),
+        target: on_propath(&present::inn(target), &propath),
+        wrapper: present::inn(wrapper),
         propath,
     })
 }

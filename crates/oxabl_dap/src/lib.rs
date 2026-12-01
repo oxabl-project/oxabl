@@ -7,8 +7,9 @@
 //! The pieces: `framing` (the `Content-Length` messages, with a bound on every read), `message`
 //! (requests, responses and events), `args` (the arguments of the requests), `debuggee` (the AVM
 //! process of a launch, and its wrapper program), `session` (the connection and the state of a
-//! stop), `book` (the breakpoints of the editor), `stops` (the reason and stack of a stop) and
-//! `adapter` and `requests` (the loop and the requests).
+//! stop), `book` (the breakpoints of the editor), `pathmap` and `sources` (the paths of the AVM
+//! and of the editor), `stops` (the reason and stack of a stop) and `adapter` and `requests` (the
+//! loop and the requests).
 
 pub mod adapter;
 pub mod args;
@@ -17,8 +18,10 @@ pub mod debuggee;
 pub mod framing;
 pub mod inbound;
 pub mod message;
+pub mod pathmap;
 mod requests;
 pub mod session;
+pub mod sources;
 pub mod stops;
 pub mod vars;
 

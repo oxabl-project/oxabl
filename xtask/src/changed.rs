@@ -18,6 +18,9 @@ use std::process::Command;
 
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
+/// Rust files that the VS Code client tests read: a change of one selects `vscode-client`.
+const CLIENT_READS_RUST: [&str; 1] = ["crates/oxabl_dap/src/args.rs"];
+
 /// The jobs that a local run leaves to CI.
 pub const HEAVY_JOBS: [&str; 3] = ["musl-binary", "windows-binary", "vscode-e2e"];
 
@@ -704,6 +707,9 @@ impl Accumulator {
         if GENERATED_FILES.contains(&path) {
             self.job("grammar-drift");
         }
+        if CLIENT_READS_RUST.contains(&path) {
+            self.job("vscode-client");
+        }
     }
 
     fn vscode_path(&mut self, tests: &UmbrellaTests, rest: &str) {
@@ -986,6 +992,14 @@ mod tests {
             sorted(&["fmt", "vscode-client", "vscode-e2e"])
         );
         assert_eq!(selection.tests, Tests::Nothing);
+    }
+
+    #[test]
+    fn a_change_of_the_adapter_arguments_selects_the_client_tests_that_read_them() {
+        let selection = select_paths(&["crates/oxabl_dap/src/args.rs"]);
+        assert!(selection.jobs.contains("vscode-client"));
+        let selection = select_paths(&["crates/oxabl_dap/src/book.rs"]);
+        assert!(!selection.jobs.contains("vscode-client"));
     }
 
     #[test]

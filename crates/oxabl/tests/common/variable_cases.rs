@@ -28,9 +28,6 @@ pub const GETTER_LINE: u32 = 6;
 pub const IN_PEEK_LINE: u32 = 19;
 /// The program whose method `Inc:Peek` holds the include `incbody.i`.
 pub const INCLUDE: &str = "incl.p";
-/// The line of `{incbody.i}` in `Inc.cls`. The fake AVM stops there and reports the include as
-/// the file of the line (the marker `FAKE-INCLUDE`); the real AVM stops at line 1 of the include.
-pub const IN_INC_LINE: u32 = 10;
 /// The program that has a dataset, and whose method `ShareB:Probe` has a property named like it.
 pub const SHARE: &str = "share.p";
 /// `iSum = 1.` in `share.p`, before the call of `ShareB:Probe`.

@@ -729,6 +729,14 @@ sees, and `env` adds to the variables of the project. A configuration with a `co
 from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container). An attach to a host
 that is not this machine (`127.0.0.0/8`, `localhost`, `::1`) asks first; see below.
 
+**The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
+`remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
+none, the editor names the files as the AVM sees them, and `cwd` and `root` make no pair. The derived
+configuration adds no map, so a project whose AVM runs in a container (the paths differ) needs
+`pathMappings` in `launch.json`: the snippet **oxabl: Launch in a container** has
+`[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
+root that `oxabl run` reports, is not done.
+
 **Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
 configuration provider and the adapter factory refuse, so a session that came by another way (a
 `launch.json` that VS Code runs itself) starts no adapter and no AVM. VS Code asks its own
@@ -739,9 +747,11 @@ directory and the terminate command, with the same written-out characters as the
 person approves exactly what runs, so the question shows the command as the adapter expands it
 (`expandPlaceholders`, one pass, so a value is never expanded again, as in
 `oxabl_dap::debuggee::expand`), the variables that the process gets (`propath` wins over a `PROPATH`
-of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host` and `propath`. The
+of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
+map (`pathMappings`, or `localRoot` and `remoteRoot`: it changes the file that the AVM runs for a
+`program`, so a changed map asks again). The
 key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
-`wrapperAvmPath`, `host`, the terminate command and the content of the `-pf` files. The PROPATH is
+`wrapperAvmPath`, `host`, the path map, the terminate command and the content of the `-pf` files. The PROPATH is
 in the key when a command word uses `{propath}`, when `env` names a `PROPATH`, and for a command in
 `launch.json`. One word is excepted: the `PROPATH={propath}` word that `derivedFields` added to a
 container command (it is one argument of `-e` and holds no shell text). `derivedFields` returns its

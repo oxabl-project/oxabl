@@ -300,6 +300,20 @@ pub fn frame(name: &str, file: &str, line: u64) -> (String, String, u64) {
     (name.to_string(), file.to_string(), line)
 }
 
+/// Copies the files of a directory and of its subdirectories.
+pub fn copy_tree(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).expect("the fixtures") {
+        let entry = entry.expect("an entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a file type").is_dir() {
+            fs::create_dir_all(&target).expect("a directory");
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("a copy");
+        }
+    }
+}
+
 /// The programs of `tests/fixtures/debug`, copied into a directory of their own.
 pub struct Project {
     pub dir: TempDir,
@@ -309,10 +323,7 @@ impl Project {
     pub fn new() -> Project {
         let dir = TempDir::new().expect("a temporary directory");
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/debug");
-        for entry in fs::read_dir(source).expect("the fixtures") {
-            let entry = entry.expect("an entry");
-            fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("a copy");
-        }
+        copy_tree(&source, dir.path());
         Project { dir }
     }
 
