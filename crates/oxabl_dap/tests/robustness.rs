@@ -6,6 +6,8 @@ use std::io::{BufReader, Cursor};
 use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::pasoe::properties;
+use oxabl_dap::pasoe::words::{self, Variables, WORD_BYTES_MAX, WORDS_MAX};
 use oxabl_dap::vars::format::VALUE_CHARS_MAX;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, HANDLES_MAX, Handles, items_of_reply, validate};
 use oxabl_debug::{Encoding, parse_frame};
@@ -163,6 +165,60 @@ fn an_expression_that_passes_is_a_reference_and_nothing_else() {
             );
             // The brackets are balanced and are not nested.
             assert!(checked.matches('[').count() == checked.matches(']').count());
+        }
+    }
+}
+
+const PROPERTIES: &str = "%% a tool\n[AppServer]\n    applications=a,b\n\n\
+[AppServer.SessMgr.a]\n    agentStartupParam=-T \"${catalina.base}/temp\" -pf /x.pf -db d -H h\n\
+[AppServer.Agent.a]\n    PROPATH=${CATALINA_BASE}/code, /psc/dlc/tty\n[b]\n    k=v\\\nstray words\n";
+
+// A damaged `openedge.properties` never panics, and what the reader keeps is within its bounds.
+#[test]
+fn a_damaged_properties_file_never_panics_and_stays_within_the_limits() {
+    let mut random = Generator(0x0f1e_2d3c_4b5a_6978);
+    let launch = std::collections::BTreeMap::new();
+    let variables = Variables {
+        instance: "/inst",
+        launch: &launch,
+    };
+    for _ in 0..4000 {
+        let mut bytes = PROPERTIES.as_bytes().to_vec();
+        for _ in 0..=random.below(6) {
+            if bytes.is_empty() {
+                break;
+            }
+            let at = random.below(bytes.len());
+            match random.below(4) {
+                0 => bytes[at] = u8::try_from(random.below(128)).unwrap(),
+                1 => bytes.truncate(at),
+                2 => bytes.insert(at, b"=[]${}\"'\\\n"[random.below(10)]),
+                _ => {
+                    let piece = bytes[at..].to_vec();
+                    bytes.extend(piece);
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let lines = u32::try_from(text.lines().count()).unwrap();
+        let Ok(read) = properties::parse(&text) else {
+            continue;
+        };
+        for section in &read.sections {
+            assert!(section.line <= lines);
+            drop(read.section(&section.name));
+            drop(section.get("PROPATH"));
+            for entry in &section.entries {
+                assert!(entry.line <= lines && !entry.key.is_empty());
+                if let Ok(split) = words::split(&entry.value) {
+                    assert!(split.len() <= WORDS_MAX);
+                    for word in &split {
+                        if let Ok(expanded) = words::expand(word, &variables, &mut Vec::new()) {
+                            assert!(expanded.len() <= WORD_BYTES_MAX);
+                        }
+                    }
+                }
+            }
         }
     }
 }

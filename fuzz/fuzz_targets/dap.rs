@@ -9,6 +9,8 @@ use oxabl_dap::args::{
 };
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
+use oxabl_dap::pasoe::properties;
+use oxabl_dap::pasoe::words::{self, Variables, WORD_BYTES_MAX, WORDS_MAX};
 use oxabl_dap::pathmap::PathMap;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
 
@@ -65,6 +67,27 @@ fuzz_target!(|data: &[u8]| {
         let _ = map.to_remote(path);
         let _ = map.to_local(path);
         let _ = map.rewrite_output(&text);
+    }
+
+    // The reader of `openedge.properties` and its words never panic, and keep to their limits.
+    if let Ok(read) = properties::parse(&text) {
+        let launch = std::collections::BTreeMap::new();
+        let variables = Variables {
+            instance: "/instance",
+            launch: &launch,
+        };
+        for section in &read.sections {
+            for entry in &section.entries {
+                if let Ok(split) = words::split(&entry.value) {
+                    assert!(split.len() <= WORDS_MAX);
+                    for word in &split {
+                        if let Ok(expanded) = words::expand(word, &variables, &mut Vec::new()) {
+                            assert!(expanded.len() <= WORD_BYTES_MAX);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     for body in &whole.0 {

@@ -88,12 +88,28 @@ function launchJson(program: string, command?: string[]): string {
 
 const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 
-function writeBinary(options: { adapter?: boolean; fail?: string; command?: string[] } = {}) {
-  const { adapter = true, fail, command } = options;
+/** What `oxabl debug-adapter --read-pasoe` does in the script: print `agent`, fail, or (`false`) not exist in this binary. */
+type PasoeScript = { agent: unknown } | { fail: string } | false;
+
+function writeBinary(options: { adapter?: boolean; fail?: string; command?: string[]; pasoe?: PasoeScript } = {}) {
+  const { adapter = true, fail, command, pasoe = false } = options;
+  const adapterCase = !adapter
+    ? "echo \"unrecognized subcommand 'debug-adapter'\" >&2; exit 2"
+    : `case "$2" in
+      --help) ${pasoe === false ? "echo 'Usage: oxabl debug-adapter'" : "echo 'Usage: oxabl debug-adapter --read-pasoe <INSTANCE>'"}; exit 0 ;;
+      --read-pasoe) ${
+        pasoe === false
+          ? "exit 2"
+          : "fail" in pasoe
+            ? `printf '%s\\n' ${shellQuote(`oxabl debug-adapter: ${pasoe.fail}`)} >&2; exit 2`
+            : `printf '%s\\n' ${shellQuote(JSON.stringify(pasoe.agent))}`
+      } ;;
+      *) exit 0 ;;
+    esac`;
   const script = `#!/bin/sh
 echo "$*" >> ${JSON.stringify(log)}
 case "$1" in
-  debug-adapter) ${adapter ? "exit 0" : "echo \"unrecognized subcommand 'debug-adapter'\" >&2; exit 2"} ;;
+  debug-adapter) ${adapterCase} ;;
   run)
     ${fail ? `printf '%s\\n' ${shellQuote(`error: ${fail}`)} >&2; exit 3` : ""}
     prog=""
@@ -533,5 +549,124 @@ describe("F5 and the play button", () => {
       await debuggerOfAbl.debugActiveFile();
     }
     expect(state.started).toEqual([]);
+  });
+});
+
+describe("a launch with the agent of a PASOE instance", () => {
+  let instance: string;
+  let properties: string;
+  let connect: string;
+  const pasoe = () => ({ instance, application: "erp" });
+  const agent = () => ({
+    file: properties,
+    application: "erp",
+    sessionManager: "erp",
+    sections: [{ name: "AppServer.Agent.erp", line: 3 }],
+    propath: [`${project}/agent-code`, "/psc/dlc/tty"],
+    propathFrom: "[AppServer.Agent.erp] line 3",
+    startupParameters: ["-T", "/tmp", "-pf", connect, "-P", "****"],
+    startupFrom: "[AppServer.SessMgr.erp] line 7",
+    parameterFiles: [{ path: connect, readable: true }],
+    connections: [{ text: "-db main -H dbhost -S 1000", source: connect }],
+    variables: [],
+    workDir: null,
+    notes: [],
+  });
+  const resolve = (debuggerOfAbl: Debugger, config: Record<string, unknown> = {}) =>
+    debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...base, program: path.join(project, "src", "a.p"), pasoe: pasoe(), ...config });
+
+  beforeEach(() => {
+    instance = path.join(dir, "instance");
+    fs.mkdirSync(path.join(instance, "conf"), { recursive: true });
+    properties = path.join(instance, "conf", "openedge.properties");
+    fs.writeFileSync(properties, "[AppServer]\n");
+    connect = path.join(dir, "connect.pf");
+    fs.writeFileSync(connect, "-db main -H dbhost -S 1000\n");
+    writeBinary({ pasoe: { agent: agent() } });
+  });
+
+  it("reads the agent, shows what it read in the question, and gives the adapter the pasoe field with no PROPATH of oxabl.toml", async () => {
+    const config = await resolve(make());
+    expect(calls()).toContain(`debug-adapter --read-pasoe ${instance} --application erp`);
+    expect(state.questions).toHaveLength(1);
+    const detail = state.questions[0].detail;
+    expect(detail).toContain("The PASOE agent of erp");
+    expect(detail).toContain(`agent PROPATH ([AppServer.Agent.erp] line 3, after the propath entries of the configuration): ${project}/agent-code, /psc/dlc/tty`);
+    expect(detail).toContain("database connection: -db main -H dbhost -S 1000");
+    expect(detail).toContain("-P '****'");
+    expect(detail).toContain("also holds -db or -pf");
+    expect(config).toMatchObject({ pasoe: pasoe(), command: expect.arrayContaining(["{wrapper}"]) });
+    expect(config).not.toHaveProperty("propath");
+  });
+
+  it("starts nothing when the person refuses", async () => {
+    state.answer = undefined;
+    expect(await resolve(make())).toBeNull();
+    expect(state.questions).toHaveLength(1);
+  });
+
+  it("asks again when the instance file, a -pf file of the agent or the agent itself changes, and not before", async () => {
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(1);
+    fs.writeFileSync(properties, "[AppServer]\n# changed\n");
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(2);
+    fs.writeFileSync(connect, "-db other -H dbhost -S 2000\n");
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(3);
+    writeBinary({ pasoe: { agent: { ...agent(), propath: ["/elsewhere"] } } });
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(4);
+    expect(state.questions[3].detail).toContain("/elsewhere");
+  });
+
+  it("asks at every launch, and says why, when a -pf file of the agent cannot be read on this machine", async () => {
+    writeBinary({ pasoe: { agent: { ...agent(), parameterFiles: [{ path: "/in/the/container.pf", readable: false, why: "cannot open it" }] } } });
+    const debuggerOfAbl = make();
+    await resolve(debuggerOfAbl);
+    await resolve(debuggerOfAbl);
+    expect(state.questions).toHaveLength(2);
+    expect(state.questions[1].detail).toContain("/in/the/container.pf cannot be read on this machine");
+  });
+
+  it("works with a command of launch.json, runs no oxabl run, and puts the entries of propath before the agent's", async () => {
+    const config = await resolve(make(), { command: ["_progres", "-b", "-p", "{wrapper}"], cwd: project, propath: ["/mine"] });
+    expect(calls().filter((call) => call.startsWith("run"))).toEqual([]);
+    expect(config).toMatchObject({ propath: ["/mine"], pasoe: pasoe() });
+    expect(state.questions[0].detail).toContain(`propath (for {propath}): /mine,${project}/agent-code,/psc/dlc/tty`);
+  });
+
+  it("says why when the instance cannot be read, and asks nothing and runs no oxabl run", async () => {
+    writeBinary({ pasoe: { fail: "the application gamma is not in applications=erp of [AppServer]" } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("the application gamma is not in applications=erp");
+    expect(state.messages.join("\n")).not.toContain("oxabl debug-adapter:");
+    expect(state.questions).toHaveLength(0);
+    expect(calls().filter((call) => call.startsWith("run"))).toEqual([]);
+  });
+
+  it("says to update oxabl for a binary that cannot read an instance, and an answer it does not know", async () => {
+    writeBinary();
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("--read-pasoe");
+    state.messages.length = 0;
+    writeBinary({ pasoe: { agent: { nothing: true } } });
+    expect(await resolve(make())).toBeNull();
+    expect(state.messages.join("\n")).toContain("Update the extension");
+    expect(state.questions).toHaveLength(0);
+  });
+
+  it("refuses a pasoe field that is not well formed before it runs anything", async () => {
+    expect(await resolve(make(), { pasoe: { instance: "relative", application: "erp" } })).toBeNull();
+    expect(state.messages.join("\n")).toContain("pasoe.instance");
+    expect(calls()).toEqual([]);
+  });
+
+  it("starts nothing in an untrusted workspace", async () => {
+    state.trusted = false;
+    expect(await resolve(make())).toBeNull();
+    expect(calls()).toEqual([]);
   });
 });

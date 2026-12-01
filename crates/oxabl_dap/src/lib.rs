@@ -18,6 +18,7 @@ pub mod debuggee;
 pub mod framing;
 pub mod inbound;
 pub mod message;
+pub mod pasoe;
 pub mod pathmap;
 mod requests;
 pub mod session;

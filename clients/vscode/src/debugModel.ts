@@ -22,6 +22,32 @@ export const PLACEHOLDER_PROGRAM = "oxabl-debug.p";
 /** Where the command of a debug session comes from: the text that the approval shows. */
 export type CommandSource = "oxabl.toml" | "launch.json";
 
+/** The `pasoe` field of a launch configuration: the agent whose settings the AVM takes. */
+export interface PasoeConfig {
+  instance: string;
+  application: string;
+  avmInstance?: string;
+  variables?: Record<string, string>;
+}
+
+/** What `oxabl debug-adapter --read-pasoe` read from the instance: the agent of one ABL application. */
+export interface PasoeAgent {
+  file: string;
+  application: string;
+  sessionManager: string;
+  sections: { name: string; line: number }[];
+  propath: string[];
+  propathFrom: string;
+  /** The words of `agentStartupParam`, with the value of `-P` hidden. */
+  startupParameters: string[];
+  startupFrom: string | null;
+  parameterFiles: { path: string; readable: boolean; why?: string }[];
+  connections: { text: string; source: string }[];
+  variables: { name: string; value: string; from: string }[];
+  workDir: string | null;
+  notes: string[];
+}
+
 /** What a launch configuration starts. */
 export type Target = { program: string } | { class: string };
 
@@ -68,6 +94,10 @@ export function checkConfig(config: DebugConfig): string | undefined {
   if (Array.isArray(config.command) && config.command.length === 0) {
     return '"command" of the launch configuration is empty.';
   }
+  const pasoeProblem = checkPasoe(config);
+  if (pasoeProblem) {
+    return pasoeProblem;
+  }
   if (config.request === "attach") {
     const port = config.port;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -75,6 +105,87 @@ export function checkConfig(config: DebugConfig): string | undefined {
     }
   }
   return undefined;
+}
+
+/** Why the `pasoe` field cannot be used, or `undefined` when it is absent or well formed. */
+function checkPasoe(config: DebugConfig): string | undefined {
+  if (config.pasoe === undefined) {
+    return undefined;
+  }
+  if (config.request === "attach") {
+    return '"pasoe" is for a launch: an attach starts no AVM, so there is no PROPATH to set.';
+  }
+  const pasoe = config.pasoe;
+  if (typeof pasoe !== "object" || pasoe === null || Array.isArray(pasoe)) {
+    return '"pasoe" of the launch configuration must be an object with "instance" and "application".';
+  }
+  const known = ["instance", "application", "avmInstance", "variables"];
+  const unknown = Object.keys(pasoe).find((key) => !known.includes(key));
+  if (unknown !== undefined) {
+    return `"pasoe" of the launch configuration has a field that is not known: ${unknown}. The fields are ${known.join(", ")}.`;
+  }
+  const fields = pasoe as Record<string, unknown>;
+  if (!isString(fields.instance) || !path.isAbsolute(fields.instance)) {
+    return '"pasoe.instance" must be the absolute directory of the PASOE instance on this machine.';
+  }
+  if (!isString(fields.application) || fields.application === "") {
+    return '"pasoe.application" must be the name of an ABL application of the instance.';
+  }
+  if (fields.avmInstance !== undefined && !isString(fields.avmInstance)) {
+    return '"pasoe.avmInstance" must be a directory.';
+  }
+  if (fields.variables !== undefined && !isStringMap(fields.variables)) {
+    return '"pasoe.variables" must be a table of text values.';
+  }
+  return undefined;
+}
+
+const isPasoe = (value: unknown): value is PasoeConfig =>
+  typeof value === "object" && value !== null && isString((value as PasoeConfig).instance) && isString((value as PasoeConfig).application);
+
+/** The `pasoe` field of a configuration that `checkConfig` accepted. */
+export const pasoeOf = (config: DebugConfig): PasoeConfig | undefined => (config.pasoe === undefined ? undefined : (config.pasoe as PasoeConfig));
+
+/** The arguments of `oxabl debug-adapter` that read the agent that a `pasoe` field names. */
+export function readPasoeArgs(pasoe: PasoeConfig): string[] {
+  const args = ["debug-adapter", "--read-pasoe", pasoe.instance, "--application", pasoe.application];
+  if (pasoe.avmInstance !== undefined) {
+    args.push("--avm-instance", pasoe.avmInstance);
+  }
+  for (const [name, value] of Object.entries(pasoe.variables ?? {})) {
+    args.push("--variable", `${name}=${value}`);
+  }
+  return args;
+}
+
+/** The agent from the JSON that the binary printed, or `undefined` for an answer of another shape. */
+export function parsePasoeAgent(text: string): PasoeAgent | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const agent = value as Partial<PasoeAgent> | null;
+  const files = agent?.parameterFiles;
+  const connections = agent?.connections;
+  const variables = agent?.variables;
+  const valid =
+    agent !== null &&
+    typeof agent === "object" &&
+    isString(agent.file) &&
+    isString(agent.application) &&
+    isString(agent.propathFrom) &&
+    isStrings(agent.propath) &&
+    isStrings(agent.startupParameters) &&
+    isStrings(agent.notes) &&
+    Array.isArray(files) &&
+    files.every((file) => isString(file?.path) && typeof file?.readable === "boolean") &&
+    Array.isArray(connections) &&
+    connections.every((one) => isString(one?.text) && isString(one?.source)) &&
+    Array.isArray(variables) &&
+    variables.every((one) => isString(one?.name) && isString(one?.value) && isString(one?.from));
+  return valid ? (agent as PasoeAgent) : undefined;
 }
 
 /** The program or the class that a launch configuration starts, or why it has none. */
@@ -109,9 +220,15 @@ function isContainerExec(command: string[]): boolean {
  * was, the directory, the PROPATH, the variables that are not the PROPATH, and the program. A command
  * whose program word is not the one that `oxabl run` placed after `-p` gives an error: the adapter
  * cannot tell which word to replace. `propathWordAt` is the index of the `PROPATH={propath}` word
- * that the derivation added to a container command; no other word is that word.
+ * that the derivation added to a container command; no other word is that word. `agentPropath` says
+ * that the PROPATH comes from an agent (the `pasoe` field), so a container command needs the
+ * `{propath}` word whatever oxabl.toml gives.
  */
-export function derivedFields(launch: Launch, target: Target): { fields: DebugConfig; propathWordAt?: number } | { error: string } {
+export function derivedFields(
+  launch: Launch,
+  target: Target,
+  agentPropath = false,
+): { fields: DebugConfig; propathWordAt?: number } | { error: string } {
   const at = launch.programAt.length === 1 ? launch.programAt[0] : undefined;
   if (at === undefined || at < 1 || launch.command[at - 1] !== "-p") {
     return {
@@ -122,12 +239,13 @@ export function derivedFields(launch: Launch, target: Target): { fields: DebugCo
   const command = launch.command.map((word, index) => (index === at ? "{wrapper}" : word));
   // The variables of the process stay on this machine when the AVM runs behind `docker exec`.
   let propathWordAt: number | undefined;
-  if (isContainerExec(command) && launch.propath.length > 0) {
+  if (isContainerExec(command) && (launch.propath.length > 0 || agentPropath)) {
     command.splice(2, 0, "-e", "PROPATH={propath}");
     propathWordAt = 3;
   }
   const { PROPATH: _propath, ...env } = launch.env;
-  const fields: DebugConfig = { command, cwd: launch.cwd, env, propath: launch.propath };
+  // With an agent, the PROPATH is the agent's: the PROPATH of oxabl.toml is not part of the session.
+  const fields: DebugConfig = agentPropath ? { command, cwd: launch.cwd, env } : { command, cwd: launch.cwd, env, propath: launch.propath };
   if ("class" in target) {
     fields.class = target.class;
   } else if (launch.program === null) {
@@ -315,8 +433,16 @@ function propathMatters(config: DebugConfig, source: CommandSource, exceptAt: nu
   return source === "launch.json" || inCommand || inEnv;
 }
 
+/** The configuration with the PROPATH that the AVM gets: the entries of the launch, then those of the agent. */
+export function withAgent(config: DebugConfig, agent: PasoeAgent | undefined): DebugConfig {
+  if (agent === undefined) {
+    return config;
+  }
+  return { ...config, propath: [...(isStrings(config.propath) ? config.propath : []), ...agent.propath] };
+}
+
 /** The fields of the command that the approval covers. */
-function commandPart(config: DebugConfig, source: CommandSource, exceptAt: number | undefined) {
+function commandPart(config: DebugConfig, source: CommandSource, exceptAt: number | undefined, agent: PasoeAgent | undefined) {
   return {
     command: config.command,
     env: config.env ?? {},
@@ -329,7 +455,9 @@ function commandPart(config: DebugConfig, source: CommandSource, exceptAt: numbe
     pathMappings: config.pathMappings,
     localRoot: config.localRoot,
     remoteRoot: config.remoteRoot,
-    propath: propathMatters(config, source, exceptAt) ? (config.propath ?? []) : undefined,
+    propath: agent !== undefined || propathMatters(config, source, exceptAt) ? (config.propath ?? []) : undefined,
+    // What the reader found in the instance is what runs: a changed file, PROPATH or connection asks again.
+    pasoe: config.pasoe === undefined && agent === undefined ? undefined : { config: config.pasoe, agent },
   };
 }
 
@@ -339,11 +467,14 @@ function commandPart(config: DebugConfig, source: CommandSource, exceptAt: numbe
  * the AVM runs for a `program`), the terminate command, the PROPATH
  * when it can change what runs, and the content of the `-pf` files. The program is not part of it
  * (the adapter adds it after the command), so the same command debugs another program with no
- * question. `propathWordAt` is the index that `derivedFields` gave. A key of a debug session never
+ * question. `propathWordAt` is the index that `derivedFields` gave. `agent` is what the reader found in a PASOE instance. A key of a debug session never
  * equals the key of a run: the kind is part of it, and the command holds `{wrapper}`.
  */
-export function debugApprovalKey(config: DebugConfig, source: CommandSource, fileHashes: string[] = [], propathWordAt?: number): string {
-  return crypto.createHash("sha256").update(JSON.stringify({ kind: "debug", ...commandPart(config, source, propathWordAt), files: fileHashes })).digest("hex");
+export function debugApprovalKey(config: DebugConfig, source: CommandSource, fileHashes: string[] = [], propathWordAt?: number, agent?: PasoeAgent): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ kind: "debug", ...commandPart(withAgent(config, agent), source, propathWordAt, agent), files: fileHashes }))
+    .digest("hex");
 }
 
 /**
@@ -352,9 +483,16 @@ export function debugApprovalKey(config: DebugConfig, source: CommandSource, fil
  * that the process gets, and each place that the adapter writes to or connects to. `unverified`
  * says why the approval holds for this launch only.
  */
-export function debugApprovalText(root: string, config: DebugConfig, source: CommandSource, unverified: string[] = []): { message: string; detail: string } {
+export function debugApprovalText(
+  root: string,
+  base: DebugConfig,
+  source: CommandSource,
+  unverified: string[] = [],
+  agent?: PasoeAgent,
+): { message: string; detail: string } {
+  const config = withAgent(base, agent);
   const rawCommand = (config.command as string[] | undefined) ?? [];
-  const command = expandedCommand(config, root);
+  const command = [...expandedCommand(config, root), ...(agent?.startupParameters ?? [])];
   const values = placeholdersOf(config, root);
   const origin =
     source === "oxabl.toml"
@@ -376,17 +514,45 @@ export function debugApprovalText(root: string, config: DebugConfig, source: Com
     `wrapperAvmPath (the wrapper for {wrapper}, as the AVM sees it): ${visible(values.wrapper)}`,
     `propath (for {propath}): ${visible(values.propath)}`,
     `host (where the debugger connects): ${isString(config.host) ? visible(config.host) : "127.0.0.1"}`,
+    ...(isPasoe(config.pasoe)
+      ? [`pasoe (the agent whose PROPATH and startup parameters the AVM takes): instance ${visible(config.pasoe.instance)}, application ${visible(config.pasoe.application)}${config.pasoe.avmInstance === undefined ? "" : `, as the AVM sees it ${visible(config.pasoe.avmInstance)}`}`]
+      : []),
     ...(mapped.length === 0 ? [] : [`path map (this machine -> the AVM, which changes the program that runs): ${mapped.join("; ")}`]),
   ];
   const why = unverified.length === 0 ? "" : `\n\nIt asks again at every launch: ${unverified.map(visible).join(" ")}`;
+  const read = agent === undefined ? "" : `${agentText(agent, rawCommand)}\n\n`;
   return {
     message: `Debug with this command from ${source}?`,
     detail:
       `It starts in ${visible(String(config.cwd ?? root))}. It comes from ${origin}, and runs with your rights. ` +
       "The debugger writes a wrapper program (it removes an existing file there only when that file is an old wrapper of its own) " +
       "and adds -debugReady <port> and -param <program> at the end.\n\n" +
-      `${lines.join("\n")}\n\n${commandLine({ command, env: effectiveEnv(config) })}${terminate}${why}`,
+      `${lines.join("\n")}\n\n${read}${commandLine({ command, env: effectiveEnv(config) })}${terminate}${why}`,
   };
+}
+
+/**
+ * What the reader found in the PASOE instance, for the question: the file, the PROPATH, the startup
+ * parameters (the value of `-P` hidden), the connections, the `-pf` files and the notes. The command
+ * line below it ends with the same startup parameters.
+ */
+export function agentText(agent: PasoeAgent, command: string[] = []): string {
+  const lines = [
+    `The PASOE agent of ${visible(agent.application)} (session manager ${visible(agent.sessionManager)}), read from ${visible(agent.file)}. The reader only reads: it starts, stops and changes nothing in the instance, and it does not attach to the agent.`,
+    `agent PROPATH (${visible(agent.propathFrom)}, after the propath entries of the configuration): ${agent.propath.map(visible).join(", ")}`,
+    agent.startupFrom === null
+      ? "startup parameters: none (the file sets no agentStartupParam)"
+      : `startup parameters (${visible(agent.startupFrom)}; the value of -P is hidden): ${agent.startupParameters.map(visible).join(" ")}`,
+    ...agent.connections.map((one) => `database connection: ${visible(one.text)} (${visible(one.source)})`),
+    ...agent.parameterFiles.map((file) => `-pf file: ${visible(file.path)}${file.readable ? "" : ` (not read here: ${visible(file.why ?? "it cannot be read")})`}`),
+    ...agent.variables.map((one) => `\${${visible(one.name)}} = ${visible(one.value)} (${one.from})`),
+    ...(agent.workDir === null ? [] : [`workDir (shown, not used): ${visible(agent.workDir)}`]),
+    ...agent.notes.map((note) => `not understood, not used: ${visible(note)}`),
+  ];
+  if (command.some((word) => word === "-db" || word === "-pf")) {
+    lines.push("The command of the configuration also holds -db or -pf: the AVM connects those too.");
+  }
+  return lines.join("\n");
 }
 
 /** True for a host name that stays on this machine: no name that resolves elsewhere, no empty text. */
