@@ -103,8 +103,8 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
 
 /// As `plan`, with `startup` (the words of an agent's startup parameters) after the command and
 /// before `-debugReady`. The words are never read as placeholders. The AVM takes the last `-p`, and
-/// a `-pf` file that nobody read can hold one, so after the startup words the plan puts `-p
-/// <wrapper>` again: the wrapper always runs.
+/// a `-pf` file (of the command or of the agent) can hold one, so the plan always ends with `-p
+/// <wrapper> -debugReady <port> -param <target>`: the wrapper always runs.
 ///
 /// # Errors
 ///
@@ -145,10 +145,9 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         .clone()
         .or_else(|| default_terminate_command(&argv));
     argv.extend(startup.iter().cloned());
-    if !startup.is_empty() {
-        argv.extend(["-p".to_string(), wrapper_avm.clone()]);
-    }
     argv.extend([
+        "-p".to_string(),
+        wrapper_avm.clone(),
         "-debugReady".to_string(),
         port.to_string(),
         "-param".to_string(),
@@ -938,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_words_are_followed_by_the_wrapper_again_so_the_last_p_is_the_wrapper() {
+    fn the_argv_always_ends_with_the_wrapper_the_port_and_the_target() {
         let mut arguments = launch();
         let words: Vec<String> = ["-T", "/tmp", "-pf", "/unread.pf"]
             .iter()
@@ -963,10 +962,20 @@ mod tests {
         let last_p = plan.argv.iter().rposition(|word| word == "-p").unwrap();
         assert_eq!(plan.argv[last_p + 1], "/avm/w/oxabl_debug_wrapper.p");
         plan.discard();
-        // With no startup words nothing is added.
+        // With no startup words the tail is the same, after the command's own `-p {wrapper}`.
         arguments.port = Some(4321);
         let plain = plan_with(&arguments, &[]).unwrap();
-        assert_eq!(plain.argv.iter().filter(|word| *word == "-p").count(), 1);
+        assert_eq!(
+            plain.argv[plain.argv.len() - 6..],
+            [
+                "-p",
+                "/avm/w/oxabl_debug_wrapper.p",
+                "-debugReady",
+                "4321",
+                "-param",
+                "/w/a.p"
+            ]
+        );
         plain.discard();
     }
 
@@ -1009,6 +1018,8 @@ mod tests {
                 "/avm/w/oxabl_debug_wrapper.p",
                 "-w",
                 "/avm/w",
+                "-p",
+                "/avm/w/oxabl_debug_wrapper.p",
                 "-debugReady",
                 "4321",
                 "-param",
