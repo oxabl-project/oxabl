@@ -15,7 +15,7 @@ const NO_SESSION: &str = "no debug session: send launch or attach first";
 
 impl<W: Write> Adapter<W> {
     // The session, or the reason there is none.
-    fn session(&mut self) -> Result<&mut Session, String> {
+    pub(crate) fn session(&mut self) -> Result<&mut Session, String> {
         match &mut self.phase {
             Phase::Debugging(session) => Ok(session),
             Phase::Starting(_) => Err("the session is starting".to_string()),
@@ -83,6 +83,11 @@ impl<W: Write> Adapter<W> {
             Err(error) => return Err(self.fail(error)),
         };
         let all = stops::frames(&rows, wrapper.as_deref());
+        let indexes = stops::visible_indexes(&rows, wrapper.as_deref());
+        let methods = stops::method_indexes(&rows, wrapper.as_deref());
+        if let Ok(session) = self.session() {
+            session.vars.keep_visible_frames(indexes, methods);
+        }
         let total = all.len();
         let from = usize::try_from(arguments.start_frame.unwrap_or(0)).unwrap_or(usize::MAX);
         let count = arguments
@@ -105,6 +110,7 @@ impl<W: Write> Adapter<W> {
             _ => RanBecause::Step,
         };
         session.pause_requested = false;
+        session.vars.clear();
         match request {
             "continue" | "configurationDone" => Ok(json!({"allThreadsContinued": true})),
             _ => Ok(Value::Null),
@@ -165,6 +171,7 @@ impl<W: Write> Adapter<W> {
         }
         let reason = stops::reason(stop, false, session.pause_requested, session.ran_because);
         session.pause_requested = false;
+        session.vars.clear();
         let changes = session.book.changes(session.client.breakpoints());
         for view in changes {
             self.out.event(
@@ -282,6 +289,8 @@ mod tests {
             pause_requested: true,
             configured: true,
             outputs_open: 0,
+            vars: crate::vars::Handles::default(),
+            watches: crate::vars::Watches::default(),
         }));
         adapter.on_event(Event::Stopped(stop));
         let Phase::Debugging(session) = &adapter.phase else {

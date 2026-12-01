@@ -24,6 +24,7 @@ use crate::session::{
     RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
 };
 use crate::stops;
+use crate::vars::{Handles, Watches};
 
 /// The longest that the loop waits for an item while the program is stopped or has ended.
 const IDLE_WAIT: Duration = Duration::from_millis(50);
@@ -230,8 +231,9 @@ impl<W: Write> Adapter<W> {
             "setExceptionBreakpoints" => Ok(json!({})),
             "threads" => Ok(json!({"threads": [{"id": 1, "name": "main"}]})),
             "stackTrace" => self.stack_trace(&request.arguments),
-            "scopes" => Ok(json!({"scopes": []})),
-            "variables" => Ok(json!({"variables": []})),
+            "scopes" => self.scopes(&request.arguments),
+            "variables" => self.variables(&request.arguments),
+            "evaluate" => self.evaluate(&request.arguments),
             "continue" => self.resume(Resume::Continue, "continue"),
             "next" => self.resume(Resume::Next, "next"),
             "stepIn" => self.resume(Resume::Step, "stepIn"),
@@ -391,6 +393,8 @@ impl<W: Write> Adapter<W> {
             pause_requested: false,
             configured: false,
             outputs_open: starting.outputs_open,
+            vars: Handles::default(),
+            watches: Watches::default(),
         }));
         self.out.respond(&starting.request, Ok(Value::Null));
         // The AVM is stopped at its first stop, so the editor can send its breakpoints now.
@@ -612,7 +616,7 @@ fn capabilities() -> Value {
         "supportsTerminateRequest": true,
         "supportTerminateDebuggee": true,
         "supportsSetVariable": false,
-        "supportsEvaluateForHovers": false,
+        "supportsEvaluateForHovers": true,
         "supportsStepBack": false,
         "exceptionBreakpointFilters": []
     })

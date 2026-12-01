@@ -197,3 +197,23 @@ fn a_command_that_would_split_the_frame_is_refused_before_it_is_sent() {
     ));
     assert_eq!(rig.finish(), Ok(()));
 }
+
+#[test]
+fn an_abandoned_session_sends_nothing_and_answers_every_call_with_its_state() {
+    let (mut rig, _) = Rig::started(vec![]);
+    rig.client.abandon();
+    assert_eq!(rig.client.state(), State::Closed);
+    // The script has no step for a command: a command that was sent would fail `finish`.
+    assert!(matches!(
+        rig.client.stack(),
+        Err(SessionError::State {
+            state: State::Closed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rig.client.resume(oxabl_debug::Resume::Continue),
+        Err(SessionError::State { .. })
+    ));
+    assert_eq!(rig.finish(), Ok(()));
+}

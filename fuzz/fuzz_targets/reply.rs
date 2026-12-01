@@ -1,6 +1,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use oxabl_dap::vars::format::VALUE_CHARS_MAX;
+use oxabl_dap::vars::{HANDLES_MAX, Handles, items_of_reply};
 use oxabl_debug::{Encoding, FrameBuffer, ParseReason, parse_frame};
 
 const LIMIT_BYTES: usize = 64 * 1024;
@@ -24,8 +26,10 @@ fn frames_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, u32) {
 }
 
 // The first byte picks the code page and the size of the pieces; the rest is the stream. The
-// framing, also past a frame over the limit, never depends on where the stream is cut, and a frame the parser cannot read is an
-// error that holds the frame, never a panic.
+// framing, also past a frame over the limit, never depends on where the stream is cut, and a frame
+// the parser cannot read is an error that holds the frame, never a panic. A frame that parses is
+// shown as the variables view of the debug adapter shows it: no panic, a value within
+// `VALUE_CHARS_MAX` characters, and no more references than `HANDLES_MAX`.
 fuzz_target!(|data: &[u8]| {
     let Some((&control, stream)) = data.split_first() else {
         return;
@@ -45,6 +49,19 @@ fuzz_target!(|data: &[u8]| {
         let first = parse_frame(frame, encoding);
         let again = parse_frame(frame, encoding);
         assert_eq!(first, again, "parsing is not deterministic");
+        if let Ok(reply) = &first {
+            let mut handles = Handles::default();
+            for item in items_of_reply(reply) {
+                let shown = item.to_json(&mut handles, 0);
+                let value = shown["value"].as_str().unwrap_or("");
+                assert!(
+                    value.chars().count() <= VALUE_CHARS_MAX + 1,
+                    "a value is not cut"
+                );
+                assert!(shown["variablesReference"].as_i64().is_some_and(|r| r >= 0));
+            }
+            assert!(handles.len() <= HANDLES_MAX);
+        }
         if let Err(error) = first {
             assert!(!error.to_string().is_empty());
             if !matches!(error.reason, ParseReason::Undecodable(_)) {

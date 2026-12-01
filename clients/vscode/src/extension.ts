@@ -13,6 +13,7 @@ import {
 } from "./clients";
 import { shouldRestartForConfigChange } from "./config";
 import { CompileViews } from "./compileViews";
+import { registerEvaluatableExpressions } from "./evaluatable";
 import { DocsView } from "./docsView";
 import { VIEWS, type ViewName } from "./compileViewModel";
 import { ExpandedUnits } from "./expandedUnit";
@@ -105,6 +106,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     schema,
     docs,
     includerContexts,
+    registerEvaluatableExpressions(),
     ...registerLmTools(clients, schemasOf(context.extension.packageJSON), builds),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     ...(Object.keys(VIEWS) as ViewName[]).map((view) =>

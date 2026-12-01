@@ -232,3 +232,49 @@ fn the_watch_list_can_be_read_again() {
     assert_eq!(watches[0].expression, "iCount");
     assert_eq!(rig.finish(), Ok(()));
 }
+
+// The AVM breaks a row into lines of at most 400 bytes, counted from the start of the row in the
+// code page of the session, and counts again after each break (observed on 12.8.9: a 410-letter
+// value of two-byte characters was cut after 187 and after 387 letters, a row of ASCII after 372
+// letters of the value).
+fn wrapped_at_400_bytes(row: &str) -> String {
+    let mut out = String::new();
+    let mut line_bytes = 0;
+    for character in row.chars() {
+        if line_bytes + character.len_utf8() > 400 {
+            out.push('\n');
+            line_bytes = 0;
+        }
+        out.push(character);
+        line_bytes += character.len_utf8();
+    }
+    out
+}
+
+#[test]
+fn a_row_that_the_avm_wraps_every_400_bytes_reads_back_whole() {
+    let text = format!("{}€{}", "é".repeat(399), "ü".repeat(10));
+    let counted = format!("\u{12}{}\"{text}\"", text.chars().count() + 2);
+    let row = format!("cU;CHARACTER;?;V;0;RW;{counted};");
+    let wire = wrapped_at_400_bytes(&row);
+    assert!(wire.contains('\n'), "the test row must be wrapped");
+    let frame = format!("MSG_VARIABLES;\n{wire}\ncZ;CHARACTER;?;V;0;RW;\u{12}5\"end\";\n");
+    let (mut rig, _) = Rig::started(vec![expect("list variables"), send(&[&frame])]);
+    let rows = must(rig.client.variables());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].value, Value::Text(text));
+    assert_eq!(rows[1].value, Value::Text("end".to_owned()));
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_tilde_and_a_quote_in_a_value_are_not_escaped_by_the_avm() {
+    // Observed: the text `x`, a line feed, `y~z"q"` came as `x~ny~z"q"`.
+    let (mut rig, _) = Rig::started(vec![
+        expect("list variables"),
+        send(&["MSG_VARIABLES;\ncNl;CHARACTER;?;V;0;RW;\u{12}11\"x~ny~z\"q\"\";\n"]),
+    ]);
+    let rows = must(rig.client.variables());
+    assert_eq!(rows[0].value, Value::Text("x\ny~z\"q\"".to_owned()));
+    assert_eq!(rig.finish(), Ok(()));
+}

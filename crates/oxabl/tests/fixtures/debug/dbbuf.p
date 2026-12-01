@@ -1,0 +1,5 @@
+DEFINE BUFFER bFile FOR DICTDB._File.
+DEFINE VARIABLE cName AS CHARACTER NO-UNDO.
+FIND FIRST bFile WHERE bFile._File-Name = "_File" NO-LOCK NO-ERROR.
+IF AVAILABLE bFile THEN cName = bFile._File-Name.
+MESSAGE "db done" cName.

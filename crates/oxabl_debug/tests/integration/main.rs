@@ -6,6 +6,7 @@ mod commands;
 mod errors;
 mod exit;
 mod fake_avm;
+mod frames;
 mod framing;
 mod replies;
 mod rig;

@@ -92,6 +92,31 @@ pub struct DisconnectArguments {
     pub terminate_debuggee: Option<bool>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScopesArguments {
+    pub frame_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VariablesArguments {
+    pub variables_reference: i64,
+    /// `indexed` or `named`.
+    pub filter: Option<String>,
+    pub start: Option<u64>,
+    pub count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EvaluateArguments {
+    pub expression: String,
+    pub frame_id: Option<i64>,
+    /// `watch`, `hover`, `repl`, `clipboard` or `variables`: every context reads in the same way.
+    pub context: Option<String>,
+}
+
 /// Reads the arguments of a request. A request with no arguments gets the defaults.
 ///
 /// # Errors
