@@ -7,6 +7,7 @@
 import * as cp from "node:child_process";
 import * as path from "node:path";
 
+import { parsePasoeAgent, readPasoeArgs, type PasoeAgent, type PasoeConfig } from "./debugModel";
 import { launchError, parseLaunch, type Launch } from "./runModel";
 
 export interface CliOutput {
@@ -57,6 +58,25 @@ export async function supportsDebugAdapter(binary: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Whether `binary` can read the agent of a PASOE instance (`oxabl debug-adapter --read-pasoe`). */
+export async function supportsReadPasoe(binary: string): Promise<boolean> {
+  try {
+    return (await runCli(binary, ["debug-adapter", "--help"], 15_000)).stdout.includes("--read-pasoe");
+  } catch {
+    return false;
+  }
+}
+
+/** The agent of a PASOE instance as the binary reads it, or why it cannot. The instance is only read. */
+export async function readPasoe(binary: string, pasoe: PasoeConfig): Promise<{ agent?: PasoeAgent; error?: string }> {
+  try {
+    const agent = parsePasoeAgent((await runCli(binary, readPasoeArgs(pasoe), 15_000)).stdout);
+    return agent ? { agent } : { error: "oxabl gave an answer about the PASOE instance that the extension does not know. Update the extension." };
+  } catch (err) {
+    return { error: (err instanceof Error ? err.message : String(err)).replace(/^oxabl debug-adapter: /, "") };
   }
 }
 

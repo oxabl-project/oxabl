@@ -94,6 +94,16 @@ pub fn wrapper_name(avm_path: &str) -> String {
 ///
 /// The text that says what is wrong with the arguments, or why the directory was not made.
 pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
+    plan_with(arguments, &[])
+}
+
+/// As `plan`, with `startup` (the words of an agent's startup parameters) after the command and
+/// before `-debugReady`. The words are never read as placeholders.
+///
+/// # Errors
+///
+/// As `plan`.
+pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan, String> {
     let target = target_of(arguments)?;
     let host = arguments
         .host
@@ -124,6 +134,7 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
         .terminate_command
         .clone()
         .or_else(|| default_terminate_command(&argv));
+    argv.extend(startup.iter().cloned());
     argv.extend([
         "-debugReady".to_string(),
         port.to_string(),
@@ -299,7 +310,7 @@ fn make_private_directory(directory: &Path) -> io::Result<()> {
 // Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
 // holding the open.
 #[cfg(unix)]
-fn open_for_check(path: &Path) -> io::Result<File> {
+pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     OpenOptions::new()
@@ -309,7 +320,7 @@ fn open_for_check(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(not(unix))]
-fn open_for_check(path: &Path) -> io::Result<File> {
+pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(io::Error::other("a link"));
     }
