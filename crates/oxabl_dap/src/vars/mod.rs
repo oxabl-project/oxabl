@@ -11,6 +11,7 @@
 //! variables, a value of `VALUE_CHARS_MAX` characters, `WATCHES_MAX` different watch expressions,
 //! and the frame limit of the client for what the AVM sends.
 
+mod condition;
 mod expr;
 pub mod format;
 mod handlers;
@@ -19,6 +20,7 @@ mod read;
 #[cfg(test)]
 mod scripted;
 
+pub use condition::FrameScope;
 pub use expr::{EXPRESSION_CHARS_MAX, validate};
 pub use item::{Element, Expand, Item, items_of_reply};
 pub use read::{FrameData, Watches};

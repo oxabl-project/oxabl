@@ -7,10 +7,15 @@ use oxabl_debug::{Event, Resume, SessionError, State, Stop};
 use serde_json::{Value, json};
 
 use crate::adapter::{Adapter, Over, Phase};
-use crate::args::{self, SetBreakpointsArguments, SourceArguments, StackTraceArguments};
+use crate::args::{
+    self, SetBreakpointsArguments, SourceArguments, SourceBreakpoint, StackTraceArguments,
+};
 use crate::book::Line;
+use crate::rules::Rule;
 use crate::session::{RanBecause, Session};
 use crate::stops;
+
+const CLASS_READ: &str = "A condition or a log message that reads a value is not set in a class file: the AVM runs the getter of every property of an object when it lists the variables of a method, and the adapter never runs program code to decide a stop. Use a hit count, or a message with no {value}, or set the breakpoint in a procedure.";
 
 const NO_SESSION: &str = "no debug session: send launch or attach first";
 
@@ -53,6 +58,36 @@ fn line_count(path: &str) -> Option<u32> {
     u32::try_from(newlines + usize::from(open_last)).ok()
 }
 
+// What the editor asked for on one line: the rule of the breakpoint, checked, or the reason that
+// the line is not set.
+fn line_of(path: &str, point: &SourceBreakpoint, count: Option<u32>) -> Line {
+    let number = point.line;
+    let rule = Rule::parse(
+        point.condition.as_deref(),
+        point.hit_condition.as_deref(),
+        point.log_message.as_deref(),
+    );
+    let (rule, refusal) = match rule {
+        Err(reason) => (None, Some(reason)),
+        Ok(Some(rule)) if rule.reads() && is_class_file(path) => {
+            (None, Some(CLASS_READ.to_string()))
+        }
+        Ok(rule) => (rule, None),
+    };
+    let past = count
+        .filter(|&count| number > count)
+        .map(|count| format!("Line {number} is past the end of the file ({count} lines)."));
+    Line {
+        number,
+        refusal: refusal.or(past),
+        rule,
+    }
+}
+
+fn is_class_file(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".cls")
+}
+
 impl<W: Write> Adapter<W> {
     // The session, or the reason there is none.
     pub(crate) fn session(&mut self) -> Result<&mut Session, String> {
@@ -83,28 +118,23 @@ impl<W: Write> Adapter<W> {
     pub fn set_breakpoints(&mut self, arguments: &Value) -> Result<Value, String> {
         let arguments: SetBreakpointsArguments = args::read(arguments)?;
         let path = arguments.source.path.ok_or("source.path is missing")?;
-        let numbers: Vec<u32> = match (arguments.breakpoints, arguments.lines) {
-            (Some(list), _) => list.into_iter().map(|point| point.line).collect(),
-            (None, Some(lines)) => lines,
+        let asked: Vec<SourceBreakpoint> = match (arguments.breakpoints, arguments.lines) {
+            (Some(list), _) => list,
+            (None, Some(lines)) => lines.into_iter().map(SourceBreakpoint::at).collect(),
             (None, None) => Vec::new(),
         };
         let session = self.session()?;
         // A line that the AVM cannot take is not sent: the AVM moves a line past the end of an
         // include to a line of the unit, and says nothing.
         let remote = session.sources.paths().to_remote(&path);
-        let count = match (&remote, numbers.is_empty()) {
+        let count = match (&remote, asked.is_empty()) {
             (Ok(_), false) => line_count(&path),
             _ => None,
         };
         let extent = count;
-        let lines: Vec<Line> = numbers
-            .into_iter()
-            .map(|number| Line {
-                number,
-                refusal: count.filter(|&count| number > count).map(|count| {
-                    format!("Line {number} is past the end of the file ({count} lines).")
-                }),
-            })
+        let lines: Vec<Line> = asked
+            .iter()
+            .map(|point| line_of(&path, point, count))
             .collect();
         let before = session.book.clone();
         session.book.set_file(&path, remote, lines, extent)?;
@@ -245,7 +275,9 @@ impl<W: Write> Adapter<W> {
             }
             return;
         }
-        let reason = stops::reason(stop, false, session.pause_requested, session.ran_because);
+        let paused = session.pause_requested;
+        let ran = session.ran_because;
+        let reason = stops::reason(stop, false, paused, ran);
         session.pause_requested = false;
         session.vars.clear();
         let mut in_debug_list = false;
@@ -258,6 +290,21 @@ impl<W: Write> Adapter<W> {
                 }
             }
         }
+        // A step, a pause and a stop in r-code are shown: the rules decide only the stops of a
+        // program that runs on its own.
+        let by_rules =
+            reason == "breakpoint" && !in_debug_list && !paused && ran == RanBecause::Continue;
+        if by_rules {
+            match self.apply_rules(stop) {
+                Some(true) => {}
+                Some(false) | None => return,
+            }
+        }
+        self.show_stop(stop, reason, in_debug_list);
+    }
+
+    // The editor is told about a stop.
+    fn show_stop(&mut self, stop: &Stop, reason: &str, in_debug_list: bool) {
         let Phase::Debugging(session) = &mut self.phase else {
             return;
         };
@@ -276,20 +323,53 @@ impl<W: Write> Adapter<W> {
             );
             self.out.output("console", &note);
         }
-        let Phase::Debugging(session) = &mut self.phase else {
-            return;
-        };
-        let changes = session.book.changes(session.client.breakpoints());
-        for view in changes {
-            self.out.event(
-                "breakpoint",
-                json!({"reason": "changed", "breakpoint": view.to_json()}),
-            );
-        }
+        self.report_breakpoint_changes();
         self.out.event(
             "stopped",
             json!({"reason": reason, "threadId": 1, "allThreadsStopped": true}),
         );
+    }
+
+    // Decides a stop on a breakpoint by the rules of the breakpoints that it may belong to.
+    // `Some(true)` shows it. `Some(false)` runs the program on: the stop was no one's. `None`:
+    // the session ended.
+    fn apply_rules(&mut self, stop: &Stop) -> Option<bool> {
+        let Phase::Debugging(session) = &mut self.phase else {
+            return None;
+        };
+        let at = session.book.at_stop(
+            session.client.breakpoints(),
+            &stop.listing.file,
+            stop.listing.stopped_line,
+        );
+        if at.is_empty() {
+            return Some(true);
+        }
+        let decided = crate::stop_rules::decide(session, &at);
+        for (path, line, text) in &decided.logs {
+            self.out
+                .output_at("console", &format!("{text}\n"), path, *line);
+        }
+        for note in &decided.notes {
+            self.out.output("console", &format!("{note}\n"));
+        }
+        if let Some(error) = decided.failure {
+            self.fail(error);
+            return None;
+        }
+        if decided.show {
+            return Some(true);
+        }
+        // The breakpoints that this stop confirmed are told before the program runs on.
+        self.report_breakpoint_changes();
+        let Phase::Debugging(session) = &mut self.phase else {
+            return None;
+        };
+        if let Err(error) = session.client.resume(Resume::Continue) {
+            self.fail(error);
+            return None;
+        }
+        Some(false)
     }
 
     fn report_breakpoint_changes(&mut self) {

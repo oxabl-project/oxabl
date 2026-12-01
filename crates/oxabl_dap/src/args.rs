@@ -137,8 +137,31 @@ pub struct SourceArguments {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SourceBreakpoint {
     pub line: u32,
+    /// A condition in the adapter's own small language. It is never sent to the AVM.
+    #[serde(default)]
+    pub condition: Option<String>,
+    /// `= n`, `>= n` or `% n`.
+    #[serde(default)]
+    pub hit_condition: Option<String>,
+    /// A message with `{expression}` parts. A breakpoint with one logs and never stops.
+    #[serde(default)]
+    pub log_message: Option<String>,
+}
+
+impl SourceBreakpoint {
+    /// A breakpoint with no rule, as the old `lines` form has.
+    #[must_use]
+    pub fn at(line: u32) -> SourceBreakpoint {
+        SourceBreakpoint {
+            line,
+            condition: None,
+            hit_condition: None,
+            log_message: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use common::dap::{Dap, copy_tree, frame};
 use common::include_cases as inc;
+use common::rule_cases as rules;
 use common::variable_cases as cases;
 use serde_json::{Value, json};
 
@@ -1134,5 +1135,164 @@ fn a_frame_in_a_file_outside_the_path_map_has_a_reference_that_says_why() {
         body["stackFrames"][1]["source"]["path"],
         editor.path("inc_a.p")
     );
+    dap.disconnect();
+}
+
+// ---- Conditions, hit counts and log messages ----
+//
+// The cases are those of `debug_rules_cli.rs`. A condition, a hit count or a log message never
+// runs program code: the cases with a counting getter run here too, so that a read that ran the
+// getter of a property shows in the count.
+
+/// A launched session of `program`, run through a case of `common/rule_cases.rs`.
+fn rule_case(program: &str, case: fn(&mut Dap, rules::Paths)) {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm(program)}));
+    case(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_stops_only_where_it_holds() {
+    rule_case(rules::PROGRAM, rules::a_condition_stops_only_where_it_holds);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_reads_parameters_fields_items_and_decimals() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_condition_reads_parameters_fields_items_and_decimals,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_stops_on_the_hits_that_it_names() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_stops_on_the_hits_that_it_names,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_counts_only_the_hits_that_pass_the_condition() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_counts_only_the_hits_that_pass_the_condition,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_unknown_value_in_a_condition() {
+    rule_case(rules::PROGRAM, rules::the_unknown_value_in_a_condition);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_logpoint_writes_its_message_and_never_stops() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_logpoint_writes_its_message_and_never_stops,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_that_cannot_be_read_stops_and_says_why() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_condition_that_cannot_be_read_stops_and_says_why,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_text_that_is_not_read_is_not_set() {
+    rule_case(rules::PROGRAM, rules::a_text_that_is_not_read_is_not_set);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_goes_on_when_the_set_is_sent_again_and_restarts_when_the_rule_changes() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_goes_on_when_the_set_is_sent_again_and_restarts_when_the_rule_changes,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_in_a_procedure_frame_runs_no_getter() {
+    rule_case(
+        rules::GETTER,
+        rules::a_condition_in_a_procedure_frame_runs_no_getter,
+    );
+}
+
+// The AVM names the title of such an include by the class, so its breakpoint is `Unclear`: the
+// stop is shown with a note, and the count of the getter shows that nothing listed the frame.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_rule_in_the_include_of_a_method_is_not_applied_and_runs_no_getter() {
+    rule_case(
+        rules::INCLUDE,
+        rules::a_rule_in_the_include_of_a_method_is_not_applied_and_runs_no_getter,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_value_is_not_read_in_a_class_file() {
+    rule_case(rules::GETTER, rules::a_value_is_not_read_in_a_class_file);
+}
+
+// What the adapter's own evaluation assumes of ABL, asked of ABL itself: the program stores the
+// result of each comparison in a variable, and the case reads the variables at the last line. A
+// difference between these values and `rules::eval` is a fact about the AVM that the fake cannot
+// give.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_comparisons_that_the_adapter_evaluates_are_those_of_abl() {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("semantics.p")}));
+    let set = dap.set_breakpoints(&setup.avm("semantics.p"), &[25]);
+    assert_eq!(set[0]["verified"], true, "{set}");
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    // The name of the variable, then the value that the adapter's rules give for the same text.
+    for (name, expected) in [
+        // `cTag` is "Beta  ": a different case and trailing blanks are equal.
+        ("lEqCase", "yes"),
+        // `? = ?` holds, and a known value is not equal to `?`.
+        ("lEqNull", "yes"),
+        ("lEqKnown", "no"),
+        ("lNeKnown", "yes"),
+        // An order with `?` is unknown, and `NOT` of unknown is unknown.
+        ("lLtNull", "?"),
+        ("lNotLt", "?"),
+        // `false AND ?` is false and `true OR ?` is true, with the unknown on the left too.
+        ("lAndFalse", "no"),
+        ("lOrTrue", "yes"),
+        // `2.5` and `2.50` are one number.
+        ("lDecimal", "yes"),
+        ("lNullNull", "yes"),
+    ] {
+        assert_eq!(rules::value(&mut dap, name), expected, "{name}");
+    }
     dap.disconnect();
 }

@@ -223,13 +223,13 @@ impl FrameData {
             .find(|variable| variable.name.eq_ignore_ascii_case(name))
     }
 
-    fn parameter(&self, name: &str) -> Option<&Parameter> {
+    pub(super) fn parameter(&self, name: &str) -> Option<&Parameter> {
         self.parameters
             .iter()
             .find(|parameter| parameter.name.eq_ignore_ascii_case(name))
     }
 
-    fn variable(&self, name: &str) -> Option<&Variable> {
+    pub(super) fn variable(&self, name: &str) -> Option<&Variable> {
         self.variables
             .iter()
             .find(|variable| variable.name.eq_ignore_ascii_case(name))
@@ -254,7 +254,7 @@ impl FrameData {
         }
     }
 
-    fn is_buffer(&self, name: &str) -> bool {
+    pub(super) fn is_buffer(&self, name: &str) -> bool {
         let named = |rows: &[NamedKind]| rows.iter().any(|row| row.name.eq_ignore_ascii_case(name));
         named(&self.buffers)
             || named(&self.temp_tables)
