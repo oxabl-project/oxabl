@@ -38,11 +38,13 @@ use oxabl_workspace::is_include_fragment;
 
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
 
+mod doc_entry;
 mod folding;
 pub(crate) mod hover;
 mod semantic;
 mod signature;
 
+pub use doc_entry::{DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind};
 pub use hover::Hover;
 pub use semantic::{SemanticKind, SemanticModifiers, SemanticToken};
 pub use signature::{

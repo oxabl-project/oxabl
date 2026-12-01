@@ -608,6 +608,10 @@ hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
 job then builds that tag and uploads. A manual run without `tag` uploads
 nothing, and a new push does not create the release again.
 
+## Documentation view
+
+The view of the Progress documentation (tree, search, page at the cursor, message numbers, cache, offline) has its own document: `docs/design/documentation-view.md`.
+
 ## Compile views
 
 Six commands compile the active ABL file through the language server and the

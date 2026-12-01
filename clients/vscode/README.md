@@ -519,6 +519,20 @@ managed. Otherwise one message says that it needs a newer oxabl.
 
 Only Linux x86_64 binaries are released.
 
+## Documentation view
+
+The extension reads the Progress documentation for you, in the editor. It sends a request to the Progress documentation site only when you open a page, a table of contents or a search, as a browser does. It never fetches pages ahead, and it ships no page. A page that you open is saved on your machine, in the extension's storage, and nowhere else.
+
+- **At the cursor.** Put the cursor on a keyword, a built-in function, a system handle, an attribute or method of a handle, a built-in class, or a member of a built-in class, and press `Shift+F1` (or use **oxabl: Open Documentation at Cursor**, also in the editor context menu). The language server says what the name is, so the page is the one for that name, not for the word. A name of your own code has no page.
+- **The right version.** The page comes from the documentation of the OpenEdge version of the project: `proversion` of `[workspace.preprocessor]` in `oxabl.toml`. **oxabl: Switch Documentation Version** or `oxabl.docs.version` picks another one. A page that the version does not have says so and offers the nearest versions.
+- **The tree.** The **ABL Documentation** view in the Explorer shows the table of contents of the version, once you load it. It reads the saved copy and sends nothing.
+- **Search.** **oxabl: Search the Documentation** finds a keyword, a class, a member or a message number as you type, with one typo allowed, from the saved table of contents. It works offline once the table is saved.
+- **Compiler messages.** For a problem from **oxabl: Check Syntax with the Compiler** that has a message number, the quick fix **Open the documentation for message N** looks for the number in the table of contents of the version. Progress documents the messages in a manual that its API does not serve, so there is usually no page: the view then says so and offers the search.
+- **Offline.** A saved page shows with a note when the site cannot be reached. A page that is not saved says that the view is offline and keeps a link to the website.
+- **The cache.** A saved page is requested again after `oxabl.docs.cacheDays` days. The cache holds at most 64 MiB. **oxabl: Clear the Documentation Cache** empties it.
+
+The page is shown with no script from the page: the view allows only its own script and writes only safe tags. See `docs/design/documentation-view.md` in the repository.
+
 ## Coding agents
 
 The command **oxabl: Install agent skill** runs `oxabl skill install` with the oxabl binary that the extension uses. It installs the skill for your user, not for a project: one copy in `${XDG_DATA_HOME:-~/.local/share}/oxabl/skills/oxabl/`, linked from `~/.agents/skills/oxabl` and `~/.claude/skills/oxabl`, so coding agents know how to run `oxabl check`, `format`, `build` and the other commands in every project. A message shows the path and state of the store and of each link, or the error. The extension never installs the skill by itself and asks no question. An entry that oxabl did not install is not replaced; run `oxabl skill install --force` in a terminal to move it to `~/.local/share/oxabl/skill-backups/` (outside the skills folders) and install. The command needs an oxabl with `oxabl skill` (6.1.0 or newer).
@@ -741,6 +755,10 @@ itself once a day when you run it.
 | `oxabl.inlayHints.scope` | `true` | Show where a raised buffer scope starts and ends. |
 | `oxabl.inlayHints.transactions` | `true` | Show where an implicit transaction starts and ends. |
 | `oxabl.inlayHints.parameters` | `false` | Show the name of the parameter before each argument of a call that resolves to one declaration. |
+
+| `oxabl.docs.enable` | `true` | Show the ABL Documentation view in the Explorer. The commands work with it off. |
+| `oxabl.docs.version` | `auto` | The OpenEdge version of the documentation: `auto` (the `proversion` of the project), `12.2`, `12.8` or `13`. |
+| `oxabl.docs.cacheDays` | `30` | Days before a saved page or table of contents is requested again. |
 
 Lint and style rules are not VS Code settings. They live in `oxabl.toml`.
 
