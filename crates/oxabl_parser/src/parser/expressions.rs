@@ -922,7 +922,9 @@ impl Parser<'_> {
         let class =
             if Self::can_be_identifier(self.peek().kind) && self.check_at(1, Kind::LeftParen) {
                 let id = self.parse_identifier()?;
-                self.expr(ExpressionKind::Identifier(id))
+                // An inner operand: no funnel stamps it.
+                let (lo, hi) = (id.span.start, id.span.end);
+                self.spanned_expr(lo, hi, ExpressionKind::Identifier(id))
             } else {
                 self.nested(Self::parse_primary)?
             };

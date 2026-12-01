@@ -53,3 +53,26 @@ fn the_name_in_an_accumulate_is_highlighted_where_it_is_written() {
     );
     assert_eq!(spans_at(used + 1), [declared, used], "from the use");
 }
+
+#[test]
+fn the_class_name_of_a_dynamic_new_is_highlighted_where_it_is_written() {
+    let source = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nDEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = DYNAMIC-NEW c ().\n";
+    let declared = source.find(" c ").unwrap() as u32 + 1;
+    let used = source.rfind(" c ").unwrap() as u32 + 1;
+    let found = highlights_everywhere(source);
+    let spans_at = |at: u32| -> Vec<u32> {
+        found
+            .iter()
+            .filter(|(offset, _)| *offset == at)
+            .map(|(_, highlight)| highlight.span.start)
+            .collect()
+    };
+    for (at, highlight) in &found {
+        assert!(
+            highlight.span.start < highlight.span.end,
+            "{at}: {highlight:?}"
+        );
+    }
+    assert_eq!(spans_at(declared), [declared, used], "from the declaration");
+    assert_eq!(spans_at(used), [declared, used], "from the use");
+}

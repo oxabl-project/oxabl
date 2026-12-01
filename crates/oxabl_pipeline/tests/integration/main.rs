@@ -19,6 +19,7 @@ mod highlight_cost;
 mod highlight_spans;
 mod include_escaped_brace;
 mod include_origin;
+mod navigate_findings;
 mod observations;
 mod outline;
 mod outline_includes;
