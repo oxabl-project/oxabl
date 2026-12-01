@@ -6,13 +6,19 @@
 //! once, each on a thread that ends when the queue is empty. A request never
 //! waits for a job: with no base it makes its own, as before. A job that starts
 //! after that base exists, or after the document closed or the configuration
-//! changed, makes nothing.
+//! changed, makes nothing. A text over [`MAX_PREWARM_BYTES`] gets no job, and
+//! the bases that no request has read are kept for the newest
+//! [`MAX_UNREAD`] documents only (`Bases::store_refreshed`).
+//!
+//! A running job holds its own claim on the slot (`Slot::prewarming`), not the
+//! refresh claim, so a request that finds a stale base can still start a
+//! refresh. The claim ends in a drop guard: a panic cannot leave it held.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use super::{BASE_SITE, BaseKey, Bases, build_and_store, make_own_base};
+use super::{BASE_SITE, BaseKey, Bases, ClaimGuard, build_and_store, make_own_base};
 use crate::db::AnalysisConfig;
 
 /// The hold-marker site of a prewarm job, for the tests that show a request
@@ -24,6 +30,20 @@ const MAX_RUNNING: usize = 2;
 
 /// The most jobs that wait.
 const MAX_QUEUED: usize = 8;
+
+/// The most documents whose base no request has read that keep it, the newest
+/// opened first. A base of about 10 MB per 10,000 lines would otherwise stay
+/// for each open document, used or not.
+pub(super) const MAX_UNREAD: usize = 4;
+
+/// The longest text that gets a job. An analysis costs about 10 ms for each
+/// 1,000 lines in a release build, so this keeps one job near a second of CPU
+/// (`docs/design/completion.md`, "The first base"). A larger document gets its
+/// base from its first request.
+pub const MAX_PREWARM_BYTES: usize = 1 << 20;
+
+const _: () = assert!(MAX_RUNNING >= 1 && MAX_RUNNING <= MAX_QUEUED);
+const _: () = assert!(MAX_UNREAD >= 1 && MAX_UNREAD <= MAX_QUEUED);
 
 /// The inputs of the base of one document, copied from the client's thread.
 pub struct PrewarmJob {
@@ -64,6 +84,8 @@ impl Prewarm {
         if state.queue.len() > MAX_QUEUED {
             state.queue.pop_front();
         }
+        assert!(state.queue.len() <= MAX_QUEUED);
+        assert!(state.running <= MAX_RUNNING);
         if state.running < MAX_RUNNING {
             state.running += 1;
             return true;
@@ -76,13 +98,22 @@ impl Prewarm {
         let mut state = self.state();
         let job = state.queue.pop_back();
         if job.is_none() {
+            assert!(state.running > 0, "a worker that is not counted asked");
             state.running -= 1;
         }
+        assert!(state.running <= MAX_RUNNING);
         job
     }
 
     fn worker_failed(&self) {
-        self.state().running -= 1;
+        let mut state = self.state();
+        assert!(state.running > 0, "a worker that is not counted failed");
+        state.running -= 1;
+    }
+
+    /// Drop every waiting job: the slots they would store into are gone.
+    pub(super) fn clear(&self) {
+        self.state().queue.clear();
     }
 
     /// Drop the waiting jobs of `document`.
@@ -94,10 +125,15 @@ impl Prewarm {
 }
 
 impl Bases {
-    /// Make the base of a document that just opened, in the background.
+    /// Make the base of a document that just opened, in the background. A
+    /// text over [`MAX_PREWARM_BYTES`] gets none.
     pub fn prewarm(self: &Arc<Self>, job: PrewarmJob) {
+        if job.text.len() > MAX_PREWARM_BYTES {
+            return;
+        }
         // The slot is what a finished job stores into: a close removes it.
-        self.slots().entry(job.key.clone()).or_default();
+        let opened = self.next_id();
+        self.slots().entry(job.key.clone()).or_default().opened = opened;
         if !self.prewarm.submit(job) {
             return;
         }
@@ -106,9 +142,11 @@ impl Bases {
             .name("oxabl-completion-prewarm".to_string())
             .spawn(move || {
                 while let Some(job) = bases.prewarm.next() {
-                    // A panic of one job must not end the worker, and the job has
-                    // no one to tell.
-                    oxabl_common::catch_panic(|| run(&bases, job)).ok();
+                    // A panic of one job must not end the worker. No client
+                    // waits for the job, so the log is the only report.
+                    if let Err(panic) = oxabl_common::catch_panic(|| run(&bases, job)) {
+                        crate::stderr::log(&format!("oxabl: a completion prewarm failed: {panic}"));
+                    }
                 }
             });
         if spawned.is_err() {
@@ -133,29 +171,33 @@ fn run(bases: &Arc<Bases>, job: PrewarmJob) {
         generation,
         callees,
     } = job;
-    let Some(token) = bases.claim_refresh(&key) else {
+    let Some(token) = bases.claim_prewarm(&key) else {
         return;
     };
+    let _claim = ClaimGuard::new(bases, &key, token);
     oxabl_common::hold_if_injected(BASE_SITE, &text);
     oxabl_common::hold_if_injected(PREWARM_SITE, &text);
-    // A request that came meanwhile made its own base.
-    if bases.newest(&key, generation).is_some() {
-        bases.end_refresh(&key, token);
-        report(&text, "not needed");
+    oxabl_common::panic_if_injected(PREWARM_SITE, &text);
+    // A request that came meanwhile made its own base, or the base would not
+    // stay: newer documents hold the places of the unread bases.
+    if bases.newest(&key, generation).is_some() || bases.outranked(&key) {
+        report(&text, "not needed", &key.document);
         return;
     }
     build_and_store(bases, &key, token, callees, {
         let text = Arc::clone(&text);
         move |id| make_own_base(&config, &path, text, id, generation)
     });
-    report(&text, "made");
+    report(&text, "made", &key.document);
 }
 
 /// Tell a test that asks for it (`OXABL-TEST-COUNT:completion.prewarm`) how a
-/// job ended.
-fn report(text: &str, outcome: &str) {
+/// job ended, or that the base of `document` was dropped.
+pub(super) fn report(text: &str, outcome: &str, document: &str) {
     if oxabl_common::count_requested(PREWARM_SITE, text) {
-        eprintln!("oxabl-test: completion base prewarm {outcome}");
+        crate::stderr::log(&format!(
+            "oxabl-test: completion base prewarm {outcome} {document}"
+        ));
     }
 }
 
@@ -220,5 +262,27 @@ mod tests {
         assert!(prewarm.next().is_some());
         assert!(prewarm.next().is_none());
         assert!(prewarm.submit(job("b")), "a new worker may start");
+    }
+
+    #[test]
+    #[should_panic(expected = "not counted")]
+    fn a_worker_that_was_never_counted_cannot_fail() {
+        Prewarm::default().worker_failed();
+    }
+
+    #[test]
+    #[should_panic(expected = "not counted")]
+    fn a_worker_that_was_never_counted_cannot_ask_for_a_job() {
+        Prewarm::default().next();
+    }
+
+    #[test]
+    fn a_clear_of_the_bases_drops_every_waiting_job() {
+        let bases = Bases::default();
+        bases.prewarm.submit(job("a"));
+        bases.prewarm.submit(job("b"));
+        bases.prewarm.submit(job("c"));
+        bases.clear();
+        assert!(documents(&bases.prewarm).is_empty());
     }
 }

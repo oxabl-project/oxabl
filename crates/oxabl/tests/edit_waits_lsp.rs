@@ -10,6 +10,11 @@
 //! after the open or the edit of the large one. The files are real code and no
 //! test marker holds an analysis, because only the real analysis shows whether
 //! it stops soon enough.
+//!
+//! Each test runs twice: with a client that never completes, and with one that
+//! declares `textDocument.completion`. That client's open also starts the first
+//! completion base of the file in the background, an analysis that no edit
+//! stops, and the file is then the largest that gets one (`MAX_PREWARM_BYTES`).
 
 #![cfg(unix)]
 
@@ -28,6 +33,13 @@ use session::{Session, file_uri};
 /// three seconds to analyse in a test build.
 const PROCEDURES: usize = 8000;
 
+/// The procedures of the large file for a client that completes: about 32,000
+/// lines, just under the largest text that gets a first completion base.
+const PROCEDURES_UNDER_THE_LIMIT: usize = 1900;
+
+/// The prewarm limit of the daemon (`oxabl_daemon::completion::MAX_PREWARM_BYTES`).
+const PREWARM_LIMIT: usize = 1 << 20;
+
 /// The longest a request for another file may take. The analysis of the large
 /// file takes several times as long, so a request that waits for it fails. A
 /// request after the open alone takes a third of this to read the large text.
@@ -41,9 +53,19 @@ const SMALL: &str = "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n";
 
 const INCLUDE: &str = "DEFINE VARIABLE shared-v AS INTEGER NO-UNDO.\n";
 
-fn large_source(tail: &str) -> String {
-    let mut text = String::from("{inc.i}\n");
-    text.extend((0..PROCEDURES).map(|i| {
+/// The large file. For a client that completes it is smaller, and carries the
+/// marker that makes the daemon log the end of the background job.
+fn large_source(completes: bool, tail: &str) -> String {
+    let (head, procedures) = if completes {
+        (
+            "/* OXABL-TEST-COUNT:completion.prewarm */\n{inc.i}\n",
+            PROCEDURES_UNDER_THE_LIMIT,
+        )
+    } else {
+        ("{inc.i}\n", PROCEDURES)
+    };
+    let mut text = String::from(head);
+    text.extend((0..procedures).map(|i| {
         format!(
             "DEFINE VARIABLE v{i} AS INTEGER NO-UNDO.\n\
                  DEFINE VARIABLE c{i} AS CHARACTER NO-UNDO.\n\
@@ -64,6 +86,9 @@ fn large_source(tail: &str) -> String {
         )
     }));
     text.push_str(tail);
+    if completes {
+        assert!(text.len() <= PREWARM_LIMIT, "the file is {}", text.len());
+    }
     text
 }
 
@@ -72,11 +97,17 @@ struct Setup {
     session: Session,
     big: PathBuf,
     small: PathBuf,
+    completes: bool,
+}
+
+/// The capabilities of a client that declares completion.
+fn completing() -> serde_json::Value {
+    json!({"textDocument": {"completion": {}}})
 }
 
 /// A session with `small.p` open and answered, and `big.p` and `inc.i`
 /// written but not open.
-fn setup() -> Setup {
+fn setup(completes: bool) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::write(
@@ -86,10 +117,14 @@ fn setup() -> Setup {
     .unwrap();
     let big = root.join("big.p");
     let small = root.join("small.p");
-    std::fs::write(&big, large_source("")).unwrap();
+    std::fs::write(&big, large_source(completes, "")).unwrap();
     std::fs::write(root.join("inc.i"), INCLUDE).unwrap();
     std::fs::write(&small, SMALL).unwrap();
-    let mut session = Session::start(root);
+    let mut session = if completes {
+        Session::start_with(root, completing())
+    } else {
+        Session::start(root)
+    };
     session.open(&small, SMALL);
     probe(&mut session, &small);
     Setup {
@@ -97,6 +132,7 @@ fn setup() -> Setup {
         session,
         big,
         small,
+        completes,
     }
 }
 
@@ -132,14 +168,34 @@ fn append(session: &mut Session, file: &Path, version: u32, line: usize, text: &
 
 /// Open `big.p` and wait until the server has handled the open and started to
 /// analyse it. Returns the number of its last line.
-fn open_big(session: &mut Session, big: &Path, small: &Path) -> usize {
-    let text = large_source("");
+fn open_big(session: &mut Session, big: &Path, small: &Path, completes: bool) -> usize {
+    let text = large_source(completes, "");
     session.open(big, &text);
     // The server handles messages in order, so the answer for `small.p` says that
     // the open is done and the analysis of `big.p` runs.
     probe(session, small);
     sleep(SETTLE);
     text.lines().count()
+}
+
+/// For a client that completes: the background job of the first completion
+/// base of `big.p` ended while the test timed its requests.
+fn prewarm_ran(session: &Session, completes: bool) {
+    if !completes {
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(60);
+    while !session
+        .stderr()
+        .contains("oxabl-test: completion base prewarm made")
+    {
+        assert!(
+            Instant::now() < end,
+            "the first completion base was not made: {}",
+            session.stderr()
+        );
+        sleep(Duration::from_millis(50));
+    }
 }
 
 /// The tests time requests, and each one loads the machine with an analysis, so
@@ -156,16 +212,28 @@ fn serial() -> MutexGuard<'static, ()> {
 /// the large text depends on the machine.
 #[test]
 fn a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis() {
+    a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis_for(false);
+}
+
+#[test]
+fn a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis_when_the_client_completes()
+ {
+    a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis_for(true);
+}
+
+fn a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis_for(completes: bool) {
     let _serial = serial();
     let Setup {
         mut session,
         big,
         small,
+        completes,
         _dir,
-    } = setup();
+    } = setup(completes);
 
     let id = session.next_request_id();
-    session.open(&big, &large_source(""));
+    let started = Instant::now();
+    session.open(&big, &large_source(completes, ""));
     session.send(json!({
         "jsonrpc": "2.0", "id": id, "method": "textDocument/foldingRange",
         "params": {"textDocument": {"uri": file_uri(&small)}}
@@ -175,25 +243,45 @@ fn a_request_after_the_open_of_a_large_file_does_not_wait_for_its_analysis() {
         m["id"] == json!(id)
             || (m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri)
     });
+    let took = started.elapsed();
     assert_eq!(
         answered_first["id"],
         json!(id),
         "the diagnostics of the large file came before the answer to the next request: {}",
         answered_first["method"]
     );
+    // The open of a file that starts the first completion base does not wait
+    // for it either: it takes about a second to analyse in a test build. The
+    // time to read the text of the other file is too machine-bound to limit.
+    eprintln!("the open and the next request took {took:?}");
+    assert!(
+        !completes || took < LIMIT,
+        "the open of the large file and the next request took {took:?}"
+    );
+    prewarm_ran(&session, completes);
 }
 
 #[test]
 fn an_edit_of_a_large_file_does_not_wait_for_a_running_analysis() {
+    an_edit_of_a_large_file_does_not_wait_for_a_running_analysis_for(false);
+}
+
+#[test]
+fn an_edit_of_a_large_file_does_not_wait_for_a_running_analysis_when_the_client_completes() {
+    an_edit_of_a_large_file_does_not_wait_for_a_running_analysis_for(true);
+}
+
+fn an_edit_of_a_large_file_does_not_wait_for_a_running_analysis_for(completes: bool) {
     let _serial = serial();
     let Setup {
         mut session,
         big,
         small,
+        completes,
         _dir,
-    } = setup();
+    } = setup(completes);
 
-    let last = open_big(&mut session, &big, &small);
+    let last = open_big(&mut session, &big, &small, completes);
     // The analysis of version 1 is running. The edit makes it stale.
     append(&mut session, &big, 2, last, "MESSAGE 1.\n");
     let took = probe(&mut session, &small);
@@ -201,17 +289,29 @@ fn an_edit_of_a_large_file_does_not_wait_for_a_running_analysis() {
         took < LIMIT,
         "a request waited {took:?} for the analysis that the edit made stale"
     );
+    prewarm_ran(&session, completes);
 }
 
 #[test]
 fn an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context() {
+    an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context_for(false);
+}
+
+#[test]
+fn an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context_when_the_client_completes()
+ {
+    an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context_for(true);
+}
+
+fn an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context_for(completes: bool) {
     let _serial = serial();
     let Setup {
         mut session,
         big,
         small,
+        completes,
         _dir,
-    } = setup();
+    } = setup(completes);
 
     // `inc.i` is open and read in the context of `big.p`, so the analysis of the
     // root runs twice: for the root and for the include.
@@ -222,28 +322,39 @@ fn an_edit_of_a_root_does_not_wait_for_the_analysis_of_its_include_context() {
         json!({"textDocument": {"uri": file_uri(&include)}, "root": big}),
     );
     assert!(answer.get("error").is_none(), "{answer}");
-    let last = open_big(&mut session, &big, &small);
+    let last = open_big(&mut session, &big, &small, completes);
     append(&mut session, &big, 2, last, "MESSAGE 1.\n");
     let took = probe(&mut session, &small);
     assert!(
         took < LIMIT,
         "a request waited {took:?} for the analyses that the edit made stale"
     );
+    prewarm_ran(&session, completes);
 }
 
 /// Every write cancels every running analysis, so the edit of one file stops the
 /// analysis of another. That analysis runs again: its diagnostics are published.
 #[test]
 fn an_analysis_that_an_edit_of_another_file_stopped_runs_again() {
+    an_analysis_that_an_edit_of_another_file_stopped_runs_again_for(false);
+}
+
+#[test]
+fn an_analysis_that_an_edit_of_another_file_stopped_runs_again_when_the_client_completes() {
+    an_analysis_that_an_edit_of_another_file_stopped_runs_again_for(true);
+}
+
+fn an_analysis_that_an_edit_of_another_file_stopped_runs_again_for(completes: bool) {
     let _serial = serial();
     let Setup {
         mut session,
         big,
         small,
+        completes,
         _dir,
-    } = setup();
+    } = setup(completes);
 
-    open_big(&mut session, &big, &small);
+    open_big(&mut session, &big, &small, completes);
     append(&mut session, &small, 2, 1, "MESSAGE a.\n");
     let uri = json!(file_uri(&big));
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -255,6 +366,7 @@ fn an_analysis_that_an_edit_of_another_file_stopped_runs_again() {
         if message["method"] == "textDocument/publishDiagnostics" && message["params"]["uri"] == uri
         {
             assert_eq!(message["params"]["version"], json!(1));
+            prewarm_ran(&session, completes);
             return;
         }
     }

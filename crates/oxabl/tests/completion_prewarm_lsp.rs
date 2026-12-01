@@ -1,11 +1,18 @@
 //! The first base of a document, made in the background when it opens: the
 //! first completion request in a file of 10,000 lines answers within 100 ms,
-//! a request does not wait for a held job, at most two jobs run at once, and an
-//! edit or a close drops a job that waits (`docs/design/completion.md`, "The
-//! base"). A source with `OXABL-TEST-COUNT:completion.prewarm` makes a test
-//! build of the daemon log `oxabl-test: completion base prewarm made` (or
-//! `not needed`, when a request made the base first) as a job ends, and
-//! `OXABL-TEST-HOLD:completion.prewarm@<ms>` holds the job before it analyses.
+//! a request does not wait for a held job, at most two jobs run at once, an
+//! edit or a close drops a job that waits, a panic of a job leaves the document
+//! free to refresh, a job of a closed document keeps nothing in the document
+//! that opens again, a running job does not stop a refresh, a change of the
+//! configuration queues the open documents again, a large text gets no job, and
+//! a base that no request read stays for the newest four documents only
+//! (`docs/design/completion.md`, "The first base"). A source with
+//! `OXABL-TEST-COUNT:completion.prewarm` makes a test build of the daemon log
+//! `oxabl-test: completion base prewarm made <uri>` (or `not needed`, when a
+//! request made the base first, or `evicted`, when a newer document took its
+//! place) as a job ends, `OXABL-TEST-HOLD:completion.prewarm@<ms>` holds the job
+//! before it analyses, and `OXABL-TEST-PANIC:completion.prewarm` makes it panic
+//! after it claimed the document.
 //!
 //! All fixtures are synthetic ABL.
 
@@ -28,6 +35,7 @@ const LIMIT: Duration = Duration::from_millis(100);
 const COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
 const MADE: &str = "oxabl-test: completion base prewarm made";
 const NOT_NEEDED: &str = "oxabl-test: completion base prewarm not needed";
+const EVICTED: &str = "oxabl-test: completion base prewarm evicted";
 
 /// The marker line, 2,500 procedures of four lines, and `last`: 10,002 lines.
 fn large(marker: &str, last: &str) -> String {
@@ -59,19 +67,28 @@ fn lines_with(ws: &Ws, needle: &str) -> usize {
         .count()
 }
 
+/// Wait until the daemon has logged `count` lines with `needle`, at most
+/// `seconds`. `false` when it did not.
+fn wait_within(ws: &Ws, needle: &str, count: usize, seconds: u64) -> bool {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while lines_with(ws, needle) < count {
+        if Instant::now() >= end {
+            return false;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 /// Wait until the daemon has logged `count` lines with `needle`.
 #[track_caller]
 fn wait_for_lines(ws: &Ws, needle: &str, count: usize) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while lines_with(ws, needle) < count {
-        assert!(
-            Instant::now() < end,
-            "the daemon logged {} of {count} lines `{needle}`: {}",
-            lines_with(ws, needle),
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(50));
-    }
+    assert!(
+        wait_within(ws, needle, count, 60),
+        "the daemon logged {} of {count} lines `{needle}`: {}",
+        lines_with(ws, needle),
+        ws.session.stderr()
+    );
 }
 
 fn ask(
@@ -218,4 +235,237 @@ fn a_client_that_does_not_declare_completion_gets_no_job() {
     let mut ws = Files::config_a(Case::Upper).start();
     open(&mut ws, "a.p", &held_file(0));
     wait_for_lines(&ws, MADE, 1);
+}
+
+fn close(ws: &mut Ws, rel: &str) {
+    let uri = file_uri(&ws.path(rel));
+    ws.session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didClose",
+        "params": {"textDocument": {"uri": uri}}
+    }));
+}
+
+/// The answer for `rel` at `cursor`, asked again until it is complete or
+/// `seconds` pass. `None` when it stayed incomplete.
+fn settled_within(
+    ws: &mut Ws,
+    rel: &str,
+    cursor: Cursor,
+    seconds: u64,
+) -> Option<completion::Answer> {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let answer = ws.complete_at(rel, cursor, None);
+        if !answer.list().incomplete {
+            return Some(answer);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_job_that_panics_ends_no_worker() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let panic = "/* OXABL-TEST-PANIC:completion.prewarm */\n";
+    // Two panics. A worker that a panic ended would stay counted, and with two
+    // of them no worker would run a job again.
+    open(&mut ws, "p1.p", &format!("{panic}{COUNT}"));
+    open(&mut ws, "p2.p", &format!("{panic}{COUNT}"));
+    wait_for_lines(&ws, "a completion prewarm failed", 2);
+    open(&mut ws, "ok.p", &held_file(0));
+    assert!(
+        wait_within(&ws, MADE, 1, 10),
+        "no job ran after two panics: {}",
+        ws.session.stderr()
+    );
+}
+
+#[test]
+fn a_refresh_that_panics_leaves_the_document_free_to_refresh() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let panic = "/* OXABL-TEST-PANIC:completion.refresh */";
+    let text = "DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni";
+    let cursor = open(&mut ws, "a.p", text);
+    ws.complete_at("a.p", cursor, None).list();
+
+    // The edit adds the marker: the request finds a stale base, and its refresh panics.
+    ws.change("a.p", 2, (0, 0), (0, 0), &format!("{panic}\n"));
+    let after = Cursor {
+        line: cursor.line + 1,
+        ..cursor
+    };
+    ws.complete_at("a.p", after, None).list();
+    wait_for_lines(&ws, "a completion refresh failed", 1);
+
+    // The text with no marker: the next refresh must run.
+    ws.change(
+        "a.p",
+        3,
+        (0, 0),
+        (1, 0),
+        "DEFINE VARIABLE iTwo AS INTEGER NO-UNDO.\n",
+    );
+    let answer = settled_within(&mut ws, "a.p", after, 10);
+    let answer = answer.expect("the document never refreshed: the panic kept its claim");
+    answer.list().contains(completion::VARIABLE, &["iTwo"]);
+}
+
+#[test]
+fn a_job_of_a_closed_document_keeps_nothing_in_the_one_that_opens_again() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    // Two held jobs keep both workers, so the reopened document's job waits.
+    open(&mut ws, "h.p", &held_file(3000));
+    open(&mut ws, "a.p", &held_file(800));
+    sleep(Duration::from_millis(400));
+    close(&mut ws, "a.p");
+    let text = format!("{COUNT}DEFINE VARIABLE yNew AS INTEGER NO-UNDO.\ny");
+    let cursor = open(&mut ws, "a.p", &text);
+
+    // The job of the first open ends at 0.8 s, then the new job runs. It must
+    // make the base of the new text, and not find one of the old text.
+    wait_for_lines(&ws, MADE, 2);
+    assert_eq!(
+        lines_with(&ws, NOT_NEEDED),
+        0,
+        "the old job filled the slot of the new open: {}",
+        ws.session.stderr()
+    );
+    let answer = ws.complete_at("a.p", cursor, None);
+    assert!(!answer.list().incomplete, "{}", answer.summary());
+    answer.list().contains(completion::VARIABLE, &["yNew"]);
+}
+
+#[test]
+fn a_running_job_does_not_stop_the_refresh_of_a_request() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    // The job holds its claim for 4 s.
+    let marker = format!("/* OXABL-TEST-HOLD:completion.prewarm@4000 */\n{COUNT}");
+    let text = format!("{marker}DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni");
+    let cursor = open(&mut ws, "a.p", &text);
+    // The request makes its own base, an edit makes it stale.
+    ws.complete_at("a.p", cursor, None).list();
+    ws.change(
+        "a.p",
+        2,
+        (2, 0),
+        (2, 0),
+        "DEFINE VARIABLE iTwo AS INTEGER NO-UNDO.\n",
+    );
+    let after = Cursor {
+        line: cursor.line + 1,
+        ..cursor
+    };
+    let started = Instant::now();
+    let answer = settled_within(&mut ws, "a.p", after, 3);
+    assert!(
+        answer.is_some(),
+        "no refresh ran in {:?} while the job held its claim",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_change_of_the_configuration_queues_the_open_documents_again() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    open(&mut ws, "a.p", &held_file(0));
+    wait_for_lines(&ws, MADE, 1);
+
+    let toml = ws.path("oxabl.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("Uppercase", "Lowercase")).unwrap();
+    ws.session.send(json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&toml), "type": 2}]}
+    }));
+    assert!(
+        wait_within(&ws, MADE, 2, 10),
+        "the open document got no base after the configuration changed: {}",
+        ws.session.stderr()
+    );
+}
+
+#[test]
+fn a_text_over_the_limit_gets_no_job() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let mut big = String::from(COUNT);
+    while big.len() < (1 << 20) + 1024 {
+        big.push_str("DEFINE VARIABLE iBig AS INTEGER NO-UNDO.\n");
+    }
+    open(&mut ws, "big.p", &big);
+    // The control: a small file opened after it gets its job.
+    open(&mut ws, "small.p", &held_file(0));
+    wait_for_lines(&ws, MADE, 1);
+    sleep(Duration::from_millis(1000));
+    let stderr = ws.session.stderr();
+    assert!(
+        stderr
+            .lines()
+            .all(|line| !(line.contains("prewarm") && line.contains("/big.p"))),
+        "a job ran for a text over the limit: {stderr}"
+    );
+}
+
+#[test]
+fn only_the_newest_four_unread_bases_stay() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    // Two held jobs keep both workers while ten more documents open.
+    open(&mut ws, "d0.p", &held_file(2500));
+    open(&mut ws, "d1.p", &held_file(2500));
+    sleep(Duration::from_millis(500));
+    for n in 2..12 {
+        open(&mut ws, &format!("d{n}.p"), &held_file(0));
+    }
+    // A ninth job in the queue drops the oldest: d2 and d3 never run. The held
+    // jobs make their bases, then the newest documents do, and a base of an
+    // older document goes when the fifth is kept.
+    wait_for_lines(&ws, EVICTED, 2);
+    sleep(Duration::from_millis(1500));
+    let stderr = ws.session.stderr();
+    let mentions = |name: &str, needle: &str| {
+        stderr
+            .lines()
+            .any(|line| line.contains(needle) && line.contains(&format!("/{name}.p")))
+    };
+    for name in ["d2", "d3"] {
+        assert!(
+            !stderr
+                .lines()
+                .any(|line| line.contains("prewarm") && line.contains(&format!("/{name}.p"))),
+            "the job of {name} ran, and the queue holds eight: {stderr}"
+        );
+    }
+    for name in ["d0", "d1"] {
+        assert!(mentions(name, EVICTED), "{name} kept its base: {stderr}");
+    }
+    for name in ["d8", "d9", "d10", "d11"] {
+        assert!(
+            !mentions(name, EVICTED),
+            "{name} is one of the four newest and lost its base: {stderr}"
+        );
+        assert!(mentions(name, MADE), "{name} made no base: {stderr}");
+    }
+}
+
+#[test]
+fn a_base_that_a_request_read_is_not_evicted() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let cursor = open(&mut ws, "a.p", &held_file(0));
+    wait_for_lines(&ws, MADE, 1);
+    // The request reads the prewarmed base. a.p is the oldest document.
+    ws.complete_at("a.p", cursor, None).list();
+    for (made, name) in ["b", "c", "d", "e", "f"].iter().enumerate() {
+        open(&mut ws, &format!("{name}.p"), &held_file(0));
+        wait_for_lines(&ws, MADE, made + 2);
+    }
+    // Five unread bases: the oldest of them goes, and not the one that was read.
+    wait_for_lines(&ws, EVICTED, 1);
+    sleep(Duration::from_millis(500));
+    let stderr = ws.session.stderr();
+    let evicted: Vec<&str> = stderr.lines().filter(|l| l.contains(EVICTED)).collect();
+    assert_eq!(evicted.len(), 1, "{stderr}");
+    assert!(evicted[0].ends_with("/b.p"), "{stderr}");
 }

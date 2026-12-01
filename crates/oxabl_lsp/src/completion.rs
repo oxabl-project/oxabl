@@ -237,6 +237,10 @@ impl Server<'_> {
         let Some(document) = self.documents.get(uri) else {
             return;
         };
+        // The same bound as the daemon's, before the copy of the text.
+        if document.rope.len_bytes() > oxabl_daemon::completion::MAX_PREWARM_BYTES {
+            return;
+        }
         let text: std::sync::Arc<str> = std::sync::Arc::from(document.rope.to_string());
         let options = self.completion;
         let key = BaseKey {
@@ -256,6 +260,14 @@ impl Server<'_> {
                 callees: options.snippets && options.call_arguments != CallArguments::None,
             });
         });
+    }
+
+    /// Queue the first base of every open document again, after a change of
+    /// the configuration or the schema dropped the bases and the waiting jobs.
+    pub(crate) fn prewarm_open_completion(&mut self) {
+        for uri in self.open_uris() {
+            self.prewarm_completion(&uri);
+        }
     }
 
     /// Drop the waiting prewarm of an edited document.

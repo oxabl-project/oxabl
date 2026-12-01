@@ -2370,6 +2370,7 @@ impl<'c> Server<'c> {
                 .for_root(&self.session_root)
                 .install_config(resolved);
         });
+        self.prewarm_open_completion();
     }
 
     /// Surface configuration warnings on the client's log (R7).
@@ -2673,6 +2674,7 @@ impl<'c> Server<'c> {
         self.host.with(|sessions| {
             sessions.for_root(&self.session_root).bump_schema();
         });
+        self.prewarm_open_completion();
     }
 
     /// Record a buffer's include dependency set, **keeping the previous one when

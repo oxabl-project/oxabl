@@ -19,6 +19,13 @@
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 
+/// Write one line to stderr. A failed write is dropped: it can only mean that the
+/// reader has gone, and a log line must not end a thread for that.
+pub fn log(message: &str) {
+    use std::io::Write;
+    writeln!(io::stderr(), "{message}").ok();
+}
+
 /// Start the watcher thread of stderr. An error means stderr is not watched.
 pub fn watch() -> io::Result<()> {
     let original = io::stderr().as_fd().try_clone_to_owned()?;

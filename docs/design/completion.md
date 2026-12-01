@@ -107,25 +107,50 @@ finds one (`oxabl_daemon::completion::Bases::prewarm`, called by `oxabl_lsp` on
   a document that is already queued replaces it. A client that opens many
   files at once (restored tabs) therefore pays for the 2 running and the 8
   newest, not for all of them.
+- **The cost of one open, and its bound.** A job is one more analysis of the
+  text: one more parse, and two more lexes (the lex inside the parse, and the
+  tokens that the base keeps for its requests). `lex_parse_counts_lsp.rs` counts
+  them (2 parses and 3 lexes of the buffer for a client that completes, 1 and
+  1 for one that does not). In a release build the analysis takes about 60 ms
+  for 10,000 lines, 85 ms for 24,000, 250 ms for 48,000 and 1.1 s for 100,000
+  (the first request of a client that asks at once, which makes its own base).
+  A text over `MAX_PREWARM_BYTES` (1 MiB, about 40,000 lines) gets no job, so
+  one job costs at most about 0.3 s of CPU. The first request of a larger file
+  makes its own base, as before.
+- **The memory of bases nobody read, and its bound.** A base that no request
+  has read stays only for the 4 newest documents (by the order of the opens).
+  When a fifth is kept, the base of the oldest document that no request has
+  read is dropped, and a request in that document makes its own. A job
+  that starts when 4 newer documents hold an unread base makes nothing. A base
+  that a request has read is kept as any other base, until the document closes.
+  The most that bases nobody read hold is 4 bases of 40,000 lines each, about
+  160 MB (10 MB for 10,000 lines, see "No snapshot"), and at most 2 analyses
+  run besides.
 - An edit drops the job of the document if it still waits: a request then makes
   the base of the text it reads. A job that runs already cannot be stopped (an
   analysis has no checkpoint), so it ends as a base of the older text, which
-  the request maps its cursor into as for any stale base. A close drops the job
-  and the slot, so a running job keeps nothing.
+  the request maps its cursor into as for any stale base.
+- A close drops the job and the slot. A job that runs keeps nothing, also when
+  the document opens again meanwhile: a job stores its base only while it holds
+  the claim of the slot that it started in, and the new slot belongs to another
+  claim (`completion_prewarm_lsp.rs`).
+- A change of the configuration or of the schema drops the bases and the
+  waiting jobs. `oxabl_lsp` then queues the open documents again with the new
+  generation, so the first request after the change finds a base too.
 - A request never waits for a job. With no base yet, it makes its own, as
   before; the job that ends later finds the base and makes nothing. This costs
   one analysis twice when a request comes while a job runs, and it means a
   request never waits longer than it would without the job. A job that is held
   for any reason cannot delay an answer (`completion_prewarm_lsp.rs`).
-- A job starts only when the slot of its document is there, no other refresh
+- A running job holds a claim of its own, not the claim of a refresh, so a
+  request that finds a stale base still starts a refresh while a job runs. A
+  claim ends in a drop guard, so a panic of a job or of a refresh cannot leave
+  a document that no refresh can serve again. A panic is logged to stderr.
+- A job starts only when the slot of its document is there, no other prewarm
   claims it, and no base of the current configuration and schema exists.
 - A client that does not declare `textDocument.completion` in its capabilities gets no job: it never asks, so the base would cost memory and CPU for nothing.
 - A document in a selected root context (an include) gets no job: only a
   request knows the selected root, and it makes that base as before.
-- The base costs memory for each open document, whether the person asks for a
-  completion in it or not: about 10 MB for 10,000 lines (see "No snapshot").
-  The refresh after an edit already kept this for each document that had one
-  request.
 - LSP has no notification for the active editor, so the job runs for each open,
   not for each switch of tab. A client that says which document is active
   could use `prewarm` the same way.
@@ -1269,9 +1294,26 @@ files of 10,000 lines after their jobs ended and wants a median under 100 ms
 holds the job with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows that a
 request does not wait for it, a third that at most two jobs run, and that an
 edit or a close drops one that waits, a fourth that a client with no
-`textDocument.completion` capability gets no job. A source with
+`textDocument.completion` capability gets no job. Further tests show that a
+panic of a job ends no worker and a panic of a refresh leaves the document free
+to refresh, that a job of a closed document keeps nothing in the document that
+opens again, that a running job does not stop a refresh, that a change of the
+configuration queues the open documents again, that a text over the limit gets
+no job, and, with 12 documents opened at once, that only the newest 4 unread
+bases stay (and that a base a request read is not dropped). A source with
 `OXABL-TEST-COUNT:completion.prewarm` makes a test build log
-`oxabl-test: completion base prewarm made` or `not needed` when a job ends.
+`oxabl-test: completion base prewarm made <uri>`, `not needed` or `evicted`
+when a job ends or a base is dropped; `OXABL-TEST-PANIC:completion.prewarm` and
+`OXABL-TEST-PANIC:completion.refresh` panic the job and the refresh after they
+claimed the document. `lex_parse_counts_lsp.rs`, `edit_waits_lsp.rs` and
+`open_burst_lsp.rs` also run with a client that declares completion.
+
+The budget is held in CI for the cheap contexts only (`completion_speed_lsp.rs`:
+a statement start, `DEFINE `, `FIND FIRST` and a qualified field). The
+expression and `WHERE` contexts take 40 to 90 ms in a test build and would need
+a looser limit, which would not catch a request that analyses; the release
+numbers of the table above hold them, and only a manual run of
+`scripts/bench/lsp-completion.py` on a release build checks them.
 
 ## Out of scope, and the seams left
 

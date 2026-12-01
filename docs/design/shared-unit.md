@@ -322,7 +322,14 @@ fn raw_unit(db, buffer) -> Option<Arc<RawUnit>>            // reads buffer.text
   and uses it only when the buffer holds the same text (`RawUnits` in
   `crates/oxabl_lsp/src/lib.rs`). The pipeline entry points are `outline_of`,
   `document_syntax_of` and `FormatPipeline::format_unit`.
-- Completion keeps its own bases (`oxabl_daemon::completion`).
+- Completion keeps its own bases (`oxabl_daemon::completion`). A client that
+  declares `textDocument.completion` makes one at each open, in the background
+  (`docs/design/completion.md`, "The first base"). That is one more parse and
+  two more lexes of the buffer, and one more navigation model (about 60 ms for
+  10,000 lines in a release build). `lex_parse_counts_lsp.rs` counts them
+  (2 parses and 3 lexes for a client that completes, with the text of the
+  buffer). Bounds: a text over 1 MiB gets no base, and a base that no request
+  has read stays for the newest 4 documents only, about 160 MB at most.
 - **Not shared, and why.** The diagnostics run the typed semantic pass with no
   navigation sites, and the navigation model runs the untyped pass with its
   sites; the database hints build the scopes of the strict rules. They are three
