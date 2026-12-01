@@ -184,6 +184,10 @@ pub mod panic_sites {
     /// The reference-count lens search after its answer, before the title is
     /// kept, for [`hold_if_injected`](super::hold_if_injected).
     pub const LSP_REFERENCE_LENS_ANSWER: &str = "lsp.answered-reference-lens";
+    /// A reference-count lens batch after its last answer, before it closes,
+    /// for [`hold_if_injected`](super::hold_if_injected). A resolve that
+    /// comes in this time finds the batch still open.
+    pub const LSP_REFERENCE_LENS_CLOSING: &str = "lsp.closing-reference-lens";
     /// The most runner threads of the reference-count lenses of a client,
     /// for [`injected_bound`](super::injected_bound). The marker is in the
     /// workspace root path.
@@ -226,6 +230,12 @@ pub mod panic_sites {
     /// [`panic_if_injected`](super::panic_if_injected). The marker is in the
     /// class file, as for [`LSP_INDEX`].
     pub const HIERARCHY_INDEX: &str = "daemon.hierarchy-index";
+    /// The end of a reverse inheritance index build, after its outcome is set
+    /// and the slot lock is free, before the waiting requests are woken, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in a class
+    /// file the build reads. A request that polls answers while the hold is
+    /// on, so a test line written after this point is missed.
+    pub const HIERARCHY_INDEX_FINISHED: &str = "daemon.finished-hierarchy-index";
     /// The workspace pass, once for each file it analyses, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the file.
     /// The pass has not counted the file as indexed yet.
