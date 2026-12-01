@@ -13,7 +13,7 @@
 //! | `OXABL_OPENEDGE_DEBUG_HOST` | The address of the AVM's debug port as this machine reaches it. Default `127.0.0.1`. For a container, its address on the network of the host. |
 //! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
 //! | `OXABL_OPENEDGE_PASOE_INSTANCE` | Only for the PASOE test. A host directory with `conf/openedge.properties` of a PASOE instance (a read-only copy of the file is enough: the test only reads it). |
-//! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. |
+//! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. The test removes each `-pf <file>` pair from `OXABL_OPENEDGE_COMMAND`, so that only the agent's parameters connect databases. |
 //! | `OXABL_OPENEDGE_PASOE_DATABASES` | Optional. The number of databases that the agent's parameters connect, for a `-pf` file that this machine cannot read (it is in the container). Default: the connections that the reader found. |
 //! | `OXABL_OPENEDGE_PASOE_AVM_INSTANCE` | Optional. The instance directory as the AVM sees it, for `${CATALINA_BASE}`. |
 //! | `OXABL_OPENEDGE_TERMINATE_COMMAND` | Optional. The `terminateCommand` of the launches, as a JSON array with `{pid}`. Without it the adapter uses its default, which exists for a command that starts with `docker exec`. |
@@ -1197,6 +1197,23 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
         pasoe["avmInstance"] = json!(path);
     }
     let mut arguments = setup.launch_arguments(json!({"program": setup.avm("pasoe_probe.p")}));
+    // The environment's command may carry its own `-pf` file that connects databases. Then the
+    // count of connected databases would be the same without the agent's parameters, and the test
+    // could not fail. The connections must come from the agent alone.
+    let mut kept = Vec::new();
+    let mut words = arguments["command"]
+        .as_array()
+        .expect("a command")
+        .iter()
+        .map(|word| word.as_str().expect("a text").to_string());
+    while let Some(word) = words.next() {
+        if word == "-pf" {
+            words.next();
+        } else {
+            kept.push(word);
+        }
+    }
+    arguments["command"] = json!(kept);
     arguments["pasoe"] = pasoe;
     let mut dap = Dap::spawn();
     setup.start_with(&mut dap, arguments);
