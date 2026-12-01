@@ -93,16 +93,85 @@ fn an_untracked_include_that_a_unit_now_finds_names_that_unit() {
     let workspace = workspace();
     workspace.write("src/late.p", "{late.i}\n");
     workspace.commit_all("a unit with a missing include");
-    workspace.plan().succeeded();
     workspace.write("inc/late.i", "DEFINE VARIABLE late AS INTEGER NO-UNDO.\n");
-    let run = workspace.run(&["--plan", "--since", "HEAD"]);
-    run.succeeded();
-    assert_eq!(run.rebuild().len(), 1, "{}", run.stdout);
-    assert!(
-        run.rebuild()[0].starts_with("rebuild src/late.p "),
+    let run = workspace.run(&["--plan", "--since", "HEAD", "--json"]);
+    // `late.p` has no result, so it is `new` too; the `named` reason is what
+    // the include adds.
+    assert_eq!(
+        run.reasons("src/late.p"),
+        [
+            serde_json::json!({"kind": "new", "paths": []}),
+            serde_json::json!({
+                "kind": "named",
+                "paths": ["inc/late.i"],
+                "via": [["src/late.p", "inc/late.i"]]
+            }),
+        ],
         "{}",
         run.stdout
     );
+    assert_eq!(run.json()["summary"]["rebuild"], 1, "{}", run.stdout);
+}
+
+/// A store with no build: every unit is `new`, and `--files` and `--since`
+/// still say which units a file reaches.
+fn fresh_workspace() -> Workspace {
+    let workspace = Workspace::with_sources("include_paths = [\"inc\", \"src\"]");
+    workspace.write("inc/a.i", "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n");
+    workspace.write("src/one.p", "{a.i}\n");
+    workspace.write("src/two.p", "MESSAGE \"two\".\n");
+    workspace.commit_all("base");
+    workspace
+}
+
+#[test]
+fn on_a_fresh_store_since_names_the_units_that_reach_an_edited_file() {
+    let workspace = fresh_workspace();
+    workspace.write("inc/a.i", "DEFINE VARIABLE a AS CHARACTER NO-UNDO.\n");
+    let run = workspace.run(&["--plan", "--since", "HEAD", "--json"]);
+    let named = serde_json::json!({
+        "kind": "named",
+        "paths": ["inc/a.i"],
+        "via": [["src/one.p", "inc/a.i"]]
+    });
+    assert_eq!(
+        run.reasons("src/one.p"),
+        [serde_json::json!({"kind": "new", "paths": []}), named],
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.reasons("src/two.p"),
+        [serde_json::json!({"kind": "new", "paths": []})],
+        "{}",
+        run.stdout
+    );
+
+    let text = workspace.run(&["--plan", "--since", "HEAD"]);
+    text.succeeded();
+    assert_eq!(
+        text.rebuild(),
+        [
+            "rebuild src/one.p new; named: inc/a.i",
+            "rebuild src/two.p new"
+        ],
+        "{}",
+        text.stdout
+    );
+}
+
+#[test]
+fn on_a_fresh_store_files_names_the_units_that_reach_a_file() {
+    let workspace = fresh_workspace();
+    let run = workspace.run(&["--plan", "--files", "inc/a.i", "--json"]);
+    let kinds = |unit: &str| -> Vec<String> {
+        run.reasons(unit)
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(kinds("src/one.p"), ["new", "named"], "{}", run.stdout);
+    assert_eq!(kinds("src/two.p"), ["new"], "{}", run.stdout);
 }
 
 #[test]

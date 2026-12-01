@@ -197,8 +197,13 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 - `--json` shape: field names and types, `format: 1`.
 - `scripts/plan-parity.sh` on a synthetic pair of plans reports a planted miss and exits 1;
   with no miss it exits 0 and lists extras by reason. `scripts/parity/run.sh` builds the
-  corpus first, with a worker from `OXABL_BUILD_OVERLAY`; a plan before a build lists every
-  unit as `new`.
+  corpus first, with a worker from `OXABL_BUILD_OVERLAY`, and stops with exit 2 when the
+  plan after that build holds anything but the unit that fails on purpose. A scenario can
+  list `<path> <reason kind>` lines in `reasons.txt`: `include-appears` wants
+  `closure-changed` on the unit that was `failed`, so it cannot pass on the baseline failure
+  alone.
+- On a store with no build, `--since` and `--files` give each unit that the change reaches a
+  `named` reason after `new` (JSON and text).
 
 ### Slice 4: worker protocol
 

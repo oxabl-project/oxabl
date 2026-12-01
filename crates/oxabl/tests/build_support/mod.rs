@@ -59,6 +59,24 @@ impl Run {
             .unwrap()
     }
 
+    /// The `--json` document of a run that succeeded.
+    pub fn json(&self) -> serde_json::Value {
+        self.succeeded();
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {}", self.stdout))
+    }
+
+    /// The reasons that a `--json` plan gives for `unit`; none when the
+    /// unit is not in its list.
+    pub fn reasons(&self, unit: &str) -> Vec<serde_json::Value> {
+        let doc = self.json();
+        let row = doc["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == unit);
+        row.map_or_else(Vec::new, |row| row["reasons"].as_array().unwrap().clone())
+    }
+
     pub fn succeeded(&self) -> &Self {
         assert_eq!(
             self.code, 0,

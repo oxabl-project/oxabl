@@ -34,6 +34,18 @@ fn rebuild_set(plan: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// `src/ok.p` compiles; `off/off.p` is under a unit directory that is not on
+/// the PROPATH, so no compile can find it where it is.
+fn one_unit_off_the_propath() -> Built {
+    let workspace = Built::with(
+        "directories = [\"src\", \"off\"]\ninclude_paths = [\"src\"]",
+        "",
+    );
+    workspace.write("src/ok.p", "MESSAGE \"ok\".\n");
+    workspace.write("off/off.p", "MESSAGE \"off\".\n");
+    workspace
+}
+
 fn compiled_set(workspace: &Built) -> BTreeSet<String> {
     workspace.compiled().into_iter().collect()
 }
@@ -92,5 +104,37 @@ fn the_plan_and_the_build_agree_after_an_edit() {
 
     workspace.build().succeeded();
 
+    assert_eq!(compiled_set(&workspace), planned);
+}
+
+#[test]
+fn two_unkeyed_plans_with_no_build_between_both_say_rebuild() {
+    let workspace = three_units();
+
+    for plan in [workspace.plan_unkeyed(), workspace.plan_unkeyed()] {
+        assert_eq!(rebuild_set(&plan).len(), 3, "{plan}");
+        assert_eq!(Built::reasons(&plan, "src/one.p"), ["new"], "{plan}");
+    }
+    assert!(!workspace.exists("build/r"));
+}
+
+#[test]
+fn an_unkeyed_plan_with_no_build_skips_the_unit_that_no_compile_can_find() {
+    let workspace = one_unit_off_the_propath();
+
+    let plans = [workspace.plan_unkeyed(), workspace.plan_unkeyed()];
+    for plan in &plans {
+        assert_eq!(unit(plan, "off/off.p")["action"], "skip", "{plan}");
+        assert_eq!(
+            unit(plan, "off/off.p")["unkeyable"],
+            serde_json::json!(["not-on-propath"]),
+            "{plan}"
+        );
+        assert_eq!(unit(plan, "src/ok.p")["action"], "rebuild", "{plan}");
+    }
+    workspace.build().succeeded();
+
+    let planned = rebuild_set(&plans[1]);
+    assert_eq!(planned, BTreeSet::from(["ok.p".to_string()]));
     assert_eq!(compiled_set(&workspace), planned);
 }

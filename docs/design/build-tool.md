@@ -260,7 +260,7 @@ details:
 | Reason | Detail |
 | --- | --- |
 | `new` | No result in the store. |
-| `failed` | The last compile failed; the detail is the recorded failure reason (see [Failure reasons](#failure-reasons)). |
+| `failed` | The last compile failed; the detail is the recorded failure reason (see [Failure reasons](#failure-reasons)). A `closure-changed` that the refresh saw follows it, for example an include that appeared. |
 | `unkeyable` | The keyability reasons, for example `unresolved-include: inc/x.i`. See [compile-key.md](build-tool/compile-key.md#the-fail-closed-rule). Such a unit compiles on every build. |
 | `named` | `--files` or `--since` named a file in its closure; the detail names the file and the edge path from the unit to it. |
 | `source-changed` | The unit's own bytes changed. |
@@ -298,8 +298,9 @@ compiled. `--plan` refreshes the graph and commits that refresh, because the gen
 the graph are what later plans compare with a result. It never records a result. Only a build
 does that. Two plans in a row with no build between them give the same rebuild set, and a
 build compiles the units that the plan listed (a unit that cannot compile where it is is
-`skip` in both). `--files` and `--since` add the `named` reason after `new`: on a store with
-no build, read the `named` reasons to see which units a change reaches.
+`skip` in both). `--files` and `--since` add the `named` reason after `new` or `failed`, so a
+plan on a store with no build still shows which units a change reaches. The text output
+shows it too (`new; named: inc/a.i`). A new unit that is itself named gets no `named` reason.
 
 ### Probe output
 
@@ -349,10 +350,12 @@ name), `output-collision: <path>` (another unit compiles to the same `.r`),
 `package-mismatch` or `package-root-not-on-propath` (a class unit whose package root is not
 where its compile must start;
 [compile-key.md](build-tool/compile-key.md#the-unit-propath-and-the-compile-name)). These
-reasons come from the paths and the configuration only, so a plan without `--probe` reports
-them too once the store has a build: the worker's DLC default entries come after every
-workspace entry and cannot hold or shadow a unit under the root. The `format` number changes when the shape changes. The shape is unstable before
-1.0, like `analyze --json`.
+reasons come from the paths and the configuration only, so every plan reports them, with or
+without `--probe`, before and after a build: the worker's DLC default entries come after
+every workspace entry and cannot hold or shadow a unit under the root.
+
+The `format` number changes when the shape changes. The shape is unstable before 1.0, like
+`analyze --json`.
 
 ### Parity with the downstream tool
 

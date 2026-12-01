@@ -259,13 +259,16 @@ fn reasons_of(
     before: &Graph,
 ) -> Vec<Reason> {
     let delta = &outcome.delta;
-    if delta.new_units.contains(&unit) {
-        return vec![Reason::New];
-    }
+    let is_new = delta.new_units.contains(&unit);
     let mut reasons = Vec::new();
+    if is_new {
+        reasons.push(Reason::New);
+    }
     let named: Vec<Named> = targets
         .iter()
         .filter(|target| target.via.contains_key(&unit))
+        // `new` already says why a new unit that is itself named is listed.
+        .filter(|target| !(is_new && target.id == unit))
         .map(|target| Named {
             file: outcome.name(target.id).to_string(),
             via: path_to(outcome, &target.via, unit, target.id),
@@ -273,6 +276,11 @@ fn reasons_of(
         .collect();
     if !named.is_empty() {
         reasons.push(Reason::Named(named));
+    }
+    // A new unit has no earlier closure to compare with, and a plan that
+    // judges it against its stored result already says `new`.
+    if is_new {
+        return reasons;
     }
     if delta.changed.contains(&unit) {
         reasons.push(Reason::SourceChanged);

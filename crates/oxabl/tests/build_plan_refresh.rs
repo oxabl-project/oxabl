@@ -97,6 +97,16 @@ fn an_edit_moves_the_generation_once_and_is_then_settled() {
     let edited = workspace.plan();
     edited.succeeded();
     assert!(edited.generation() > first.generation());
+    let expected = [
+        "rebuild src/three.p dependency-changed: inc/b.i",
+        "rebuild src/two.p dependency-changed: inc/b.i",
+    ];
+    assert_eq!(edited.rebuild(), expected, "{}", edited.stdout);
+
+    let again = workspace.plan();
+    again.succeeded();
+    assert_eq!(again.rebuild(), expected, "{}", again.stdout);
+    assert_eq!(again.generation(), edited.generation());
 
     workspace.baseline_build();
     let settled = workspace.plan();
@@ -185,11 +195,24 @@ fn a_new_file_that_shadows_an_include_analyses_its_includers_again() {
     workspace.plan().succeeded();
 
     workspace.write("first/x.i", "MESSAGE \"first\".\n");
-    let run = workspace.plan();
-    run.succeeded();
+    let run = workspace.run(&["--plan", "--json"]);
     assert_eq!(
-        run.rebuild(),
-        ["rebuild src/uses.p dependency-changed: first/x.i"],
+        run.json()["units"].as_array().unwrap().len(),
+        1,
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.reasons("src/uses.p"),
+        [
+            serde_json::json!({"kind": "dependency-changed", "paths": ["first/x.i"]}),
+            serde_json::json!({
+                "kind": "closure-changed",
+                "gained": ["first/x.i"],
+                "lost": ["second/x.i"],
+                "paths": ["first/x.i", "second/x.i"]
+            }),
+        ],
         "{}",
         run.stdout
     );
@@ -219,11 +242,16 @@ fn an_include_that_appears_later_lets_the_unit_that_could_not_find_it_compile() 
     assert_eq!(workspace.baseline_build_any().code, 1);
 
     workspace.write("inc/late.i", "DEFINE VARIABLE late AS INTEGER NO-UNDO.\n");
-    let run = workspace.plan();
-    run.succeeded();
-    assert_eq!(
-        run.rebuild(),
-        ["rebuild src/early.p failed"],
+    let run = workspace.run(&["--plan", "--json"]);
+    let reasons = run.reasons("src/early.p");
+    assert_eq!(reasons[0]["kind"], "failed", "{}", run.stdout);
+    assert!(
+        reasons.contains(&serde_json::json!({
+            "kind": "closure-changed",
+            "gained": ["inc/late.i"],
+            "lost": [],
+            "paths": ["inc/late.i"]
+        })),
         "{}",
         run.stdout
     );
@@ -332,11 +360,24 @@ fn a_changed_source_setting_analyses_everything_again() {
         "oxabl.toml",
         "[workspace]\nname = \"t\"\n[workspace.sources]\ndirectories = [\"src\"]\ninclude_paths = [\"two\", \"src\"]\n",
     );
-    let run = workspace.plan();
-    run.succeeded();
+    let run = workspace.run(&["--plan", "--json"]);
     assert_eq!(
-        run.rebuild(),
-        ["rebuild src/uses.p dependency-changed: two/x.i"],
+        run.json()["units"].as_array().unwrap().len(),
+        1,
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.reasons("src/uses.p"),
+        [
+            serde_json::json!({"kind": "dependency-changed", "paths": ["two/x.i"]}),
+            serde_json::json!({
+                "kind": "closure-changed",
+                "gained": ["two/x.i"],
+                "lost": ["one/x.i"],
+                "paths": ["two/x.i", "one/x.i"]
+            }),
+        ],
         "{}",
         run.stdout
     );
