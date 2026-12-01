@@ -337,8 +337,15 @@ impl IndexSlot {
     }
 
     /// Record how `build` ended, and wake every request that waits for it. The
-    /// index is kept only when no newer build started.
-    fn finish(&self, build: &Arc<Build>, result: Result<SubtypeIndex, Outcome>) -> Outcome {
+    /// index is kept only when no newer build started. The test line is
+    /// written before the wake, so a test that reads it after an answer finds
+    /// the line of the build that answer waited for.
+    fn finish(
+        &self,
+        build: &Arc<Build>,
+        result: Result<SubtypeIndex, Outcome>,
+        trigger: &str,
+    ) -> Outcome {
         let mut state = self.lock();
         let newest = state
             .building
@@ -355,6 +362,7 @@ impl IndexSlot {
             Ok(_) => Outcome::Stopped,
             Err(outcome) => outcome,
         };
+        report_build(trigger, build, &outcome);
         if newest {
             state.building = None;
         }
@@ -474,16 +482,15 @@ fn start(
                 };
                 // The snapshot drops before anything else can wait for a write.
                 drop(captured);
-                let outcome = slot.finish(&build, result);
-                report_build(trigger, &build, &outcome);
+                slot.finish(&build, result, trigger);
             }
         });
     if let Err(error) = spawned {
-        let outcome = slot.finish(
+        slot.finish(
             &build,
             Err(Outcome::Failed(format!("cannot start the index: {error}"))),
+            trigger,
         );
-        report_build(trigger, &build, &outcome);
     }
 }
 
@@ -665,6 +672,6 @@ pub fn build_subtype_index_here(host: &SessionHost, session_root: &Path) -> Opti
     let classes = slot.classes(&graph);
     let result = run(&captured, &classes, &build, session_root);
     drop(captured);
-    let outcome = slot.finish(&build, result);
+    let outcome = slot.finish(&build, result, "bench");
     matches!(outcome, Outcome::Built).then(|| build.total.load(Ordering::Relaxed))
 }

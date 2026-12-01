@@ -52,8 +52,11 @@ has counted its lens. The search counts all lenses at the same time. After the
 search, the batch gives the answers of the lenses that a resolve waits for
 first, and does the override check (see below) for them first. The batch keeps
 every title that it can keep (see "Cost"), so a later resolve of another lens
-of the file is a lookup. A batch is for one version of the text, one unit and
-one state of the session: a resolve after an edit, a change of the
+of the file is a lookup. A title that the batch cannot keep (its answer can
+change with no edit, as when the workspace pass is not ready) is given only to
+the resolves that wait for it: a resolve that comes after the answer starts a
+new search, even in the short time before the batch closes. A batch is for one
+version of the text, one unit and one state of the session: a resolve after an edit, a change of the
 configuration or schema, or a change on disk starts a new batch. The lenses of
 a batch come from the outline cache of the server, which
 `textDocument/codeLens` filled for the same version of the text, so a new

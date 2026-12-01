@@ -7,7 +7,8 @@
 //! A test build of the daemon writes lines to stderr when
 //! `OXABL_TEST_INDEX_COUNTS` is set: `oxabl-test: subtype index <built|stopped|
 //! failed> for <n> class files, started by the <pass|request>` for each build
-//! as it ends (`built` is an index that is kept), and `oxabl-test: subtype index holds` when a build
+//! as it ends, before a request that waits for the build wakes (`built` is an
+//! index that is kept), and `oxabl-test: subtype index holds` when a build
 //! waits at a class file that has the marker
 //! `OXABL-TEST-HOLD:daemon.hierarchy-index@<ms>`. The tests count these lines.
 //! A class file with `OXABL-TEST-PANIC:daemon.hierarchy-index` makes the build

@@ -763,14 +763,20 @@ impl Batches {
             {
                 assert_eq!(state.outcomes.len(), batch.lenses.len());
                 match state.outcomes[at].clone() {
+                    // A title that was not kept is not given to a request that
+                    // comes after the search: that request searches again.
+                    Some(Outcome::Title(title)) if !title.settled => {}
                     Some(outcome) => {
                         drop(state);
                         drop(queue);
                         job.send(waiter, &outcome);
+                        return;
                     }
-                    None => state.waiters.push(waiter),
+                    None => {
+                        state.waiters.push(waiter);
+                        return;
+                    }
                 }
-                return;
             }
         }
         let batch = Arc::new(Batch {
@@ -1232,9 +1238,9 @@ fn lens_outcome(
             );
             let volatile = answer.volatile;
             let pass = answer.pass.clone();
-            let title = title(answer, kind, overrides, &job.encoding);
-            if !volatile
-                && title.opens
+            let mut title = title(answer, kind, overrides, &job.encoding);
+            title.settled = !volatile && title.opens;
+            if title.settled
                 && let Some(made) = batch.key.generations
             {
                 let key = CacheKey {
@@ -1331,6 +1337,10 @@ struct Title {
     text: String,
     opens: bool,
     locations: Vec<Location>,
+    /// Whether a later request gets the same answer: the title is kept for the
+    /// next resolve. A resolve that comes after the search never takes
+    /// another title from its batch.
+    settled: bool,
 }
 
 fn resolved(mut lens: CodeLens, data: &LensData, title: Title) -> CodeLens {
@@ -1358,6 +1368,7 @@ fn unknown(reason: &str) -> Title {
         text: format!("references not known: {}", shorten(reason)),
         opens: false,
         locations: Vec::new(),
+        settled: false,
     }
 }
 
@@ -1422,6 +1433,7 @@ fn title(
         text,
         opens: true,
         locations: places,
+        settled: true,
     }
 }
 
@@ -1480,6 +1492,7 @@ mod tests {
             text: format!("{places} references"),
             opens: true,
             locations: vec![place; places],
+            settled: true,
         }
     }
 
