@@ -17,6 +17,7 @@ const INPUT_QUEUE: usize = 1024;
 const POLL_SLICE: Duration = Duration::from_millis(20);
 // The commands that must arrive before the key, so that the AVM announces its first stop.
 const COMMANDS_BEFORE_KEY: u32 = 2;
+const PROCESS_ID_MARKER: &str = "oxabl-debug-pid:";
 
 pub struct Config {
     pub port: u16,
@@ -57,11 +58,11 @@ struct Avm {
 
 pub fn serve(config: Config) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", config.port)).map_err(|e| e.to_string())?;
-    println!(
+    Avm::print(&format!(
         "Use port {} for the Debugger to connect to. (11725)",
         config.port
-    );
-    flush_stdout();
+    ));
+    announce_process_id(&config.wrapper);
     // The client opens the receiving connection first and the sending one second.
     let (wire, _) = listener.accept().map_err(|e| e.to_string())?;
     let (commands, _) = listener.accept().map_err(|e| e.to_string())?;
@@ -95,14 +96,23 @@ fn program_to_run(config: &Config) -> String {
         .position(|line| line.contains("FAKE-COMPILE-ERROR"))
     {
         Some(at) => {
-            println!(
+            Avm::print(&format!(
                 "** {} Could not understand line {}. (196)",
                 config.target,
                 at + 1
-            );
+            ));
             config.wrapper.clone()
         }
         None => config.target.clone(),
+    }
+}
+
+// The wrapper of the adapter writes its process id first. The fake runs no ABL, so it writes the
+// line when the wrapper file asks for it.
+fn announce_process_id(wrapper: &str) {
+    let source = std::fs::read_to_string(wrapper).unwrap_or_default();
+    if source.contains(PROCESS_ID_MARKER) {
+        Avm::print(&format!("{PROCESS_ID_MARKER}{}", std::process::id()));
     }
 }
 
@@ -160,8 +170,12 @@ impl Avm {
             .map_err(|error| error.to_string())
     }
 
+    // A closed output does not end the AVM: it runs on with nobody to read it.
     fn print(text: &str) {
-        println!("{text}");
+        let mut out = std::io::stdout();
+        if writeln!(out, "{text}").is_err() {
+            // Nobody reads the output.
+        }
         flush_stdout();
     }
 
@@ -230,10 +244,15 @@ impl Avm {
                 Input::Command(command) => command,
                 Input::Key => continue,
                 Input::CommandsClosed => {
-                    Avm::lost_connection();
+                    self.lost_connection();
                     return Ok(());
                 }
             };
+            // The AVM runs no more statement, answers `MSG_EXIT` and ends. Closing the connection
+            // is different: the AVM then runs the program to its end.
+            if first_word(&command) == "stop" {
+                return self.send("MSG_EXIT;\0");
+            }
             let Some(mode) = self.stopped_command(&command)? else {
                 continue;
             };
@@ -244,8 +263,22 @@ impl Avm {
         }
     }
 
-    fn lost_connection() {
+    // The client is gone: the AVM runs the program to its end, with no stop, as the real one
+    // does when its debug connection closes.
+    fn lost_connection(&mut self) {
         Avm::print("Lost connection to Progress Debugger. (4348)");
+        loop {
+            let outcome = self.machine.execute();
+            if let Some(text) = &outcome.printed {
+                Avm::print(text);
+            }
+            if let Some(time) = outcome.pause.or(outcome.block) {
+                thread::sleep(time);
+            }
+            if outcome.ended {
+                return;
+            }
+        }
     }
 
     // One command while the program is stopped. `Some` is a command that runs the program on.
@@ -303,7 +336,7 @@ impl Avm {
         let start_depth = self.machine.depth();
         loop {
             if !self.read_running_commands()? {
-                Avm::lost_connection();
+                self.lost_connection();
                 return Ok(Flow::Disconnected);
             }
             if self.interrupt {
@@ -319,6 +352,10 @@ impl Avm {
             }
             if let Some(pause) = outcome.pause {
                 self.pause(pause)?;
+            }
+            // A statement that does not read the connection while it runs.
+            if let Some(block) = outcome.block {
+                thread::sleep(block);
             }
             if outcome.ended {
                 self.send("MSG_EXIT;\0")?;
@@ -366,7 +403,11 @@ impl Avm {
             match self.inputs.recv_timeout(slice) {
                 Ok(input) => self.running_input(input)?,
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                // The client is gone: the statement still takes its time.
+                Err(RecvTimeoutError::Disconnected) => {
+                    thread::sleep(left);
+                    break;
+                }
             }
             left = left.saturating_sub(slice);
         }

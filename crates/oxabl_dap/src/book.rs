@@ -5,7 +5,7 @@
 //! AVM picks its ids, and an id must stay the same for a breakpoint across the requests of the
 //! editor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use oxabl_debug::{Breakpoint, BreakpointRequest, BreakpointStatus};
 use serde_json::{Value, json};
@@ -60,11 +60,23 @@ impl Book {
         if others + lines.len() > BREAKPOINTS_MAX {
             return Err(format!("more than {BREAKPOINTS_MAX} breakpoints"));
         }
+        // The ids and the told states of lines that are gone go with them, so the tables never
+        // hold more than the set does.
+        let kept: HashSet<u32> = lines.iter().copied().collect();
+        let told = &mut self.told;
+        self.ids.retain(|(file, line), id| {
+            let keep = file != path || kept.contains(line);
+            if !keep {
+                told.remove(id);
+            }
+            keep
+        });
         if lines.is_empty() {
             self.files.remove(path);
         } else {
             self.files.insert(path.to_string(), lines);
         }
+        assert!(self.ids.len() <= BREAKPOINTS_MAX);
         Ok(())
     }
 
@@ -187,6 +199,26 @@ mod tests {
         );
         book.set_file("/w/a.p", Vec::new()).unwrap();
         assert_eq!(book.requests().len(), 1);
+    }
+
+    #[test]
+    fn the_ids_and_told_states_never_outgrow_the_set() {
+        let mut book = Book::default();
+        for round in 0..50_u32 {
+            let line = round + 1;
+            book.set_file("/w/a.p", vec![line]).unwrap();
+            let views = book.views(&[entry("/w/a.p", line, BreakpointStatus::Pending)]);
+            book.tell(&views);
+        }
+        assert_eq!(book.ids.len(), 1);
+        assert_eq!(book.told.len(), 1);
+        // A line that stays keeps its id.
+        let kept = book.views(&[entry("/w/a.p", 50, BreakpointStatus::Pending)])[0].id;
+        book.set_file("/w/a.p", vec![50, 51]).unwrap();
+        let again = book.views(&[entry("/w/a.p", 50, BreakpointStatus::Pending)])[0].id;
+        assert_eq!(kept, again);
+        book.set_file("/w/a.p", Vec::new()).unwrap();
+        assert!(book.ids.is_empty() && book.told.is_empty());
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub enum Command {
     Step,
     StepOut,
     Interrupt,
+    /// Ends the program at once, with no further statement.
+    Stop,
     ShowStackIde,
     ShowWatch,
     ListVariables,
@@ -80,6 +82,7 @@ impl Command {
             Command::Step => "step".to_owned(),
             Command::StepOut => "step-out".to_owned(),
             Command::Interrupt => "interrupt".to_owned(),
+            Command::Stop => "stop".to_owned(),
             Command::ShowStackIde => "show stack-ide".to_owned(),
             Command::ShowWatch => "show watch".to_owned(),
             Command::ListVariables => "list variables".to_owned(),

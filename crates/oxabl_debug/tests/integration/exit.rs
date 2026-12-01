@@ -55,3 +55,30 @@ fn a_program_that_runs_on_gives_a_timeout_and_stays_running() {
     ));
     assert_eq!(rig.finish(), Ok(()));
 }
+
+#[test]
+fn stop_program_sends_stop_and_the_exit_frame_ends_the_session() {
+    let (mut rig, _) = Rig::started(vec![expect("stop"), send(&[EXIT]), Step::Close]);
+    must(rig.client.stop_program());
+    assert_eq!(
+        must(rig.client.wait_stop(Duration::from_secs(5))),
+        Event::Exited
+    );
+    assert_eq!(rig.client.state(), State::Exited);
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn stop_program_is_refused_while_the_program_runs() {
+    let (mut rig, _) = Rig::started(vec![expect("cont")]);
+    must(rig.client.resume(Resume::Continue));
+    // The AVM drops a command that comes while the program runs, so the client does not send it.
+    assert!(matches!(
+        rig.client.stop_program(),
+        Err(SessionError::State {
+            state: State::Running,
+            ..
+        })
+    ));
+    assert_eq!(rig.finish(), Ok(()));
+}

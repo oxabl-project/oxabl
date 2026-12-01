@@ -407,9 +407,12 @@ impl Workspace {
                     "oxabl_build",
                     "oxabl_build_remote",
                 ];
+                // The fake AVM is a dev-dependency of the umbrella, and `debug_adapter_cli` runs
+                // on it: a change of the fake must select it.
                 own.unwrap_or_default()
                     .into_iter()
                     .filter(|name| !others.contains(&name.as_str()))
+                    .chain(std::iter::once("oxabl_fake_avm".to_owned()))
                     .collect()
             }
             _ => BTreeSet::new(),
@@ -1098,6 +1101,12 @@ mod tests {
             assert!(umbrella_targets(&selection).is_superset(&files_of(area, &tests)));
         }
         assert!(umbrella_targets(&selection).is_disjoint(&files_of("release", &tests)));
+    }
+
+    #[test]
+    fn a_change_of_the_fake_avm_selects_the_debug_adapter_test_that_runs_on_it() {
+        let selection = select_paths(&["crates/oxabl_fake_avm/src/debug/server.rs"]);
+        assert!(umbrella_targets(&selection).contains("debug_adapter_cli"));
     }
 
     #[test]

@@ -6,8 +6,9 @@ use std::fmt;
 use std::io::{self, BufRead, Read, Write};
 
 /// The largest body that the adapter reads. A launch request with a long environment is a few
-/// KiB, so this is far above any real message.
-pub const BODY_BYTES_MAX: usize = 4 * 1024 * 1024;
+/// KiB, so this is far above any real message. The queue of the main loop holds 64 items, so
+/// the messages that wait take at most 16 MiB.
+pub const BODY_BYTES_MAX: usize = 256 * 1024;
 
 /// The longest header line, and the most header lines in one message.
 pub const HEADER_LINE_BYTES_MAX: usize = 4096;

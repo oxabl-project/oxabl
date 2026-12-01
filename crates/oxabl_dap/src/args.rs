@@ -40,6 +40,11 @@ pub struct LaunchArguments {
     pub stop_on_entry: bool,
     /// How long to wait for the first stop, in seconds. Default 60.
     pub start_timeout_seconds: Option<u32>,
+    /// The command that kills the AVM when the debug protocol cannot stop it (a program in a long
+    /// statement). `{pid}` is the process id of the AVM as the AVM sees it. Default: for a
+    /// command that starts with `docker exec`, `docker exec <container> kill -KILL {pid}`; for
+    /// any other command, none.
+    pub terminate_command: Option<Vec<String>>,
 }
 
 /// `attach`: connect to an AVM that runs with `-debugReady`.

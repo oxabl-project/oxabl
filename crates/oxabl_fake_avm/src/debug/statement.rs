@@ -1,5 +1,5 @@
 //! What one statement of the fake's model of ABL does. It reads only the forms the stepping tests
-//! use: `RUN`, `NEW`, a method call, `SUPER`, `APPLY`, `ON ... RUN`, `MESSAGE`, `PAUSE`, `QUIT`.
+//! use: `RUN`, `NEW`, a method call, `SUPER`, `APPLY`, `ON ... RUN`, `MESSAGE`, `PAUSE`, `FAKE-BLOCK`, `QUIT`.
 
 use std::time::Duration;
 
@@ -33,6 +33,9 @@ pub enum Effect {
     },
     Message(String),
     Pause(Duration),
+    /// `FAKE-BLOCK seconds`: a long statement that the AVM does not read commands in, as it does
+    /// not in a long query. Not ABL.
+    Block(Duration),
     Quit,
 }
 
@@ -64,6 +67,10 @@ pub fn parse(text: &str) -> Effect {
         "RUN" => parse_run(&words),
         "MESSAGE" => Effect::Message(message_text(text)),
         "PAUSE" => parse_pause(&words),
+        "FAKE-BLOCK" => match parse_pause(&words) {
+            Effect::Pause(time) => Effect::Block(time),
+            other => other,
+        },
         "QUIT" => Effect::Quit,
         "APPLY" => parse_apply(&words),
         "ON" => parse_on(&words),
@@ -238,5 +245,9 @@ mod tests {
             Effect::Pause(Duration::from_millis(500))
         );
         assert_eq!(parse("QUIT."), Effect::Quit);
+        assert_eq!(
+            parse("FAKE-BLOCK 2."),
+            Effect::Block(Duration::from_secs(2))
+        );
     }
 }

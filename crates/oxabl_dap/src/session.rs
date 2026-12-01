@@ -83,6 +83,7 @@ pub fn spawn_start(params: StartParams, cancel: Arc<AtomicBool>, sender: SyncSen
 }
 
 fn start(params: StartParams, cancel: &AtomicBool) -> Result<Started, String> {
+    assert!(!params.timeout.is_zero());
     let deadline = Instant::now() + params.timeout;
     let link = connect(&params.host, params.port, deadline, cancel)?;
     let mut config = Config::new(params.encoding);

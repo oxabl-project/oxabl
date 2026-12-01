@@ -154,7 +154,9 @@ impl<W: Write> Adapter<W> {
             return;
         };
         if stops::is_wrapper(&stop.listing.file, session.wrapper.as_deref()) {
-            // The program left its last line and is back in the wrapper: let it end.
+            // The program left its last line and is back in the wrapper: let it end. A pause that
+            // was asked for is lost with it, and must not mark the next stop.
+            session.pause_requested = false;
             if let Err(error) = session.client.resume(Resume::Continue) {
                 self.fail(error);
             }
@@ -191,6 +193,9 @@ impl<W: Write> Adapter<W> {
     /// The program has ended, or the AVM is gone. The adapter tells the editor once its process
     /// and its output are done (`check_over`).
     pub fn end_program(&mut self, note: Option<&str>) {
+        let Phase::Debugging(_) = &self.phase else {
+            return;
+        };
         let Phase::Debugging(session) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
@@ -198,12 +203,92 @@ impl<W: Write> Adapter<W> {
             self.out.output("console", &format!("{note}\n"));
         }
         let session = *session;
+        assert!(session.outputs_open <= 2);
         self.phase = Phase::Over(Box::new(Over {
             debuggee: session.debuggee,
             outputs_open: session.outputs_open,
             since: Instant::now(),
             reported: false,
             failure: None,
+            notify_terminated: false,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::mpsc::sync_channel;
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    use oxabl_debug::{Client, Config, Encoding, TcpLink};
+
+    use super::*;
+    use crate::book::Book;
+    use crate::message::Output;
+
+    const WRAPPER_STOP: &str = "MSG_DISPLAY\0MSG_ENTER;\0MSG_LISTING;/w/oxabl_debug_wrapper.p;oxabl_debug_wrapper.p (LOCAL);/w/oxabl_debug_wrapper.p;1;0;12\0";
+
+    // An AVM that gives a first stop in the wrapper and then reads commands until the client
+    // goes. It returns the commands that it read.
+    fn scripted_avm() -> (SocketAddr, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut wire, _) = listener.accept().unwrap();
+            let (mut commands, _) = listener.accept().unwrap();
+            let mut pending: Vec<u8> = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            loop {
+                let count = commands.read(&mut chunk).unwrap_or(0);
+                if count == 0 {
+                    return seen;
+                }
+                pending.extend_from_slice(&chunk[..count]);
+                while let Some(end) = pending.iter().position(|&byte| byte == 0) {
+                    let frame: Vec<u8> = pending.drain(..=end).collect();
+                    seen.push(String::from_utf8_lossy(&frame[..end]).into_owned());
+                    if seen.len() == 2 {
+                        wire.write_all(WRAPPER_STOP.as_bytes()).unwrap();
+                    }
+                }
+            }
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn a_pause_that_is_lost_in_the_wrapper_does_not_stay_requested() {
+        let (address, avm) = scripted_avm();
+        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let mut client = Client::new(link, Config::new(Encoding::Utf8));
+        let stop = client.start(|| Ok(())).unwrap();
+        let (sender, receiver) = sync_channel(4);
+        let mut adapter = Adapter::new(Output::new(Vec::new()), receiver, sender);
+        adapter.phase = Phase::Debugging(Box::new(Session {
+            client,
+            debuggee: None,
+            stdin: None,
+            wrapper: Some("oxabl_debug_wrapper.p".to_string()),
+            stop_on_entry: false,
+            book: Book::default(),
+            ran_because: RanBecause::Step,
+            pause_requested: true,
+            configured: true,
+            outputs_open: 0,
+        }));
+        adapter.on_event(Event::Stopped(stop));
+        let Phase::Debugging(session) = &adapter.phase else {
+            panic!("the session ended");
+        };
+        assert!(!session.pause_requested);
+        drop(adapter);
+        assert_eq!(
+            avm.join().unwrap(),
+            ["SETPROP IDE 1", "SETPROP RELPATH 0 GENLISTING 1", "cont"]
+        );
     }
 }

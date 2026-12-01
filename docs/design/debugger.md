@@ -111,6 +111,7 @@ The client sends these commands. `oxabl_debug::Command` has a variant for each o
 | `break B;<id>;E;<path>;<line>; ;…` | `MSG_LISTING` | The whole set. A new `break` replaces the old one. `break;` clears it. The trailing blank and `;` of each entry are required. |
 | `cont`, `next`, `step`, `step-out` | stop frames | Run, step over, step into, run to the caller. |
 | `interrupt` | stop frames | Stops a running program at the next statement. |
+| `stop` | `MSG_EXIT` | Ends the program while it is stopped: no further statement runs, and the AVM process ends. Not the same as closing the connection (see "Ending the program"). |
 | `show stack-ide` | `STACK-IDE` | The call stack. |
 | `list variables`, `list parameters` | `MSG_VARIABLES`, `MSG_PARAMETERS` | The current scope first. |
 | `list temp-tables`, `list buffers`, `list datasets` | `MSG_TEMPTABLES`, `MSG_BUFFERS`, `MSG_DATASETS` | They take no argument. |
@@ -292,6 +293,7 @@ any state --connection lost, frame error, a question out of step--> Closed
 - `start` sends the two `SETPROP` commands, calls the function that writes the key, and waits for `MSG_ENTER` and its listing. The caller starts the AVM and owns its standard input. A start that fails leaves the session `Closed`, and a program that ends before its first stop leaves it `Exited` (`SessionError::Exited`).
 - `set_breakpoints` is allowed when stopped and while the program runs. It sends the whole set and replaces the table at once, with every entry `Pending`. When stopped, it waits for the reply. While the program runs, it returns at once and `poll` gives `Event::BreakpointsChanged` when the reply has been read. Only the reply to the newest `break` sets the table and gives the event: the replies before it describe sets that it replaced, and they change nothing. A stop that comes while a reply is due does not set the table. A reply that a question or `wait_stop` reads sets the table too, and the next `poll` still gives the event, once. A reply that a `set_breakpoints` call waits for gives none: the call returned the table. A stop can also set pending breakpoints of its file: read `breakpoints()` after each stop.
 - `resume` sends `cont`, `next`, `step` or `step-out`. `interrupt` is allowed while the program runs.
+- `stop_program` sends `stop` while the program is stopped and leaves the client waiting for `MSG_EXIT` (`poll` or `wait_stop` gives `Event::Exited`). It is refused while the program runs, because the AVM drops the command.
 - `poll(timeout)` reads the frames that the AVM sent and gives the first event: `Stopped`, `Exited` or `BreakpointsChanged`, or `None` for a time-out. `wait_stop(timeout)` waits for a stop or the end only, leaves `BreakpointsChanged` for the next `poll`, and fails with `Timeout` when nothing else comes. The state of a stop that is half read (`MSG_ENTER` and the status) is kept in the client, so a time-out between two frames of a stop loses nothing. A breakpoint status before the listing is part of the stop. A status of an interrupt, which follows its listing, is dropped. A frame that is too long or does not parse while `MSG_ENTER` is read and its listing is not ends the session: the stop cannot be read, and the next listing, which can be the reply to a `break`, would be taken for it.
 - The questions (`stack`, `variables`, `parameters`, `temp_tables`, `buffers`, `datasets`, `fields`, `class_info`, `array`, `watchpoints`) are allowed when stopped. A call in a state that the AVM would leave without an answer is an error.
 - `watch` sends `watch` and `show watch` and returns the list. D0 saw no answer to a `watch`, but it tried few expressions, so an error frame that comes before the list is the error of the `watch`. The expression must not hold `;`: the AVM echoes it as a bare field, and D0 found no way to remove a watch.
@@ -320,16 +322,16 @@ One thread runs the loop and owns the client of the AVM and the output to the ed
 
 | Module | Content |
 | --- | --- |
-| `framing` | The `Content-Length` messages. A header line is at most 4096 bytes, a header block at most 32 lines, a body at most 4 MiB. An error here is fatal: the next byte is not known to start a message. |
+| `framing` | The `Content-Length` messages. A header line is at most 4096 bytes, a header block at most 32 lines, a body at most 256 KiB (the queue of the loop holds 64 messages, so at most 16 MiB wait). An error here is fatal: the next byte is not known to start a message. |
 | `message` | A request is parsed from JSON and checked; a body that is not a request gets a failure response with the `seq` it had. |
 | `args` | The arguments of `launch`, `attach`, `setBreakpoints`, `stackTrace` and `disconnect`. A field of a wrong type is named in the error. |
-| `debuggee` | The command of a launch, the wrapper program, and the AVM process with the threads that forward its output. |
+| `debuggee` | The command of a launch, the wrapper program (written to a directory of mode 0700 that the adapter makes, in a file that did not exist), the AVM process with the threads that forward its output (decoded in the encoding of the launch, cut at a character), and the end of the AVM: the terminate command, the kill of the process. |
 | `session` | The start (a thread of its own: it connects, waits for the first stop, and sends the result to the loop) and the state of a session. |
 | `book` | The breakpoints of the editor by file, the ids, and what the editor was told about each. |
 | `stops` | The reason and the frames of a stop. |
 | `adapter`, `requests` | The phases and the requests. |
 
-The phases are `Idle`, `Starting` (the start thread runs), `Debugging` and `Over` (the program ended; the adapter tells the editor `exited` and `terminated` once the process and its output are done, or after 5 s). A request that needs a session answers with a failure in the other phases.
+The phases are `Idle`, `Starting` (the start thread runs; the loop looks at the process, so a process that exits before the first stop fails the launch at once, with its exit code), `Debugging` and `Over` (the program ended; the adapter tells the editor `exited` and `terminated` once the process and its output are done, or after 5 s). A request that needs a session answers with a failure in the other phases.
 
 ### Requests
 
@@ -345,11 +347,11 @@ The phases are `Idle`, `Starting` (the start thread runs), `Debugging` and `Over
 | `threads` | One thread, id 1. |
 | `stackTrace` | `show stack-ide`, newest frame first, without the wrapper. |
 | `scopes`, `variables` | Empty until D3. |
-| `terminate` | For a launch: stops the process and closes the debug connection, then `exited` and `terminated`. For an attach: a failure. |
-| `disconnect` | Ends the adapter. It stops the process of a launch (`terminateDebuggee`, default true for a launch and false for an attach). |
+| `terminate` | For a launch: ends the AVM ("Ending the program"), then `exited` and `terminated`. During the start: the launch fails with "the launch was terminated", and `terminated` follows. When the adapter cannot show that the AVM ended, the response is a failure that says so, and an `output` event of the category `important` says it too. For an attach: a failure. |
+| `disconnect` | Ends the adapter. `terminateDebuggee` (default true for a launch and false for an attach) decides whether it ends the AVM, in the same way as `terminate`, for an attach too (the protocol `stop` only). With `terminateDebuggee: false` the AVM runs on: the adapter only closes the debug connection and removes the wrapper, and the AVM runs its program to its end with no debugger. Its standard input and output are pipes of the adapter, which close when the adapter exits. |
 | any other | A failure that names the request. |
 
-The end of the editor's input also stops the AVM process of a launch.
+The end of the editor's input also ends the AVM of a launch.
 
 ### Launch
 
@@ -362,13 +364,38 @@ The arguments of `launch` are a plain list, so the command can come from `[build
 | `cwd`, `root` | The directory of the process on this machine, and the work directory as the AVM sees it (`{root}`, default `cwd`). |
 | `propath` | Entries joined with `,`, in the variable `PROPATH` of the process and in `{propath}`. A command behind `docker exec` needs `env PROPATH={propath}` in front of the AVM executable: the variable does not reach the container. |
 | `env` | More variables for the process. |
-| `wrapperPath`, `wrapperAvmPath` | Where the adapter writes the wrapper on this machine (default: a new directory in the temporary directory, removed at the end), and the path of the wrapper as the AVM sees it. |
-| `host`, `port` | The debug port as this machine reaches it. Default: `127.0.0.1` and a free port. |
+| `wrapperPath`, `wrapperAvmPath` | Where the adapter writes the wrapper on this machine, and the path of the wrapper as the AVM sees it. Default: a new directory of mode 0700 in the temporary directory, removed at the end. A `wrapperPath` that the caller names is replaced (the old file or link is removed, a new file is made) and removed at the end. |
+| `host`, `port` | The debug port as this machine reaches it. Default: `127.0.0.1` and a free port of this machine. For a `host` that is a container, give `port` too: a free port of this machine says nothing about the container. |
 | `encoding` | The code page of the AVM's stream: `utf-8` (default) or `latin1`. |
 | `stopOnEntry` | Stop before the first statement. Default false. |
-| `startTimeoutSeconds` | The wait for the first stop. Default 60. |
+| `startTimeoutSeconds` | The wait for the first stop. Default 60. A launched process that exits before it fails the launch at once. |
+| `terminateCommand` | The command that kills the AVM by its process id when the debug protocol cannot stop it, as a list with `{pid}`. Default: for a command that starts with `docker exec` (or `podman exec`), `docker exec [-u <user>] <container> kill -KILL {pid}`; for any other command, none. See "Ending the program". |
 
-The wrapper (`debuggee.rs`) reads `SESSION:PARAMETER`, waits for one key with `READKEY`, and runs the target with `RUN VALUE` (or `DYNAMIC-NEW` for `class:<name>`). The adapter starts the process, connects (a refused connection is tried again every 50 ms until the timeout: the AVM listens a moment after it starts), runs the start-up order of the client, and writes the key. A first stop that is in the wrapper means that the target did not run (a compile error, a name that is not found): the launch fails with the output of the process. The stack hides the frames of the wrapper, found by its file name.
+The wrapper (`debuggee.rs`) reads `SESSION:PARAMETER`, writes its process id (`oxabl-debug-pid:<pid>`, from `/proc/self/stat`, on Linux; the adapter reads the line and does not show it to the editor), waits for one key with `READKEY`, and runs the target with `RUN VALUE` (or `DYNAMIC-NEW` for `class:<name>`). The target sees `SESSION:PARAMETER` as its own path, because the wrapper takes the parameter; a `launch` has no way to give the target a parameter. The adapter starts the process, connects (a refused connection is tried again every 50 ms until the timeout: the AVM listens a moment after it starts), runs the start-up order of the client, and writes the key. A first stop that is in the wrapper means that the target did not run (a compile error, a name that is not found): the launch fails with the output of the process. The stack hides the frames of the wrapper, found by its file name.
+
+### Ending the program
+
+A stop must stop. Killing the process that the adapter started is not enough: behind `docker exec`, `sh -c` or `ssh`, the process is a client, and the AVM runs on. Closing the debug connection does not help either: the AVM then runs the program to its end, with its statements and its writes to the database, and exits.
+
+The MIT extension `vscode-abl` has no command that ends a program: it sends `SETPROP`, `break`, `cont`, `next`, `step`, `step-out`, `interrupt`, `watch` and the `show`, `list` and `GET-*` questions, and on a disconnect it only destroys its sockets. So the commands below were tried on the real AVM, one frame at a time, while the program was stopped at a breakpoint (the first statements after the breakpoint print a line and write a file):
+
+| Frame | What the AVM did |
+| --- | --- |
+| `quit`, `kill`, `terminate`, `disconnect`, `abort` | `MSG_ERROR`, `Invalid debugger command: <word> (2986)`. The program stays stopped. |
+| `exit` | `MSG_CLEAR`, `MSG_HIDE`, `MSG_EXIT`. The debugger ends and the program runs on: the next statement ran. |
+| `stop` | `MSG_EXIT`, then the connection closes. The AVM process ends (the exit code of `docker exec` is 0), and no statement after the stop ran: no output and no file. A handler `DO ON STOP UNDO, LEAVE:` around the statement did not run. |
+| `stop` while the program runs in `PAUSE` | Dropped, as every command except `interrupt` and `break`: the process was still there when the `PAUSE` ended. |
+
+So `stop` is the command, and it works only while the program is stopped. The adapter ends an AVM in this order:
+
+1. The program is stopped: send `stop` and wait for `MSG_EXIT`, then for the process to exit.
+2. The program runs: send `interrupt` and wait up to 2 s for the stop, then send `stop`. A program in a long statement (a long `PAUSE`, a query, an `OS-COMMAND`) does not read the connection, so the stop does not come.
+3. When the protocol cannot end it: run the terminate command with the process id of the AVM, and wait up to 3 s for the process that was started to exit. The wrapper writes the process id as its first line (see "Launch"), in the process namespace of the AVM, which is where the command runs. The default command is `docker exec [-u <user>] <container> kill -KILL {pid}` for a launch command that starts with `docker exec`; `terminateCommand` sets another one (for `ssh`, `kubectl exec`, ...).
+4. Last, kill the process that was started.
+
+The end is confirmed when the AVM sent `MSG_EXIT`, or when the process that was started exits after the terminate command, or when the process that was started is the AVM (its process id is the one the wrapper wrote). In every other case the adapter cannot say that the AVM ended: it sends an `output` event of the category `important` ("the AVM was not stopped (...): its program may run on to its end"), and the response of `terminate` or `disconnect` is a failure with the same text. The editor still gets `terminated`.
+
+`disconnect` with `terminateDebuggee: false` leaves the AVM of a launch to run on. On the real AVM behind `docker exec`, the program ran to its end and wrote its file after the adapter had exited.
 
 ### Breakpoints
 
@@ -399,7 +426,9 @@ The opt-in suite `crates/oxabl/tests/debug_openedge.rs` runs the scenarios on a 
 - A target that does not compile prints its errors on the standard output of the process, and the first stop is in the wrapper.
 - `interrupt` stops a program that is in `PAUSE 0.1` inside a `DO` loop, on the line of the `END` of the loop.
 - The AVM listens on all addresses of its host: the container is reached by its address on the network of the host.
-- Killing the client of `docker exec` does not stop the AVM in the container. When the debug connection closes, the AVM runs the program to its end and exits. So `terminate` also closes the connection.
+- Killing the client of `docker exec` does not stop the AVM in the container. When the debug connection closes, the AVM runs the program to its end and exits. The `stop` command ends it ("Ending the program"); the container's `kill -KILL` on the process id that the wrapper wrote ends an AVM that is in a long statement.
+- The wrapper can read the process id of the AVM from `/proc/self/stat` (`SEARCH` finds it, `INPUT FROM` and `IMPORT UNFORMATTED` read it) and write it with `MESSAGE` on the standard output: the first field is the id in the namespace of the container, and `kill` there ends the process.
+- A launch that is given an AVM argument that it refuses (`-h` with no number) exits at once with error 11996 on its standard output, and the launch fails with the exit code and that output.
 - The output of the program (`MESSAGE` in batch mode) is on the standard output of the process, with `Use port <n> for the Debugger to connect to. (11725)` first.
 
 ### Using the adapter
@@ -431,7 +460,7 @@ dap.configurations.abl = {
 
 ### Tests
 
-`crates/oxabl/tests/debug_adapter_cli.rs` runs the real `oxabl debug-adapter` over its standard input and output with a test client (`common/dap.rs`) and no editor. The AVM is `oxabl_fake_avm`, started as the `launch` command, or started by the test for an `attach`. The fake (`crates/oxabl_fake_avm/src/debug/`) shares no code with the crate: it runs a small model of ABL (the programs of `crates/oxabl/tests/fixtures/debug`) with `RUN` of internal, external and persistent procedures, `NEW`, `SUPER`, method calls, triggers, `MESSAGE` and `PAUSE`, and it is as strict about the start-up as the AVM is (no stop before the key and two commands, breakpoints cleared at the first stop, error 11823 for an early `cont`, an entry with no trailing blank sets nothing). The tests cover a stop at a breakpoint and the run to the end, stepping over and into `RUN`, persistent procedures, constructors and methods, triggers, a breakpoint that moves, a breakpoint in a file that is not current, a breakpoint set while the program runs, `pause`, `stopOnEntry`, `terminate`, a launch that fails, `attach`, malformed messages, a broken header, and the end of the editor's input.
+`crates/oxabl/tests/debug_adapter_cli.rs` runs the real `oxabl debug-adapter` over its standard input and output with a test client (`common/dap.rs`) and no editor. The AVM is `oxabl_fake_avm`, started as the `launch` command, or started by the test for an `attach`. The fake (`crates/oxabl_fake_avm/src/debug/`) shares no code with the crate: it runs a small model of ABL (the programs of `crates/oxabl/tests/fixtures/debug`) with `RUN` of internal, external and persistent procedures, `NEW`, `SUPER`, method calls, triggers, `MESSAGE` and `PAUSE`, and it is as strict about the start-up as the AVM is (no stop before the key and two commands, breakpoints cleared at the first stop, error 11823 for an early `cont`, an entry with no trailing blank sets nothing). The tests cover a stop at a breakpoint and the run to the end, stepping over and into `RUN`, persistent procedures, constructors and methods, triggers, a breakpoint that moves, a breakpoint in a file that is not current, a breakpoint set while the program runs, `pause`, `stopOnEntry`, `terminate`, a launch that fails, `attach`, malformed messages, a broken header, and the end of the editor's input. The tests of the end of an AVM run it behind a shell that a kill does not reach, as `docker exec` is, and read the process of the fake from a file: a stop at a breakpoint must end it with no further statement (no output of the next line), a program in a long statement (`FAKE-BLOCK`, a statement that does not read the connection) is ended with the terminate command, an end that cannot be shown is reported, `terminate` during the start fails the launch and sends `terminated`, `disconnect` with `terminateDebuggee: false` leaves the process, a process that exits before it listens fails the launch within seconds, and the output is decoded in the encoding of the launch. The fake runs the program to its end when its client is gone, as the AVM does, and ends at `stop`.
 
 The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targets/dap.rs`): the messages of a stream never depend on where it is cut, and no input panics. `crates/oxabl_dap/tests/robustness.rs` damages requests with a seeded generator in `cargo test`, and a unit test of `framing` reads streams in every piece size. The target never runs the adapter, because a `launch` in its input would start a process.
 
@@ -455,7 +484,7 @@ The framing and the parsing of requests are also a fuzz target (`fuzz/fuzz_targe
 - Table and dataset parameters, and the buffers of a dataset.
 - A path that holds `;`.
 - Windows, PASOE and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
-- How to stop an AVM that a kill does not reach (behind `docker exec`) without letting its program run on. A closed connection makes it run to its end.
+- Whether `stop` also works on a Windows AVM, and whether `/proc/self/stat` has a counterpart there (the wrapper writes no process id on Windows, so only the process that was started is killed, and the adapter says that it cannot confirm the end).
 - Whether a `-debugReady` AVM that was not started through the wrapper stops at its next statement when a client connects: `attach` relies on it, and the test only shows it for the fake.
 - The stop of `interrupt` in a loop is on the `END` line of the loop in the one run of D2. The line of the statement that a stop in a `PAUSE` shows was not studied.
 

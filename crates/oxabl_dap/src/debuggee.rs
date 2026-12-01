@@ -6,13 +6,17 @@
 //! AVM, and then runs the target. The adapter connects, sends its first commands, and then
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
-use std::io::{self, Read};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use oxabl_debug::Encoding;
 
 use crate::args::LaunchArguments;
 use crate::inbound::Inbound;
@@ -23,10 +27,23 @@ pub const WRAPPER_FILE_NAME: &str = "oxabl_debug_wrapper.p";
 /// The target of a class is passed as `class:<type name>`.
 pub const CLASS_PREFIX: &str = "class:";
 
+/// The first line that the wrapper writes to its standard output: the process id of the AVM, as
+/// the AVM sees it. The adapter reads it and does not show it to the editor. It is what a kill of
+/// an AVM behind `docker exec` needs.
+pub const PROCESS_ID_MARKER: &str = "oxabl-debug-pid:";
+
+// `/proc/self/stat` exists only on Linux: elsewhere `SEARCH` gives `?` and no line is written.
 const WRAPPER_SOURCE: &str = "/* The debug adapter runs the program of a launch request through this file. */\n\
 DEFINE VARIABLE cTarget AS CHARACTER NO-UNDO.\n\
+DEFINE VARIABLE cStat AS CHARACTER NO-UNDO.\n\
 DEFINE VARIABLE oTarget AS Progress.Lang.Object NO-UNDO.\n\
 cTarget = SESSION:PARAMETER.\n\
+IF SEARCH(\"/proc/self/stat\") <> ? THEN DO:\n\
+    INPUT FROM VALUE(\"/proc/self/stat\") NO-ECHO.\n\
+    IMPORT UNFORMATTED cStat.\n\
+    INPUT CLOSE.\n\
+    MESSAGE \"oxabl-debug-pid:\" + ENTRY(1, cStat, \" \").\n\
+END.\n\
 READKEY.\n\
 IF cTarget BEGINS \"class:\" THEN\n\
     oTarget = DYNAMIC-NEW SUBSTRING(cTarget, 7) ().\n\
@@ -34,6 +51,11 @@ ELSE\n\
     RUN VALUE(cTarget).\n";
 
 const LINE_BYTES_MAX: usize = 16 * 1024;
+/// How long a try to end the AVM waits for the process to exit.
+const EXIT_WAIT: Duration = Duration::from_secs(3);
+const EXIT_POLL: Duration = Duration::from_millis(20);
+/// The most tries to make a wrapper directory that no one else made.
+const DIRECTORY_TRIES: u32 = 16;
 static DIRECTORIES: AtomicU32 = AtomicU32::new(0);
 
 /// What a `launch` request asks for, checked and expanded.
@@ -50,6 +72,8 @@ pub struct Plan {
     pub wrapper_name: String,
     pub host: String,
     pub port: u16,
+    /// The command that kills the AVM by its process id, with `{pid}` in it.
+    pub terminate_command: Option<Vec<String>>,
 }
 
 /// The file name of a wrapper path, for the frames to hide.
@@ -62,28 +86,15 @@ pub fn wrapper_name(avm_path: &str) -> String {
         .to_string()
 }
 
-/// Checks the arguments of a launch and expands the command.
+/// Checks the arguments of a launch and expands the command. When the caller names no wrapper
+/// path, it makes a private directory for the wrapper (mode 0700, never one that exists), so
+/// `spawn` or `Plan::discard` must follow.
 ///
 /// # Errors
 ///
-/// The text that says what is wrong with the arguments.
+/// The text that says what is wrong with the arguments, or why the directory was not made.
 pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
-    let target = match (&arguments.program, &arguments.class) {
-        (Some(program), None) => program.clone(),
-        (None, Some(class)) => format!("{CLASS_PREFIX}{class}"),
-        _ => return Err("give exactly one of program and class".to_string()),
-    };
-    if target.contains('\0') {
-        return Err("the program has a NUL byte".to_string());
-    }
-    if arguments.command.is_empty() {
-        return Err("command is empty: give the AVM command as a list".to_string());
-    }
-    let (wrapper_file, wrapper_dir_made) = wrapper_location(arguments);
-    let wrapper_avm = arguments
-        .wrapper_avm_path
-        .clone()
-        .unwrap_or_else(|| wrapper_file.to_string_lossy().into_owned());
+    let target = target_of(arguments)?;
     let host = arguments
         .host
         .clone()
@@ -92,6 +103,12 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
         Some(port) => port,
         None => free_port().map_err(|error| format!("no free port: {error}"))?,
     };
+    // The last step that can fail: a directory that was made must not be left behind.
+    let (wrapper_file, wrapper_dir_made) = wrapper_location(arguments)?;
+    let wrapper_avm = arguments
+        .wrapper_avm_path
+        .clone()
+        .unwrap_or_else(|| wrapper_file.to_string_lossy().into_owned());
     let propath = arguments.propath.join(",");
     let root = arguments
         .root
@@ -103,30 +120,73 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
         .iter()
         .map(|argument| expand(argument, &wrapper_avm, &root, &propath))
         .collect();
+    let terminate_command = arguments
+        .terminate_command
+        .clone()
+        .or_else(|| default_terminate_command(&argv));
     argv.extend([
         "-debugReady".to_string(),
         port.to_string(),
         "-param".to_string(),
         target,
     ]);
+    Ok(Plan {
+        wrapper_name: wrapper_name(&wrapper_avm),
+        argv,
+        cwd: arguments.cwd.as_ref().map(PathBuf::from),
+        env: environment(arguments, &propath),
+        wrapper_file,
+        wrapper_dir_made,
+        host,
+        port,
+        terminate_command,
+    })
+}
+
+// The target that the wrapper runs, after the checks of the arguments.
+fn target_of(arguments: &LaunchArguments) -> Result<String, String> {
+    let target = match (&arguments.program, &arguments.class) {
+        (Some(program), None) => program.clone(),
+        (None, Some(class)) => format!("{CLASS_PREFIX}{class}"),
+        _ => return Err("give exactly one of program and class".to_string()),
+    };
+    if target.contains('\0') {
+        return Err("the program has a NUL byte".to_string());
+    }
+    if arguments.command.is_empty() {
+        return Err("command is empty: give the AVM command as a list".to_string());
+    }
+    if arguments
+        .terminate_command
+        .as_ref()
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("terminateCommand is empty: give a command as a list".to_string());
+    }
+    Ok(target)
+}
+
+fn environment(arguments: &LaunchArguments, propath: &str) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = arguments
         .env
         .iter()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     if !propath.is_empty() {
-        env.push(("PROPATH".to_string(), propath));
+        env.push(("PROPATH".to_string(), propath.to_string()));
     }
-    Ok(Plan {
-        wrapper_name: wrapper_name(&wrapper_avm),
-        argv,
-        cwd: arguments.cwd.as_ref().map(PathBuf::from),
-        env,
-        wrapper_file,
-        wrapper_dir_made,
-        host,
-        port,
-    })
+    env
+}
+
+impl Plan {
+    /// Removes the directory that `plan` made, for a launch that did not start.
+    pub fn discard(&self) {
+        if let Some(directory) = &self.wrapper_dir_made {
+            if std::fs::remove_dir_all(directory).is_err() {
+                // Gone already.
+            }
+        }
+    }
 }
 
 fn expand(argument: &str, wrapper: &str, root: &str, propath: &str) -> String {
@@ -136,21 +196,120 @@ fn expand(argument: &str, wrapper: &str, root: &str, propath: &str) -> String {
         .replace("{propath}", propath)
 }
 
-fn wrapper_location(arguments: &LaunchArguments) -> (PathBuf, Option<PathBuf>) {
-    if let Some(path) = &arguments.wrapper_path {
-        return (PathBuf::from(path), None);
+// The options of `docker exec` that take a value in the next argument.
+const DOCKER_EXEC_VALUE_OPTIONS: [&str; 6] = ["-w", "--workdir", "-u", "--user", "-e", "--env"];
+
+/// The command that kills the AVM when the launch command is `docker exec <options> <container>
+/// <program> ...`: a kill of the `docker exec` client does not reach the process in the
+/// container. It runs `kill` there as the same user. `None` for any other command.
+#[must_use]
+pub fn default_terminate_command(argv: &[String]) -> Option<Vec<String>> {
+    let program = argv.first()?.rsplit('/').next()?;
+    if !matches!(program, "docker" | "podman") || argv.get(1).map(String::as_str) != Some("exec") {
+        return None;
     }
+    let mut user: Option<&str> = None;
+    let mut rest = argv[2..].iter();
+    while let Some(argument) = rest.next() {
+        if let Some(name) = argument
+            .strip_prefix("--user=")
+            .or_else(|| argument.strip_prefix("-u="))
+        {
+            user = Some(name);
+        } else if !argument.starts_with('-') {
+            let mut command = vec![argv[0].clone(), "exec".to_string()];
+            if let Some(user) = user {
+                command.extend(["-u".to_string(), user.to_string()]);
+            }
+            command.extend([
+                argument.clone(),
+                "kill".into(),
+                "-KILL".into(),
+                "{pid}".into(),
+            ]);
+            return Some(command);
+        } else if DOCKER_EXEC_VALUE_OPTIONS.contains(&argument.as_str()) {
+            let value = rest.next()?;
+            if matches!(argument.as_str(), "-u" | "--user") {
+                user = Some(value);
+            }
+        }
+    }
+    None
+}
+
+// Makes the directory of the wrapper, or takes the path that the caller named.
+fn wrapper_location(arguments: &LaunchArguments) -> Result<(PathBuf, Option<PathBuf>), String> {
+    if let Some(path) = &arguments.wrapper_path {
+        return Ok((PathBuf::from(path), None));
+    }
+    let mut last = io::Error::other("no attempt");
+    for _ in 0..DIRECTORY_TRIES {
+        let directory = std::env::temp_dir().join(directory_name());
+        match make_private_directory(&directory) {
+            Ok(()) => return Ok((directory.join(WRAPPER_FILE_NAME), Some(directory))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = error,
+            Err(error) => return Err(format!("cannot make the wrapper directory: {error}")),
+        }
+    }
+    Err(format!("cannot make the wrapper directory: {last}"))
+}
+
+// The name can be guessed in part (the process id), so it also holds the clock and a counter,
+// and the directory is made with `create`, which fails on a name that exists.
+fn directory_name() -> String {
     let number = DIRECTORIES.fetch_add(1, Ordering::Relaxed);
-    let directory =
-        std::env::temp_dir().join(format!("oxabl-debug-{}-{number}", std::process::id()));
-    (directory.join(WRAPPER_FILE_NAME), Some(directory))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.subsec_nanos());
+    format!("oxabl-debug-{}-{number}-{nanos:x}", std::process::id())
+}
+
+fn make_private_directory(directory: &Path) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(directory)
+}
+
+// Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
+// wrapper (or a link): it is removed first, so the write never follows a link.
+fn write_wrapper(plan: &Plan) -> io::Result<()> {
+    if plan.wrapper_dir_made.is_none() {
+        if let Some(directory) = plan.wrapper_file.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        match std::fs::remove_file(&plan.wrapper_file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&plan.wrapper_file)?;
+    file.write_all(WRAPPER_SOURCE.as_bytes())
 }
 
 /// A port that no process listens on now. Another process can take it before the AVM does: the
-/// start then fails with an error that names the port.
+/// start then fails with an error that names the port. With a `host` that is not this machine
+/// (a container), the caller names the `port` too: this one proves nothing about that host.
 fn free_port() -> io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
+}
+
+/// What a try to end the AVM can say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// The AVM process is gone.
+    Confirmed,
+    /// The adapter could not show that the AVM ended. The text says why, for the editor.
+    Unconfirmed(String),
 }
 
 /// A running AVM that the adapter started.
@@ -159,19 +318,37 @@ pub struct Debuggee {
     child: Child,
     wrapper_file: PathBuf,
     wrapper_dir_made: Option<PathBuf>,
+    /// The process id of the AVM as the AVM sees it, from the first line of the wrapper.
+    avm_pid: Option<u32>,
+    terminate_command: Option<Vec<String>>,
 }
 
 /// Writes the wrapper and starts the AVM. The standard output and error of the process go to
-/// `output` as `Inbound::Output`, and `Inbound::OutputClosed` follows each stream's end.
+/// `output` as `Inbound::Output`, decoded in `encoding`, and `Inbound::OutputClosed` follows each
+/// stream's end.
 ///
 /// # Errors
 ///
-/// The error of writing the wrapper or of starting the process.
-pub fn spawn(plan: &Plan, output: &SyncSender<Inbound>) -> io::Result<(Debuggee, ChildStdin)> {
-    if let Some(directory) = plan.wrapper_file.parent() {
-        std::fs::create_dir_all(directory)?;
+/// The error of writing the wrapper or of starting the process. The directory that the plan
+/// made is removed.
+pub fn spawn(
+    plan: &Plan,
+    encoding: Encoding,
+    output: &SyncSender<Inbound>,
+) -> io::Result<(Debuggee, ChildStdin)> {
+    let started = start_process(plan, encoding, output);
+    if started.is_err() {
+        plan.discard();
     }
-    std::fs::write(&plan.wrapper_file, WRAPPER_SOURCE)?;
+    started
+}
+
+fn start_process(
+    plan: &Plan,
+    encoding: Encoding,
+    output: &SyncSender<Inbound>,
+) -> io::Result<(Debuggee, ChildStdin)> {
+    write_wrapper(plan)?;
     let (program, arguments) = plan
         .argv
         .split_first()
@@ -194,15 +371,17 @@ pub fn spawn(plan: &Plan, output: &SyncSender<Inbound>) -> io::Result<(Debuggee,
         .take()
         .ok_or_else(|| io::Error::other("the process has no standard input"))?;
     if let Some(stdout) = child.stdout.take() {
-        forward_output(stdout, "stdout", output.clone());
+        forward_output(stdout, "stdout", encoding, output.clone());
     }
     if let Some(stderr) = child.stderr.take() {
-        forward_output(stderr, "stderr", output.clone());
+        forward_output(stderr, "stderr", encoding, output.clone());
     }
     let debuggee = Debuggee {
         child,
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
+        avm_pid: None,
+        terminate_command: plan.terminate_command.clone(),
     };
     Ok((debuggee, stdin))
 }
@@ -219,8 +398,42 @@ impl Debuggee {
         }
     }
 
-    /// Stops the process and removes the wrapper. It is safe to call twice.
-    pub fn terminate(&mut self) {
+    /// Waits up to `wait` for the process to exit by itself.
+    pub fn wait_exit(&mut self, wait: Duration) -> Option<i32> {
+        let deadline = Instant::now() + wait;
+        loop {
+            if let Some(code) = self.try_exit() {
+                return Some(code);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(EXIT_POLL);
+        }
+    }
+
+    /// Waits for the process to exit by itself, as it does once the AVM has ended.
+    pub fn wait_for_end(&mut self) -> bool {
+        self.wait_exit(EXIT_WAIT).is_some()
+    }
+
+    pub fn set_avm_pid(&mut self, pid: u32) {
+        self.avm_pid = Some(pid);
+    }
+
+    /// Ends the AVM when the debug connection cannot: the terminate command with the process id
+    /// of the AVM, then the process that was started. A kill of that process reaches the AVM
+    /// only when it is the AVM (`Ended::Confirmed` then). Behind `docker exec`, `sh` or `ssh` it
+    /// does not, and the result is `Unconfirmed`. It removes the wrapper. Safe to call twice.
+    pub fn kill(&mut self) -> Ended {
+        let ended = self.kill_steps();
+        self.remove_wrapper();
+        ended
+    }
+
+    /// Stops the process that was started, with no terminate command: the AVM has ended, and
+    /// its process id may be taken by another process. Removes the wrapper.
+    pub fn discard(&mut self) {
         if self.child.kill().is_err() {
             // The process has ended already.
         }
@@ -228,6 +441,50 @@ impl Debuggee {
             // The state of the process is not known; there is no more to do.
         }
         self.remove_wrapper();
+    }
+
+    fn kill_steps(&mut self) -> Ended {
+        if self.try_exit().is_some() {
+            return Ended::Confirmed;
+        }
+        let mut failure = None;
+        if let Some(command) = self.kill_command() {
+            failure = run_bounded(&command).err();
+            if self.wait_for_end() {
+                return Ended::Confirmed;
+            }
+        }
+        let local_pid = self.child.id();
+        if self.child.kill().is_err() {
+            // The process has ended already.
+        }
+        if self.child.wait().is_err() {
+            // The state of the process is not known; there is no more to do.
+        }
+        if self.avm_pid == Some(local_pid) {
+            return Ended::Confirmed;
+        }
+        Ended::Unconfirmed(match failure {
+            Some(failure) => format!("terminateCommand failed: {failure}"),
+            None if self.terminate_command.is_some() => {
+                "the process id of the AVM is not known, so terminateCommand did not run"
+                    .to_string()
+            }
+            None => "the AVM is not the process that was started, and no terminateCommand is set"
+                .to_string(),
+        })
+    }
+
+    // The terminate command with the process id in place, when both are known.
+    fn kill_command(&self) -> Option<Vec<String>> {
+        let command = self.terminate_command.as_ref()?;
+        let pid = self.avm_pid?.to_string();
+        Some(
+            command
+                .iter()
+                .map(|argument| argument.replace("{pid}", &pid))
+                .collect(),
+        )
     }
 
     /// Removes the wrapper and the directory that was made for it.
@@ -243,10 +500,47 @@ impl Debuggee {
     }
 }
 
+// Runs a command with no input and no output, and fails when it does not end well in
+// `EXIT_WAIT`.
+fn run_bounded(command: &[String]) -> Result<(), String> {
+    let (program, arguments) = command
+        .split_first()
+        .ok_or_else(|| "the command is empty".to_string())?;
+    let mut child = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot start {program}: {error}"))?;
+    let deadline = Instant::now() + EXIT_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{program} ended with {status}")),
+            Ok(None) if Instant::now() < deadline => thread::sleep(EXIT_POLL),
+            Ok(None) => {
+                if child.kill().is_err() {
+                    // Ended meanwhile.
+                }
+                if child.wait().is_err() {
+                    // Nothing more to do.
+                }
+                return Err(format!(
+                    "{program} did not end in {} s",
+                    EXIT_WAIT.as_secs()
+                ));
+            }
+            Err(error) => return Err(format!("cannot wait for {program}: {error}")),
+        }
+    }
+}
+
 // Forwards a stream in pieces that end at a line break or at `LINE_BYTES_MAX`.
 fn forward_output<R: Read + Send + 'static>(
     mut stream: R,
     category: &'static str,
+    encoding: Encoding,
     sender: SyncSender<Inbound>,
 ) {
     thread::spawn(move || {
@@ -258,12 +552,12 @@ fn forward_output<R: Read + Send + 'static>(
                 Ok(count) => count,
             };
             pending.extend_from_slice(&chunk[..count]);
-            if !send_lines(&mut pending, category, &sender) {
+            if !send_lines(&mut pending, category, encoding, &sender) {
                 return;
             }
         }
         if !pending.is_empty() {
-            let text = String::from_utf8_lossy(&pending).into_owned();
+            let text = decode(&pending, encoding);
             if sender.send(Inbound::Output { category, text }).is_err() {
                 return;
             }
@@ -274,21 +568,62 @@ fn forward_output<R: Read + Send + 'static>(
     });
 }
 
-// Sends each whole line of `pending`, and a piece of `LINE_BYTES_MAX` of a line that is too long.
-// `false` when the adapter has ended.
-fn send_lines(pending: &mut Vec<u8>, category: &'static str, sender: &SyncSender<Inbound>) -> bool {
-    loop {
-        let end = match pending.iter().position(|&byte| byte == b'\n') {
-            Some(at) => at + 1,
-            None if pending.len() >= LINE_BYTES_MAX => LINE_BYTES_MAX,
-            None => return true,
-        };
+// Sends each whole line of `pending`, and a piece of up to `LINE_BYTES_MAX` of a line that is too
+// long. The first line of the wrapper that names the process id is not output. `false` when the
+// adapter has ended.
+fn send_lines(
+    pending: &mut Vec<u8>,
+    category: &'static str,
+    encoding: Encoding,
+    sender: &SyncSender<Inbound>,
+) -> bool {
+    while let Some(end) = piece_end(pending, encoding) {
         let line: Vec<u8> = pending.drain(..end).collect();
-        let text = String::from_utf8_lossy(&line).into_owned();
-        if sender.send(Inbound::Output { category, text }).is_err() {
+        let text = decode(&line, encoding);
+        let item = match process_id_of(&text).filter(|_| category == "stdout") {
+            Some(pid) => Inbound::AvmPid(pid),
+            None => Inbound::Output { category, text },
+        };
+        if sender.send(item).is_err() {
             return false;
         }
     }
+    true
+}
+
+// The end of the next piece of `pending`: after a line feed, or at the limit, moved back to the
+// start of a character so that a character is never cut in two. `None` when no piece is ready.
+fn piece_end(pending: &[u8], encoding: Encoding) -> Option<usize> {
+    if let Some(at) = pending.iter().position(|&byte| byte == b'\n') {
+        return Some(at + 1);
+    }
+    if pending.len() < LINE_BYTES_MAX {
+        return None;
+    }
+    let mut end = LINE_BYTES_MAX;
+    if encoding == Encoding::Utf8 {
+        // A UTF-8 character is at most 4 bytes: a continuation byte is 0b10xxxxxx.
+        let floor = end.saturating_sub(3);
+        while end > floor && pending.get(end).is_some_and(|&byte| byte & 0xC0 == 0x80) {
+            end -= 1;
+        }
+    }
+    Some(end)
+}
+
+fn decode(bytes: &[u8], encoding: Encoding) -> String {
+    match encoding {
+        Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        Encoding::Latin1 => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
+}
+
+fn process_id_of(line: &str) -> Option<u32> {
+    line.trim_end()
+        .strip_prefix(PROCESS_ID_MARKER)?
+        .trim()
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]
@@ -375,5 +710,145 @@ mod tests {
             wrapper_name("C:\\w\\oxabl_debug_wrapper.p"),
             WRAPPER_FILE_NAME
         );
+    }
+
+    fn argv(text: &[&str]) -> Vec<String> {
+        text.iter().map(|word| (*word).to_string()).collect()
+    }
+
+    #[test]
+    fn a_docker_exec_command_gets_a_kill_inside_the_container() {
+        let command = argv(&[
+            "docker", "exec", "-i", "-w", "/w", "box", "_progres", "-b", "-p", "x.p",
+        ]);
+        assert_eq!(
+            default_terminate_command(&command),
+            Some(argv(&["docker", "exec", "box", "kill", "-KILL", "{pid}"]))
+        );
+        // The user of the exec is the user of the kill, and `-u` takes the next argument.
+        let command = argv(&[
+            "docker", "exec", "-u", "app", "-e", "A=1", "box", "_progres",
+        ]);
+        assert_eq!(
+            default_terminate_command(&command),
+            Some(argv(&[
+                "docker", "exec", "-u", "app", "box", "kill", "-KILL", "{pid}"
+            ]))
+        );
+        let command = argv(&["/usr/bin/docker", "exec", "--user=app", "box", "_progres"]);
+        assert_eq!(
+            default_terminate_command(&command),
+            Some(argv(&[
+                "/usr/bin/docker",
+                "exec",
+                "-u",
+                "app",
+                "box",
+                "kill",
+                "-KILL",
+                "{pid}"
+            ]))
+        );
+    }
+
+    #[test]
+    fn any_other_command_gets_no_default_kill() {
+        assert_eq!(default_terminate_command(&argv(&["_progres", "-b"])), None);
+        assert_eq!(
+            default_terminate_command(&argv(&["docker", "run", "box"])),
+            None
+        );
+        assert_eq!(
+            default_terminate_command(&argv(&["docker", "exec", "-i"])),
+            None
+        );
+        assert_eq!(default_terminate_command(&[]), None);
+    }
+
+    #[test]
+    fn the_wrapper_writes_the_marker_that_the_adapter_reads() {
+        assert!(WRAPPER_SOURCE.contains(PROCESS_ID_MARKER));
+        assert_eq!(process_id_of("oxabl-debug-pid:4242\n"), Some(4242));
+        assert_eq!(process_id_of("oxabl-debug-pid:x"), None);
+        assert_eq!(process_id_of("Use port 1 for the Debugger"), None);
+    }
+
+    #[test]
+    fn a_piece_is_cut_at_a_line_feed_or_at_the_start_of_a_character() {
+        assert_eq!(piece_end(b"ab\ncd", Encoding::Utf8), Some(3));
+        assert_eq!(piece_end(b"abcd", Encoding::Utf8), None);
+        // A character of two bytes that starts one byte before the limit is not cut.
+        let mut text = vec![b'a'; LINE_BYTES_MAX - 1];
+        text.extend("é".as_bytes());
+        text.extend(b"tail");
+        assert_eq!(piece_end(&text, Encoding::Utf8), Some(LINE_BYTES_MAX - 1));
+        // In Latin-1 every byte is a character, so the cut stays at the limit.
+        assert_eq!(piece_end(&text, Encoding::Latin1), Some(LINE_BYTES_MAX));
+    }
+
+    #[test]
+    fn output_is_decoded_in_the_encoding_of_the_session() {
+        assert_eq!(decode(b"caf\xe9", Encoding::Latin1), "café");
+        assert_eq!(decode("café".as_bytes(), Encoding::Utf8), "café");
+        assert_eq!(decode(b"caf\xe9", Encoding::Utf8), "caf\u{fffd}");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "oxabl-dap-test-{name}-{}-{}",
+            std::process::id(),
+            directory_name()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_wrapper_directory_is_private_and_unique() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut arguments = launch();
+        arguments.wrapper_path = None;
+        arguments.wrapper_avm_path = None;
+        let first = plan(&arguments).unwrap();
+        let second = plan(&arguments).unwrap();
+        let directory = first.wrapper_dir_made.clone().unwrap();
+        assert_ne!(first.wrapper_file, second.wrapper_file);
+        let mode = std::fs::metadata(&directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        first.discard();
+        second.discard();
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn a_directory_that_someone_else_made_first_is_refused_and_not_reused() {
+        let directory = scratch("exists");
+        let error = make_private_directory(&directory).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_wrapper_is_written_to_a_new_file_and_never_through_a_link() {
+        let directory = scratch("link");
+        let victim = directory.join("victim.txt");
+        std::fs::write(&victim, "precious").unwrap();
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        std::os::unix::fs::symlink(&victim, &wrapper).unwrap();
+        let mut arguments = launch();
+        arguments.command = vec!["true".into()];
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        let plan = plan(&arguments).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "precious");
+        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
+        assert!(!std::fs::symlink_metadata(&wrapper).unwrap().is_symlink());
+        process.discard();
+        std::fs::remove_file(&victim).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
     }
 }

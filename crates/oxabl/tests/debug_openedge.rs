@@ -12,6 +12,7 @@
 //! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the AVM sees that directory. |
 //! | `OXABL_OPENEDGE_DEBUG_HOST` | The address of the AVM's debug port as this machine reaches it. Default `127.0.0.1`. For a container, its address on the network of the host. |
 //! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
+//! | `OXABL_OPENEDGE_TERMINATE_COMMAND` | Optional. The `terminateCommand` of the launches, as a JSON array with `{pid}`. Without it the adapter uses its default, which exists for a command that starts with `docker exec`. |
 //!
 //! Run: `OXABL_OPENEDGE_COMMAND='[...]' OXABL_OPENEDGE_WORKSPACE=/path ... cargo test -p oxabl
 //! --test debug_openedge -- --ignored --nocapture --test-threads 1`.
@@ -21,8 +22,10 @@
 mod common;
 
 use std::fs;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::{Duration, Instant};
 
 use common::dap::{Dap, frame};
 use serde_json::{Value, json};
@@ -122,13 +125,33 @@ impl Setup {
         for (key, value) in target.as_object().expect("an object") {
             arguments[key] = value.clone();
         }
+        if let Ok(command) = std::env::var("OXABL_OPENEDGE_TERMINATE_COMMAND") {
+            arguments["terminateCommand"] = serde_json::from_str(&command)
+                .expect("OXABL_OPENEDGE_TERMINATE_COMMAND is a JSON array of strings");
+        }
         arguments
     }
 
     fn start(&self, dap: &mut Dap, target: Value) {
+        self.start_with(dap, self.launch_arguments(target));
+    }
+
+    fn start_with(&self, dap: &mut Dap, arguments: Value) {
         dap.ok("initialize", json!({"adapterID": "oxabl"}));
-        dap.ok("launch", self.launch_arguments(target));
+        dap.ok("launch", arguments);
         dap.event("initialized");
+    }
+
+    /// Writes a program that runs a statement after its line 2 that leaves a file behind. The
+    /// file is the proof that the program ran on.
+    fn side_effect_program(&self, name: &str, middle: &str) -> PathBuf {
+        let side = format!("{}/side.txt", self.worker);
+        let source = format!(
+            "MESSAGE \"before the stop\".\n{middle}\nMESSAGE \"SHOULD-NOT-RUN\".\n\
+             OUTPUT TO VALUE(\"{side}\").\nPUT UNFORMATTED \"ran\".\nOUTPUT CLOSE.\n"
+        );
+        fs::write(self.host.join(name), source).expect("a program");
+        self.host.join("side.txt")
     }
 }
 
@@ -299,5 +322,140 @@ fn breakpoints_work_in_a_w_file() {
     assert_eq!(dap.frames(), [frame("window.w", "window.w", 4)]);
     dap.ok("continue", json!({"threadId": 1}));
     dap.event("terminated");
+    dap.disconnect();
+}
+
+/// The debug port of a launch, as this machine reaches it.
+fn debug_address(arguments: &Value) -> (String, u16) {
+    (
+        arguments["host"]
+            .as_str()
+            .unwrap_or("127.0.0.1")
+            .to_string(),
+        u16::try_from(arguments["port"].as_u64().expect("a port")).expect("a port"),
+    )
+}
+
+/// `true` when something listens at the debug port. The AVM listens until its process ends.
+fn listens(address: &(String, u16)) -> bool {
+    let target = format!("{}:{}", address.0, address.1);
+    let Some(socket) = std::net::ToSocketAddrs::to_socket_addrs(&target)
+        .ok()
+        .and_then(|mut found| found.next())
+    else {
+        return false;
+    };
+    TcpStream::connect_timeout(&socket, Duration::from_millis(500)).is_ok()
+}
+
+fn ends_within(address: &(String, u16), wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while listens(address) {
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn terminate_at_a_breakpoint_stops_the_avm_before_its_next_statement() {
+    let setup = Setup::new();
+    let side = setup.side_effect_program("stopme.p", "DEFINE VARIABLE i AS INTEGER NO-UNDO.");
+    let arguments = setup.launch_arguments(json!({"program": setup.avm("stopme.p")}));
+    let address = debug_address(&arguments);
+    let mut dap = Dap::spawn();
+    setup.start_with(&mut dap, arguments);
+    dap.set_breakpoints(&setup.avm("stopme.p"), &[3]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+
+    dap.ok("terminate", Value::Null);
+    dap.event("terminated");
+    assert!(
+        ends_within(&address, Duration::from_secs(10)),
+        "the AVM still runs"
+    );
+    // The program had its statements ready: a program that ran on would have written the file.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!side.exists(), "the program ran on after the stop");
+    let output = dap.output("stdout");
+    assert!(output.contains("before the stop"), "{output}");
+    assert!(!output.contains("SHOULD-NOT-RUN"), "{output}");
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn terminate_in_a_long_statement_ends_the_avm_with_the_terminate_command() {
+    let setup = Setup::new();
+    let side = setup.side_effect_program("longstmt.p", "PAUSE 20 NO-MESSAGE.");
+    let arguments = setup.launch_arguments(json!({"program": setup.avm("longstmt.p")}));
+    let address = debug_address(&arguments);
+    let mut dap = Dap::spawn();
+    setup.start_with(&mut dap, arguments);
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "before the stop");
+    // The AVM does not read the debug connection in a PAUSE, so the protocol cannot stop it.
+    let response = dap.request("terminate", Value::Null);
+    assert_eq!(response["success"], true, "{response}");
+    dap.event("terminated");
+    assert!(
+        ends_within(&address, Duration::from_secs(10)),
+        "the AVM still runs"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!side.exists(), "the program ran on after the stop");
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running_to_the_end_of_its_program() {
+    let setup = Setup::new();
+    let side = setup.side_effect_program("keepme.p", "PAUSE 4 NO-MESSAGE.");
+    let arguments = setup.launch_arguments(json!({"program": setup.avm("keepme.p")}));
+    let address = debug_address(&arguments);
+    let mut dap = Dap::spawn();
+    setup.start_with(&mut dap, arguments);
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "before the stop");
+    let response = dap.request("disconnect", json!({"terminateDebuggee": false}));
+    assert_eq!(response["success"], true, "{response}");
+    assert!(dap.wait_exit().success());
+    // The AVM runs on without a debugger and ends with its program.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !side.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(side.exists(), "the AVM did not run its program to the end");
+    assert!(ends_within(&address, Duration::from_secs(10)));
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
+    let setup = Setup::new();
+    let mut arguments = setup.launch_arguments(json!({"program": setup.avm("main.p")}));
+    // `-h` needs a number: the AVM refuses it and exits, as the first try of D2 did.
+    arguments["command"]
+        .as_array_mut()
+        .expect("a command")
+        .push(json!("-h"));
+    arguments["startTimeoutSeconds"] = json!(120);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let started = Instant::now();
+    let response = dap.request("launch", arguments);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the launch took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("exited with"), "{message}");
     dap.disconnect();
 }

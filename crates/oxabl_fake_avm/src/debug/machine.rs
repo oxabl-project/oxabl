@@ -24,6 +24,8 @@ pub struct Frame {
 pub struct Outcome {
     pub printed: Option<String>,
     pub pause: Option<Duration>,
+    /// The time of a statement that does not read the debug connection while it runs.
+    pub block: Option<Duration>,
     /// The program ended.
     pub ended: bool,
 }
@@ -118,6 +120,10 @@ impl Machine {
                 outcome.pause = Some(time);
                 false
             }
+            Effect::Block(time) => {
+                outcome.block = Some(time);
+                false
+            }
             Effect::Quit => {
                 self.stack.clear();
                 outcome.ended = true;
@@ -202,7 +208,11 @@ impl Machine {
                     .insert(event.to_ascii_lowercase(), (procedure, caller.source));
                 false
             }
-            Effect::None | Effect::Message(_) | Effect::Pause(_) | Effect::Quit => false,
+            Effect::None
+            | Effect::Message(_)
+            | Effect::Pause(_)
+            | Effect::Block(_)
+            | Effect::Quit => false,
         }
     }
 

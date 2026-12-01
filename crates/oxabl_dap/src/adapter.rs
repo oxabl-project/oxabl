@@ -12,12 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-use oxabl_debug::{Resume, State};
+use oxabl_debug::{Event, Resume, State};
 use serde_json::{Value, json};
 
 use crate::args::{self, AttachArguments, DisconnectArguments, LaunchArguments};
 use crate::book::Book;
-use crate::debuggee::{self, Debuggee};
+use crate::debuggee::{self, Debuggee, Ended};
 use crate::inbound::Inbound;
 use crate::message::{Output, Request, parse_request};
 use crate::session::{
@@ -35,6 +35,11 @@ const STOPPED_POLL: Duration = Duration::from_millis(1);
 const ITEMS_PER_TURN: u32 = 32;
 /// How long the adapter waits, after the program ended, for the output of the process.
 const OVER_WAIT: Duration = Duration::from_secs(5);
+/// How long a program that runs gets to stop at its next statement before the adapter ends it
+/// another way. A program in a long statement does not read the debug connection.
+const INTERRUPT_WAIT: Duration = Duration::from_secs(2);
+/// How long the AVM gets to answer the `stop` command.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 pub enum Phase {
     /// No launch or attach yet, or one that failed.
@@ -62,6 +67,9 @@ pub struct Over {
     /// A launch that failed: its response waits until the output of the process is read, so the
     /// editor gets the errors that say why.
     pub failure: Option<(Request, String)>,
+    /// The editor asked for `terminate` during the start: it gets `terminated` after the failed
+    /// launch.
+    pub notify_terminated: bool,
 }
 
 pub struct Adapter<W: Write> {
@@ -72,6 +80,10 @@ pub struct Adapter<W: Write> {
     pub done: bool,
     /// The input held bytes that cannot be framed.
     pub input_failed: bool,
+    /// `disconnect` with `terminateDebuggee: false`: the AVM of a launch runs on.
+    pub keep_debuggee: bool,
+    /// The AVM was ended on a request, and the editor was told.
+    pub avm_ended: bool,
 }
 
 impl<W: Write> Adapter<W> {
@@ -83,6 +95,8 @@ impl<W: Write> Adapter<W> {
             phase: Phase::Idle,
             done: false,
             input_failed: false,
+            keep_debuggee: false,
+            avm_ended: false,
         }
     }
 
@@ -137,6 +151,11 @@ impl<W: Write> Adapter<W> {
             }
             Inbound::Output { category, text } => self.out.output(category, &text),
             Inbound::OutputClosed => self.output_closed(),
+            Inbound::AvmPid(pid) => {
+                if let Some(process) = self.debuggee_mut() {
+                    process.set_avm_pid(pid);
+                }
+            }
             Inbound::Started(result) => self.on_started(*result),
         }
     }
@@ -168,7 +187,11 @@ impl<W: Write> Adapter<W> {
                 self.check_over();
                 return;
             }
-            _ => return,
+            Phase::Starting(_) => {
+                self.check_starting();
+                return;
+            }
+            Phase::Idle => return,
         };
         match polled {
             Ok(Some(event)) => self.on_event(event),
@@ -218,7 +241,7 @@ impl<W: Write> Adapter<W> {
         let timeout = timeout_of(arguments.start_timeout_seconds)?;
         let plan = debuggee::plan(&arguments)?;
         let (process, stdin) =
-            debuggee::spawn(&plan, &self.sender).map_err(|error| error.to_string())?;
+            debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
         let params = StartParams {
             host: plan.host.clone(),
@@ -280,8 +303,12 @@ impl<W: Write> Adapter<W> {
 
     // The result of the start thread: the session is stopped at its first stop, or it failed.
     fn on_started(&mut self, result: Result<Started, String>) {
+        let Phase::Starting(_) = &self.phase else {
+            // The start ended after the editor ended it, or after it failed: there is no one to
+            // serve the session.
+            return;
+        };
         let Phase::Starting(starting) = std::mem::replace(&mut self.phase, Phase::Idle) else {
-            // The editor disconnected while the start ran.
             return;
         };
         let starting = *starting;
@@ -299,7 +326,26 @@ impl<W: Write> Adapter<W> {
         }
     }
 
+    // A launched process that has exited before the first stop will never connect: say so now,
+    // not after `startTimeoutSeconds`.
+    fn check_starting(&mut self) {
+        let Phase::Starting(starting) = &mut self.phase else {
+            return;
+        };
+        let Some(code) = starting.debuggee.as_mut().and_then(Debuggee::try_exit) else {
+            return;
+        };
+        starting.cancel.store(true, Ordering::Relaxed);
+        let Phase::Starting(starting) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+            return;
+        };
+        let text = format!("the AVM exited with {code} before its first stop: check its output");
+        self.start_failed(*starting, text);
+    }
+
     fn start_failed(&mut self, starting: Starting, text: String) {
+        assert!(matches!(self.phase, Phase::Idle));
+        assert!(starting.outputs_open <= 2);
         if starting.debuggee.is_none() {
             self.out.respond(&starting.request, Err(text));
             return;
@@ -311,10 +357,13 @@ impl<W: Write> Adapter<W> {
             since: Instant::now(),
             reported: false,
             failure: Some((starting.request, text)),
+            notify_terminated: false,
         }));
     }
 
     fn start_succeeded(&mut self, starting: Starting, started: Started) {
+        assert!(matches!(self.phase, Phase::Idle));
+        assert!(starting.outputs_open <= 2);
         self.phase = Phase::Debugging(Box::new(Session {
             client: started.client,
             debuggee: starting.debuggee,
@@ -334,13 +383,17 @@ impl<W: Write> Adapter<W> {
 
     fn disconnect(&mut self, request: &Request) {
         let arguments: DisconnectArguments = args::read(&request.arguments).unwrap_or_default();
-        let launched = self.is_launch();
-        let terminate = arguments.terminate_debuggee.unwrap_or(launched);
+        let terminate = arguments.terminate_debuggee.unwrap_or(self.is_launch());
         self.cancel_start();
-        if terminate {
-            self.terminate_debuggee();
-        }
-        self.out.respond(request, Ok(Value::Null));
+        let result = match terminate {
+            true => self.end_launch(),
+            false => {
+                self.keep_debuggee = true;
+                self.release_debuggee();
+                Ok(())
+            }
+        };
+        self.out.respond(request, result.map(|()| Value::Null));
         self.done = true;
     }
 
@@ -348,12 +401,25 @@ impl<W: Write> Adapter<W> {
         if !self.is_launch() {
             return Err("terminate is not possible for an attached AVM: disconnect".to_string());
         }
-        self.terminate_debuggee();
-        // Close the debug connection too. A process that the kill did not reach (an AVM behind
-        // `docker exec`) then runs on to its end, as the AVM does when its client is lost,
-        // and does not stay stopped for ever.
-        self.end_program(Some("the program was terminated"));
-        Ok(Value::Null)
+        self.cancel_start();
+        let result = self.end_launch();
+        match &self.phase {
+            Phase::Debugging(_) => self.end_program(Some("the program was terminated")),
+            Phase::Starting(_) => self.end_start_by_terminate(),
+            Phase::Over(_) | Phase::Idle => {}
+        }
+        result.map(|()| Value::Null)
+    }
+
+    // The start does not finish: the launch fails, and the editor is told the end after it.
+    fn end_start_by_terminate(&mut self) {
+        let Phase::Starting(starting) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+            return;
+        };
+        self.start_failed(*starting, "the launch was terminated".to_string());
+        if let Phase::Over(over) = &mut self.phase {
+            over.notify_terminated = true;
+        }
     }
 
     fn is_launch(&self) -> bool {
@@ -371,23 +437,98 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    // Stops the AVM process of a launch. The sockets close with it, and the loop sees the end.
-    fn terminate_debuggee(&mut self) {
-        let process = match &mut self.phase {
+    fn debuggee_mut(&mut self) -> Option<&mut Debuggee> {
+        match &mut self.phase {
             Phase::Starting(starting) => starting.debuggee.as_mut(),
             Phase::Debugging(session) => session.debuggee.as_mut(),
             Phase::Over(over) => over.debuggee.as_mut(),
             Phase::Idle => None,
-        };
-        if let Some(process) = process {
-            process.terminate();
         }
     }
 
-    // The editor is gone or has disconnected: the AVM process of a launch must not outlive it.
+    // The AVM keeps running after the adapter: the wrapper is not needed any more.
+    fn release_debuggee(&mut self) {
+        if let Some(process) = self.debuggee_mut() {
+            process.remove_wrapper();
+        }
+    }
+
+    // Ends the AVM and tells the editor when it cannot show that the AVM ended: an output event
+    // of the category `important`, and the error that the caller answers the request with.
+    fn end_launch(&mut self) -> Result<(), String> {
+        self.avm_ended = true;
+        match self.end_avm() {
+            None => Ok(()),
+            Some(why) => {
+                let text =
+                    format!("the AVM was not stopped ({why}): its program may run on to its end");
+                self.out.output("important", &format!("{text}\n"));
+                Err(text)
+            }
+        }
+    }
+
+    // `None` when the AVM has ended; else why the adapter cannot say so. The debug protocol
+    // comes first: its `stop` ends the program with no further statement. When the program is in
+    // a statement that does not read the connection, the process is ended from outside.
+    fn end_avm(&mut self) -> Option<String> {
+        let stopped = self.stop_by_protocol();
+        let attached = matches!(&self.phase, Phase::Debugging(session) if !session.is_launch());
+        match self.debuggee_mut() {
+            Some(process) if stopped => {
+                process.wait_for_end();
+                process.discard();
+                None
+            }
+            Some(process) => match process.kill() {
+                Ended::Confirmed => None,
+                Ended::Unconfirmed(why) => Some(why),
+            },
+            None if attached && !stopped => {
+                Some("the AVM did not answer the stop command".to_string())
+            }
+            None => None,
+        }
+    }
+
+    // `true` when the AVM sent `MSG_EXIT`: the program has ended. A running program is asked to
+    // stop first (`interrupt`), because the AVM drops a `stop` that comes while it runs.
+    fn stop_by_protocol(&mut self) -> bool {
+        let Phase::Debugging(session) = &mut self.phase else {
+            return false;
+        };
+        let client = &mut session.client;
+        if client.state() == State::Running {
+            if client.interrupt().is_err() {
+                return false;
+            }
+            match client.wait_stop(INTERRUPT_WAIT) {
+                Ok(Event::Stopped(_)) => {}
+                Ok(Event::Exited) => return true,
+                _ => return false,
+            }
+        }
+        match client.state() {
+            State::Exited => true,
+            State::Stopped => {
+                client.stop_program().is_ok()
+                    && matches!(client.wait_stop(STOP_WAIT), Ok(Event::Exited))
+            }
+            _ => false,
+        }
+    }
+
+    // The editor is gone or has disconnected: the AVM process of a launch must not outlive it,
+    // unless the editor asked to keep it.
     fn shut_down(&mut self) {
         self.cancel_start();
-        self.terminate_debuggee();
+        if self.keep_debuggee || self.avm_ended {
+            return;
+        }
+        if let Some(why) = self.end_avm() {
+            self.out
+                .output("important", &format!("the AVM was not stopped ({why})\n"));
+        }
     }
 
     // The ended program reports its exit once its process and its output are done.
@@ -398,6 +539,7 @@ impl<W: Write> Adapter<W> {
         if over.reported {
             return;
         }
+        assert!(over.outputs_open <= 2);
         let code = over.debuggee.as_mut().and_then(Debuggee::try_exit);
         let waiting = over.debuggee.is_some() && code.is_none();
         let late = over.since.elapsed() >= OVER_WAIT;
@@ -406,11 +548,19 @@ impl<W: Write> Adapter<W> {
         }
         over.reported = true;
         if let Some((request, text)) = over.failure.take() {
-            if let Some(process) = over.debuggee.as_mut() {
-                process.terminate();
-            }
+            let ended = over.debuggee.as_mut().map(Debuggee::kill);
+            let notify = over.notify_terminated;
+            let text = match ended {
+                Some(Ended::Unconfirmed(why)) => {
+                    format!("{text}; the AVM was not stopped ({why}): its program may run on")
+                }
+                _ => text,
+            };
             self.out.output("stderr", &format!("{text}\n"));
             self.out.respond(&request, Err(text));
+            if notify {
+                self.out.event("terminated", Value::Null);
+            }
             return;
         }
         let exit_code = over.debuggee.is_some().then(|| code.unwrap_or(-1));

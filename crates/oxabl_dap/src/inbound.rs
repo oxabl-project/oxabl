@@ -10,7 +10,8 @@ use crate::framing::{FrameError, read_message};
 use crate::session::Started;
 
 /// The most items that wait for the main loop. A reader that finds the queue full waits, so a
-/// client that sends faster than the adapter works is slowed down at its own pipe.
+/// client that sends faster than the adapter works is slowed down at its own pipe. With a body
+/// of at most `BODY_BYTES_MAX`, the messages that wait take at most 16 MiB.
 pub const QUEUE_CAPACITY: usize = 64;
 
 pub enum Inbound {
@@ -25,6 +26,8 @@ pub enum Inbound {
     },
     /// A stream of the AVM process ended.
     OutputClosed,
+    /// The wrapper wrote the process id of the AVM, as the AVM sees it.
+    AvmPid(u32),
     /// The start of the session is over.
     Started(Box<Result<Started, String>>),
 }
