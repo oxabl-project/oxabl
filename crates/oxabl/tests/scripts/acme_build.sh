@@ -31,13 +31,16 @@ count = 2
 unit_timeout = "2m"
 TOML
 
-coproc BUILD {
+# A process substitution gives the script its own descriptor before the build
+# can end. A `coproc` array is unset when the coprocess exits, so a build that
+# ends before the loop reads would leave the script with no descriptor.
+exec {events}< <(
   "$oxabl" build --root "$root" --config-overlay "$state/overlay.toml" \
     --events --report "$state/report.json" 2>"$state/oxabl.log"
-}
-build=$BUILD_PID
+)
+build=$!
 
-while IFS= read -r line <&"${BUILD[0]}"; do
+while IFS= read -r line <&"$events"; do
   [[ $line =~ \"event\":\"([a-z-]+)\" ]] || continue
   event=${BASH_REMATCH[1]}
   path=
@@ -61,6 +64,7 @@ while IFS= read -r line <&"${BUILD[0]}"; do
       ;;
   esac
 done
+exec {events}<&-
 
 status=0
 wait "$build" || status=$?
