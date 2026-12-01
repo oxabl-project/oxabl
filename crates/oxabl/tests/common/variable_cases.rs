@@ -56,7 +56,7 @@ pub const READ_HIDE: &str = "readhide.p";
 pub const READ_HIDE_LINE: u32 = 10;
 /// The program whose method `ReadShadow:Shadow` has a local array with the name of an array
 /// property of the object.
-pub const READ_SHADOW: &str = "readshadow.p";
+pub const READ_SHADOW: &str = "readlocal.p";
 /// `MESSAGE` in `ReadShadow:Shadow`.
 pub const READ_SHADOW_LINE: u32 = 13;
 
