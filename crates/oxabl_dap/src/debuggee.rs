@@ -8,9 +8,9 @@
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
@@ -20,6 +20,7 @@ use oxabl_debug::Encoding;
 
 use crate::args::LaunchArguments;
 use crate::inbound::Inbound;
+use crate::ports::{self, PortReservation};
 
 /// The file name of the wrapper. The adapter hides a frame of this file from the editor.
 pub const WRAPPER_FILE_NAME: &str = "oxabl_debug_wrapper.p";
@@ -72,6 +73,9 @@ pub struct Plan {
     pub wrapper_name: String,
     pub host: String,
     pub port: u16,
+    /// The claim on the port, held for the life of the AVM: no other session of this adapter
+    /// takes the port.
+    pub port_reservation: Option<Arc<PortReservation>>,
     /// The command that kills the AVM by its process id, with `{pid}` in it.
     pub terminate_command: Option<Vec<String>>,
 }
@@ -99,9 +103,12 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
         .host
         .clone()
         .unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = match arguments.port {
-        Some(port) => port,
-        None => free_port().map_err(|error| format!("no free port: {error}"))?,
+    let (port, port_reservation) = match arguments.port {
+        Some(port) => (port, None),
+        None => {
+            let reservation = ports::reserve_free()?;
+            (reservation.port(), Some(Arc::new(reservation)))
+        }
     };
     // The last step that can fail: a directory that was made must not be left behind.
     let (wrapper_file, wrapper_dir_made) = wrapper_location(arguments)?;
@@ -139,6 +146,7 @@ pub fn plan(arguments: &LaunchArguments) -> Result<Plan, String> {
         wrapper_dir_made,
         host,
         port,
+        port_reservation,
         terminate_command,
     })
 }
@@ -178,7 +186,36 @@ fn environment(arguments: &LaunchArguments, propath: &str) -> Vec<(String, Strin
     env
 }
 
+/// Whether a host is this machine, where a port can be checked and claimed.
+fn is_this_machine(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
 impl Plan {
+    /// Claims the port that the caller named, when the AVM runs on this machine: no other debug
+    /// session of this adapter may hold it. A port of another host says nothing here, so it is
+    /// left to the AVM. A port that another program listens on is not refused: a container that
+    /// publishes its port has a proxy of the host on it, and the AVM behind it is the one that
+    /// is reached. The text that comes back is a warning for the person.
+    ///
+    /// # Errors
+    ///
+    /// The text that says that another session holds the port.
+    pub fn claim_named_port(&mut self) -> Result<Option<String>, String> {
+        if self.port_reservation.is_some() || !is_this_machine(&self.host) {
+            return Ok(None);
+        }
+        let reservation = ports::reserve_named(self.port)?;
+        let warning = (!ports::is_free(&self.host, self.port)).then(|| {
+            format!(
+                "Another program listens on the debug port {} of this machine. The debugger connects to it anyway: this is right when the AVM of a container is published on it, and the start fails when it is not.\n",
+                self.port
+            )
+        });
+        self.port_reservation = Some(Arc::new(reservation));
+        Ok(warning)
+    }
+
     /// Removes the directory that `plan` made, for a launch that did not start.
     pub fn discard(&self) {
         if let Some(directory) = &self.wrapper_dir_made {
@@ -278,7 +315,7 @@ fn wrapper_location(arguments: &LaunchArguments) -> Result<(PathBuf, Option<Path
 
 // The name can be guessed in part (the process id), so it also holds the clock and a counter,
 // and the directory is made with `create`, which fails on a name that exists.
-fn directory_name() -> String {
+pub(crate) fn directory_name() -> String {
     let number = DIRECTORIES.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -342,7 +379,7 @@ fn remove_old_wrapper(path: &Path) -> io::Result<()> {
         return Err(refuse());
     }
     let mut content = Vec::with_capacity(size + 1);
-    if file
+    if (&file)
         .take(size as u64 + 1)
         .read_to_end(&mut content)
         .is_err()
@@ -350,7 +387,50 @@ fn remove_old_wrapper(path: &Path) -> io::Result<()> {
     {
         return Err(refuse());
     }
+    // A wrapper that a running session of this adapter uses holds a lock: it is not old. Its
+    // session would lose the file, and the next one would write over it.
+    if !lock_unused(&file, path)? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "wrapperPath {} is the wrapper of another debug session that is running: give each session its own wrapperPath, or none",
+                path.display()
+            ),
+        ));
+    }
     std::fs::remove_file(path)
+}
+
+// Takes the lock of a wrapper file that the caller holds open: `false` when another session holds
+// it, or when the path no longer names this file (a session ended and another one wrote its own).
+#[cfg(unix)]
+fn lock_unused(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => {}
+        Err(error) if error == rustix::io::Errno::WOULDBLOCK => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let held = file.metadata()?;
+    let named = std::fs::symlink_metadata(path)?;
+    Ok(held.dev() == named.dev() && held.ino() == named.ino())
+}
+
+#[cfg(not(unix))]
+fn lock_unused(_file: &File, _path: &Path) -> io::Result<bool> {
+    Ok(true)
+}
+
+// Locks the wrapper file that this session just made. The lock is held until the session ends.
+#[cfg(unix)]
+fn lock_own(file: &File) -> io::Result<()> {
+    rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+        .map_err(io::Error::from)
+}
+
+#[cfg(not(unix))]
+fn lock_own(_file: &File) -> io::Result<()> {
+    Ok(())
 }
 
 // Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
@@ -390,7 +470,7 @@ fn check_wrapper_directory(_directory: &Path) -> io::Result<()> {
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
 // wrapper: it is removed first, so the write never follows a link. The directory of such a path
 // must be one that only the user can write.
-fn write_wrapper(plan: &Plan) -> io::Result<()> {
+fn write_wrapper(plan: &Plan) -> io::Result<File> {
     if plan.wrapper_dir_made.is_none() {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
@@ -402,15 +482,11 @@ fn write_wrapper(plan: &Plan) -> io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&plan.wrapper_file)?;
-    file.write_all(WRAPPER_SOURCE.as_bytes())
-}
-
-/// A port that no process listens on now. Another process can take it before the AVM does: the
-/// start then fails with an error that names the port. With a `host` that is not this machine
-/// (a container), the caller names the `port` too: this one proves nothing about that host.
-fn free_port() -> io::Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    Ok(listener.local_addr()?.port())
+    // Locked before it has its content: a session that finds the file while it is written finds
+    // a file that is not a wrapper yet, and leaves it.
+    lock_own(&file)?;
+    file.write_all(WRAPPER_SOURCE.as_bytes())?;
+    Ok(file)
 }
 
 /// What a try to end the AVM can say.
@@ -431,6 +507,11 @@ pub struct Debuggee {
     /// The process id of the AVM as the AVM sees it, from the first line of the wrapper.
     avm_pid: Option<u32>,
     terminate_command: Option<Vec<String>>,
+    // The lock on the wrapper file, held until the session ends: no other session of this
+    // adapter removes or replaces a wrapper that is in use.
+    wrapper_lock: Option<File>,
+    // The claim on the debug port.
+    port_reservation: Option<Arc<PortReservation>>,
 }
 
 /// Writes the wrapper and starts the AVM. The standard output and error of the process go to
@@ -458,7 +539,7 @@ fn start_process(
     encoding: Encoding,
     output: &SyncSender<Inbound>,
 ) -> io::Result<(Debuggee, ChildStdin)> {
-    write_wrapper(plan)?;
+    let wrapper_lock = write_wrapper(plan)?;
     let (program, arguments) = plan
         .argv
         .split_first()
@@ -492,11 +573,25 @@ fn start_process(
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
         avm_pid: None,
         terminate_command: plan.terminate_command.clone(),
+        wrapper_lock: Some(wrapper_lock),
+        port_reservation: plan.port_reservation.clone(),
     };
     Ok((debuggee, stdin))
 }
 
 impl Debuggee {
+    /// The debug port that this session claimed on this machine, if it did.
+    #[must_use]
+    pub fn claimed_port(&self) -> Option<u16> {
+        self.port_reservation.as_ref().map(|claim| claim.port())
+    }
+
+    /// Whether the wrapper file is locked for this session.
+    #[must_use]
+    pub fn holds_wrapper_lock(&self) -> bool {
+        self.wrapper_lock.is_some()
+    }
+
     /// The exit code once the process has ended; `None` while it runs. A process that a signal
     /// ended has no code: it reads as -1.
     pub fn try_exit(&mut self) -> Option<i32> {
@@ -1023,5 +1118,129 @@ mod tests {
         );
         std::fs::remove_file(&wrapper).unwrap();
         std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wrapper_that_another_session_uses_is_not_replaced_and_is_free_when_that_session_ends() {
+        let directory = scratch("lock");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let mut arguments = launch();
+        arguments.command = vec!["true".into()];
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        let plan = plan(&arguments).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut first, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert!(first.holds_wrapper_lock());
+
+        // The same path for a second session while the first one runs: refused, and the file stays.
+        let error = spawn(&plan, Encoding::Utf8, &sender).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(
+            error.to_string().contains("another debug session"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
+
+        // When the first one ends, the path is free.
+        first.remove_wrapper();
+        drop(first);
+        let (mut second, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
+        second.remove_wrapper();
+        drop(second);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_wrapper_that_no_session_uses_is_replaced_though_it_was_locked_once() {
+        // The lock of a session that ended is gone with its descriptor, whatever way it ended: a
+        // file with the content of the wrapper and no lock is old.
+        let directory = scratch("stale");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
+        let mut arguments = launch();
+        arguments.command = vec!["true".into()];
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        let plan = plan(&arguments).unwrap();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut session, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        session.remove_wrapper();
+        drop(session);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    fn local_launch(port: u16) -> LaunchArguments {
+        let mut arguments = launch();
+        arguments.port = Some(port);
+        arguments.host = None;
+        arguments
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_plans_that_name_the_same_port_cannot_both_claim_it_and_a_free_port_is_never_given_twice()
+    {
+        let port = ports::probe_port().unwrap();
+        let mut first = plan(&local_launch(port)).unwrap();
+        first.claim_named_port().unwrap();
+        let mut second = plan(&local_launch(port)).unwrap();
+        let error = second.claim_named_port().unwrap_err();
+        assert!(error.contains("another debug session"), "{error}");
+        first.discard();
+        second.discard();
+
+        // Plans with no port claim one each, and they differ while both are held.
+        let mut arguments = launch();
+        arguments.port = None;
+        let claims: Vec<Plan> = (0..8).map(|_| plan(&arguments).unwrap()).collect();
+        let mut seen: Vec<u16> = claims.iter().map(|one| one.port).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), claims.len());
+        for claim in &claims {
+            claim.discard();
+        }
+        // The claim of the first plan ends with it: the port can be named again.
+        drop(first);
+        let mut again = plan(&local_launch(port)).unwrap();
+        again.claim_named_port().unwrap();
+        again.discard();
+    }
+
+    #[test]
+    fn a_named_port_that_another_program_listens_on_is_a_warning_and_a_port_of_another_host_is_left_to_the_avm()
+     {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let taken = listener.local_addr().unwrap().port();
+        let mut busy = plan(&local_launch(taken)).unwrap();
+        let warning = busy.claim_named_port().unwrap().expect("a warning");
+        assert!(warning.contains("Another program listens"), "{warning}");
+        assert!(warning.contains(&taken.to_string()), "{warning}");
+        // The claim is kept: another session cannot take the port while this one holds it.
+        if cfg!(unix) {
+            let mut other = plan(&local_launch(taken)).unwrap();
+            let error = other.claim_named_port().unwrap_err();
+            assert!(error.contains("another debug session"), "{error}");
+            other.discard();
+        }
+        busy.discard();
+
+        // A free port gives no warning.
+        let free = ports::probe_port().unwrap();
+        let mut quiet = plan(&local_launch(free)).unwrap();
+        assert_eq!(quiet.claim_named_port().unwrap(), None);
+        quiet.discard();
+
+        // A container: the port is the container's, so nothing is checked or claimed here.
+        let mut arguments = local_launch(taken);
+        arguments.host = Some("10.1.2.3".into());
+        let mut container = plan(&arguments).unwrap();
+        assert_eq!(container.claim_named_port().unwrap(), None);
+        assert!(container.port_reservation.is_none());
+        container.discard();
     }
 }

@@ -272,7 +272,15 @@ impl<W: Write> Adapter<W> {
                 *program = remote;
             }
         }
-        let plan = debuggee::plan(&arguments)?;
+        let mut plan = debuggee::plan(&arguments)?;
+        match plan.claim_named_port() {
+            Ok(Some(warning)) => self.out.output("console", &warning),
+            Ok(None) => {}
+            Err(text) => {
+                plan.discard();
+                return Err(text);
+            }
+        }
         let (process, stdin) =
             debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -637,6 +645,9 @@ fn capabilities() -> Value {
         "supportsConfigurationDoneRequest": true,
         "supportsTerminateRequest": true,
         "supportTerminateDebuggee": true,
+        "supportsConditionalBreakpoints": true,
+        "supportsHitConditionalBreakpoints": true,
+        "supportsLogPoints": true,
         "supportsSetVariable": false,
         "supportsEvaluateForHovers": true,
         "supportsStepBack": false,

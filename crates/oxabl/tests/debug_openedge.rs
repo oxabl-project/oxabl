@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use common::dap::{Dap, copy_tree, frame};
 use common::include_cases as inc;
+use common::rule_cases as rules;
 use common::variable_cases as cases;
 use serde_json::{Value, json};
 
@@ -1135,4 +1136,273 @@ fn a_frame_in_a_file_outside_the_path_map_has_a_reference_that_says_why() {
         editor.path("inc_a.p")
     );
     dap.disconnect();
+}
+
+// ---- Conditions, hit counts and log messages ----
+//
+// The cases are those of `debug_rules_cli.rs`. A condition, a hit count or a log message never
+// runs program code: the cases with a counting getter run here too, so that a read that ran the
+// getter of a property shows in the count.
+
+/// A launched session of `program`, run through a case of `common/rule_cases.rs`.
+fn rule_case(program: &str, case: fn(&mut Dap, rules::Paths)) {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm(program)}));
+    case(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_stops_only_where_it_holds() {
+    rule_case(rules::PROGRAM, rules::a_condition_stops_only_where_it_holds);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_reads_parameters_fields_items_and_decimals() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_condition_reads_parameters_fields_items_and_decimals,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_stops_on_the_hits_that_it_names() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_stops_on_the_hits_that_it_names,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_counts_only_the_hits_that_pass_the_condition() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_counts_only_the_hits_that_pass_the_condition,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_unknown_value_in_a_condition() {
+    rule_case(rules::PROGRAM, rules::the_unknown_value_in_a_condition);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_logpoint_writes_its_message_and_never_stops() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_logpoint_writes_its_message_and_never_stops,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_that_cannot_be_read_stops_and_says_why() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_condition_that_cannot_be_read_stops_and_says_why,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_text_that_is_not_read_is_not_set() {
+    rule_case(rules::PROGRAM, rules::a_text_that_is_not_read_is_not_set);
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_logpoint_hit_during_a_step_writes_its_message_and_ends_the_step() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_logpoint_hit_during_a_step_writes_its_message_and_ends_the_step,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_in_rcode_skips_the_stop() {
+    let setup = Setup::new();
+    setup.compile_rcode();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("rc/rc_prog.r")}));
+    inc::a_hit_count_in_rcode_skips_the_stop(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_logpoint_in_rcode_writes_and_never_stops() {
+    let setup = Setup::new();
+    setup.compile_rcode();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("rc/rc_prog.r")}));
+    inc::a_logpoint_in_rcode_writes_and_never_stops(&mut dap, &|file| setup.avm(file));
+    dap.disconnect();
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hit_count_goes_on_when_the_set_is_sent_again_and_restarts_when_the_rule_changes() {
+    rule_case(
+        rules::PROGRAM,
+        rules::a_hit_count_goes_on_when_the_set_is_sent_again_and_restarts_when_the_rule_changes,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_condition_in_a_procedure_frame_runs_no_getter() {
+    rule_case(
+        rules::GETTER,
+        rules::a_condition_in_a_procedure_frame_runs_no_getter,
+    );
+}
+
+// The AVM names the title of such an include by the class, so its breakpoint is `Unclear`: the
+// stop is shown with a note, and the count of the getter shows that nothing listed the frame.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_rule_in_the_include_of_a_method_is_not_applied_and_runs_no_getter() {
+    rule_case(
+        rules::INCLUDE,
+        rules::a_rule_in_the_include_of_a_method_is_not_applied_and_runs_no_getter,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_value_is_not_read_in_a_class_file() {
+    rule_case(rules::GETTER, rules::a_value_is_not_read_in_a_class_file);
+}
+
+// What the adapter's own evaluation assumes of ABL, asked of ABL itself: the program stores the
+// result of each comparison in a variable, and the case reads the variables at the last line. A
+// difference between these values and `rules::eval` is a fact about the AVM that the fake cannot
+// give.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn the_comparisons_that_the_adapter_evaluates_are_those_of_abl() {
+    rule_case(
+        rules::SEMANTICS,
+        rules::the_comparisons_that_the_adapter_evaluates_are_those_of_abl,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_local_variable_hides_the_variable_of_the_program() {
+    rule_case(
+        rules::SHADOW,
+        rules::a_local_variable_hides_the_variable_of_the_program,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_logpoint_in_an_include_that_one_unit_expands_writes_and_never_stops() {
+    rule_case(
+        "inc_args.p",
+        rules::a_logpoint_in_an_include_that_one_unit_expands_writes_and_never_stops,
+    );
+}
+
+/// The Variables view asks `GET-ARRAY` for an array of objects when the person opens it. This is
+/// the experiment that shows whether that question runs the getter of a property of an item: the
+/// first list of the method that follows must find the count at 0. The adapter never sends this
+/// question for a condition (a type that is not read is refused first).
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn get_array_of_an_array_of_objects_runs_no_getter() {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    setup.start(&mut dap, json!({"program": setup.avm("objarr.p")}));
+    dap.set_breakpoints(&setup.avm("objarr.p"), &[4]);
+    dap.set_breakpoints(&setup.avm("Counted.cls"), &[19]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    let scopes = cases::scopes(&mut dap, 1);
+    let locals = cases::variables(&mut dap, cases::reference_of(&scopes, "Locals"));
+    let array = cases::named(&locals, "oObjs");
+    assert!(cases::reference(array) > 0, "{array}");
+    let items = cases::variables(&mut dap, cases::reference(array));
+    eprintln!("GET-ARRAY of oObjs: {items:?}");
+    assert_eq!(items.len(), 2, "{items:?}");
+    dap.ok("continue", json!({"threadId": 1}));
+    dap.event("stopped");
+    assert_eq!(dap.frames()[0].0, "Counted:Peek");
+    let first = cases::scopes(&mut dap, 1);
+    let members = cases::variables(&mut dap, cases::reference_of(&first, "THIS-OBJECT"));
+    assert_eq!(cases::text(cases::named(&members, "Runs"), "value"), "0");
+    assert_eq!(cases::text(cases::named(&members, "Hits"), "value"), "1");
+    dap.disconnect();
+}
+
+/// A session with another decimal point and group separator (`-numsep 46 -numdec 44`): what the
+/// lists write for a number, and what the adapter makes of it. It reads the number as it is, or
+/// says that it does not read it. It never gives another number.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_number_in_a_session_with_another_decimal_point_is_read_right_or_not_at_all() {
+    let setup = Setup::new();
+    let mut dap = Dap::spawn();
+    let mut arguments = setup.launch_arguments(json!({"program": setup.avm("numfmt.p")}));
+    let command = arguments["command"].as_array_mut().expect("a command");
+    let at = command
+        .iter()
+        .position(|arg| arg.as_str().is_some_and(|name| name.ends_with("_progres")))
+        .expect("the AVM executable");
+    for (offset, extra) in ["-numsep", "46", "-numdec", "44"].into_iter().enumerate() {
+        command.insert(at + 1 + offset, json!(extra));
+    }
+    setup.start_with(&mut dap, arguments);
+    let file = setup.avm("numfmt.p");
+    let message = "{dRate}|{dBig}|{iMid}|{iBig}";
+    dap.set_breakpoints_with(
+        &file,
+        vec![
+            rules::with(5, json!({"logMessage": message})),
+            rules::point(6),
+        ],
+    );
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event("stopped")["reason"], "breakpoint");
+    let shown: Vec<String> = ["dRate", "dBig", "iMid", "iBig"]
+        .iter()
+        .map(|name| rules::value(&mut dap, name))
+        .collect();
+    eprintln!("the view shows {shown:?}");
+    dap.ok("continue", json!({"threadId": 1}));
+    dap.event("exited");
+    let logged: Vec<String> = dap
+        .output_events("console")
+        .iter()
+        .filter(|body| body["line"] == 5)
+        .map(|body| body["output"].as_str().unwrap_or("").trim_end().to_string())
+        .collect();
+    eprintln!("the message is {logged:?}");
+    let right = "1234.5|1234567.25|1234|1234567";
+    for written in &logged {
+        for (got, wanted) in written.split('|').zip(right.split('|')) {
+            assert!(
+                got == wanted || got == "<not read>",
+                "{got} is neither {wanted} nor not read: {written}"
+            );
+        }
+    }
 }

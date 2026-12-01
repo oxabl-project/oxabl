@@ -10,6 +10,7 @@ use oxabl_dap::args::{
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
 use oxabl_dap::pathmap::PathMap;
+use oxabl_dap::rules::{Reference, Rule, Scope, Val, decide};
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
 
 // A reader that gives at most `piece` bytes at a time, as a pipe cuts a stream anywhere.
@@ -44,6 +45,18 @@ fn messages_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, Option<String>) {
     }
 }
 
+// Values for the references of a rule: none, and the unknown value, by the length of the name.
+struct Anything;
+
+impl Scope for Anything {
+    fn read(&mut self, reference: &Reference) -> Result<Val, String> {
+        match reference.to_string().len() % 2 {
+            0 => Ok(Val::Unknown),
+            _ => Err("no value".to_string()),
+        }
+    }
+}
+
 // The first byte picks the size of the pieces; the rest is the stream. The messages never depend
 // on where the stream is cut, a body is never over the limit, and a body that is not a request
 // is a `Malformed` with a reason, never a panic. A request's arguments are read as each request
@@ -65,6 +78,26 @@ fuzz_target!(|data: &[u8]| {
         let _ = map.to_remote(path);
         let _ = map.to_local(path);
         let _ = map.rewrite_output(&text);
+    }
+
+    // The text of a condition, of a hit count and of a log message never panics, and a rule that
+    // parses is decided with any values.
+    let mut parts = text.split('\n');
+    if let (Some(condition), Some(hit), Some(log)) = (parts.next(), parts.next(), parts.next()) {
+        if let Ok(Some(rule)) = Rule::parse(Some(condition), Some(hit), Some(log)) {
+            let mut hits = 0;
+            drop(decide(&rule, &mut hits, &mut Anything));
+        }
+        for one in [
+            (Some(condition), None, None),
+            (None, Some(hit), None),
+            (None, None, Some(log)),
+        ] {
+            if let Ok(Some(rule)) = Rule::parse(one.0, one.1, one.2) {
+                let mut hits = 0;
+                drop(decide(&rule, &mut hits, &mut Anything));
+            }
+        }
     }
 
     for body in &whole.0 {

@@ -776,6 +776,10 @@ port are the key, `attachApprovalKey`) and shows them: the debugger sends the ho
 breakpoint files and shows the source paths that the host names. An attach to this machine needs the
 trust only.
 
+**Breakpoint rules.** The adapter says that it takes conditions, hit counts and log messages, so the editor offers them on a breakpoint (Edit Breakpoint: Expression, Hit Count, Log Message). The adapter reads them itself, in a small language, and never runs program code to decide a stop: see [debugger.md](debugger.md), "Conditions, hit counts and log messages". In short: a condition has comparisons of variables, parameters, fields of the current record and array items with literals, with `AND`, `OR` and `NOT`; the hit count is `= n`, `>= n` or `% n`; a message has `{expression}` parts. A text that the adapter does not read is not set, and the breakpoint says why (hover its red circle). In a `.cls` file, a condition or a message that reads a value is refused: every frame there is a frame of a method, and the AVM runs the getters of the object when it lists such a frame. The extension adds nothing for this: no setting and no `package.json` field.
+
+**Several sessions.** A compound launch, or two launches one after the other, start two sessions that share nothing: each has its own adapter process, its own debug port, its own wrapper directory and its own debug console (the adapter claims a port and locks a wrapper that a `launch.json` names, so two configurations that name the same `port` or `wrapperPath` are refused with a message that says so). The approval is asked for each key: sessions that start together with the same key wait for one question and share its answer, and a session with another command asks its own question, so the answer for one never starts the other. A refused question starts none of the sessions that wait for it.
+
 **Errors.** One message each, and the launch ends: a binary that has no `oxabl debug-adapter`
 ("Update oxabl."), a missing CLI, no `oxabl.toml` above the program, a `command` that is not a list
 of words, an attach with no `port`, a program and a class together, an include file, a class file for
@@ -786,7 +790,8 @@ merge, the approval key and text, and the schema of `package.json` against the f
 `crates/oxabl_dap/src/args.rs`), `debug.test.ts` (the provider with a stand-in for `vscode` and a script
 for the binary: the question, the refusal, the second program, the changed command and `-pf`, the
 terminate command, an untrusted workspace that runs nothing and asks nothing, an attach, an old
-binary, the adapter descriptor). The e2e scenarios `debug` and `debug-untrusted` run the real
+binary, the adapter descriptor, and sessions that start together: one question for one key, two
+questions for two commands, and a refusal that stops all the sessions that wait). The e2e scenarios `debug` and `debug-untrusted` run the real
 extension, the real `oxabl debug-adapter` and the fake AVM: launch, stop at a breakpoint, the call
 stack, step into and over, continue to the end and the output in the Debug Console, F5, a
 `launch.json` configuration, Stop (the AVM is gone), and an untrusted workspace.

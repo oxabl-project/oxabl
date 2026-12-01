@@ -29,6 +29,8 @@ pub struct Dap {
     transcript: Vec<String>,
     /// The `output` events that were read, as (category, text).
     outputs: Vec<(String, String)>,
+    /// The bodies of the same events, with the `source` and the `line` that a log message has.
+    output_bodies: Vec<Value>,
 }
 
 fn read_frame<R: BufRead>(reader: &mut R) -> Option<Vec<u8>> {
@@ -54,8 +56,14 @@ fn read_frame<R: BufRead>(reader: &mut R) -> Option<Vec<u8>> {
 impl Dap {
     /// Starts `oxabl debug-adapter`.
     pub fn spawn() -> Dap {
+        Dap::spawn_with_env(&[])
+    }
+
+    /// Starts `oxabl debug-adapter` with more variables in its environment.
+    pub fn spawn_with_env(env: &[(&str, &str)]) -> Dap {
         let mut child = Command::new(env!("CARGO_BIN_EXE_oxabl"))
             .arg("debug-adapter")
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -83,6 +91,7 @@ impl Dap {
             pending: VecDeque::new(),
             transcript: Vec::new(),
             outputs: Vec::new(),
+            output_bodies: Vec::new(),
         }
     }
 
@@ -119,6 +128,7 @@ impl Dap {
             Ok(message) => {
                 self.transcript.push(format!("<= {message}"));
                 if message["event"] == "output" {
+                    self.output_bodies.push(message["body"].clone());
                     self.outputs.push((
                         message["body"]["category"]
                             .as_str()
@@ -208,6 +218,57 @@ impl Dap {
             .filter(|(kind, _)| kind == category)
             .map(|(_, text)| text.as_str())
             .collect()
+    }
+
+    /// The bodies of the `output` events of one category that have been read so far.
+    pub fn output_events(&self, category: &str) -> Vec<Value> {
+        self.output_bodies
+            .iter()
+            .filter(|body| body["category"] == category)
+            .cloned()
+            .collect()
+    }
+
+    /// The next event with one of these names, waiting for it: its name and its body. Other
+    /// messages stay for later calls.
+    pub fn event_of(&mut self, names: &[&str]) -> (String, Value) {
+        let wanted = |message: &Value| {
+            message["type"] == "event"
+                && names
+                    .iter()
+                    .any(|name| message["event"].as_str() == Some(name))
+        };
+        if let Some(at) = self.pending.iter().position(wanted)
+            && let Some(message) = self.pending.remove(at)
+        {
+            return (
+                message["event"].as_str().unwrap_or("").to_string(),
+                message["body"].clone(),
+            );
+        }
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let Some(message) = self.read(deadline) else {
+                self.fail(&format!("none of the events {names:?}"));
+            };
+            if wanted(&message) {
+                return (
+                    message["event"].as_str().unwrap_or("").to_string(),
+                    message["body"].clone(),
+                );
+            }
+            self.pending.push_back(message);
+        }
+    }
+
+    /// Sets the breakpoints of one file, each given as the JSON of a `SourceBreakpoint`, and
+    /// gives the `breakpoints` of the response.
+    pub fn set_breakpoints_with(&mut self, path: &str, points: Vec<Value>) -> Value {
+        let body = self.ok(
+            "setBreakpoints",
+            json!({"source": {"path": path}, "breakpoints": points}),
+        );
+        body["breakpoints"].clone()
     }
 
     /// Sets the breakpoints of one file and gives the `breakpoints` of the response.

@@ -312,6 +312,39 @@ pub fn r_code_shows_its_source_and_confirms_its_breakpoint(dap: &mut Dap, path: 
     assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
 }
 
+/// A hit count on a breakpoint in r-code decides its stop: the source is found, the stop is the
+/// first hit, and `= 2` does not hold, so the program runs on and ends with no stop.
+pub fn a_hit_count_in_rcode_skips_the_stop(dap: &mut Dap, path: Paths) {
+    let set = dap.set_breakpoints_with(
+        &path("rc_prog.p"),
+        vec![json!({"line": 5, "hitCondition": "= 2"})],
+    );
+    assert_eq!(set[0]["verified"], false, "{set}");
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+}
+
+/// A logpoint in r-code writes its message, with the source and the line of the editor, and never
+/// stops.
+pub fn a_logpoint_in_rcode_writes_and_never_stops(dap: &mut Dap, path: Paths) {
+    let source = path("rc_prog.p");
+    dap.set_breakpoints_with(&source, vec![json!({"line": 5, "logMessage": "line five"})]);
+    dap.ok("configurationDone", Value::Null);
+    assert_eq!(dap.event_of(&["stopped", "exited"]).0, "exited");
+    let written: Vec<(String, u64)> = dap
+        .output_events("console")
+        .iter()
+        .filter(|body| body["source"]["path"] == source.as_str())
+        .map(|body| {
+            (
+                body["output"].as_str().unwrap_or("").to_string(),
+                body["line"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    assert_eq!(written, [("line five\n".to_string(), 5)]);
+}
+
 /// R-code with a debug list and no source in the PROPATH or among the breakpoints: the frame has no
 /// path, and the `source` request says why. Nothing crashes, and the program goes on.
 pub fn r_code_with_no_source_says_so_in_the_source_answer(dap: &mut Dap, path: Paths) {

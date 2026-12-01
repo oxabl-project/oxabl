@@ -88,7 +88,7 @@ fn has_extension(path: &str, extensions: &[&str]) -> bool {
 // include inside an include, so it says nothing about the unit. Every other frame counts as a
 // method: the AVM lists its object with the frame and runs each getter, so a doubt must never
 // make a list.
-fn is_procedure(frame: &StackFrame) -> bool {
+pub(crate) fn is_procedure(frame: &StackFrame) -> bool {
     has_extension(&frame.program, &[".p", ".w", ".r"])
         && !has_extension(&frame.unit, &[".cls"])
         && !has_extension(&frame.source_file, &[".cls"])
