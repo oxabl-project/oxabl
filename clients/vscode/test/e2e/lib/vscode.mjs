@@ -228,6 +228,8 @@ export async function launch(exe, profile, { open = [], env = {}, named, untrust
   const launchEnv = cleanEnv({
     OXABL_INSTALL_DIR: path.join(profile.root, "bin"),
     XDG_DATA_HOME: path.join(profile.root, "data"),
+    // No scenario reaches the Progress documentation site: the default is a closed loopback port.
+    OXABL_DOCS_API_URL: "http://127.0.0.1:9",
     ...env,
   });
   requireLoopbackApi(launchEnv.OXABL_UPDATE_API_URL);

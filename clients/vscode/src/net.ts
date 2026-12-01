@@ -17,7 +17,12 @@ const TIMEOUT_MS = 30_000;
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_PAGES = 10;
 
-export class UpdateError extends Error {}
+export class UpdateError extends Error {
+  /** The HTTP status of the answer, when there was one. */
+  status?: number;
+  /** The request did not reach a server, or the server stopped answering: the person is offline or the host is down. */
+  network?: boolean;
+}
 
 /** Where and how to talk to the release API. */
 export interface UpdateEnv {
@@ -114,7 +119,9 @@ export function request(
       if (status !== 200) {
         res.resume();
         clearTimeout(timer);
-        reject(new UpdateError(`HTTP ${status} from ${parsed.hostname}`));
+        const error = new UpdateError(`HTTP ${status} from ${parsed.hostname}`);
+        error.status = status;
+        reject(error);
         return;
       }
 
@@ -140,15 +147,19 @@ export function request(
       });
     });
     timer = setTimeout(() => {
-      req.destroy(new UpdateError(`timeout talking to ${parsed.hostname}`));
+      const error = new UpdateError(`timeout talking to ${parsed.hostname}`);
+      error.network = true;
+      req.destroy(error);
     }, timeoutMs);
     req.on("error", (err) => {
       clearTimeout(timer);
-      reject(
-        err instanceof UpdateError
-          ? err
-          : new UpdateError(`${(err as NodeJS.ErrnoException).code ?? err.message} from ${parsed.hostname}`),
-      );
+      if (err instanceof UpdateError) {
+        reject(err);
+        return;
+      }
+      const failure = new UpdateError(`${(err as NodeJS.ErrnoException).code ?? err.message} from ${parsed.hostname}`);
+      failure.network = true;
+      reject(failure);
     });
   });
 }

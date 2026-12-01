@@ -68,7 +68,14 @@
     "onLanguageModelTool:oxabl_compile",
     "onLanguageModelTool:oxabl_xref",
     "onLanguageModelTool:oxabl_listing",
-    "onLanguageModelTool:oxabl_debug_listing"
+    "onLanguageModelTool:oxabl_debug_listing",
+    "onView:oxabl.docs",
+    "onCommand:oxabl.docs.openAtCursor",
+    "onCommand:oxabl.docs.search",
+    "onCommand:oxabl.docs.openMessage",
+    "onCommand:oxabl.docs.switchVersion",
+    "onCommand:oxabl.docs.loadContents",
+    "onCommand:oxabl.docs.clearCache"
   ],
   "contributes": {
     "commands": [
@@ -200,6 +207,42 @@
         "title": "Show Table Details",
         "category": "oxabl",
         "icon": "$(preview)"
+      },
+      {
+        "command": "oxabl.docs.openAtCursor",
+        "title": "oxabl: Open Documentation at Cursor"
+      },
+      {
+        "command": "oxabl.docs.search",
+        "title": "oxabl: Search the Documentation",
+        "shortTitle": "Search",
+        "icon": "$(search)"
+      },
+      {
+        "command": "oxabl.docs.openMessage",
+        "title": "oxabl: Open Documentation for a Message Number"
+      },
+      {
+        "command": "oxabl.docs.switchVersion",
+        "title": "oxabl: Switch Documentation Version",
+        "shortTitle": "Version",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "oxabl.docs.loadContents",
+        "title": "oxabl: Load Documentation Contents",
+        "shortTitle": "Load Contents",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "oxabl.docs.clearCache",
+        "title": "oxabl: Clear the Documentation Cache",
+        "shortTitle": "Clear Cache",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "oxabl.docs.openPage",
+        "title": "oxabl: Open Documentation Page"
       }
     ],
     "languages": [
@@ -354,6 +397,35 @@
           "type": "boolean",
           "default": true,
           "description": "Dim the `&IF`, `&ELSEIF` and `&ELSE` branches that the preprocessor does not compile with the current configuration, or in the selected include context. A branch whose condition oxabl cannot decide is never dimmed. Applied automatically when changed."
+        },
+        "oxabl.docs.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the ABL Documentation view in the Explorer. The commands of the documentation view work with the setting off; it only hides the tree."
+        },
+        "oxabl.docs.version": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "12.2",
+            "12.8",
+            "13"
+          ],
+          "enumDescriptions": [
+            "Follow `proversion` of `[workspace.preprocessor]` in `oxabl.toml`: the bundle of that OpenEdge version, or the nearest one.",
+            "OpenEdge 12.2",
+            "OpenEdge 12.8",
+            "OpenEdge 13 (the latest bundle)"
+          ],
+          "default": "auto",
+          "description": "The OpenEdge version of the documentation that the documentation view opens. The command `oxabl: Switch Documentation Version` changes it for the window."
+        },
+        "oxabl.docs.cacheDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 365,
+          "description": "How many days a page or a table of contents of the documentation stays in the local cache before the view asks the Progress documentation site again. A page that cannot be refreshed is shown from the cache with a note."
         }
       }
     },
@@ -407,6 +479,14 @@
           "icon": "$(database)",
           "contextualTitle": "oxabl",
           "when": "oxabl.schema.available"
+        },
+        {
+          "id": "oxabl.docs",
+          "name": "ABL Documentation",
+          "icon": "$(book)",
+          "contextualTitle": "oxabl",
+          "when": "oxabl.docs.enabled",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -416,6 +496,11 @@
           "command": "oxabl.goToSuperMethod",
           "when": "editorLangId == abl",
           "group": "navigation@10"
+        },
+        {
+          "command": "oxabl.docs.openAtCursor",
+          "when": "editorLangId == abl",
+          "group": "navigation@11"
         }
       ],
       "view/title": [
@@ -433,6 +518,26 @@
           "command": "oxabl.schema.refresh",
           "when": "view == oxabl.schema",
           "group": "navigation@3"
+        },
+        {
+          "command": "oxabl.docs.search",
+          "when": "view == oxabl.docs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "oxabl.docs.switchVersion",
+          "when": "view == oxabl.docs",
+          "group": "navigation@2"
+        },
+        {
+          "command": "oxabl.docs.loadContents",
+          "when": "view == oxabl.docs",
+          "group": "navigation@3"
+        },
+        {
+          "command": "oxabl.docs.clearCache",
+          "when": "view == oxabl.docs",
+          "group": "overflow@1"
         }
       ],
       "view/item/context": [
@@ -482,6 +587,10 @@
         {
           "command": "oxabl.schema.clearFilter",
           "when": "oxabl.schema.filtered"
+        },
+        {
+          "command": "oxabl.docs.openPage",
+          "when": "false"
         }
       ],
       "editor/title/run": [
@@ -896,6 +1005,20 @@
           ],
           "additionalProperties": false
         }
+      }
+    ],
+    "viewsWelcome": [
+      {
+        "view": "oxabl.docs",
+        "contents": "The documentation is read from the Progress documentation site when you open a page, and saved on this machine.\n[Load the table of contents](command:oxabl.docs.loadContents)\n[Search the documentation](command:oxabl.docs.search)",
+        "when": "!oxabl.docs.tocLoaded"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "oxabl.docs.openAtCursor",
+        "key": "shift+f1",
+        "when": "editorTextFocus && editorLangId == abl"
       }
     ]
   },

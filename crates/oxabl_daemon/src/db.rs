@@ -1828,6 +1828,9 @@ pub enum NavigationQuery {
         offset: u32,
         buffer: Option<Buffer>,
     },
+    /// The documentation page of the name at byte `offset` of `file`: the
+    /// answer of `oxabl/docEntry`.
+    DocEntry { file: PathBuf, offset: u32 },
     /// The uses, in `file`, of the name at byte `offset` of `file`.
     Highlights { file: PathBuf, offset: u32 },
     /// The signatures of the call around byte `offset` of `file`, which is the
@@ -1859,6 +1862,8 @@ pub struct NavigationAnswer {
     pub links: Vec<oxabl_pipeline::Link>,
     /// The hover, and the file its span is in.
     pub hover: Option<(PathBuf, oxabl_pipeline::Hover)>,
+    /// The page of a [`NavigationQuery::DocEntry`] name.
+    pub doc_entry: Option<oxabl_pipeline::DocEntry>,
     /// The uses of a [`NavigationQuery::Highlights`] name; the text of the
     /// file is the only entry of `texts`.
     pub highlights: Vec<oxabl_pipeline::Highlight>,
@@ -2033,6 +2038,10 @@ fn navigate(
                     }
                     answer.hover = Some((path, hover));
                 }
+            }
+            NavigationQuery::DocEntry { file, offset } => {
+                let file = unit.spelled(file);
+                answer.doc_entry = unit.navigation.doc_entry(&file, *offset);
             }
             NavigationQuery::Highlights { file, offset } => {
                 let file = unit.spelled(file);
