@@ -30,7 +30,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 | CLI build and plan | `crates/oxabl/tests/build_*.rs`, one file per behaviour group |
 | Golden key vectors | `crates/oxabl/tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
 | Worker program: golden digest of the compile part, the alias, the driver lint | `crates/oxabl_build/tests/worker_program.rs` |
-| The startup program (`[build.workers].startup`): run once for each worker before the first compile, a failing program, the key | `crates/oxabl/tests/build_startup.rs`; the real-AVM case is `startup_alias` in `crates/oxabl/tests/build_openedge/startup.rs` |
+| The startup program (`[build.workers].startup`): run once for each worker (also a replacement and a view worker) before the first compile, a failing program, its output, its PROPATH, the key | `crates/oxabl/tests/build_startup.rs` and `crates/oxabl_build/tests/worker_startup_frames.rs`; the real-AVM cases are in `crates/oxabl/tests/build_openedge/startup.rs` |
 | Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_compile_messages.rs` |
 | Remote cache | `crates/oxabl/tests/build_remote_*.rs` (only the package that owns the `oxabl` binary gets `CARGO_BIN_EXE_oxabl`) |
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
@@ -80,11 +80,19 @@ the protocol says; the fake implements that on its own.
   source) by class name while the PROPATH of the requests stays the same and the bound file
   does not change. A request with another PROPATH empties it. So stray r-code bound once
   stays bound, and the rebind before a later pass over a cycle is needed in the fake too.
-- **Startup program.** A `HELLO` with a third field names a program, relative to the working
-  directory, which the fake reads line by line: `FAKE-ALIAS <alias> <ldb>` makes an alias (it is
-  in the `DB` line of the database), `FAKE-FAIL <text>` fails with that text, `FAKE-STOP` raises
-  `STOP` and `FAKE-QUIT` ends the process after `STARTUP begin`. It logs `startup <path>` to
-  `FAKE_AVM_LOG` when it runs, so a test sees the order against the compiles.
+- **Startup program.** A `HELLO` with a third field names a program, below the working directory
+  or on the `propath` of the environment, which the fake reads once (it reports the size and the
+  SHA-256 of those bytes in `STARTUP begin`) and then line by line: `FAKE-ALIAS <alias> <ldb>`
+  makes an alias (it is in the `DB` line of the database), `FAKE-FAIL <text>` fails with that
+  text, `FAKE-FAIL-HEX <hex>` with those bytes (in the `cpinternal` of the environment),
+  `FAKE-STOP` raises `STOP`, `FAKE-QUIT` ends the process after `STARTUP begin`, `FAKE-OUT
+  <text>` prints a line and `FAKE-PUT <text>` text with no line feed. Like the worker, the fake
+  fails the program when a line of its output starts with `**` or ends with a number in
+  parentheses. The fake models the rule, not the AVM: that the AVM sends the messages of a
+  failed `FIND` to the redirected output is a fact that only the real-AVM cases show. The fake
+  logs `startup <path>` to `FAKE_AVM_LOG` when it runs, so a test sees the order against the
+  compiles, and `startup propath <entries>` when the `HELLO` brings a PROPATH. Its not-found
+  text is the driver's, and a test compares the two.
 - **Startup parameters.** `FAKE_AVM_ENV` gives the command-line parameters and the `.pf`
   contents separately; the fake reports `startup_parameters` with `.pf` contents expanded,
   `-pf <path>` and `(end .pf)` items, as the AVM does.
@@ -754,6 +762,11 @@ tick of the last hash leaves every stat field equal, and no black-box test can m
 | `startup_pf` | A parameter set only in a `.pf` is in the probe, and its canonical form equals the same parameter on the command line. |
 | `startup_alias` | A program that uses a table through an alias made at run time compiles when `[build.workers].startup` makes the alias (`CREATE ALIAS`), and has a key; the same build without the startup program fails with errors 855 and 725 and the plan names `startup` in the environment change. Measured on OpenEdge 12.8.9: a relative name given to `FILE-INFO:FILE-NAME` is searched on the PROPATH, so the worker writes the path below its working directory out. |
 | `startup_failure` | A startup program that ends with `RETURN ERROR` stops the build with exit code 2 before any compile, and the message holds the program's text. |
+| `startup_stale_rcode` | A `.r` of an older startup program beside its source does not run: the alias of the new source exists and a user of it compiles. Measured on OpenEdge 12.8.9: `RUN` of a full path to a `.p` and a PROPATH run both execute a stale `.r` beside it. |
+| `startup_find_error` | A `FIND` that fails in the main block of the startup program prints error 565 and the program goes on, and `RUN ... NO-ERROR` has `ERROR-STATUS:ERROR = no`; the worker reads the redirected output, fails the build with exit code 2 and the message holds `(565)`. |
+| `startup_alias_for_a_database_that_is_not_connected` | `CREATE ALIAS ... FOR DATABASE <not connected>` prints error 1660 and the program goes on; the build fails with exit code 2. |
+| `startup_output_without_a_line_feed` | A program that ends with `PUT "x".` and has a handled `FIND ... NO-ERROR` starts, and a user of its alias compiles. |
+| `startup_include` | An include of the startup program resolves on the build PROPATH, and a change of it changes the key. |
 | `param_file_hash` | Changing the bytes of a `-compileroptionsfile` file changes the environment identity. The AVM reads that file at its start and refuses a line that is not an option (error 18408), so the test changes a `#` comment line. |
 | `library_hash` | `HASH` gives the SHA-256 of a `.pl`; a changed `.pl` changes the keys of its users. |
 | `dlc_default_entries` | A unit that uses an `OpenEdge.*` class compiles with no `$DLC` entry in `include_paths`. |

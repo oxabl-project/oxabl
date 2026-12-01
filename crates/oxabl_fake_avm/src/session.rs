@@ -89,37 +89,65 @@ impl Session {
         Ok(())
     }
 
-    /// Runs the startup program the `HELLO` names. `None` ends the session:
-    /// the program failed or quit. Otherwise the aliases it made.
+    /// Runs the startup program the `HELLO` names, with the PROPATH `entries`
+    /// when there are some. `None` ends the session: the program failed or
+    /// quit. Otherwise the aliases it made.
     fn run_startup(
         &self,
         out: &mut impl Write,
         path: &str,
+        entries: &[String],
     ) -> io::Result<Option<Vec<(String, String)>>> {
         log::append(self.faults.log.as_deref(), &format!("startup {path}"));
-        fn begin(out: &mut impl Write, found: &std::path::Path) -> io::Result<()> {
+        if !entries.is_empty() {
+            let line = format!("startup propath {}", entries.join(","));
+            log::append(self.faults.log.as_deref(), &line);
+        }
+        fn begin(out: &mut impl Write, size: usize, sha256: &str) -> io::Result<()> {
+            let size = size.to_string();
             emit(
                 out,
                 "STARTUP",
-                &[b"begin", found.to_string_lossy().as_bytes()],
+                &[b"begin", size.as_bytes(), sha256.as_bytes()],
             )
         }
-        match startup::run(path) {
-            Outcome::Done { found, aliases } => {
-                begin(out, &found)?;
+        let session_path: Vec<String> = self
+            .field("propath")
+            .split(',')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect();
+        match startup::run(path, &session_path) {
+            Outcome::Done {
+                size,
+                sha256,
+                aliases,
+            } => {
+                begin(out, size, &sha256)?;
                 Ok(Some(aliases))
             }
-            Outcome::Failed { found, text } => {
-                begin(out, &found)?;
-                emit(out, "STARTUP", &[b"failed", text.as_bytes()])?;
+            Outcome::Failed { size, sha256, text } => {
+                begin(out, size, &sha256)?;
+                let codepage = self.field("cpinternal");
+                emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), &text])?;
                 Ok(None)
             }
-            Outcome::Quit { found } => {
-                begin(out, &found)?;
+            Outcome::Quit { size, sha256 } => {
+                begin(out, size, &sha256)?;
                 std::process::exit(0);
             }
             Outcome::NotFound => {
-                emit(out, "STARTUP", &[b"failed", b"the program was not found"])?;
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let text = format!(
+                    "the program is not below {} and not on the PROPATH",
+                    cwd.display()
+                );
+                let codepage = self.field("cpinternal");
+                emit(
+                    out,
+                    "STARTUP",
+                    &[b"failed", codepage.as_bytes(), text.as_bytes()],
+                )?;
                 Ok(None)
             }
         }
@@ -128,7 +156,14 @@ impl Session {
     /// Answers `HELLO`; `false` when the session ends with it.
     fn handshake(&self, out: &mut impl Write, request: &Line) -> io::Result<bool> {
         let made = match request.fields.get(2) {
-            Some(path) => match self.run_startup(out, &String::from_utf8_lossy(path))? {
+            Some(path) => match self.run_startup(
+                out,
+                &String::from_utf8_lossy(path),
+                &request.fields[3..]
+                    .iter()
+                    .map(|entry| String::from_utf8_lossy(entry).into_owned())
+                    .collect::<Vec<_>>(),
+            )? {
                 Some(aliases) => aliases,
                 None => return Ok(false),
             },

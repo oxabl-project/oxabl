@@ -23,7 +23,7 @@ unit_timeout = "10m"
 
 Never put passwords in `oxabl.toml`; use the project's existing `.pf`.
 
-A program that uses a database alias made at run time (`CREATE ALIAS`) compiles only when the alias exists, and a `.pf` cannot make one. Set `[build.workers].startup = "tools/startup.p"`: each worker runs that program once before its first compile. A program that fails stops the build with exit 2 and its messages. A change of the program, or of a file it includes, rebuilds every unit.
+A program that uses a database alias made at run time (`CREATE ALIAS`) compiles only when the alias exists, and a `.pf` cannot make one. Set `[build.workers].startup = "tools/startup.p"`: each worker runs that program once before its first compile. The path is relative to the root. A program that fails, or prints an error message (also one it handles itself), stops the build with exit 2 and its messages; use `NO-ERROR` for an error it must ignore. The worker runs a private copy of the program, never a `.r` beside it. A change of the program, or of a file it includes, rebuilds every unit.
 
 ## No OpenEdge available
 

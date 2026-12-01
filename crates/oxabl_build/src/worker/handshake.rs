@@ -8,6 +8,7 @@ use super::codec::Codec;
 use super::error::WorkerError;
 use super::frame::{Reply, Request};
 use super::session::Session;
+use super::startup::StartupSpec;
 use crate::key::predefined::{self, Disagreement};
 use crate::key::{
     DatabaseInfo, Facts, FileDigest, Library, Parameter, Profile, Startup, parameters,
@@ -21,7 +22,7 @@ pub struct Context<'a> {
     /// The logical names the `[workspace.schema]` files stand for.
     pub schema_names: &'a [String],
     /// `[build.workers].startup`: the program the worker runs first.
-    pub startup: Option<&'a str>,
+    pub startup: Option<&'a StartupSpec>,
 }
 
 /// Why a handshake failed.
@@ -42,11 +43,15 @@ fn protocol(message: impl Into<String>) -> Failure {
     Failure::Worker(WorkerError::Protocol(message.into()))
 }
 
-/// What a failed startup program tells the person.
-fn startup_failed(path: &str, text: &[u8]) -> Failure {
+/// What a failed startup program tells the person. The worker names the code
+/// page of the text, because the handshake has not read `cpinternal` yet.
+fn startup_failed(path: &str, codepage: &str, text: &[u8]) -> Failure {
+    let text = Codec::for_name(codepage)
+        .and_then(|codec| codec.decode(text))
+        .unwrap_or_else(|_| String::from_utf8_lossy(text).into_owned());
     Failure::Config(format!(
         "the startup program `{path}` ([build.workers].startup) failed:\n{}",
-        String::from_utf8_lossy(text).trim_end()
+        text.trim_end()
     ))
 }
 
@@ -69,12 +74,27 @@ fn while_starting<T>(
     }
 }
 
-/// Reads up to the end of the startup program: its `begin`, with the path the
-/// worker found, or its failure. Returns that path as the worker wrote it.
-fn startup_begin(session: &mut Session, path: &str, deadline: Instant) -> Result<Vec<u8>, Failure> {
+/// Reads up to the start of the startup program: its `begin`, with the size
+/// and the SHA-256 of the bytes the worker is about to run, or its failure.
+fn startup_begin(
+    session: &mut Session,
+    path: &str,
+    deadline: Instant,
+) -> Result<FileDigest, Failure> {
     match while_starting(Some(path), session.recv(deadline), false)? {
-        Reply::Startup { state, text } if state == "begin" => Ok(text),
-        Reply::Startup { state, text } if state == "failed" => Err(startup_failed(path, &text)),
+        Reply::StartupBegin { size, sha256 } => {
+            let size = size
+                .parse()
+                .map_err(|_| protocol(format!("bad startup program size `{size}`")))?;
+            match sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                true => Ok(FileDigest::File {
+                    size,
+                    sha256: sha256.to_ascii_lowercase(),
+                }),
+                false => Err(protocol(format!("bad startup program digest `{sha256}`"))),
+            }
+        }
+        Reply::StartupFailed { codepage, text } => Err(startup_failed(path, &codepage, &text)),
         other => Err(protocol(format!("expected STARTUP, got {other:?}"))),
     }
 }
@@ -88,9 +108,11 @@ fn expect_hello(
     deadline: Instant,
 ) -> Result<(), Failure> {
     match while_starting(startup, session.recv(deadline), true)? {
-        Reply::Startup { state, text } if state == "failed" => {
-            Err(startup_failed(startup.unwrap_or_default(), &text))
-        }
+        Reply::StartupFailed { codepage, text } => Err(startup_failed(
+            startup.unwrap_or_default(),
+            &codepage,
+            &text,
+        )),
         Reply::Hello {
             version,
             token: echoed,
@@ -290,29 +312,6 @@ fn dlc_libraries(
     Ok(libraries)
 }
 
-/// The digest of the file the startup program ran from, hashed by the worker
-/// that ran it. A file that cannot be hashed makes the environment unknown.
-fn startup_digest(
-    session: &mut Session,
-    configured: Option<&str>,
-    found: Option<Vec<u8>>,
-    deadline: Instant,
-    unknown: &mut Vec<String>,
-) -> Result<Option<Startup>, Failure> {
-    let (Some(path), Some(found)) = (configured, found) else {
-        return Ok(None);
-    };
-    let worker_path = session.codec.decode(&found).map_err(protocol)?;
-    let digest = session.hash(&worker_path, deadline)?;
-    if !matches!(digest, FileDigest::File { .. }) {
-        unknown.push(format!("unhashable-startup: {path}"));
-    }
-    Ok(Some(Startup {
-        path: path.to_string(),
-        digest,
-    }))
-}
-
 /// Runs the whole handshake, then asks for the fingerprints and the hashes.
 /// The schema images are not part of it: the pool asks one worker for each.
 /// Returns the profile and the warnings the worker caused.
@@ -326,11 +325,11 @@ pub fn run(
         token,
         startup: context.startup,
     })?;
-    let found = context
-        .startup
+    let path = context.startup.map(|startup| startup.path.as_str());
+    let digest = path
         .map(|path| startup_begin(session, path, deadline))
         .transpose()?;
-    expect_hello(session, token, context.startup, deadline)?;
+    expect_hello(session, token, path, deadline)?;
     let raw = read_environment(session, deadline)?;
     let facts = facts(session, raw)?;
     check_facts(&facts, context)?;
@@ -347,7 +346,10 @@ pub fn run(
         &mut unknown,
     )?;
     let libraries = dlc_libraries(session, &facts, deadline, &mut warnings)?;
-    let startup = startup_digest(session, context.startup, found, deadline, &mut unknown)?;
+    let startup = path.zip(digest).map(|(path, digest)| Startup {
+        path: path.to_string(),
+        digest,
+    });
     let profile = Profile {
         facts,
         parameters,

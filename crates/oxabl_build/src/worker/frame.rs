@@ -1,6 +1,7 @@
 //! Framing: percent-encoded, tab-separated lines that start with `OXW1`.
 
 use super::codec::Codec;
+use super::startup::StartupSpec;
 
 pub const PREFIX: &[u8] = b"OXW1\t";
 /// The longest protocol line, in bytes, without the line end.
@@ -73,11 +74,10 @@ impl Frame {
 /// A message from oxabl to the worker.
 #[derive(Debug)]
 pub enum Request<'a> {
-    /// `startup` is the program the worker runs before it answers: the
-    /// configured path, ASCII.
+    /// `startup` is the program the worker runs before it answers.
     Hello {
         token: &'a str,
-        startup: Option<&'a str>,
+        startup: Option<&'a StartupSpec>,
     },
     Schema {
         ldb: &'a str,
@@ -204,10 +204,17 @@ fn hash_set_lines(id: u64, paths: &[String], codec: &Codec) -> Result<Vec<Vec<u8
 }
 
 /// The line of a `HELLO` request.
-fn hello_lines(token: &str, startup: Option<&str>, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+fn hello_lines(
+    token: &str,
+    startup: Option<&StartupSpec>,
+    codec: &Codec,
+) -> Result<Vec<Vec<u8>>, String> {
     let mut fields = vec![b"1".to_vec(), codec.encode(token)?];
-    if let Some(path) = startup {
-        fields.push(codec.encode(path)?);
+    if let Some(startup) = startup {
+        fields.push(codec.encode(&startup.path)?);
+        for entry in &startup.propath {
+            fields.push(codec.encode(entry)?);
+        }
     }
     Ok(vec![line("HELLO", &fields)?])
 }
@@ -303,10 +310,16 @@ pub enum Reply {
         version: String,
         token: String,
     },
-    /// The state of the startup program: `begin` (with the path the worker
-    /// found, as the worker sees it) or `failed` (with its messages).
-    Startup {
-        state: String,
+    /// The startup program was copied and hashed, and now runs: the size and
+    /// the SHA-256 of the bytes that run.
+    StartupBegin {
+        size: String,
+        sha256: String,
+    },
+    /// The startup program failed or was not found. `codepage` is the
+    /// worker's `-cpinternal`, which `text` is in.
+    StartupFailed {
+        codepage: String,
         text: Vec<u8>,
     },
     Env {
@@ -414,6 +427,27 @@ pub struct Message {
     pub text: Vec<u8>,
 }
 
+/// The `STARTUP` line: `begin <size> <sha256>` or `failed <codepage> <text>`.
+fn startup_reply(fields: &mut Vec<Vec<u8>>) -> Result<Reply, String> {
+    let [state, first, second] =
+        std::mem::take(fields)
+            .try_into()
+            .map_err(|fields: Vec<Vec<u8>>| {
+                format!("STARTUP has {} fields, expected 3", fields.len())
+            })?;
+    match ascii(&state)?.as_str() {
+        "begin" => Ok(Reply::StartupBegin {
+            size: ascii(&first)?,
+            sha256: ascii(&second)?,
+        }),
+        "failed" => Ok(Reply::StartupFailed {
+            codepage: ascii(&first)?,
+            text: second,
+        }),
+        other => Err(format!("STARTUP has the unknown state `{other}`")),
+    }
+}
+
 fn ascii(field: &[u8]) -> Result<String, String> {
     if field.is_ascii() {
         Ok(String::from_utf8_lossy(field).into_owned())
@@ -445,13 +479,7 @@ impl Reply {
                     token: ascii(&take(&mut fields))?,
                 })
             }
-            "STARTUP" => {
-                expect(2, &fields)?;
-                Ok(Reply::Startup {
-                    state: ascii(&take(&mut fields))?,
-                    text: take(&mut fields),
-                })
-            }
+            "STARTUP" => startup_reply(&mut fields),
             "ENV" => {
                 expect(2, &fields)?;
                 Ok(Reply::Env {

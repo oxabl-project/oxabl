@@ -156,26 +156,50 @@ alias exists, and a `.pf` file cannot make one. `startup` names a program that m
 CREATE ALIAS dictdb FOR DATABASE ledger.
 ```
 
-- The path is relative to the worker root, or on the PROPATH of the worker; the worker looks below its
-  working directory first. It is ASCII.
+- The path is relative to the worker root and ASCII (a path that is not ASCII is a usage error:
+  the worker's code page is not known before it answers). The worker looks below its working
+  directory first, then on its own PROPATH. **Only a source file below the root gives keys.** A
+  program that the worker finds only on its PROPATH runs, but the plan cannot hash what it
+  includes, so no unit gets a key (`startup-untracked: <path>`). Write the path relative to the
+  root.
 - Each worker runs the program once, in its handshake, before it reports its environment. So the
   aliases that the program makes show in the `DB` lines and in the environment identity, and the
   schema image, the fingerprints and every compile see them. The view workers of
-  `oxabl build --view` and `--check-syntax` run it too.
-- A program that ends with an error (`RETURN ERROR` included), raises `STOP`, runs `QUIT` or
-  does not exist fails the worker. The build stops with exit code 2 and the message names the
-  program and holds its messages. A worker whose startup program failed is not started again.
+  `oxabl build --view` and `--check-syntax` run it too. A worker that is lost and replaced during
+  a build runs it again, and the replacement must report the same digest as the others.
+- **The worker runs what the key holds.** It reads the file once, hashes the bytes it read, copies
+  those bytes to a private file in its temporary directory under a name that no `.r` file can
+  have, and runs that copy. A `.r` beside the source, which the AVM would run instead of the
+  source, and a change of the source after the read have no effect on the run. The private files
+  are deleted after the run (a `QUIT` in the program leaves them).
+- **The includes resolve on the build PROPATH.** The program runs on the PROPATH that a unit in
+  the directory of the program has (`root_relative_include_paths` joined to that directory,
+  then `include_paths`; `$OUT` is left out), the same PROPATH on which the plan finds the
+  includes it hashes. Then come the entries of the worker's own PROPATH that lie in the OpenEdge
+  installation, so that the program can run what the installation ships. An include that
+  resolves there is not hashed by the plan. The worker's own PROPATH is back after the run.
+- **Errors.** The worker fails when the program ends with an error that reaches the `RUN`
+  (`RETURN ERROR` included), raises `STOP`, runs `QUIT` or does not exist, and also when the
+  program prints an error message. An error that the program handles with its own block (for
+  example a failed `FIND` in its main block, or a `CREATE ALIAS` for a database that is not
+  connected) does not reach the `RUN`: the AVM prints its message and the program goes on. The
+  worker therefore sends the output of the program to a file of its own and reads it. A line
+  that starts with `**` or ends with a number in parentheses, such as `(565)`, is an error
+  message. **An error that a block of the program handles still fails the worker** when it
+  prints its message, and a program that wants to handle an error silently must use `NO-ERROR`.
+  The build stops with exit code 2 and the message names the program and holds its output (at
+  most 2,000 characters). A worker whose startup program failed is not started again. The
+  output of the program cannot join the protocol on the standard output: a `PUT` with no `SKIP`
+  is harmless.
 - The environment identity, and so every compile key, holds the path of the program and the
-  SHA-256 of the file the worker ran, and the plan adds the files that the program includes
+  SHA-256 of the bytes the worker ran, and the plan adds the files that the program includes
   (the closure of the program in the refreshed graph, each by its content hash). A change of the
   program or of an include of it changes the key of every unit. A program that is not a source
-  file of the workspace gives no key to any unit (`startup-untracked: <path>`), because oxabl
-  cannot hash what it includes; a `.r` file needs no closure. A project with no startup
-  program has the keys it had before.
-- The program may also change anything else in the session (a database connection, the
-  PROPATH, a super procedure). Only what it does to the aliases is reported. The compiles set
-  their own PROPATH. Make the program deterministic: what it reads that is not an include is
-  not in the key.
+  file below the root gives no key to any unit (`startup-untracked: <path>`); a `.r` file needs no
+  closure. A project with no startup program has the keys it had before.
+- The program may also change anything else in the session (a database connection, a super
+  procedure). Only what it does to the aliases is reported. The compiles set their own PROPATH.
+  Make the program deterministic: what it reads that is not an include is not in the key.
 - The `--config-overlay` file may set `startup`, as it may set `command`.
 
 ### `[build.verify]`

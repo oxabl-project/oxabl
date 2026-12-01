@@ -108,7 +108,7 @@ Oxabl to the worker:
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `HELLO` | `version` `token` [`startup`] | Start of the session. `version` is `1`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured; the worker runs it before it answers ([The startup program](#the-startup-program)). |
+| `HELLO` | `version` `token` [`startup` `entry`...] | Start of the session. `version` is `1`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured, ASCII. Each `entry` after it is one entry of the PROPATH that the program runs on, ASCII, with `$DLC` as in a `PROPATH` request; none means the session's own PROPATH. The worker runs the program before it answers ([The startup program](#the-startup-program)). |
 | `SCHEMA` | `ldb` `part` `parts` | Image the share `part` (from 0) of `parts` of one database ([Schema image](#schema-image)). |
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
@@ -129,7 +129,7 @@ The worker to oxabl:
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `HELLO` | `version` `token` | The echo of oxabl's `HELLO`. |
-| `STARTUP` | `state` `text` | The startup program, only when `HELLO` named one. `begin` comes first: `text` is the full path of the file the worker found and is about to run. `failed` ends the session: `text` holds the messages of the program (at most 2,000 characters), or says that the program was not found. A `QUIT` in the program gives no line: the output ends after `begin`. |
+| `STARTUP` | `begin` `size` `sha256` or `failed` `codepage` `text` | The startup program, only when `HELLO` named one. `begin` comes first, after the worker copied the program and before it runs the copy: `size` and `sha256` (lower-case hex) are those of the bytes it copied. `failed` ends the session: `text` holds the messages and the output of the program (at most 2,000 characters), or says that the program was not found, in the code page `codepage` (`SESSION:CPINTERNAL`; the handshake has not read the environment yet). A `QUIT` in the program gives no line: the output ends after `begin`. |
 | `ENV` | `name` `value` | One environment field. |
 | `DB` | `number` `ldb` `dbtype` `aliases` | One connected database, in connection order. `aliases` is comma-separated. |
 | `ENV-END` | `count` | End of the environment; `count` is the number of `ENV` and `DB` lines. |
@@ -164,7 +164,7 @@ protocol line` and quits. Every family of lines that has a body ends in a count 
 1. Oxabl starts the command and sends `HELLO 1 <token>`, with the startup program as a third
    field when one is configured.
 2. With a startup program, the worker finds it (a path below its working directory first, then
-   the PROPATH), answers `STARTUP begin <path>` and runs it
+   the PROPATH), copies and hashes it, answers `STARTUP begin <size> <sha256>` and runs the copy
    ([The startup program](#the-startup-program)).
 3. The worker answers `HELLO 1 <token>`, then one `ENV` line per field, then one `DB` line per
    database, then `ENV-END`.
@@ -177,9 +177,8 @@ protocol line` and quits. Every family of lines that has a body ends in a count 
    images are not part of the handshake; the pool builds them after it
    ([Schema image](#schema-image)).
 6. Oxabl sends `HASH` for each library entry of every unit PROPATH (including the DLC
-   default entries from the `propath` field), for each startup parameter value
-   ([compile-key.md](compile-key.md#startup-parameters)) and for the file that the startup
-   program was run from, and reads the answers.
+   default entries from the `propath` field) and for each startup parameter value
+   ([compile-key.md](compile-key.md#startup-parameters)), and reads the answers.
 
 The `$DLC/...` closure files are **not** hashed in the handshake: the closures exist only
 after the refresh and the closure step. They are hashed in a separate phase (see
@@ -216,20 +215,29 @@ The worker runs it inside the `HELLO` request, before it writes the environment,
 
 1. The worker looks for the path below its working directory, then on its PROPATH. When there is no
    such file it answers `STARTUP failed` and quits.
-2. It answers `STARTUP begin <full path>` and runs the file with `RUN VALUE(...) NO-ERROR`, in a block that
-   handles `STOP`.
-3. A program that ends with an error, a `RETURN ERROR` or `STOP` makes the worker answer
-   `STARTUP failed <messages>` and quit. A program that runs `QUIT` ends the AVM: the
-   output stops after `begin`.
-4. Otherwise the worker answers `HELLO` and goes on.
+2. It reads the file once into memory, hashes the bytes (SHA-256), and writes them to a private
+   file `<temp directory>/oxstartup<random hex>.p`. The AVM runs a `.r` beside a source before the
+   source, so the worker never runs the file it found: it runs the copy, whose name has no `.r`.
+   It answers `STARTUP begin <size> <sha256>`. The key holds that digest, so it names the bytes
+   that run, also when the file changes during the handshake.
+3. It makes the PROPATH of the run from the `entry` fields of `HELLO` (see
+   [config.md](config.md#the-startup-program)), sends the output of the program to
+   `<private file>.out`, and runs the copy with `RUN VALUE(...) NO-ERROR`, in a block that handles
+   `STOP`. Then it closes the output and puts the session PROPATH back.
+4. It fails when the program ended with an error that reached the `RUN`, with a `RETURN ERROR`
+   or with `STOP`, and when a line of the output starts with `**` or ends with a number in
+   parentheses. It answers `STARTUP failed <codepage> <messages>` and quits. A program that runs
+   `QUIT` ends the AVM: the output stops after `begin`. The worker deletes its private files
+   after the run.
+5. Otherwise the worker answers `HELLO` and goes on.
 
 The failure is not a worker fault. Oxabl does not start the worker again: the build stops with
-exit code 2 and the message holds the program's messages. A `STARTUP begin` followed by the end
-of the output, or by no answer within `start_timeout`, gets the same treatment (the message
+exit code 2 and the message holds the messages of the program. A `STARTUP begin` followed by the
+end of the output, or by no answer within `start_timeout`, gets the same treatment (the message
 says that the program ended the worker, or took too long). The same end without `begin` is an
-ordinary lost worker. After the handshake, oxabl hashes the file the worker ran (`HASH` of the
-path in `begin`) and puts the digest in the environment identity
+ordinary lost worker. Oxabl puts the digest of `begin` in the environment identity
 ([compile-key.md](compile-key.md#the-startup-program)). All workers must report the same digest.
+The failure text is decoded in the code page that the line names.
 
 ### Predefined names must agree
 
@@ -568,7 +576,7 @@ The program is four files that oxabl joins into one text: a header line
 | --- | --- |
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
 | View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase or none, and no `SAVE`. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
-| Startup part | The run of `[build.workers].startup`: it finds the program and runs it in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcFile) NO-ERROR` and no statement outside a procedure. |
+| Startup part | The run of `[build.workers].startup`: it finds the program, copies and hashes it, and runs the copy on its own PROPATH and with its own output, in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcPrivate) NO-ERROR` and no statement outside a procedure. |
 | Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part. |
 
 The compile key hashes the compile part and not the driver part

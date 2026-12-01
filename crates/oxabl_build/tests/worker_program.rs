@@ -340,7 +340,7 @@ fn a_statement_outside_a_procedure_of_the_view_part_is_found() {
 /// program. The compile key does not hash the part, so no other statement
 /// that can change a compile may sit in it: the program's own effects reach
 /// the key through the environment identity.
-const STARTUP_RUN: &str = "RUN VALUE(pcFile) NO-ERROR";
+const STARTUP_RUN: &str = "RUN VALUE(pcPrivate) NO-ERROR";
 
 #[test]
 fn the_startup_part_runs_the_startup_program_with_exactly_one_run_value() {

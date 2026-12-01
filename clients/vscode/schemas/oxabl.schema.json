@@ -388,7 +388,7 @@
         },
         "startup": {
           "default": null,
-          "description": "An ABL program that each worker runs once, after it starts and before its first compile, to set up the session: a `CREATE ALIAS`, for example. Relative to the worker root, or on the PROPATH. A failing program fails the worker. Default: none.",
+          "description": "An ABL program that each worker runs once, after it starts and before its first compile, to set up the session: a `CREATE ALIAS`, for example. Relative to the worker root, ASCII. A failing program, or one that prints an error message, fails the worker. A program that is not a source file below the root gives no compile key. Default: none.",
           "type": [
             "string",
             "null"

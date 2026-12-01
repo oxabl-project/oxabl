@@ -60,7 +60,7 @@ fn try_start(
         worker_root: &spec.worker_root,
         preprocessor: &spec.preprocessor,
         schema_names: &spec.schema_names,
-        startup: spec.startup.as_deref(),
+        startup: spec.startup.as_ref(),
     };
     let deadline = Instant::now() + spec.start_timeout;
     match handshake::run(&mut session, &context, &random::token(), deadline) {

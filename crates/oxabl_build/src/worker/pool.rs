@@ -18,6 +18,7 @@ use super::reuse::{self, Origin, Schemas};
 use super::session::Session;
 use super::slot::{Restart, Worker};
 use super::start::{Slot, SlotFailure, start_slot};
+use super::startup::StartupSpec;
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::key::FileDigest;
@@ -50,8 +51,8 @@ pub struct PoolSpec {
     /// `None` images every database (the probe).
     pub images: Option<PathBuf>,
     /// `[build.workers].startup`: the program each worker runs before its
-    /// first compile, as written in the configuration.
-    pub startup: Option<String>,
+    /// first compile.
+    pub startup: Option<StartupSpec>,
 }
 
 /// The number of workers when none is configured: the CPUs, at most 8.
@@ -86,14 +87,11 @@ impl PoolSpec {
                 "[build.workers].count must be at least 1".into(),
             ));
         }
-        let startup = match configured.startup.as_deref() {
-            Some(path) if path.trim().is_empty() || path.chars().any(char::is_control) => {
-                return Err(BuildError::Usage(
-                    "[build.workers].startup must name a program file".into(),
-                ));
-            }
-            other => other.map(str::to_string),
-        };
+        let startup = configured
+            .startup
+            .as_deref()
+            .map(|path| StartupSpec::from_config(workspace, path))
+            .transpose()?;
         let command = settings.worker_command.clone();
         let host_root = settings.root.clone();
         let worker_root = configured

@@ -20,6 +20,7 @@ mod schema_fetch;
 pub mod session;
 pub mod slot;
 mod start;
+pub mod startup;
 
 pub use cancel::Cancel;
 pub use error::{PoolError, WorkerError};
