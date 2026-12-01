@@ -788,11 +788,14 @@ question, so the same command debugs another program with no question. A change
 of the command, a variable, the directory, `root`, the wrapper paths, the `host`,
 the `-pf` content or the terminate command asks again, and so does a change of
 the PROPATH when a command word uses `{propath}`, `env` names a `PROPATH`, or the
-command is in `launch.json`. `cwd` must be an absolute directory. A `-pf` file
-that this machine cannot read (a path inside a container), or a `-pf` inside a
-shell string, cannot be checked: the dialog says so, asks at every launch and
-keeps no approval. The adapter removes an existing file at `wrapperPath` only
-when it is an old wrapper of its own; any other file stops the launch. **oxabl: Forget
+command is in `launch.json`. `cwd` and `wrapperPath` must be absolute, and the directory of `wrapperPath` must be yours and closed to
+your group and to others. The content of the `-pf` files that a `-pf` file names, and of the file of a
+`PROSTARTUP` in `env`, is part of the key too. A file that this machine cannot read (a path inside a
+container), a `-pf` or a `PROSTARTUP` inside a shell string, or too many nested files, cannot be
+checked: the dialog says so, asks at every launch and keeps no approval. The adapter removes an
+existing file at `wrapperPath` only when it is an old wrapper of its own; any other file stops the
+launch. An attach to a `host` other than this machine asks first (host and port); an attach to
+`127.0.0.1`, `localhost` or `::1` asks nothing. **oxabl: Forget
 Approved Run Commands** makes each run and debug command ask again. A workspace
 that is not trusted starts no debugger, no adapter and no AVM; an attach is
 refused too.

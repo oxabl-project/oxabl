@@ -726,7 +726,8 @@ the r-code that it finds first.
 
 The configuration of the person wins field by field. `program` is replaced by the name that the AVM
 sees, and `env` adds to the variables of the project. A configuration with a `command` reads nothing
-from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container).
+from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container). An attach to a host
+that is not this machine (`127.0.0.0/8`, `localhost`, `::1`) asks first; see below.
 
 **Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
 configuration provider and the adapter factory refuse, so a session that came by another way (a
@@ -741,18 +742,29 @@ person approves exactly what runs, so the question shows the command as the adap
 of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host` and `propath`. The
 key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
 `wrapperAvmPath`, `host`, the terminate command and the content of the `-pf` files. The PROPATH is
-in the key when a command word uses `{propath}` (the derived `PROPATH={propath}` word of a container
-command excepted), when `env` names a `PROPATH`, and for a command in `launch.json`. The program is
+in the key when a command word uses `{propath}`, when `env` names a `PROPATH`, and for a command in
+`launch.json`. One word is excepted: the `PROPATH={propath}` word that `derivedFields` added to a
+container command (it is one argument of `-e` and holds no shell text). `derivedFields` returns its
+index (`propathWordAt`), and only the word at that index, in a command of `oxabl.toml`, is excepted: the
+same text from `[build.workers].command` (`{{propath}`) is keyed. The program is
 not part of it. The `-pf` files come from the merged command and the effective `cwd` (an absolute
 directory; a relative one is refused); the CLI's `parameter_files` serve a derived command in the
-directory it chose. A `-pf` file that this machine cannot read, or a `-pf` inside a shell string, makes
-the question ask at every launch, say why and keep no approval. A table in `debugModel.test.ts` gives
+directory it chose. The hashed files are the `-pf` files of the command, the file of a `PROSTARTUP` in `env`, and the `-pf`
+files that those files name (read as plain files of at most 1 MiB, to a depth of 8 and 64 files). A file
+that this machine cannot read, a limit that is reached, a `-pf` inside a shell string, or a `PROSTARTUP`
+inside a command word, makes the question ask at every launch, say why and keep no approval. A table in `debugModel.test.ts` gives
 each field of `LaunchArguments` a class, `keyed+shown` or `exempt` with a reason, read from `args.rs`: a
-new field with no row fails the test. The adapter removes an existing file at `wrapperPath` only when it
-is an old wrapper of its own, and refuses any other file or link. The kind
+new field with no row fails the test. `wrapperPath` must be an absolute file name, and its directory must belong to the user and be
+closed to the group and to others, so another user cannot replace the wrapper before the AVM reads it
+(the adapter checks; `checkConfig` refuses a relative name). The adapter removes an existing file at
+`wrapperPath` only when it is an old wrapper of its own (one `open` with `O_NOFOLLOW`, a regular file,
+at most the size of the wrapper read), and refuses any other file, a link or a FIFO. The kind
 `debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
 debug session. The answers are in the workspace state like those of a run;
-**oxabl: Forget Approved Run Commands** forgets both. An attach starts no command and asks nothing.
+**oxabl: Forget Approved Run Commands** forgets both. An attach starts no command. An attach to a `host` that is not loopback asks first (the host and the
+port are the key, `attachApprovalKey`) and shows them: the debugger sends the host the paths of the
+breakpoint files and shows the source paths that the host names. An attach to this machine needs the
+trust only.
 
 **Errors.** One message each, and the launch ends: a binary that has no `oxabl debug-adapter`
 ("Update oxabl."), a missing CLI, no `oxabl.toml` above the program, a `command` that is not a list

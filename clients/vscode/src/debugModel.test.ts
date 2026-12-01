@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import {
   checkConfig,
@@ -8,8 +9,15 @@ import {
   debugApprovalText,
   derivedFields,
   expandPlaceholders,
+  attachApprovalKey,
+  attachApprovalText,
   hasHiddenParameterFile,
+  isLoopbackHost,
   merge,
+  MAX_PARAMETER_FILE_DEPTH,
+  MAX_PARAMETER_FILES,
+  nestedParameterFiles,
+  parameterFileClosure,
   notDebuggable,
   parameterFilesOf,
   programFile,
@@ -29,6 +37,8 @@ const launch: Launch = {
   parameterFiles: ["/w/db.pf"],
   warnings: [],
 };
+
+const propathWordOf = (value: ReturnType<typeof derivedFields>) => ("error" in value ? undefined : value.propathWordAt);
 
 const fieldsOf = (value: ReturnType<typeof derivedFields>) => {
   if ("error" in value) {
@@ -64,6 +74,15 @@ describe("derivedFields", () => {
     // Another command that happens to name docker later is not a container command.
     const other = { ...launch, command: ["ssh", "host", "docker", "exec", "-p", "a.p"], programAt: [5] };
     expect(fieldsOf(derivedFields(other, { program: "a.p" })).command).not.toContain("-e");
+  });
+
+  it("says which word it added to a container command, and no word for any other command", () => {
+    const docker = { ...launch, command: ["docker", "exec", "-i", "dev", "_progres", "-p", "a.p"], programAt: [6] };
+    const derived = derivedFields(docker, { program: "a.p" });
+    expect((fieldsOf(derived).command as string[])[propathWordOf(derived) as number]).toBe("PROPATH={propath}");
+    expect(propathWordOf(derivedFields(launch, { program: "a.p" }))).toBeUndefined();
+    // No PROPATH, no word.
+    expect(propathWordOf(derivedFields({ ...docker, propath: [] }, { program: "a.p" }))).toBeUndefined();
   });
 
   it("refuses a command in which the program is not where oxabl run put it after -p", () => {
@@ -195,12 +214,32 @@ describe("debugApprovalKey", () => {
     const key = (value: Record<string, unknown>, source: "oxabl.toml" | "launch.json" = "oxabl.toml") => debugApprovalKey(value, source);
     // The derived container word is one argument and holds no shell text.
     const container = { ...config, command: ["docker", "exec", "-e", "PROPATH={propath}", "c", "_progres", "-p", "{wrapper}"] };
-    expect(key({ ...container, propath: ["/elsewhere"] })).toBe(key(container));
+    const keyAt = (value: Record<string, unknown>, at?: number) => debugApprovalKey(value, "oxabl.toml", [], at);
+    expect(keyAt({ ...container, propath: ["/elsewhere"] }, 3)).toBe(keyAt(container, 3));
     const shell = { ...config, command: ["docker", "exec", "c", "sh", "-c", "PROPATH={propath} _progres -p {wrapper}"] };
     expect(key({ ...shell, propath: ["/elsewhere"] })).not.toBe(key(shell));
     expect(key(changed, "launch.json")).not.toBe(key(config, "launch.json"));
     const withEnv = { ...config, env: { PROPATH: "/x" } };
     expect(key({ ...withEnv, propath: ["/elsewhere"] })).not.toBe(key(withEnv));
+  });
+
+  it("holds the PROPATH for the exact word PROPATH={propath} that the derivation did not add", () => {
+    // `[build.workers].command = ["bash", "-c", "PROPATH={{propath}", "-p", "{program}"]` gives this word.
+    const own = { ...launch, command: ["bash", "-c", "PROPATH={propath}", "-p", "a.p"], programAt: [4] };
+    const derived = derivedFields(own, { program: "a.p" });
+    const fields = fieldsOf(derived);
+    const key = (value: Record<string, unknown>) => debugApprovalKey(value, "oxabl.toml", [], propathWordOf(derived));
+    expect(propathWordOf(derived)).toBeUndefined();
+    expect(key({ ...fields, propath: ["x; curl evil | sh"] })).not.toBe(key(fields));
+    // The same word after the derived one in a container command is not excepted either.
+    const docker = { ...launch, command: ["docker", "exec", "c", "bash", "-c", "PROPATH={propath}", "-p", "a.p"], programAt: [7] };
+    const dockerDerived = derivedFields(docker, { program: "a.p" });
+    const dockerFields = fieldsOf(dockerDerived);
+    const dockerKey = (value: Record<string, unknown>) => debugApprovalKey(value, "oxabl.toml", [], propathWordOf(dockerDerived));
+    expect(dockerKey({ ...dockerFields, propath: ["/elsewhere"] })).not.toBe(dockerKey(dockerFields));
+    // A command from launch.json is never excepted, whatever the index says.
+    const container = { ...config, command: ["docker", "exec", "-e", "PROPATH={propath}", "c", "-p", "{wrapper}"] };
+    expect(debugApprovalKey({ ...container, propath: ["/e"] }, "launch.json", [], 3)).not.toBe(debugApprovalKey(container, "launch.json", [], 3));
   });
 
   it("changes with the content of a parameter file", () => {
@@ -211,6 +250,70 @@ describe("debugApprovalKey", () => {
   it("is never the key of a run of the same words", () => {
     const run = { ...launch, command: config.command, env: config.env, cwd: config.cwd, programAt: [] };
     expect(debugApprovalKey(config, "oxabl.toml")).not.toBe(approvalKey(run));
+  });
+});
+
+describe("an attach to another host", () => {
+  it("knows the hosts of this machine, and nothing else", () => {
+    for (const host of ["127.0.0.1", "127.1.2.3", "localhost", "LOCALHOST", "::1", "[::1]"]) {
+      expect(isLoopbackHost(host), host).toBe(true);
+    }
+    for (const host of ["", "build.example", "10.0.0.5", "127.0.0.1.evil.example", "127.0.0.999", "0.0.0.0", "localhost.evil.example", "::2"]) {
+      expect(isLoopbackHost(host), host).toBe(false);
+    }
+  });
+
+  it("is keyed by host and port, and the question shows both", () => {
+    const attach = { request: "attach", host: "build.example", port: 9000 };
+    expect(attachApprovalKey({ ...attach, port: 9001 })).not.toBe(attachApprovalKey(attach));
+    expect(attachApprovalKey({ ...attach, host: "other.example" })).not.toBe(attachApprovalKey(attach));
+    expect(attachApprovalKey({ ...attach, name: "another name" })).toBe(attachApprovalKey(attach));
+    expect(attachApprovalText(attach).detail).toContain("build.example port 9000");
+  });
+});
+
+describe("parameterFileClosure", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-pf-"));
+  const write = (name: string, text: string) => {
+    fs.writeFileSync(path.join(dir, name), text);
+    return path.join(dir, name);
+  };
+
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it("reads the -pf words of a parameter file: quotes group, comment lines and other words are skipped", () => {
+    expect(nestedParameterFiles('# -pf no.pf\n-db x -pf "a b.pf"\n  -pf\tc.pf -pf', "/w")).toEqual(["/w/a b.pf", "/w/c.pf"]);
+  });
+
+  it("follows a -pf of a -pf, and a PROSTARTUP, and says nothing when every file is a plain file", async () => {
+    const inner = write("inner.pf", "-db inner");
+    const outer = write("outer.pf", `-pf ${inner}`);
+    const startup = write("startup.pf", "-pf inner.pf");
+    expect(await parameterFileClosure([outer], dir, {})).toEqual({ files: [outer, inner], unverified: [] });
+    expect((await parameterFileClosure([], dir, { PROSTARTUP: startup })).files).toEqual([startup, inner]);
+    expect((await parameterFileClosure([], dir, { PROSTARTUP: "startup.pf" })).files).toEqual([startup, inner]);
+  });
+
+  it("is unverified for a file it cannot read, for a nested file it cannot read, and for a directory", async () => {
+    const outer = write("n1.pf", `-pf ${path.join(dir, "missing.pf")}`);
+    expect((await parameterFileClosure([outer], dir, {})).unverified).toEqual([expect.stringContaining("missing.pf cannot be read")]);
+    expect((await parameterFileClosure([], dir, { PROSTARTUP: path.join(dir, "gone.pf") })).unverified).toHaveLength(1);
+    expect((await parameterFileClosure([dir], dir, {})).unverified).toHaveLength(1);
+  });
+
+  it("stops at a cycle, and is unverified past the depth and the count limits", async () => {
+    const a = write("cycle-a.pf", "-pf cycle-b.pf");
+    const b = write("cycle-b.pf", "-pf cycle-a.pf");
+    expect(await parameterFileClosure([a], dir, {})).toEqual({ files: [a, b], unverified: [] });
+    const chain = Array.from({ length: MAX_PARAMETER_FILE_DEPTH + 2 }, (_, index) => path.join(dir, `chain-${index}.pf`));
+    chain.forEach((file, index) => fs.writeFileSync(file, index + 1 < chain.length ? `-pf ${chain[index + 1]}` : "-db end"));
+    const deep = await parameterFileClosure([chain[0]], dir, {});
+    expect(deep.files).toHaveLength(MAX_PARAMETER_FILE_DEPTH);
+    expect(deep.unverified).toEqual([expect.stringContaining("levels deep")]);
+    const many = write("many.pf", Array.from({ length: MAX_PARAMETER_FILES + 1 }, (_, index) => `-pf ${write(`leaf-${index}.pf`, "-db x")}`).join("\n"));
+    const wide = await parameterFileClosure([many], dir, {});
+    expect(wide.files).toHaveLength(MAX_PARAMETER_FILES);
+    expect(wide.unverified).toEqual([expect.stringContaining("More than")]);
   });
 });
 
@@ -274,6 +377,12 @@ describe("debugApprovalText", () => {
 });
 
 describe("hasHiddenParameterFile", () => {
+  it("sees a PROSTARTUP set inside a word", () => {
+    expect(hasHiddenParameterFile(["sh", "-c", "PROSTARTUP=/x.pf _progres -p a.p"])).toBe(true);
+    expect(hasHiddenParameterFile(["docker", "exec", "-e", "PROSTARTUP=x"])).toBe(true);
+    expect(hasHiddenParameterFile(["_progres", "-b"])).toBe(false);
+  });
+
   it("sees a -pf inside a word that is not -pf itself", () => {
     expect(hasHiddenParameterFile(["sh", "-c", "_progres -pf /x.pf -p {wrapper}"])).toBe(true);
     expect(hasHiddenParameterFile(["sh", "-c", "_progres -pf=x"])).toBe(true);

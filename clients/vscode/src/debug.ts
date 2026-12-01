@@ -6,13 +6,19 @@ import { readLaunch, supportsDebugAdapter } from "./cli";
 import {
   checkConfig,
   DEFAULT_CONFIG,
+  attachApprovalKey,
+  attachApprovalText,
+  attachHost,
   debugApprovalKey,
   debugApprovalText,
   derivedFields,
+  effectiveEnv,
   hasHiddenParameterFile,
+  isLoopbackHost,
   merge,
   NO_ADAPTER,
   notDebuggable,
+  parameterFileClosure,
   parameterFilesOf,
   PLACEHOLDER_PROGRAM,
   programFile,
@@ -20,6 +26,7 @@ import {
   type CommandSource,
   type DebugConfig,
   type Target,
+  unreadableNote,
 } from "./debugModel";
 import { Once, type Memory } from "./once";
 import { commandLine, findProjectRoot, hashFiles, runArgs } from "./runModel";
@@ -130,7 +137,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       return this.refuse(NO_ADAPTER);
     }
     if (config.request === "attach") {
-      return config;
+      return (await this.attachApproved(config, folder)) ? config : null;
     }
     if (config.request !== "launch") {
       return this.refuse('the launch configuration needs "request": "launch" or "attach".');
@@ -150,6 +157,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     let resolved: DebugConfig;
     let source: CommandSource;
     let files: string[];
+    let propathWordAt: number | undefined;
     if (Array.isArray(config.command)) {
       resolved = { ...config, cwd: config.cwd ?? root };
       source = "launch.json";
@@ -159,10 +167,10 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       if (!derived) {
         return null;
       }
-      ({ resolved, files } = derived);
+      ({ resolved, files, propathWordAt } = derived);
       source = "oxabl.toml";
     }
-    if (!(await this.approved(root, resolved, source, files))) {
+    if (!(await this.approved(root, resolved, source, files, propathWordAt))) {
       return null;
     }
     this.deps.log.info(`oxabl debug: ${commandLine({ command: resolved.command as string[], env: (resolved.env as Record<string, string>) ?? {} })}`);
@@ -196,6 +204,27 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     return null;
   }
 
+  /**
+   * An attach to this machine needs the trust only. An attach to another host asks first (host and
+   * port are the key) and shows where the debugger connects.
+   */
+  private async attachApproved(config: DebugConfig, folder: vscode.WorkspaceFolder | undefined): Promise<boolean> {
+    if (isLoopbackHost(attachHost(config))) {
+      return true;
+    }
+    const root = this.rootOf(config, folder) ?? folder?.uri.fsPath ?? "(no folder)";
+    const key = attachApprovalKey(config);
+    if (this.approvals.shown(root, key)) {
+      return true;
+    }
+    const { message, detail } = attachApprovalText(config);
+    if ((await vscode.window.showWarningMessage(message, { modal: true, detail }, "Attach")) !== "Attach") {
+      return false;
+    }
+    await this.approvals.mark(root, key);
+    return true;
+  }
+
   /** The project of the program, else of the directory of the configuration, of the active file, or the only project of the window. */
   private rootOf(config: DebugConfig, folder: vscode.WorkspaceFolder | undefined): string | undefined {
     const program = typeof config.program === "string" ? programFile(config.program, folder?.uri.fsPath) : undefined;
@@ -217,7 +246,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     root: string,
     config: DebugConfig,
     target: Target,
-  ): Promise<{ resolved: DebugConfig; files: string[] } | undefined> {
+  ): Promise<{ resolved: DebugConfig; files: string[]; propathWordAt: number | undefined } | undefined> {
     const binary = this.deps.binary() as string;
     if (!(await this.deps.settled(root))) {
       return undefined;
@@ -245,21 +274,33 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       resolved.cwd === launch.cwd
         ? launch.parameterFiles
         : parameterFilesOf(resolved.command as string[], String(resolved.cwd), String(resolved.root ?? resolved.cwd));
-    return { resolved, files };
+    return { resolved, files, propathWordAt: derived.propathWordAt };
   }
 
   /**
    * The first launch of a command asks; the answer holds until the command changes. A `-pf` file that
-   * this machine cannot read, or a `-pf` inside a shell string, is a change that no hash sees: the
-   * question is asked at every launch, says why, and no approval is kept.
+   * this machine cannot read, a `-pf` inside a shell string, or a limit of nested `-pf` files is a
+   * change that no hash sees: the question is asked at every launch, says why, and no approval is kept.
+   * The hashed files are the `-pf` files of the command, the file of a `PROSTARTUP` in `env`, and the
+   * `-pf` files that those name.
    */
-  private async approved(root: string, config: DebugConfig, source: CommandSource, files: string[]): Promise<boolean> {
-    const hashes = await hashFiles(files);
-    const unverified = files.filter((_, index) => hashes[index] === "unreadable").map((file) => `The -pf file ${file} cannot be read on this machine, so a change of it is not seen.`);
-    if (hasHiddenParameterFile((config.command as string[] | undefined) ?? [])) {
-      unverified.push("A -pf inside a command string names a file that is not checked.");
+  private async approved(root: string, config: DebugConfig, source: CommandSource, files: string[], propathWordAt: number | undefined): Promise<boolean> {
+    const closure = await parameterFileClosure(files, String(config.cwd ?? root), effectiveEnv(config));
+    const hashes = await hashFiles(closure.files);
+    const unverified = new Set(closure.unverified);
+    for (const [index, file] of closure.files.entries()) {
+      if (hashes[index] === "unreadable") {
+        unverified.add(unreadableNote(file));
+      }
     }
-    const key = debugApprovalKey(config, source, hashes);
+    if (hasHiddenParameterFile((config.command as string[] | undefined) ?? [])) {
+      unverified.add("A -pf or a PROSTARTUP inside a command string names a file that is not checked.");
+    }
+    return this.ask(root, config, source, hashes, [...unverified], propathWordAt);
+  }
+
+  private async ask(root: string, config: DebugConfig, source: CommandSource, hashes: string[], unverified: string[], propathWordAt: number | undefined): Promise<boolean> {
+    const key = debugApprovalKey(config, source, hashes, propathWordAt);
     if (this.approvals.shown(root, key)) {
       return true;
     }

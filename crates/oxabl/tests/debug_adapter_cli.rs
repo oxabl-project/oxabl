@@ -935,6 +935,140 @@ fn a_wrapper_path_on_a_link_refuses_the_launch_and_leaves_the_target() {
     dap.disconnect();
 }
 
+// The AVM reads the wrapper after the adapter writes it: a directory that another user can write
+// could swap it in between, so the launch is refused and nothing is written.
+#[cfg(unix)]
+#[test]
+fn a_wrapper_path_in_a_directory_that_others_can_write_refuses_the_launch() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = Project::new();
+    let shared = Path::new(&project.path("shared")).to_path_buf();
+    fs::create_dir(&shared).expect("a directory");
+    let wrapper = shared.join("oxabl_debug_wrapper.p");
+    for mode in [0o777, 0o770, 0o707] {
+        fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).expect("a mode");
+        let mut arguments = project.launch_arguments("main.p");
+        arguments["wrapperPath"] = json!(wrapper);
+        let mut dap = Dap::spawn();
+        dap.ok("initialize", json!({}));
+        let response = dap.request("launch", arguments);
+        assert_eq!(response["success"], false, "{mode:o}: {response}");
+        let message = response["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("written by its group or by others"),
+            "{message}"
+        );
+        assert!(!wrapper.exists(), "{mode:o}");
+        dap.disconnect();
+    }
+    // The same directory with no write for others is used.
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755)).expect("a mode");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(wrapper);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    assert_eq!(dap.request("launch", arguments)["success"], true);
+    dap.disconnect();
+}
+
+#[test]
+fn a_relative_wrapper_path_refuses_the_launch() {
+    let project = Project::new();
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!("oxabl_debug_wrapper.p");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("absolute"),
+        "{response}"
+    );
+    dap.disconnect();
+}
+
+// A link is not followed, even when its target is a wrapper: the name may be swapped after any check.
+#[cfg(unix)]
+#[test]
+fn a_wrapper_path_on_a_link_to_a_wrapper_refuses_the_launch_and_leaves_the_link() {
+    let project = Project::new();
+    let mut first = Dap::spawn();
+    launch(&mut first, &project, "main.p");
+    let target = project.path("oxabl_debug_wrapper.p");
+    let text = fs::read_to_string(&target).expect("the wrapper");
+    first.disconnect();
+    fs::write(&target, text).expect("an old wrapper");
+    let link = project.path("link-to-wrapper.p");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(link);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        fs::symlink_metadata(&link)
+            .expect("the link")
+            .file_type()
+            .is_symlink()
+    );
+    dap.disconnect();
+}
+
+// A FIFO at the path would hold a plain read for ever; it is refused and left in place.
+#[cfg(unix)]
+#[test]
+fn a_wrapper_path_on_a_fifo_refuses_the_launch_and_leaves_it() {
+    let project = Project::new();
+    let fifo = project.path("pipe.p");
+    let made = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(made.success());
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(fifo);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    assert!(
+        response["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("is not a wrapper"),
+        "{response}"
+    );
+    use std::os::unix::fs::FileTypeExt;
+    assert!(
+        fs::symlink_metadata(&fifo)
+            .expect("the fifo")
+            .file_type()
+            .is_fifo()
+    );
+    dap.disconnect();
+}
+
+// A large file with the content of a wrapper in front is not an old wrapper either.
+#[test]
+fn a_wrapper_path_on_a_file_that_starts_like_a_wrapper_but_is_longer_is_left() {
+    let project = Project::new();
+    let mut first = Dap::spawn();
+    launch(&mut first, &project, "main.p");
+    let wrapper = project.path("oxabl_debug_wrapper.p");
+    let mut text = fs::read_to_string(&wrapper).expect("the wrapper");
+    first.disconnect();
+    text.push_str("keep this tail\n");
+    fs::write(&wrapper, &text).expect("a longer file");
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["wrapperPath"] = json!(wrapper);
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    assert_eq!(dap.request("launch", arguments)["success"], false);
+    assert_eq!(fs::read_to_string(&wrapper).expect("the file"), text);
+    dap.disconnect();
+}
+
 // A wrapper that an earlier session left (the adapter was killed) is replaced.
 #[test]
 fn an_old_wrapper_at_the_wrapper_path_is_replaced() {

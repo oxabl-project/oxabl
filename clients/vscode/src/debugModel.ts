@@ -5,6 +5,7 @@
 // Like `runModel.ts`, this module is free of any `vscode` import.
 
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { commandLine, notRunnable, visible, type Launch } from "./runModel";
@@ -61,6 +62,9 @@ export function checkConfig(config: DebugConfig): string | undefined {
   if (isString(config.cwd) && !path.isAbsolute(config.cwd)) {
     return '"cwd" of the launch configuration must be an absolute directory: a relative one is read from the directory of the editor, not of the adapter.';
   }
+  if (isString(config.wrapperPath) && !path.isAbsolute(config.wrapperPath)) {
+    return '"wrapperPath" of the launch configuration must be an absolute file name: a relative one is read from the directory of the adapter, which the question cannot show.';
+  }
   if (Array.isArray(config.command) && config.command.length === 0) {
     return '"command" of the launch configuration is empty.';
   }
@@ -104,9 +108,10 @@ function isContainerExec(command: string[]): boolean {
  * `oxabl run --print-command --json --mode batch`: the command with the wrapper where the program
  * was, the directory, the PROPATH, the variables that are not the PROPATH, and the program. A command
  * whose program word is not the one that `oxabl run` placed after `-p` gives an error: the adapter
- * cannot tell which word to replace.
+ * cannot tell which word to replace. `propathWordAt` is the index of the `PROPATH={propath}` word
+ * that the derivation added to a container command; no other word is that word.
  */
-export function derivedFields(launch: Launch, target: Target): { fields: DebugConfig } | { error: string } {
+export function derivedFields(launch: Launch, target: Target): { fields: DebugConfig; propathWordAt?: number } | { error: string } {
   const at = launch.programAt.length === 1 ? launch.programAt[0] : undefined;
   if (at === undefined || at < 1 || launch.command[at - 1] !== "-p") {
     return {
@@ -116,8 +121,10 @@ export function derivedFields(launch: Launch, target: Target): { fields: DebugCo
   }
   const command = launch.command.map((word, index) => (index === at ? "{wrapper}" : word));
   // The variables of the process stay on this machine when the AVM runs behind `docker exec`.
+  let propathWordAt: number | undefined;
   if (isContainerExec(command) && launch.propath.length > 0) {
     command.splice(2, 0, "-e", "PROPATH={propath}");
+    propathWordAt = 3;
   }
   const { PROPATH: _propath, ...env } = launch.env;
   const fields: DebugConfig = { command, cwd: launch.cwd, env, propath: launch.propath };
@@ -128,7 +135,7 @@ export function derivedFields(launch: Launch, target: Target): { fields: DebugCo
   } else {
     fields.program = launch.program;
   }
-  return { fields };
+  return propathWordAt === undefined ? { fields } : { fields, propathWordAt };
 }
 
 /**
@@ -153,9 +160,102 @@ export function parameterFilesOf(command: string[], cwd: string, root: string): 
   return files;
 }
 
-/** True when a word other than `-pf` itself holds a `-pf`: a shell string that names a file that no hash covers. */
+/**
+ * True when a word other than `-pf` itself holds a `-pf` or sets `PROSTARTUP`: a shell string that
+ * names a file that no hash covers.
+ */
 export function hasHiddenParameterFile(command: string[]): boolean {
-  return command.some((word) => word !== "-pf" && /(^|[\s;&|'"])-pf([\s=]|$)/.test(word));
+  return command.some((word) => word !== "-pf" && (/(^|[\s;&|'"])-pf([\s=]|$)/.test(word) || /(^|[\s;&|'"])PROSTARTUP=/.test(word)));
+}
+
+/** At most this many levels of `-pf` inside `-pf`, and this many files, are read; more is unverified. */
+export const MAX_PARAMETER_FILE_DEPTH = 8;
+export const MAX_PARAMETER_FILES = 64;
+/** A parameter file larger than this is not read. */
+const MAX_PARAMETER_FILE_BYTES = 1 << 20;
+
+/** The sentence for a file that no hash can cover. */
+export const unreadableNote = (file: string): string => `The -pf file ${file} cannot be read on this machine, so a change of it is not seen.`;
+
+/** The words of a parameter file: white space separates them, a quote groups, `#` starts a comment line. */
+function parameterFileWords(text: string): string[] {
+  const words: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) {
+      continue;
+    }
+    for (const [, quoted, single, plain] of line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+      words.push(quoted ?? single ?? plain);
+    }
+  }
+  return words;
+}
+
+/** The `-pf` words of a parameter file as paths, read from `cwd`. */
+export function nestedParameterFiles(text: string, cwd: string): string[] {
+  const words = parameterFileWords(text);
+  return words.flatMap((word, at) => (word === "-pf" && at + 1 < words.length ? [path.resolve(cwd, words[at + 1])] : []));
+}
+
+/**
+ * Every parameter file that a launch reads: the files named by the command and by `PROSTARTUP`, and the
+ * files that those name with `-pf`, down to `MAX_PARAMETER_FILE_DEPTH` levels and `MAX_PARAMETER_FILES`
+ * files. `unverified` says what no hash covers: a file that cannot be read as a plain file of a
+ * bounded size, and a limit that was reached. Such a launch asks at every start.
+ */
+export async function parameterFileClosure(
+  start: string[],
+  cwd: string,
+  env: Record<string, string>,
+): Promise<{ files: string[]; unverified: string[] }> {
+  const files: string[] = [];
+  const unverified: string[] = [];
+  const seen = new Set<string>();
+  let level = [...start, ...(env.PROSTARTUP === undefined || env.PROSTARTUP === "" ? [] : [path.resolve(cwd, env.PROSTARTUP)])];
+  for (let depth = 0; level.length > 0; depth++) {
+    const next: string[] = [];
+    for (const file of level) {
+      if (seen.has(file)) {
+        continue;
+      }
+      if (seen.size >= MAX_PARAMETER_FILES) {
+        unverified.push(`More than ${MAX_PARAMETER_FILES} -pf files: a change of ${file} is not seen.`);
+        return { files, unverified };
+      }
+      seen.add(file);
+      files.push(file);
+      const text = await readSmallFile(file);
+      if (text === undefined) {
+        unverified.push(unreadableNote(file));
+      } else if (depth + 1 >= MAX_PARAMETER_FILE_DEPTH) {
+        if (nestedParameterFiles(text, cwd).length > 0) {
+          unverified.push(`The -pf file ${file} names more -pf files than ${MAX_PARAMETER_FILE_DEPTH} levels deep: a change of them is not seen.`);
+        }
+      } else {
+        next.push(...nestedParameterFiles(text, cwd));
+      }
+    }
+    level = next;
+  }
+  return { files, unverified };
+}
+
+/** The text of a plain file of at most `MAX_PARAMETER_FILE_BYTES`, or `undefined`. */
+async function readSmallFile(file: string): Promise<string | undefined> {
+  try {
+    const handle = await fs.promises.open(file, "r");
+    try {
+      const meta = await handle.stat();
+      if (!meta.isFile() || meta.size > MAX_PARAMETER_FILE_BYTES) {
+        return undefined;
+      }
+      return await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 /** The values that the adapter puts in place of `{wrapper}`, `{root}` and `{propath}`. */
@@ -203,19 +303,20 @@ export function expandedCommand(config: DebugConfig, rootDefault: string): strin
 }
 
 /**
- * True when the PROPATH changes what runs: a command word holds `{propath}` (the derived
- * `PROPATH={propath}` word of a container command excepted), the command is the person's own
- * (`launch.json`), or `env` names a PROPATH that `propath` overrides.
+ * True when the PROPATH changes what runs: a command word holds `{propath}` (only the word at
+ * `exceptAt`, which `derivedFields` added as `PROPATH={propath}`, is excepted: it is one argument
+ * of `-e` and holds no shell text), the command is the person's own (`launch.json`), or `env`
+ * names a PROPATH that `propath` overrides.
  */
-function propathMatters(config: DebugConfig, source: CommandSource): boolean {
+function propathMatters(config: DebugConfig, source: CommandSource, exceptAt: number | undefined): boolean {
   const words = (config.command as string[] | undefined) ?? [];
-  const inCommand = words.some((word) => word.includes("{propath}") && word !== "PROPATH={propath}");
+  const inCommand = words.some((word, index) => word.includes("{propath}") && !(source === "oxabl.toml" && index === exceptAt && word === "PROPATH={propath}" && words[index - 1] === "-e"));
   const inEnv = isStringMap(config.env) && "PROPATH" in config.env;
   return source === "launch.json" || inCommand || inEnv;
 }
 
 /** The fields of the command that the approval covers. */
-function commandPart(config: DebugConfig, source: CommandSource) {
+function commandPart(config: DebugConfig, source: CommandSource, exceptAt: number | undefined) {
   return {
     command: config.command,
     env: config.env ?? {},
@@ -225,7 +326,7 @@ function commandPart(config: DebugConfig, source: CommandSource) {
     wrapperAvmPath: config.wrapperAvmPath,
     terminateCommand: config.terminateCommand,
     host: config.host,
-    propath: propathMatters(config, source) ? (config.propath ?? []) : undefined,
+    propath: propathMatters(config, source, exceptAt) ? (config.propath ?? []) : undefined,
   };
 }
 
@@ -234,11 +335,11 @@ function commandPart(config: DebugConfig, source: CommandSource) {
  * places where the adapter writes, the host it connects to, the terminate command, the PROPATH
  * when it can change what runs, and the content of the `-pf` files. The program is not part of it
  * (the adapter adds it after the command), so the same command debugs another program with no
- * question. A key of a debug session never equals the key of a run: the kind is part of it, and the
- * command holds `{wrapper}`.
+ * question. `propathWordAt` is the index that `derivedFields` gave. A key of a debug session never
+ * equals the key of a run: the kind is part of it, and the command holds `{wrapper}`.
  */
-export function debugApprovalKey(config: DebugConfig, source: CommandSource, fileHashes: string[] = []): string {
-  return crypto.createHash("sha256").update(JSON.stringify({ kind: "debug", ...commandPart(config, source), files: fileHashes })).digest("hex");
+export function debugApprovalKey(config: DebugConfig, source: CommandSource, fileHashes: string[] = [], propathWordAt?: number): string {
+  return crypto.createHash("sha256").update(JSON.stringify({ kind: "debug", ...commandPart(config, source, propathWordAt), files: fileHashes })).digest("hex");
 }
 
 /**
@@ -275,6 +376,31 @@ export function debugApprovalText(root: string, config: DebugConfig, source: Com
       "The debugger writes a wrapper program (it removes an existing file there only when that file is an old wrapper of its own) " +
       "and adds -debugReady <port> and -param <program> at the end.\n\n" +
       `${lines.join("\n")}\n\n${commandLine({ command, env: effectiveEnv(config) })}${terminate}${why}`,
+  };
+}
+
+/** True for a host name that stays on this machine: no name that resolves elsewhere, no empty text. */
+export function isLoopbackHost(host: string): boolean {
+  const name = host.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+  const octets = name.match(/^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  return name === "localhost" || name === "::1" || (octets !== null && octets.slice(1).every((part) => Number(part) <= 255));
+}
+
+/** The host of an attach configuration, as the adapter reads it. */
+export const attachHost = (config: DebugConfig): string => (isString(config.host) ? config.host : "127.0.0.1");
+
+/** The key of an approval of an attach to a host that is not this machine: the host and the port. */
+export function attachApprovalKey(config: DebugConfig): string {
+  return crypto.createHash("sha256").update(JSON.stringify({ kind: "debug-attach", host: attachHost(config), port: config.port })).digest("hex");
+}
+
+/** The question for an attach to another machine: the debugger sends it the paths of your breakpoints and shows the source paths that it names. */
+export function attachApprovalText(config: DebugConfig): { message: string; detail: string } {
+  return {
+    message: "Attach the debugger to another machine?",
+    detail:
+      `The debugger connects to ${visible(attachHost(config))} port ${visible(String(config.port))}. ` +
+      "It sends the paths of your breakpoint files to that host, and shows the source paths that the host names. It starts no process on this machine.",
   };
 }
 

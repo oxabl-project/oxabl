@@ -6,7 +6,7 @@
 //! AVM, and then runs the target. The adapter connects, sends its first commands, and then
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
-use std::fs::{DirBuilder, OpenOptions};
+use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -257,6 +257,11 @@ pub fn default_terminate_command(argv: &[String]) -> Option<Vec<String>> {
 // Makes the directory of the wrapper, or takes the path that the caller named.
 fn wrapper_location(arguments: &LaunchArguments) -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(path) = &arguments.wrapper_path {
+        // The question of the editor shows the path as written: a relative one would be read from
+        // the directory of this process, which the person cannot see.
+        if !Path::new(path).is_absolute() {
+            return Err(format!("wrapperPath must be an absolute path, not {path}"));
+        }
         return Ok((PathBuf::from(path), None));
     }
     let mut last = io::Error::other("no attempt");
@@ -291,36 +296,105 @@ fn make_private_directory(directory: &Path) -> io::Result<()> {
     builder.create(directory)
 }
 
+// Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
+// holding the open.
+#[cfg(unix)]
+fn open_for_check(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_for_check(path: &Path) -> io::Result<File> {
+    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(io::Error::other("a link"));
+    }
+    File::open(path)
+}
+
 // Removes the file at a path that the caller named, only when it is an old wrapper of this
 // adapter: a regular file (not a link) with the content of the wrapper. Any other file is not
-// ours, so the launch is refused and the file stays as it was.
+// ours, so the launch is refused and the file stays as it was. The file is opened once and read
+// through that descriptor, so a link put there after a check is not followed, and a FIFO or a
+// device cannot hold the adapter or fill its memory.
 fn remove_old_wrapper(path: &Path) -> io::Result<()> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let ours = meta.file_type().is_file()
-        && meta.len() == WRAPPER_SOURCE.len() as u64
-        && std::fs::read(path).is_ok_and(|content| content == WRAPPER_SOURCE.as_bytes());
-    if !ours {
-        return Err(io::Error::new(
+    let refuse = || {
+        io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!(
                 "wrapperPath {} exists and is not a wrapper of this adapter: it is left as it is",
                 path.display()
             ),
-        ));
+        )
+    };
+    let file = match open_for_check(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(refuse()),
+    };
+    let size = WRAPPER_SOURCE.len();
+    let is_regular = file.metadata().is_ok_and(|meta| meta.is_file());
+    if !is_regular {
+        return Err(refuse());
+    }
+    let mut content = Vec::with_capacity(size + 1);
+    if file
+        .take(size as u64 + 1)
+        .read_to_end(&mut content)
+        .is_err()
+        || content != WRAPPER_SOURCE.as_bytes()
+    {
+        return Err(refuse());
     }
     std::fs::remove_file(path)
 }
 
+// Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
+// writes it, so another user who can write the directory could replace it in between.
+fn unsafe_directory(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("is not owned by you")
+    } else if mode & 0o022 != 0 {
+        Some("can be written by its group or by others")
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(directory)?;
+    let user = rustix::process::geteuid().as_raw();
+    match unsafe_directory(meta.uid(), user, meta.mode()) {
+        Some(why) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the directory {} of wrapperPath {why}: use a directory that only you can write",
+                directory.display()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn check_wrapper_directory(_directory: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
-// wrapper: it is removed first, so the write never follows a link.
+// wrapper: it is removed first, so the write never follows a link. The directory of such a path
+// must be one that only the user can write.
 fn write_wrapper(plan: &Plan) -> io::Result<()> {
     if plan.wrapper_dir_made.is_none() {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
+            check_wrapper_directory(directory)?;
         }
         remove_old_wrapper(&plan.wrapper_file)?;
     }
@@ -696,6 +770,23 @@ mod tests {
             port: Some(4321),
             ..LaunchArguments::default()
         }
+    }
+
+    #[test]
+    fn a_relative_wrapper_path_is_refused() {
+        let mut arguments = launch();
+        arguments.wrapper_path = Some("rel/oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).unwrap_err().contains("absolute"));
+    }
+
+    #[test]
+    fn a_directory_is_safe_only_when_the_user_owns_it_and_no_one_else_writes_it() {
+        assert_eq!(unsafe_directory(1000, 1000, 0o40755), None);
+        assert_eq!(unsafe_directory(1000, 1000, 0o40700), None);
+        assert!(unsafe_directory(0, 1000, 0o40755).is_some_and(|why| why.contains("owned")));
+        assert!(unsafe_directory(1000, 1000, 0o40775).is_some_and(|why| why.contains("group")));
+        assert!(unsafe_directory(1000, 1000, 0o40757).is_some_and(|why| why.contains("others")));
+        assert!(unsafe_directory(1000, 1000, 0o41777).is_some());
     }
 
     #[test]
