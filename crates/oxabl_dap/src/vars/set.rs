@@ -141,7 +141,9 @@ impl<W: Write> Adapter<W> {
 }
 
 // A frame whose value for the target this stop cannot read: a method frame keeps its lists and
-// shows the item as not read again, and any other frame is read again by the next question.
+// shows every row and item of the target's name as not read again (the frame may list the name
+// twice, and the AVM's answer is for one row), and any other frame is read again by the next
+// question.
 fn give_up(session: &mut Session, frame: usize, word: Option<AssignKind>, target: &str) {
     if session.vars.is_method_frame(frame) == Some(false) {
         session.vars.forget_frame(frame);

@@ -13,8 +13,8 @@ use common::variable_cases::{
     self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, HIDE, HIDE_LINE, IN_DESCRIBE_LINE,
     IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, READ_HIDE, READ_HIDE_LINE, READ_SHADOW,
     READ_SHADOW_LINE, RUN_SUB1_LINE, SET_LOOK_LINE, SET_MAIN_LINE, SET_SHADOW_LINE, SET_SUB_LINE,
-    SETVALS, SHARE, SHARE_LINE, SHARE_LOCAL, SHARE_LOCAL_LINE, SHARE_PARAM, SHARE_PARAM_LINE,
-    UNREAD, VALUES, named, reference_of, scopes, text, variables,
+    SETVALS, SHADOW_SET, SHADOW_SET_LINE, SHARE, SHARE_LINE, SHARE_LOCAL, SHARE_LOCAL_LINE,
+    SHARE_PARAM, SHARE_PARAM_LINE, UNREAD, VALUES, named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -764,5 +764,125 @@ fn a_set_in_another_frame_never_lists_a_method_frame_again() {
         "(set in another frame; not read again)"
     );
     assert_eq!(listed(&log), before, "the method frame was listed again");
+    dap.disconnect();
+}
+
+// A caller method has a local and a member with one name. A set of the member in the method that
+// it called changes the member's storage, and the AVM's answer for the name is for one row only.
+// No row of that name in the caller shows a value that may be stale, and the frame is not listed
+// again (its lists run the getters of the object).
+#[test]
+fn a_set_marks_every_row_of_the_name_in_a_kept_method_frame() {
+    let (mut dap, _project, log) = logged_set_session(SHADOW_SET, "ShadowSet.cls", SHADOW_SET_LINE);
+    assert_eq!(dap.frames()[0].0, "ShadowSet:Inner");
+    assert_eq!(dap.frames()[1].0, "ShadowSet:Outer");
+    let caller = scopes(&mut dap, 2);
+    let members = variables(&mut dap, reference_of(&caller, "THIS-OBJECT"));
+    let runs = text(named(&members, "Hits"), "value");
+    let locals = variables(&mut dap, reference_of(&caller, "Locals"));
+    assert_eq!(text(named(&locals, "iVal"), "value"), "3", "{locals:?}");
+
+    let top = scopes(&mut dap, 1);
+    let response = cases::set(&mut dap, reference_of(&top, "THIS-OBJECT"), "iVal", "9");
+    assert_eq!(response["success"], true, "{response}");
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+
+    let marker = "(set in another frame; not read again)";
+    let caller = scopes(&mut dap, 2);
+    let locals = variables(&mut dap, reference_of(&caller, "Locals"));
+    assert_eq!(text(named(&locals, "iVal"), "value"), marker, "{locals:?}");
+    let members = variables(&mut dap, reference_of(&caller, "THIS-OBJECT"));
+    assert_eq!(
+        text(named(&members, "iVal"), "value"),
+        marker,
+        "{members:?}"
+    );
+    assert_eq!(text(named(&members, "Hits"), "value"), runs, "{members:?}");
+    assert_eq!(listed(&log), before, "the method frame was listed again");
+    dap.disconnect();
+}
+
+// A program with `depth` methods of one class that call each other, and the program that calls
+// the first. The last method has `iEnd = 1.` on the line `CHAIN_END_LINE`.
+fn chain_program(project: &Project, depth: usize) -> u32 {
+    let mut class = String::from(
+        "CLASS Chain:\n    DEFINE PUBLIC VARIABLE Runs AS INTEGER NO-UNDO.\n    DEFINE PUBLIC VARIABLE oSelf AS Chain NO-UNDO.\n    DEFINE PUBLIC PROPERTY Hits AS INTEGER NO-UNDO\n        GET():\n            Runs = Runs + 1.\n            RETURN Runs.\n        END GET.\n",
+    );
+    let mut line = 0;
+    for number in 1..=depth {
+        class.push_str(&format!("    METHOD PUBLIC VOID M{number}():\n"));
+        if number < depth {
+            class.push_str(&format!("        oSelf:M{}().\n", number + 1));
+        } else {
+            class.push_str("        DEFINE VARIABLE iEnd AS INTEGER NO-UNDO.\n");
+            line = u32::try_from(class.matches('\n').count() + 1).expect("a small class");
+            class.push_str("        iEnd = 1.\n");
+        }
+        class.push_str("    END METHOD.\n");
+    }
+    class.push_str("END CLASS.\n");
+    fs::write(project.path("Chain.cls"), class).expect("a class");
+    fs::write(
+        project.path("chain.p"),
+        "DEFINE VARIABLE oChain AS Chain NO-UNDO.\noChain = NEW Chain().\noChain:oSelf = oChain.\noChain:M1().\n",
+    )
+    .expect("a program");
+    line
+}
+
+// The table of kept frames holds 16. A frame of a method is never dropped, because a second list
+// would run the getters of its object again in the same stop. With 16 method frames kept, a new
+// frame is refused with a reason, and nothing is sent to the AVM for it.
+#[test]
+fn a_table_full_of_method_frames_refuses_a_new_frame_and_never_lists_a_kept_one_again() {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let line = chain_program(&project, 17);
+    let mut dap = Dap::spawn();
+    let mut arguments = project.launch_arguments("chain.p");
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, "Chain.cls", line);
+    // 17 methods and the main block.
+    assert_eq!(dap.frames().len(), 18, "{:?}", dap.frames());
+    // The oldest frame first: the person opens the callers, and the newest method last.
+    let mut hits = Vec::new();
+    for frame in (2..=17).rev() {
+        let scopes = scopes(&mut dap, frame);
+        let members = variables(&mut dap, reference_of(&scopes, "THIS-OBJECT"));
+        hits.push(text(named(&members, "Hits"), "value"));
+    }
+    let listed = |log: &str| {
+        sent_commands(log)
+            .iter()
+            .filter(|line| line.as_str() == "list variables")
+            .count()
+    };
+    let before = listed(&log);
+    assert_eq!(before, 16);
+    for frame in [1, 18] {
+        let response = dap.request("scopes", json!({"frameId": frame}));
+        assert_eq!(response["success"], false, "frame {frame}: {response}");
+        let message = text(&response, "message");
+        assert!(message.contains("too many frames"), "{message}");
+    }
+    assert_eq!(listed(&log), before, "a refused frame was listed");
+    // The oldest method frame is still kept, and listing it again would run its getter.
+    let scopes = scopes(&mut dap, 17);
+    let members = variables(&mut dap, reference_of(&scopes, "THIS-OBJECT"));
+    assert_eq!(
+        text(named(&members, "Hits"), "value"),
+        hits[0],
+        "{members:?}"
+    );
+    assert_eq!(listed(&log), before, "a kept method frame was listed again");
     dap.disconnect();
 }

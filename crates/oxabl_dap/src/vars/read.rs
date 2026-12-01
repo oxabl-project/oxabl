@@ -376,6 +376,25 @@ impl FrameData {
         }
     }
 
+    /// Writes `value` into every row of a variable or a parameter that has the name, so that a
+    /// frame that lists one name twice shows no row with a value that a set may have changed.
+    pub fn note_unread(&mut self, name: &str, value: &Value) {
+        for row in self
+            .variables
+            .iter_mut()
+            .filter(|row| row.name.eq_ignore_ascii_case(name))
+        {
+            row.value = value.clone();
+        }
+        for row in self
+            .parameters
+            .iter_mut()
+            .filter(|row| row.name.eq_ignore_ascii_case(name))
+        {
+            row.value = value.clone();
+        }
+    }
+
     /// Whether this frame lists the storage that a target names, so that a value set in another
     /// frame may have changed it: a variable or a parameter of the same name, or a temp-table of
     /// the field. A name that a property of the frame shares is left out: it is not read.

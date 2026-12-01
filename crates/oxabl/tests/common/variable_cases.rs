@@ -74,6 +74,12 @@ pub const SHARE_PARAM_LINE: u32 = 7;
 /// program, and whose display of `iSeen` the fake AVM leaves unanswered.
 pub const UNREAD: &str = "unread.p";
 
+/// The program whose method `ShadowSet:Outer` has a local `iVal` with the name of a member of the
+/// object, and calls `ShadowSet:Inner`, which sets the member.
+pub const SHADOW_SET: &str = "shadowset.p";
+/// `iVal = 1.` in `ShadowSet:Inner`.
+pub const SHADOW_SET_LINE: u32 = 18;
+
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
     body["scopes"].as_array().expect("scopes").clone()
