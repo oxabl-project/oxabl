@@ -102,7 +102,7 @@ The cache is below `<global storage>/docs/<bundle>/`: `toc.json` and `pages/<fil
 - **A damaged file** is a miss. An answer that does not parse is never stored.
 - **Offline.** A request that does not reach the site, or times out, is "offline". With a cached copy of any age, the view shows it with the date of the fetch. With none, it says that the view is offline and keeps the link to the website. An HTTP error shows a cached copy with another note, or the error.
 
-The cache is the one place that the hover (#473) may read: it reads a page that is already there and never asks.
+The hover reads the cache too (`docsHover.ts`, `describeFromCache`): it shows the first sentence of a page that is already there, from the cache of the version in use, and never asks. `oxabl.docs.hover` turns it off. See "Hover" in `docs/design/navigation.md`.
 
 ## The page
 
@@ -119,7 +119,7 @@ A link of the page becomes `href="#"` with data: a link to a documentation page 
 
 ## Tests
 
-- `clients/vscode/src/docs*.test.ts` run against a local stub server (`docsStub.ts`, synthetic pages): the tree, a page, the cache (a second open sends no request, also from a new service), the age limit, offline with and without a cached page, a page the version lacks, the request headers, no request from the cache readers, the cache size limit, a damaged answer, the choice of a version, the search (typos, prefixes, numbers, the time limit), and the sanitizer with a hostile page and a random-text sweep.
+- `clients/vscode/src/docs*.test.ts` run against a local stub server (`docsStub.ts`, synthetic pages): the tree, a page, the cache (a second open sends no request, also from a new service), the age limit, offline with and without a cached page, a page the version lacks, the request headers, no request from the cache readers (also for the hover description, with the cache filled by the stub and a count of requests), the cache size limit, a damaged answer, the choice of a version, the search (typos, prefixes, numbers, the time limit), and the sanitizer with a hostile page and a random-text sweep.
 - `crates/oxabl/tests/doc_entry_lsp.rs` asks `oxabl/docEntry` of a real `oxabl lsp` for each kind of name, and for names that must give no page (a member of the workspace's class with the name of a handle attribute).
 - The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, the page's script does not run, and the quick fix of a compiler message asks for the table and opens the page of its number.
 

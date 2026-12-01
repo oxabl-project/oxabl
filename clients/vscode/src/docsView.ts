@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 
 import { proversionFor } from "./docsConfig";
+import { describeFromCache } from "./docsHover";
 import { DocsCache } from "./docsCache";
 import {
   type Action,
@@ -171,6 +172,18 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     const version = await this.version();
     const loaded = (await this.service.cachedToc(version.reference)) !== undefined;
     await vscode.commands.executeCommand("setContext", "oxabl.docs.tocLoaded", loaded);
+  }
+
+  /**
+   * `markdown`, a hover with a link to a page of the documentation, with the first sentence of
+   * that page under its title when the page is in the cache. It reads the cache and sends no
+   * request, and gives `markdown` back as it was when the page is not there.
+   */
+  async describeHover(markdown: string): Promise<string> {
+    if (!vscode.workspace.getConfiguration("oxabl.docs").get<boolean>("hover", true)) {
+      return markdown;
+    }
+    return describeFromCache(this.service, await this.version(), markdown);
   }
 
   // The version
