@@ -1131,6 +1131,35 @@
                   "type": "string"
                 },
                 "description": "The command that kills the AVM by its process id ({pid}) when the debug protocol cannot stop it. Default: `docker exec [-u <user>] <container> kill -KILL {pid}` for a `docker exec` command; none for any other."
+              },
+              "pathMappings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "localRoot",
+                    "remoteRoot"
+                  ],
+                  "properties": {
+                    "localRoot": {
+                      "type": "string",
+                      "description": "A directory on this machine."
+                    },
+                    "remoteRoot": {
+                      "type": "string",
+                      "description": "The same directory as the AVM names it."
+                    }
+                  }
+                },
+                "description": "The path map for an AVM in a container, on another machine or on Windows: each pair is a directory of this machine and the same directory as the AVM names it. It maps breakpoints, stack frames, `source` requests, the output and `program`. With no map, the editor names the files as the AVM sees them. `cwd` and `root` make no pair."
+              },
+              "localRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `remoteRoot`: a directory of this machine. Set both or neither."
+              },
+              "remoteRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `localRoot`: the same directory as the AVM names it. Set both or neither."
               }
             }
           },
@@ -1169,6 +1198,46 @@
                 "minimum": 1,
                 "default": 60,
                 "description": "How long to wait for the first stop."
+              },
+              "root": {
+                "type": "string",
+                "description": "The work directory of the AVM, as the AVM names it. A relative path of a stack frame (`./a.p`, which a relative PROPATH entry gives) is resolved in it."
+              },
+              "propath": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The PROPATH of the AVM, as it names the entries. It lets the debugger find the source of r-code."
+              },
+              "pathMappings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "localRoot",
+                    "remoteRoot"
+                  ],
+                  "properties": {
+                    "localRoot": {
+                      "type": "string",
+                      "description": "A directory on this machine."
+                    },
+                    "remoteRoot": {
+                      "type": "string",
+                      "description": "The same directory as the AVM names it."
+                    }
+                  }
+                },
+                "description": "The path map for an AVM in a container, on another machine or on Windows: each pair is a directory of this machine and the same directory as the AVM names it. It maps breakpoints, stack frames, `source` requests, and the output. With no map, the editor names the files as the AVM sees them. `cwd` and `root` make no pair."
+              },
+              "localRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `remoteRoot`: a directory of this machine. Set both or neither."
+              },
+              "remoteRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `localRoot`: the same directory as the AVM names it. Set both or neither."
               }
             }
           }
@@ -1256,6 +1325,12 @@
               "program": "${3:\\${file}}",
               "cwd": "\\${workspaceFolder}",
               "root": "${4:/work}",
+              "pathMappings": [
+                {
+                  "localRoot": "\\${workspaceFolder}",
+                  "remoteRoot": "${4:/work}"
+                }
+              ],
               "propath": [
                 "${4:/work}"
               ],

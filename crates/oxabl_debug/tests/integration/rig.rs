@@ -97,12 +97,20 @@ pub fn startup_steps() -> Vec<Step> {
 
 /// `MSG_LISTING` of a program in the work directory.
 pub fn listing(file: &str, id: u32, stopped: u32, breakpoints: &[(i32, u32)]) -> String {
+    let title = if file.ends_with(".i") { "dbg1.p" } else { file };
+    listing_titled(file, title, id, stopped, breakpoints)
+}
+
+/// A listing whose title is not the file: a class (the type name) or an include of a class.
+pub fn listing_titled(
+    file: &str,
+    title: &str,
+    id: u32,
+    stopped: u32,
+    breakpoints: &[(i32, u32)],
+) -> String {
     let path = format!("{W}/{file}");
-    let title = if file.ends_with(".i") {
-        "dbg1.p (LOCAL)".to_owned()
-    } else {
-        format!("{file} (LOCAL)")
-    };
+    let title = format!("{title} (LOCAL)");
     let mut text = format!(
         "MSG_LISTING;{path};{title};{path};{id};{};{stopped}",
         breakpoints.len()

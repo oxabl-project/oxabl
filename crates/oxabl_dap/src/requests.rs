@@ -19,15 +19,21 @@ const LINE_COUNT_MAX: u64 = 8 << 20;
 
 // A breakpoint stop in r-code lists no breakpoint of its own: the program and the line of the
 // newest frame say which breakpoint of the editor was hit. Only the source that the PROPATH gives
-// for the r-code counts: another file with the same name may be another program.
-fn confirm_in_rcode(session: &mut Session) -> Result<(), SessionError> {
+// for the r-code counts: another file with the same name may be another program. The answer is
+// whether the newest frame is a line of a debug list; the stack decides that, because the title
+// of an include of r-code (`x.inc`) looks like the title of a debug list.
+fn confirm_in_rcode(session: &mut Session) -> Result<bool, SessionError> {
     let rows = session.client.stack()?;
-    if let Some(row) = rows.iter().find(|row| row.current) {
-        if let Some(source) = session.sources.rcode_source(row) {
-            session.book.confirm_in_rcode(&source, row.source_line);
-        }
+    let Some(row) = rows.iter().find(|row| row.current) else {
+        return Ok(false);
+    };
+    if !crate::sources::is_debug_list(row) {
+        return Ok(false);
     }
-    Ok(())
+    if let Some(source) = session.sources.rcode_source(row) {
+        session.book.confirm_in_rcode(&source, row.source_line);
+    }
+    Ok(true)
 }
 
 // The lines of a file on this machine, or `None` when it cannot be read whole.
@@ -242,8 +248,22 @@ impl<W: Write> Adapter<W> {
         let reason = stops::reason(stop, false, session.pause_requested, session.ran_because);
         session.pause_requested = false;
         session.vars.clear();
-        let unrequested =
-            reason == "breakpoint" && stops::unrequested(stop, session.client.breakpoints());
+        let mut in_debug_list = false;
+        if reason == "breakpoint" && stops::is_debug_list(&stop.listing) {
+            match confirm_in_rcode(session) {
+                Ok(found) => in_debug_list = found,
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            }
+        }
+        let Phase::Debugging(session) = &mut self.phase else {
+            return;
+        };
+        let unrequested = reason == "breakpoint"
+            && !in_debug_list
+            && stops::unrequested(stop, session.client.breakpoints());
         if unrequested {
             let shown = session
                 .sources
@@ -255,15 +275,6 @@ impl<W: Write> Adapter<W> {
                 stop.listing.stopped_line
             );
             self.out.output("console", &note);
-        }
-        let Phase::Debugging(session) = &mut self.phase else {
-            return;
-        };
-        if reason == "breakpoint" && stops::is_debug_list(&stop.listing) {
-            if let Err(error) = confirm_in_rcode(session) {
-                self.fail(error);
-                return;
-            }
         }
         let Phase::Debugging(session) = &mut self.phase else {
             return;

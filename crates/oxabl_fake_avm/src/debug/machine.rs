@@ -346,7 +346,9 @@ impl Machine {
         let Some(at) = self.class_source(class) else {
             return false;
         };
-        match self.sources[at].find_unit(class, &[UnitKind::Constructor]) {
+        // The constructor of `pk.Name` is `Name`.
+        let name = class.rsplit('.').next().unwrap_or(class);
+        match self.sources[at].find_unit(name, &[UnitKind::Constructor]) {
             Some(unit) => self.push(at, unit, Some(this), values),
             None => false,
         }

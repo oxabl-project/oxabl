@@ -20,8 +20,14 @@ pub const NESTED: &str = "inc_nest.p";
 pub const SAME_NAME: &str = "inc_dup.p";
 pub const RCODE: &str = "rc_prog.p";
 pub const RCODE_NO_DEBUG_LIST: &str = "rc_nodbg.p";
+pub const RCODE_ODD_INCLUDE: &str = "rc_dupinc.p";
 pub const LONG_INCLUDE: &str = "long_a.p";
 pub const ODD_EXTENSION: &str = "stem.p";
+pub const TRAILING_COMMENTS: &str = "trail_a.p";
+pub const CLASS_MOVE: &str = "mv_cls.p";
+pub const PACKAGE_CLASS_MOVE: &str = "pk_mv.p";
+pub const WINDOW_MOVE: &str = "moved.w";
+pub const CLASS_INCLUDE: &str = "ci10_p.p";
 
 /// The `breakpoint` events that come within a short time.
 pub fn breakpoint_changes(dap: &mut Dap) -> Vec<Value> {
@@ -386,4 +392,149 @@ pub fn an_include_on_another_propath_entry_stops_in_its_own_file(
     assert_eq!(shown[0].2.as_deref(), Some(library_include));
     let confirmed = dap.event("breakpoint");
     assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
+}
+
+/// An include whose last statement is on line 1 and that has five comment lines after it. The AVM
+/// lists a request on a comment after the last statement past the end of the include (line 8 for
+/// the 6 lines of `trail.i`, whatever line was asked for), and the program stops at the next
+/// statement of the unit. No entry of the listing is a line that the include has, so such a
+/// request is never shown as set, and no request takes the entry of another.
+pub fn a_comment_after_the_last_statement_of_an_include_is_never_shown_as_set(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    let trail = path("trail.i");
+    dap.set_breakpoints(&trail, &[1, 2, 4]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("trail_a.p", "trail.i", 1)]);
+    let changes = breakpoint_changes(dap);
+    let verified: Vec<&Value> = changes
+        .iter()
+        .filter(|change| change["breakpoint"]["verified"] == true)
+        .collect();
+    assert_eq!(verified.len(), 1, "{changes:?}");
+    assert_eq!(verified[0]["breakpoint"]["line"], 1, "{changes:?}");
+    let again = dap.set_breakpoints(&trail, &[1, 2, 4]);
+    assert_eq!(again[0]["verified"], true, "{again}");
+    assert_eq!(again[1]["verified"], false, "{again}");
+    assert_eq!(again[2]["verified"], false, "{again}");
+
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("trail_a.p", "trail_a.p", 4)]);
+    for change in breakpoint_changes(dap) {
+        assert_ne!(change["breakpoint"]["verified"], true, "{change}");
+    }
+}
+
+/// A comment line in a class moves to the next statement, as in a procedure. The listing of a
+/// class names its type (`Mv`), not its file, and that must not make the class an include: the move
+/// is shown, at the line where the program stops.
+pub fn a_moved_breakpoint_in_a_class_is_shown_where_it_stops(dap: &mut Dap, path: Paths) {
+    let class = path("Mv.cls");
+    // The class is not loaded yet: its breakpoints wait for the first stop in it.
+    let set = dap.set_breakpoints(&class, &[4, 7]);
+    assert_eq!(set[0]["verified"], false, "{set}");
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(
+        dap.frames(),
+        [
+            frame("Mv:Mv", "Mv.cls", 6),
+            frame("mv_cls.p", "mv_cls.p", 2)
+        ]
+    );
+    let changes = breakpoint_changes(dap);
+    let shown = |id: &Value| -> Option<u64> {
+        changes
+            .iter()
+            .find(|change| {
+                change["breakpoint"]["id"] == *id && change["breakpoint"]["verified"] == true
+            })
+            .and_then(|change| change["breakpoint"]["line"].as_u64())
+    };
+    assert_eq!(shown(&set[0]["id"]), Some(6), "{changes:?}");
+    assert_eq!(shown(&set[1]["id"]), Some(7), "{changes:?}");
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames()[0], frame("Mv:Mv", "Mv.cls", 7));
+}
+
+/// A comment line in a window file (`.w`) moves to the next statement. The listing names the file,
+/// so it is the unit and the move is shown in the reply to `setBreakpoints`.
+pub fn a_moved_breakpoint_in_a_window_file_is_shown_where_it_stops(dap: &mut Dap, path: Paths) {
+    let window = path("moved.w");
+    let set = dap.set_breakpoints(&window, &[4, 6]);
+    assert_eq!(set[0]["verified"], true, "{set}");
+    assert_eq!(set[0]["line"], 5, "{set}");
+    assert_eq!(set[1]["verified"], true, "{set}");
+    assert_eq!(set[1]["line"], 6, "{set}");
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("moved.w", "moved.w", 5)]);
+    dap.ok("continue", json!({"threadId": 1}));
+    stopped(dap);
+    assert_eq!(dap.frames(), [frame("moved.w", "moved.w", 6)]);
+}
+
+/// An include that a class method expands. The real AVM listed the breakpoints of such an include
+/// in lines that are not the include's: for the requests 2 and 6 (a comment) of a 10-line include
+/// it listed the lines 5 and 6, and the program stopped at line 1 of the include and at line 6 of
+/// the class, never at line 6 of the include. So no request of it is shown as set, and a request
+/// is never given the entry of another.
+pub fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set(dap: &mut Dap, path: Paths) {
+    let include = path("ci10.i");
+    dap.set_breakpoints(&include, &[2, 6]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    let changes = breakpoint_changes(dap);
+    assert!(!changes.is_empty(), "the stop in the include said nothing");
+    for change in &changes {
+        assert_ne!(change["breakpoint"]["verified"], true, "{change}");
+    }
+    let again = dap.set_breakpoints(&include, &[2, 6]);
+    assert_eq!(again[0]["verified"], false, "{again}");
+    assert_eq!(again[1]["verified"], false, "{again}");
+}
+
+/// The same for a class in a package (`pk.PkMv` in `pk/PkMv.cls`): the title of its listing is the
+/// qualified type name.
+pub fn a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    let class = path("pk/PkMv.cls");
+    let set = dap.set_breakpoints(&class, &[4]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(dap.frames()[0], frame("pk.PkMv:PkMv", "PkMv.cls", 6));
+    let changes = breakpoint_changes(dap);
+    let shown = changes
+        .iter()
+        .find(|change| change["breakpoint"]["id"] == set[0]["id"])
+        .map(|change| {
+            (
+                change["breakpoint"]["verified"].clone(),
+                change["breakpoint"]["line"].clone(),
+            )
+        });
+    assert_eq!(shown, Some((json!(true), json!(6))), "{changes:?}");
+}
+
+/// An include with an extension that is no source extension (`.inc`) in r-code: the listing has the
+/// r-code as its title, like the one of a debug list, but the file is the include. A stop in
+/// `dup/b/util.inc` that a breakpoint in `dup/a/util.inc` caused (the AVM matches by the name of
+/// the file) gets the note that no breakpoint of the person is there, as it does with source.
+pub fn a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoint_is_there(
+    dap: &mut Dap,
+    path: Paths,
+) {
+    dap.set_breakpoints(&path("dup/a/util.inc"), &[2]);
+    dap.ok("configurationDone", Value::Null);
+    stopped(dap);
+    assert_eq!(frames_with_paths(dap)[0].2, Some(path("dup/b/util.inc")));
+    let console = dap.output("console");
+    assert!(console.contains("where you set no breakpoint"), "{console}");
+    assert!(console.contains("dup/b/util.inc"), "{console}");
 }

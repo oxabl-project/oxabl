@@ -71,7 +71,15 @@ fn listing_of(machine: &Machine, frame: &Frame, breakpoints: &[Breakpoint]) -> S
             None => (file, base_name(&rcode.program), false),
         },
         (Some(rcode), false) => (file, base_name(&rcode.program), true),
-        _ => (file, base_name(&source.path), true),
+        // The title of a class, and of an include in it, is its type name (real AVM).
+        _ => (
+            file,
+            source
+                .class_name
+                .as_deref()
+                .unwrap_or_else(|| base_name(&source.path)),
+            true,
+        ),
     };
     // One entry for each place the file is expanded in, as the AVM lists an include.
     let times = source.expansions_of(file);

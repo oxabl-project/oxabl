@@ -41,8 +41,8 @@ pub struct Source {
     origin: Vec<(String, u32)>,
     // The include file of each expansion, in the order of the expanded text.
     expansions: Vec<String>,
-    // For each expansion: the include file, and the expanded lines of the blank line before it
-    // and of the blank line after it.
+    // For each expansion: the include file, the number of lines of the include file, and the
+    // expanded line of the blank line after it.
     spans: Vec<(String, u32, u32)>,
     /// Set when the program asks to run as r-code (`FAKE-RCODE <debug list> <r-code>`).
     pub rcode: Option<RCode>,
@@ -236,9 +236,12 @@ impl Source {
     }
 
     /// The places where the AVM puts a breakpoint at or after `from` in an include that has no
-    /// statement from there on: one for each expansion, as the AVM lists such a line in the
-    /// coordinates of the expanded unit (the blank line after the expansion) and stops at the next
-    /// statement of the unit. Each is the listed line and the expanded line of the stop.
+    /// statement from there on: one for each expansion. The AVM lists such a line past the end of
+    /// the include, whatever line was asked for and wherever the include is expanded: the length
+    /// of the include plus 2 for the first expansion (observed on a real AVM; the later
+    /// expansions have larger values by a rule that is not known, so this gives two more for
+    /// each). It stops at the next statement of the unit. Each is the listed line and the
+    /// expanded line of the stop.
     #[must_use]
     pub fn tail_places(&self, file: &str, from: u32) -> Vec<(u32, Option<u32>)> {
         if file == self.path || self.first_exec_in(file, from).is_some() {
@@ -247,7 +250,10 @@ impl Source {
         self.spans
             .iter()
             .filter(|(name, _, _)| name == file)
-            .map(|&(_, _, close)| (close, self.next_exec_after(close)))
+            .zip(1..)
+            .map(|(&(_, length, close), ordinal)| {
+                (length + 2 * ordinal, self.next_exec_after(close))
+            })
             .collect()
     }
 
@@ -530,13 +536,13 @@ impl Expander<'_> {
                 self.out.origin.push((path.to_string(), number));
                 continue;
             };
-            let open = u32::try_from(self.out.lines.len() + 1).unwrap_or(u32::MAX);
             self.out.lines.push(String::new());
             self.out.origin.push((path.to_string(), number));
             self.out.expansions.push(included_path.clone());
             self.expand(&included_path, &included, &inner_args, depth + 1);
             let close = u32::try_from(self.out.lines.len() + 1).unwrap_or(u32::MAX);
-            self.out.spans.push((included_path.clone(), open, close));
+            let length = u32::try_from(included.lines().count()).unwrap_or(u32::MAX);
+            self.out.spans.push((included_path.clone(), length, close));
             self.out.lines.push(String::new());
             self.out.origin.push((path.to_string(), number));
         }
@@ -632,6 +638,49 @@ mod tests {
             std::env::temp_dir().join(format!("fake-avm-source-{label}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_line_after_the_last_statement_of_an_include_is_listed_past_the_end_of_the_include() {
+        // The real AVM lists it on the length of the include plus 2, wherever the unit expands it.
+        let dir = directory("tail");
+        std::fs::write(dir.join("t.i"), "i = 1.\n/* c2 */\n/* c3 */\n/* c4 */\n").unwrap();
+        let inc = dir.join("t.i").to_string_lossy().into_owned();
+        for (label, text, stops) in [
+            ("near", "{t.i}\nj = 2.\n", vec![Some(7)]),
+            (
+                "far",
+                "a = 1.\nb = 2.\nc = 3.\n{t.i}\nj = 2.\n",
+                vec![Some(10)],
+            ),
+        ] {
+            let path = dir
+                .join(format!("{label}.p"))
+                .to_string_lossy()
+                .into_owned();
+            let source = Source::parse_with(&path, text, &[]);
+            let places: Vec<(u32, Option<u32>)> = source.tail_places(&inc, 2);
+            assert_eq!(
+                places.iter().map(|place| place.0).collect::<Vec<_>>(),
+                [6],
+                "{label}"
+            );
+            assert_eq!(
+                places.iter().map(|place| place.1).collect::<Vec<_>>(),
+                stops
+            );
+        }
+        // Expanded twice: a second place, 2 more.
+        let path = dir.join("twice.p").to_string_lossy().into_owned();
+        let source = Source::parse_with(&path, "{t.i}\nj = 1.\n{t.i}\nj = 2.\n", &[]);
+        let listed: Vec<u32> = source
+            .tail_places(&inc, 2)
+            .iter()
+            .map(|place| place.0)
+            .collect();
+        assert_eq!(listed, [6, 8]);
+        // A line that has a statement from there on is not a tail line.
+        assert!(source.tail_places(&inc, 1).is_empty());
     }
 
     #[test]

@@ -833,6 +833,51 @@ fn an_include_with_another_extension_confirms_no_other_file() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_comment_after_the_last_statement_of_an_include_is_never_shown_as_set() {
+    include_case(
+        inc::TRAILING_COMMENTS,
+        inc::a_comment_after_the_last_statement_of_an_include_is_never_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_moved_breakpoint_in_a_class_is_shown_where_it_stops() {
+    include_case(
+        inc::CLASS_MOVE,
+        inc::a_moved_breakpoint_in_a_class_is_shown_where_it_stops,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_moved_breakpoint_in_a_window_file_is_shown_where_it_stops() {
+    include_case(
+        inc::WINDOW_MOVE,
+        inc::a_moved_breakpoint_in_a_window_file_is_shown_where_it_stops,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set() {
+    include_case(
+        inc::CLASS_INCLUDE,
+        inc::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops() {
+    include_case(
+        inc::PACKAGE_CLASS_MOVE,
+        inc::a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn an_include_on_another_propath_entry_is_debugged_when_root_is_cwd_with_a_slash() {
     let setup = Setup::new();
     let library_host = PathBuf::from(format!("{}-lib", setup.host.display()));

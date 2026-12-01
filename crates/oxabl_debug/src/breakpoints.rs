@@ -20,8 +20,9 @@ pub enum BreakpointStatus {
     /// The AVM did not set it.
     Refused,
     /// The AVM listed it, or something that may be it, but the listing does not say where the
-    /// program stops: a move in an include, an id with more than one line, or entries that do not
-    /// match the requests one for one.
+    /// program stops: a move in an include, an id with more than one line, entries that do not
+    /// match the requests one for one, or any entry of the listing of an include that a class
+    /// expands.
     Unclear,
 }
 
@@ -75,6 +76,8 @@ pub fn table_of(requests: &[BreakpointRequest]) -> Vec<Breakpoint> {
 ///   is `Moved`, or `Refused` for the entry `REFUSED_LINE`.
 /// - In an include, a move is never accepted: the AVM moves a line of an include to a line of the
 ///   unit as well as to a line of the include, and the line looks the same.
+/// - An include that a class expands, or a listing with a title that is not understood, gives
+///   nothing: its entries are not in the lines of the include (`Kind::Foreign`).
 ///
 /// What is left is `Unclear` when the listing has entries that it cannot trust, and otherwise
 /// `Refused` for the reply to `break` and `Pending` for the listing of a stop (a stop in r-code
@@ -101,19 +104,22 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
         })
         .collect();
     let mut entries = Entries::of(listing, &claimed);
+    let kind = kind_of(listing);
 
-    pair_exact(table, &mut candidates, &mut entries);
+    if kind != Kind::Foreign {
+        pair_exact(table, &mut candidates, &mut entries);
+    }
     if candidates.is_empty() {
         return;
     }
 
     let usable = entries.single.len();
-    let trusted = usable == candidates.len() && entries.ambiguous == 0;
+    let trusted = usable == candidates.len() && entries.ambiguous == 0 && kind != Kind::Foreign;
     if trusted {
         for (&index, entry) in candidates.iter().zip(&entries.single) {
             table[index].status = match u32::try_from(entry.line) {
                 Err(_) => BreakpointStatus::Refused,
-                Ok(_) if is_include(listing) => BreakpointStatus::Unclear,
+                Ok(_) if kind == Kind::Include => BreakpointStatus::Unclear,
                 Ok(line) => BreakpointStatus::Moved { id: entry.id, line },
             };
         }
@@ -168,14 +174,54 @@ impl Entries {
     }
 }
 
-/// Whether a listing is the one of an include: its file is not the program that the AVM names in
-/// the title. The title of the listing of an include is its parent.
-fn is_include(listing: &Listing) -> bool {
+/// What a listing is the listing of, from its file and its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The unit itself: the title is its file, or the type name of its class.
+    Unit,
+    /// An include of a procedure: the title is the procedure file that expanded it, and the
+    /// entries are in the lines of the include (observed).
+    Include,
+    /// Any other title, such as the type name of the class that expands an include. An include
+    /// in a class method is listed in lines that are not its own (a request for line 6 of a
+    /// 10-line include got an entry for line 6 that was the class's line 6, and the program never
+    /// stopped at line 6 of the include), so no entry of it is a place where the breakpoint
+    /// stops. A title that is not understood is never trusted.
+    Foreign,
+}
+
+fn kind_of(listing: &Listing) -> Kind {
     let title = listing
         .title
         .strip_suffix(" (LOCAL)")
         .unwrap_or(&listing.title);
-    !same_file(title, &listing.file)
+    if same_file(title, &listing.file) || is_class_unit(title, &listing.file) {
+        Kind::Unit
+    } else if is_procedure_file(title) {
+        Kind::Include
+    } else {
+        Kind::Foreign
+    }
+}
+
+/// The title of the listing of a class is its type name (`Mv`, `app.Mv`), not its file: the file
+/// is the `.cls` file whose path below some directory is the type name.
+fn is_class_unit(title: &str, file: &str) -> bool {
+    let normal = |text: &str| text.replace('\\', "/").to_ascii_lowercase();
+    let file = normal(file);
+    let Some(stem) = file.strip_suffix(".cls") else {
+        return false;
+    };
+    let type_path = normal(title).replace('.', "/");
+    !type_path.is_empty()
+        && (stem == type_path || stem.ends_with(&format!("/{type_path}")))
+        && !title.contains(['/', '\\'])
+}
+
+/// A title that names a procedure file: the source of a `.p` or `.w`, or r-code.
+fn is_procedure_file(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    [".p", ".w", ".r"].iter().any(|end| lower.ends_with(end))
 }
 
 // Pairs the breakpoints that the AVM kept on their line, and takes them and their entries out of

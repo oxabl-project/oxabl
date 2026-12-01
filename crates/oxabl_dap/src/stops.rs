@@ -35,12 +35,10 @@ pub fn reason(stop: &Stop, first: bool, pause_requested: bool, ran: RanBecause) 
 /// Whether a stop on a breakpoint is in a file and at a line that no breakpoint of the table
 /// names. The AVM matches a breakpoint by the name of its file whatever the directory (a
 /// breakpoint in `a/util.i` also stops in `b/util.i`), so such a stop can be the other file's.
-/// A stop in a debug-list file (r-code) says nothing about the source, and is never unrequested.
+/// A stop in a debug-list file (r-code) says nothing about the source, and is never unrequested:
+/// the caller does not ask for it.
 #[must_use]
 pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
-    if is_debug_list(&stop.listing) {
-        return false;
-    }
     let line = stop.listing.stopped_line;
     !table.iter().any(|breakpoint| {
         let at = match breakpoint.status {
@@ -56,7 +54,8 @@ pub fn unrequested(stop: &Stop, table: &[Breakpoint]) -> bool {
 /// Whether the listing of a stop is the one of r-code with a debug list: the AVM names the
 /// debug-list file as the file of the unit's own lines, and the r-code as the program in the
 /// title. An include named `.inc` or `.def` has the source program as its title, so it is no
-/// debug list. The stack has the last word (`sources::is_debug_list`).
+/// debug list. In r-code an include of such a name has the r-code as its title too, so this says
+/// only that a stop may be in a debug list. The stack has the last word (`sources::is_debug_list`).
 #[must_use]
 pub fn is_debug_list(listing: &Listing) -> bool {
     let program = listing

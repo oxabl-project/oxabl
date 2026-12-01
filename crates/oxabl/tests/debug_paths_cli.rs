@@ -468,6 +468,49 @@ fn an_include_with_another_extension_confirms_no_other_file() {
     dap.disconnect();
 }
 
+#[test]
+fn a_comment_after_the_last_statement_of_an_include_is_never_shown_as_set() {
+    let (mut dap, project) = session(cases::TRAILING_COMMENTS);
+    cases::a_comment_after_the_last_statement_of_an_include_is_never_shown_as_set(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
+#[test]
+fn a_moved_breakpoint_in_a_class_is_shown_where_it_stops() {
+    let (mut dap, project) = session(cases::CLASS_MOVE);
+    cases::a_moved_breakpoint_in_a_class_is_shown_where_it_stops(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
+#[test]
+fn a_moved_breakpoint_in_a_window_file_is_shown_where_it_stops() {
+    let (mut dap, project) = session(cases::WINDOW_MOVE);
+    cases::a_moved_breakpoint_in_a_window_file_is_shown_where_it_stops(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
+#[test]
+fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set() {
+    let (mut dap, project) = session(cases::CLASS_INCLUDE);
+    cases::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
+#[test]
+fn a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops() {
+    let (mut dap, project) = session(cases::PACKAGE_CLASS_MOVE);
+    cases::a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
 // ---- r-code ----
 
 #[test]
@@ -479,6 +522,21 @@ fn r_code_shows_its_source_when_the_propath_has_it_and_the_breakpoint_is_confirm
     arguments["propath"] = json!([local]);
     start(&mut dap, arguments);
     cases::r_code_shows_its_source_and_confirms_its_breakpoint(&mut dap, &|f| project.path(f));
+    dap.disconnect();
+}
+
+#[test]
+fn a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoint_is_there() {
+    let project = Project::new();
+    let local = project.dir.path().to_string_lossy().into_owned();
+    let mut dap = Dap::spawn();
+    let mut arguments = project.launch_arguments(cases::RCODE_ODD_INCLUDE);
+    arguments["propath"] = json!([local]);
+    start(&mut dap, arguments);
+    cases::a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoint_is_there(
+        &mut dap,
+        &|f| project.path(f),
+    );
     dap.disconnect();
 }
 

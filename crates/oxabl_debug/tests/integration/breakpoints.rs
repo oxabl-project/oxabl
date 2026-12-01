@@ -6,7 +6,7 @@ use std::time::Duration;
 use oxabl_debug::{BreakpointRequest, BreakpointStatus, Event, Resume, SessionError};
 
 use crate::fake_avm::{expect, send};
-use crate::rig::{ENTER, Rig, W, listing, must, stopped_status};
+use crate::rig::{ENTER, Rig, W, listing, listing_titled, must, stopped_status};
 
 fn request(file: &str, line: u32) -> BreakpointRequest {
     BreakpointRequest {
@@ -457,5 +457,116 @@ fn a_windows_path_matches_with_either_separator_and_no_case() {
         line: 5,
     }]));
     assert_eq!(statuses(&rig), [BreakpointStatus::Verified { id: 1 }]);
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+/// The listing of a stop in a class names the type, not the file (real AVM: `Mv (LOCAL)`). A
+/// comment line of the class moved to the next statement, as in a procedure.
+#[test]
+fn a_moved_line_of_a_class_is_moved_and_not_unclear_because_its_title_is_a_type_name() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/Mv.cls;4; ;B;2;E;/work/Mv.cls;7; ;"),
+        send(&[&listing_titled("Mv.cls", "Mv", 21178, 0, &[(6, 1), (7, 2)])]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("Mv.cls", 4), request("Mv.cls", 7)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Moved { id: 1, line: 6 },
+            BreakpointStatus::Verified { id: 2 }
+        ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_class_in_a_package_is_the_unit_of_its_listing_when_the_title_is_its_qualified_name() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/app/Mv.cls;4; ;"),
+        send(&[&listing_titled("app/Mv.cls", "app.Mv", 21178, 0, &[(6, 1)])]),
+    ]);
+    must(rig.client.set_breakpoints(&[request("app/Mv.cls", 4)]));
+    assert_eq!(statuses(&rig), [BreakpointStatus::Moved { id: 1, line: 6 }]);
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+#[test]
+fn a_class_title_of_another_class_is_not_the_unit_of_the_file() {
+    // A listing of Mv.cls under the title of another type, or a type name with a path in it:
+    // not understood, so nothing in it is trusted.
+    for title in ["Other", "app.Mv", "x/Mv"] {
+        let (mut rig, _) = Rig::started(vec![
+            expect("break B;1;E;/work/Mv.cls;4; ;B;2;E;/work/Mv.cls;7; ;"),
+            send(&[&listing_titled(
+                "Mv.cls",
+                title,
+                21178,
+                0,
+                &[(6, 1), (7, 2)],
+            )]),
+        ]);
+        must(
+            rig.client
+                .set_breakpoints(&[request("Mv.cls", 4), request("Mv.cls", 7)]),
+        );
+        assert_eq!(
+            statuses(&rig),
+            [BreakpointStatus::Unclear, BreakpointStatus::Unclear],
+            "{title}"
+        );
+        assert_eq!(rig.finish(), Ok(()));
+    }
+}
+
+/// Real AVM: an include that a class method expands, 10 lines, requests for the lines 2 and 6
+/// (a comment). The entries were the lines 5 and 6, which are lines of the class, and the program
+/// never stopped at line 6 of the include. Taking the entry of line 6 as the request for line 6
+/// shows a breakpoint as set on a comment.
+#[test]
+fn an_include_of_a_class_gives_no_line_that_a_request_may_take() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/ci10.i;2; ;B;2;E;/work/ci10.i;6; ;"),
+        send(&[&listing_titled(
+            "ci10.i",
+            "CI10",
+            61231,
+            0,
+            &[(5, 1), (6, 2)],
+        )]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("ci10.i", 2), request("ci10.i", 6)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [BreakpointStatus::Unclear, BreakpointStatus::Unclear]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+/// Real AVM: a request after the last statement of an include is listed past the end of the
+/// include (6 for a 4-line include expanded once), whatever line was asked for, so no entry of it
+/// is a line that the include has.
+#[test]
+fn a_line_after_the_last_statement_of_an_include_is_listed_past_its_end() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;4; ;"),
+        send(&[&listing("inc1.i", 12451, 0, &[(2, 1), (6, 2)])]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("inc1.i", 2), request("inc1.i", 4)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [
+            BreakpointStatus::Verified { id: 1 },
+            BreakpointStatus::Unclear
+        ]
+    );
     assert_eq!(rig.finish(), Ok(()));
 }

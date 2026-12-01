@@ -13,6 +13,9 @@
 //!   separator, and its letters are compared with no regard to case, as the AVM does. A path of
 //!   the other kind is compared exactly. The result has the separator of the side it is for; the
 //!   part after the root keeps its own case.
+//! - Two pairs may share a remote root (the editor opens one directory by two names): a path of the
+//!   AVM then gets the local root of the first of them. Two pairs with one local root and
+//!   different remote roots are refused.
 //! - A path that no pair holds is not mapped. With no pair at all, every path is its own map.
 
 /// A path as a list of names, with the kind of root it hangs on.
@@ -108,19 +111,18 @@ fn same_name(left: &str, right: &str, ignore_case: bool) -> bool {
     }
 }
 
-// Two pairs with one root on a side and different roots on the other side give an answer that
-// depends on their order, so the map is refused.
+// Two pairs with one localRoot and different remote roots give an answer that depends on their
+// order, so the map is refused. Two local roots for one remote root are fine: the editor may
+// open the same directory through a link, and the first pair that holds a path of the AVM gives
+// the path of the editor.
 fn refuse_equal_roots(entries: &[Entry]) -> Result<(), String> {
     let same = |a: &Parsed, b: &Parsed| strip(a, b).is_some_and(<[String]>::is_empty);
     for (first, left) in entries.iter().enumerate() {
         for (offset, right) in entries[first + 1..].iter().enumerate() {
             let second = first + 1 + offset;
-            let local = same(&left.local, &right.local);
-            let remote = same(&left.remote, &right.remote);
-            if local != remote {
-                let side = if local { "localRoot" } else { "remoteRoot" };
+            if same(&left.local, &right.local) && !same(&left.remote, &right.remote) {
                 return Err(format!(
-                    "pathMappings[{first}] and pathMappings[{second}] have the same {side} and different roots on the other side, so a path would have two maps"
+                    "pathMappings[{first}] and pathMappings[{second}] have the same localRoot and different remoteRoots, so a path would have two maps"
                 ));
             }
         }
@@ -273,6 +275,8 @@ impl PathMap {
                 let rest = strip(&path, &entry.remote)?.to_vec();
                 Some((entry, rest))
             })
+            // The first pair wins among pairs with the same remote root.
+            .rev()
             .max_by_key(|(entry, _)| entry.remote.parts.len())?;
         let mut local = entry.local.clone();
         local.parts.extend(rest);
@@ -538,14 +542,13 @@ mod tests {
     }
 
     #[test]
-    fn two_pairs_with_one_root_and_different_roots_on_the_other_side_are_refused() {
+    fn two_pairs_with_one_local_root_and_different_remote_roots_are_refused() {
         let pair = |local: &str, remote: &str| (local.to_string(), remote.to_string());
         for pairs in [
             vec![pair("/h/erp", "/a"), pair("/h/erp", "/b")],
-            vec![pair("/h/one", "/avm"), pair("/h/two", "/avm")],
             // The same root with another spelling, and a Windows root with another case.
             vec![pair("/h/erp", "/a"), pair("/h/erp/./", "/b")],
-            vec![pair("/h/erp", "C:\\W"), pair("/h/erp2", "c:/w")],
+            vec![pair("C:\\Erp", "/a"), pair("c:/erp", "/b")],
         ] {
             let error = PathMap::new(&pairs, None).unwrap_err();
             assert!(
@@ -558,6 +561,26 @@ mod tests {
         assert!(PathMap::new(&twice, None).is_ok());
         let apart = [pair("/h/erp", "/a"), pair("/h/lib", "/b")];
         assert!(PathMap::new(&apart, None).is_ok());
+    }
+
+    #[test]
+    fn two_local_names_of_one_remote_root_are_a_map_and_the_first_names_a_path_of_the_avm() {
+        let map = map(&[("/h/erp", "/avm/erp"), ("/h/link-to-erp", "/avm/erp")]);
+        // Each editor name goes to the same path of the AVM.
+        assert_eq!(map.to_remote("/h/erp/a.p").unwrap(), "/avm/erp/a.p");
+        assert_eq!(map.to_remote("/h/link-to-erp/a.p").unwrap(), "/avm/erp/a.p");
+        // The path of the AVM has one name in the editor: the first pair.
+        assert_eq!(map.to_local("/avm/erp/a.p").as_deref(), Some("/h/erp/a.p"));
+        let swapped = self::map(&[("/h/link-to-erp", "/avm/erp"), ("/h/erp", "/avm/erp")]);
+        assert_eq!(
+            swapped.to_local("/avm/erp/a.p").as_deref(),
+            Some("/h/link-to-erp/a.p")
+        );
+        // The output is read in the same direction.
+        assert_eq!(
+            map.rewrite_output("at /avm/erp/a.p line 1"),
+            "at /h/erp/a.p line 1"
+        );
     }
 
     #[test]
