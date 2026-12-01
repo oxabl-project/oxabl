@@ -81,6 +81,19 @@ function fakeAvm(oxabl) {
   return path.join(profileDir, "oxabl_fake_avm");
 }
 
+/** Make main.p the active editor and wait until it is: a panel that is still loading may take the focus. */
+async function focusMain(page) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await runCommand(page, "View: Focus First Editor Group");
+    await page.locator(".tab", { hasText: "main.p" }).first().click();
+    const active = await until("main.p active", async () => (await rows(page, ".editor-group-container.active .tab.active")).some((t) => t.includes("main.p")), 5_000);
+    if (active) {
+      await sleep(300);
+      return;
+    }
+  }
+}
+
 /** Put the cursor on 1-based `line`, `col` of the active editor. */
 async function moveTo(page, line, col) {
   await page.keyboard.press("Control+G");
@@ -138,8 +151,7 @@ export async function docsView(ctx) {
 
     /** F1 at `needle` of main.p: the page that the fake server must be asked for, and the tab it opens. */
     const openAt = async (needle, into, expectPaths, tab) => {
-      await runCommand(page, "View: Focus First Editor Group");
-      await page.locator(".tab", { hasText: "main.p" }).first().click();
+      await focusMain(page);
       const at = lineCol(MAIN, needle, into);
       const before = pageRequests().length;
       let seen = [];
@@ -147,7 +159,7 @@ export async function docsView(ctx) {
       const ok = await until(
         `the pages for ${needle}`,
         async () => {
-          await runCommand(page, "View: Focus First Editor Group");
+          await focusMain(page);
           await moveTo(page, at.line, at.col);
           await page.keyboard.press("Shift+F1");
           await sleep(1500);
@@ -183,6 +195,9 @@ export async function docsView(ctx) {
       await frame.locator("main#ox-page a", { hasText: "Equals" }).click();
       const followed = await until("the linked page", async () => pageRequests().slice(before).includes(`/bundle/${REF}/page/Equals-method.html`), 30_000);
       check(`${name}: a link of the page opens that page in the view`, followed, pageRequests().slice(before).join(" | "));
+      // The panel takes the focus when the linked page has loaded: let it finish before the editor is used again.
+      await until("the linked page in the tab", async () => (await tabs(page)).some((t) => t.includes("Equals method")), 30_000);
+      await sleep(2000);
     }
 
     await openAt("ToString(", 2, [`/bundle/${REF}/page/ToString-method.html`], "Progress.Lang.Object:ToString");
@@ -191,8 +206,7 @@ export async function docsView(ctx) {
 
     // A second open of a cached page sends no request.
     const count = docs.requests.length;
-    await runCommand(page, "View: Focus First Editor Group");
-    await page.locator(".tab", { hasText: "main.p" }).first().click();
+    await focusMain(page);
     const again = lineCol(MAIN, "SUBSTRING(", 2);
     await moveTo(page, again.line, again.col);
     await page.keyboard.press("Shift+F1");
@@ -201,15 +215,14 @@ export async function docsView(ctx) {
     check(`${name}: a second open of a page makes no request`, docs.requests.length === count, docs.requests.slice(count).join(" | "));
 
     // A compiler message in the Problems panel: its quick fix opens the description or the search.
-    await runCommand(page, "View: Focus First Editor Group");
-    await page.locator(".tab", { hasText: "main.p" }).first().click();
+    await focusMain(page);
     await page.keyboard.press("Control+Home");
     await page.keyboard.type("/* FAKE-FAIL */\n");
     await runCommand(page, "oxabl: Check Syntax with the Compiler");
     await page.keyboard.press("Control+Shift+M");
     const problem = await until("the message of the compiler", async () => (await bodyText(page)).includes("FAKE-FAIL (1234)"), 60_000);
     check(`${name}: the message of the compiler shows in the Problems panel`, problem);
-    await runCommand(page, "View: Focus First Editor Group");
+    await focusMain(page);
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Control+.");
     await page.locator(".action-widget .action", { hasText: "documentation for message 1234" }).first().click({ timeout: 30_000 });
