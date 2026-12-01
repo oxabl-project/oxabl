@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync
 use std::thread;
 use std::time::Duration;
 
+use super::assign;
 use super::inspect;
 use super::machine::Machine;
 use super::present;
@@ -393,6 +394,17 @@ impl Avm {
             }
             ("show", [_, what]) if what.eq_ignore_ascii_case("watch") => {
                 inspect::show_watch(machine, ctx)
+            }
+            ("assign", _) => {
+                let rest = command.trim_start()[word.len()..].to_string();
+                if let Some(reply) = assign::assign(&mut self.machine, ctx, &rest) {
+                    self.send(&reply)?;
+                }
+                return Ok(true);
+            }
+            ("display", _) => {
+                let rest = command.trim_start()[word.len()..].to_string();
+                assign::display(machine, ctx, &rest)
             }
             ("up", [_]) => return self.move_frame(true).map(|()| true),
             ("down", [_]) => return self.move_frame(false).map(|()| true),

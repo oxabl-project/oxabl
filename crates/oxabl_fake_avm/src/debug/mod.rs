@@ -4,8 +4,9 @@
 //! is only named (the fake shows it as the frame below the program), and the program is a source
 //! file that the fake runs in a small model of ABL (`statement.rs`): `RUN` of an internal
 //! procedure, an external file or a persistent procedure, `NEW`, a method call, `SUPER`, a trigger
-//! with `ON ... RUN` and `APPLY`, `MESSAGE` and `PAUSE`. Every other line is a statement that
-//! does nothing; `DEFINE` lines, headers, comments and blank lines are not executable.
+//! with `ON ... RUN` and `APPLY`, `MESSAGE` and `PAUSE`, `CREATE QUERY` and `BUFFER t:HANDLE`
+//! (`handle.rs`). It answers `assign` and `display` (`assign.rs`). Every other line is a statement
+//! that does nothing; `DEFINE` lines, headers, comments and blank lines are not executable.
 //!
 //! It is as strict about the start-up as the AVM: it announces its first stop only after the key
 //! on its standard input and two commands, clears the breakpoints at that stop, and answers a
@@ -24,8 +25,10 @@
 //! file of its own lines and lists no breakpoint. `OXABL_FAKE_AVM_PRESENT=<real>=<shown>` shows
 //! the files under `<real>` as the same files under `<shown>` (`present.rs`).
 
+mod assign;
 mod data;
 mod declare;
+mod handle;
 mod inspect;
 mod machine;
 mod present;

@@ -1,6 +1,6 @@
 //! The bytes the client writes.
 
-use oxabl_debug::{BreakpointRequest, Command, CommandError, Encoding, PropSetting};
+use oxabl_debug::{AssignKind, BreakpointRequest, Command, CommandError, Encoding, PropSetting};
 
 use crate::rig::must;
 
@@ -76,6 +76,55 @@ fn commands_are_the_observed_text_and_a_nul() {
 }
 
 #[test]
+fn assign_and_display_are_the_observed_text_and_a_nul() {
+    let cases: Vec<(Command, &str)> = vec![
+        (
+            Command::Assign {
+                kind: Some(AssignKind::Variable),
+                target: "iNum".to_owned(),
+                value: "7".to_owned(),
+            },
+            "assign VARIABLE iNum = 7",
+        ),
+        (
+            Command::Assign {
+                kind: Some(AssignKind::Parameter),
+                target: "ioA".to_owned(),
+                value: "\"two words\"".to_owned(),
+            },
+            "assign PARAMETER ioA = \"two words\"",
+        ),
+        (
+            Command::Assign {
+                kind: Some(AssignKind::Field),
+                target: "ttB.ba".to_owned(),
+                value: "?".to_owned(),
+            },
+            "assign FIELD ttB.ba = ?",
+        ),
+        (
+            Command::Assign {
+                kind: None,
+                target: "THIS-OBJECT:Plain".to_owned(),
+                value: "\"a;b\"".to_owned(),
+            },
+            "assign THIS-OBJECT:Plain = \"a;b\"",
+        ),
+        (
+            Command::Display {
+                expression: "hQuery:TYPE".to_owned(),
+            },
+            "display hQuery:TYPE",
+        ),
+    ];
+    for (command, text) in cases {
+        let mut expected = text.as_bytes().to_vec();
+        expected.push(0);
+        assert_eq!(bytes(&command), expected, "{command:?}");
+    }
+}
+
+#[test]
 fn break_sends_the_whole_set_with_the_trailing_blank_and_semicolon() {
     let set = Command::Break(vec![
         BreakpointRequest {
@@ -126,6 +175,30 @@ fn an_argument_that_would_make_the_avm_read_another_command_is_refused() {
         .text()
         .is_err()
     );
+}
+
+#[test]
+fn an_assign_or_a_display_that_would_make_the_avm_read_another_command_is_refused() {
+    let assign = |target: &str, value: &str| {
+        Command::Assign {
+            kind: None,
+            target: target.to_owned(),
+            value: value.to_owned(),
+        }
+        .text()
+    };
+    for bad in ["a b", "", "a\nb", "a\0b", "a;b"] {
+        assert!(assign(bad, "1").is_err(), "target {bad:?}");
+    }
+    for bad in ["", "  ", "1\ncont", "1\rcont", "1\0"] {
+        assert!(assign("iNum", bad).is_err(), "value {bad:?}");
+    }
+    for bad in ["a b", "", "a\nb", "a;b"] {
+        let display = Command::Display {
+            expression: bad.to_owned(),
+        };
+        assert!(display.text().is_err(), "display {bad:?}");
+    }
 }
 
 #[test]

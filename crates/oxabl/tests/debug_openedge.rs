@@ -655,6 +655,72 @@ fn nothing_lists_the_frame_of_a_method_but_the_view() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_variable_is_set_to_a_constant_and_the_program_goes_on_with_it() {
+    program_case(
+        cases::SETVALS,
+        cases::SETVALS,
+        cases::SET_MAIN_LINE,
+        cases::set_scalars,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_field_of_a_temp_table_and_an_item_of_an_array_are_set() {
+    program_case(
+        cases::SETVALS,
+        cases::SETVALS,
+        cases::SET_MAIN_LINE,
+        cases::set_fields_and_items,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_parameter_a_local_and_a_variable_of_the_caller_are_set() {
+    program_case(
+        cases::SETVALS,
+        cases::SETVALS,
+        cases::SET_SUB_LINE,
+        cases::set_parameters_and_caller_frames,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_property_of_an_object_is_never_assigned() {
+    program_case(
+        cases::SETVALS,
+        cases::SETVALS,
+        cases::SET_MAIN_LINE,
+        cases::a_property_of_an_object_is_never_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_property_of_this_object_is_never_assigned() {
+    program_case(
+        cases::SETVALS,
+        "Setter.cls",
+        cases::SET_LOOK_LINE,
+        cases::a_property_of_this_object_is_never_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_handle_opens_as_its_attributes() {
+    program_case(
+        cases::SETVALS,
+        cases::SETVALS,
+        cases::SET_MAIN_LINE,
+        cases::handles_open_as_their_attributes,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_hover_over_an_array_property_runs_no_getter() {
     program_case(
         cases::GETTER,

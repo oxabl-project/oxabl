@@ -15,17 +15,17 @@ pub mod session;
 pub mod value;
 
 pub use breakpoints::{Authority, Breakpoint, BreakpointStatus};
-pub use command::{BreakpointRequest, Command, CommandError, PropSetting};
+pub use command::{AssignKind, BreakpointRequest, Command, CommandError, PropSetting};
 pub use frame::{DecodeError, EncodeError, Encoding, FRAME_BYTES_MAX, FrameBuffer, FrameError};
 pub use link::{Link, TcpLink};
 pub use reply::{
-    Access, ArrayItem, ClassInfo, ClassMember, Field, INDETERMINATE_EXTENT, ListedBreakpoint,
-    Listing, MemberKind, NamedKind, Parameter, ParameterMode, ParseError, ParseReason,
-    REFUSED_LINE, Reply, StackFrame, Status, StatusKind, Variable, Visibility, Watchpoint,
-    parse_frame, parse_reply,
+    Access, ArrayItem, ClassInfo, ClassMember, Displayed, Field, INDETERMINATE_EXTENT,
+    ListedBreakpoint, Listing, MemberKind, NamedKind, Parameter, ParameterMode, ParseError,
+    ParseReason, REFUSED_LINE, Reply, StackFrame, Status, StatusKind, Variable, Visibility,
+    Watchpoint, parse_frame, parse_reply,
 };
 pub use session::{
-    Client, Config, Event, REPLY_TIMEOUT_DEFAULT, Resume, START_TIMEOUT_DEFAULT, SessionError,
-    State, Stop,
+    Answers, Client, Config, DISPLAYS_MAX, Event, REPLY_TIMEOUT_DEFAULT, Resume,
+    START_TIMEOUT_DEFAULT, SessionError, State, Stop,
 };
 pub use value::Value;

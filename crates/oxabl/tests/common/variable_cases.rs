@@ -33,6 +33,15 @@ pub const SHARE: &str = "share.p";
 /// `iSum = 1.` in `share.p`, before the call of `ShareB:Probe`.
 pub const SHARE_LINE: u32 = 7;
 
+/// The program whose variables the tests set, with `Setter.cls`.
+pub const SETVALS: &str = "setvals.p";
+/// `iAfter = iNum + 1.` in `setvals.p`: the variables of the main block, before the call.
+pub const SET_MAIN_LINE: u32 = 36;
+/// `iLoc = 5.` in `sub` of `setvals.p`.
+pub const SET_SUB_LINE: u32 = 19;
+/// `iSeen = 1.` in `Setter:Look`.
+pub const SET_LOOK_LINE: u32 = 12;
+
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
     body["scopes"].as_array().expect("scopes").clone()
@@ -774,4 +783,222 @@ pub fn nothing_lists_a_method_that_stopped_in_an_include(dap: &mut Dap) {
     let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Runs"), "value"), "0");
     assert_eq!(text(named(&members, "Hits"), "value"), "1");
+}
+
+/// Sets a value, as the editor does when the person edits it in the Variables view.
+pub fn set(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
+    dap.request(
+        "setVariable",
+        json!({"variablesReference": reference, "name": name, "value": value}),
+    )
+}
+
+fn set_ok(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
+    let response = set(dap, reference, name, value);
+    assert_eq!(response["success"], true, "{name} = {value}: {response}");
+    response["body"].clone()
+}
+
+fn refused(dap: &mut Dap, reference: i64, name: &str, value: &str, why: &str) {
+    let response = set(dap, reference, name, value);
+    assert_eq!(response["success"], false, "{name} = {value}: {response}");
+    let message = text(&response, "message");
+    assert!(message.contains(why), "{name} = {value}: {message}");
+}
+
+fn locals_of(dap: &mut Dap, frame_id: u64) -> (i64, Vec<Value>) {
+    let scopes = scopes(dap, frame_id);
+    let reference = reference_of(&scopes, "Locals");
+    (reference, variables(dap, reference))
+}
+
+/// Stopped at `setvals.p` line 36. The person sets a variable of each type that a constant
+/// fits, the value that the editor shows is the one that the AVM holds, and the program goes on
+/// with it. A value that the adapter cannot write as a constant is refused with its reason, and
+/// a type that `assign` does not take is refused before anything is sent.
+pub fn set_scalars(dap: &mut Dap) {
+    let (locals_ref, locals) = locals_of(dap, 1);
+    assert_eq!(text(named(&locals, "iNum"), "value"), "1");
+    let body = set_ok(dap, locals_ref, "iNum", "41");
+    assert_eq!(text(&body, "value"), "41");
+    assert_eq!(text(&body, "type"), "INTEGER");
+    assert_eq!(
+        text(&set_ok(dap, locals_ref, "cText", "omega"), "value"),
+        "\"omega\""
+    );
+    let spaced = set_ok(dap, locals_ref, "cText", "\"two words\"");
+    assert_eq!(text(&spaced, "value"), "\"two words\"");
+    assert_eq!(
+        text(&set_ok(dap, locals_ref, "dRate", "3.25"), "value"),
+        "3.25"
+    );
+    assert_eq!(text(&set_ok(dap, locals_ref, "lFlag", "no"), "value"), "no");
+    // The lists that this stop kept show the new values: the editor reads the scope again, and
+    // a hover answers from them.
+    let again = variables(dap, locals_ref);
+    assert_eq!(text(named(&again, "iNum"), "value"), "41");
+    assert_eq!(text(named(&again, "cText"), "value"), "\"two words\"");
+    assert_eq!(text(named(&again, "lFlag"), "value"), "no");
+    assert_eq!(text(&evaluate(dap, "iNum"), "result"), "41");
+    // The unknown value.
+    assert_eq!(text(&set_ok(dap, locals_ref, "dRate", "?"), "value"), "?");
+    set_ok(dap, locals_ref, "dRate", "2.5");
+
+    refused(dap, locals_ref, "iNum", "abc", "whole number");
+    refused(dap, locals_ref, "iNum", "4 + 1", "whole number");
+    refused(dap, locals_ref, "lFlag", "maybe", "yes, no");
+    refused(dap, locals_ref, "cText", "\"a~nb\"", "line break");
+    refused(dap, locals_ref, "lcBig", "x", "LONGCHAR");
+    refused(dap, locals_ref, "oSet", "x", "object");
+    refused(dap, locals_ref, "hQuery", "5", "handle");
+    // A name that this stop did not show.
+    refused(dap, locals_ref, "iNoSuch", "1", "not known");
+    // The AVM refuses a number that does not fit in an INTEGER, and its text is the error.
+    refused(dap, locals_ref, "iNum", "99999999999", "too large");
+    assert_eq!(text(&evaluate(dap, "iNum"), "result"), "41");
+
+    // The program goes on with the value that was set.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let (_, next) = locals_of(dap, 1);
+    assert_eq!(text(named(&next, "iAfter"), "value"), "42");
+    assert_eq!(text(named(&next, "cText"), "value"), "\"two words\"");
+    assert_eq!(text(named(&next, "lFlag"), "value"), "no");
+}
+
+/// Stopped at `setvals.p` line 36. A field of a temp-table and an item of an array are set, and
+/// the AVM is asked again when the editor opens them.
+pub fn set_fields_and_items(dap: &mut Dap) {
+    let (_, locals) = locals_of(dap, 1);
+    let array = reference(named(&locals, "aInt"));
+    let items = variables_with(dap, array, json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[2]"), "value"), "20");
+    assert_eq!(text(&set_ok(dap, array, "[2]", "30"), "value"), "30");
+    refused(dap, array, "[2]", "x", "whole number");
+    let items = variables_with(dap, array, json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[1]"), "value"), "10");
+    assert_eq!(text(named(&items, "[2]"), "value"), "30");
+
+    let scopes = scopes(dap, 1);
+    let tables = variables(dap, reference_of(&scopes, "Temp-tables"));
+    let fields = reference(named(&tables, "ttSet"));
+    let rows = variables(dap, fields);
+    assert_eq!(text(named(&rows, "sNum"), "value"), "1");
+    assert_eq!(text(&set_ok(dap, fields, "sNum", "5"), "value"), "5");
+    assert_eq!(
+        text(&set_ok(dap, fields, "sText", "later"), "value"),
+        "\"later\""
+    );
+    let rows = variables(dap, fields);
+    assert_eq!(text(named(&rows, "sNum"), "value"), "5");
+    assert_eq!(text(named(&rows, "sText"), "value"), "\"later\"");
+    // A scope that lists buffers and temp-tables sets nothing itself.
+    refused(
+        dap,
+        reference_of(&scopes, "Temp-tables"),
+        "ttSet",
+        "x",
+        "not a variable",
+    );
+}
+
+/// Stopped in `sub` of `setvals.p`, line 19. A parameter and a local are set, and so is a
+/// variable of the caller; the next stop in the caller shows what the AVM holds.
+pub fn set_parameters_and_caller_frames(dap: &mut Dap) {
+    let scopes_top = scopes(dap, 1);
+    let parameters = reference_of(&scopes_top, "Parameters");
+    let shown = variables(dap, parameters);
+    assert_eq!(text(named(&shown, "ioNum"), "type"), "INPUT-OUTPUT INTEGER");
+    assert_eq!(text(&set_ok(dap, parameters, "ioNum", "9"), "value"), "9");
+    let locals = reference_of(&scopes_top, "Locals");
+    assert_eq!(text(&set_ok(dap, locals, "iLoc", "8"), "value"), "8");
+    assert_eq!(text(&evaluate(dap, "ioNum"), "result"), "9");
+    assert_eq!(text(&evaluate(dap, "iLoc"), "result"), "8");
+
+    // The caller's frame is the second: its variable is set in its own frame.
+    let (caller_locals, _) = locals_of(dap, 2);
+    assert_eq!(
+        text(&set_ok(dap, caller_locals, "iAfter", "77"), "value"),
+        "77"
+    );
+    assert_eq!(dap.step("stepOut")["reason"], "step");
+    let (_, back) = locals_of(dap, 1);
+    assert_eq!(text(named(&back, "iAfter"), "value"), "77");
+}
+
+/// Stopped at `setvals.p` line 36. `assign` of a property runs its setter, and the adapter never
+/// runs program code for the person: a property of an object, and every member that the view
+/// showed through an object, are refused, and `Sets`, which the setter counts in, stays at 0.
+pub fn a_property_of_an_object_is_never_set(dap: &mut Dap) {
+    let (_, locals) = locals_of(dap, 1);
+    let object = reference(named(&locals, "oSet"));
+    let members = variables(dap, object);
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    refused(dap, object, "Prop", "5", "not a variable");
+    refused(dap, object, "Plain", "\"x\"", "not a variable");
+    refused(dap, object, "Sets", "5", "not a variable");
+    // Into the method, whose frame lists the object again from the AVM.
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.step("stepIn")["reason"], "step");
+    assert_eq!(dap.frames()[0].0, "Setter:Look");
+    let top = scopes(dap, 1);
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"plain\"");
+}
+
+/// Stopped in `Setter:Look`, line 12. In the frame of a method the lists show the members of
+/// `THIS-OBJECT`: a variable of the object is set, a property is refused, and the setter has not
+/// run when the program stops again.
+pub fn a_property_of_this_object_is_never_set(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+    refused(dap, this, "Prop", "5", "property");
+    assert_eq!(
+        text(&set_ok(dap, this, "Plain", "\"changed\""), "value"),
+        "\"changed\""
+    );
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"changed\"");
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
+}
+
+/// Stopped at `setvals.p` line 36. A handle that holds an id opens as the attributes of what it
+/// names, read with `display`; a handle that holds nothing does not open; nothing sets a handle
+/// or one of its attributes, and a hover gives no tree for it.
+pub fn handles_open_as_their_attributes(dap: &mut Dap) {
+    let (locals_ref, locals) = locals_of(dap, 1);
+    let query = named(&locals, "hQuery");
+    assert!(reference(query) > 0, "{query}");
+    assert_eq!(reference(named(&locals, "hNone")), 0);
+    assert_eq!(text(named(&locals, "hNone"), "value"), "?");
+    let attributes = variables(dap, reference(query));
+    assert_eq!(text(named(&attributes, "TYPE"), "value"), "\"QUERY\"");
+    assert_eq!(text(named(&attributes, "IS-OPEN"), "value"), "yes");
+    assert_eq!(
+        text(named(&attributes, "PREPARE-STRING"), "value"),
+        "\"FOR EACH ttSet\""
+    );
+    assert_eq!(text(named(&attributes, "NUM-BUFFERS"), "value"), "1");
+    assert!(read_only(named(&attributes, "TYPE")));
+    let buffer = variables(dap, reference(named(&locals, "hBuf")));
+    assert_eq!(text(named(&buffer, "TYPE"), "value"), "\"BUFFER\"");
+    assert_eq!(text(named(&buffer, "NAME"), "value"), "\"ttSet\"");
+    assert_eq!(text(named(&buffer, "TABLE"), "value"), "\"ttSet\"");
+    assert_eq!(text(named(&buffer, "NUM-FIELDS"), "value"), "2");
+    // No method is an attribute, and no attribute is set.
+    for method in ["GET-FIRST", "QUERY-CLOSE", "GET-NEXT"] {
+        assert!(
+            attributes.iter().all(|row| row["name"] != method),
+            "{method}"
+        );
+    }
+    refused(dap, reference(query), "IS-OPEN", "no", "not a variable");
+    refused(dap, locals_ref, "hQuery", "1", "handle");
+    let hover = evaluate(dap, "hQuery");
+    assert_eq!(reference(&hover), 0, "{hover}");
 }

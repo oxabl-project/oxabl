@@ -369,7 +369,7 @@ fn members_of(machine: &Machine, id: u32, class: &str) -> String {
 }
 
 // A watched expression: its type, access and value in the selected frame.
-fn watched(
+pub(super) fn watched(
     machine: &Machine,
     ctx: Option<usize>,
     expression: &str,
@@ -410,7 +410,7 @@ fn watched(
     (ty, access, value_text(machine, &value))
 }
 
-fn field_type(machine: &Machine, ctx: usize, expression: &str) -> Option<String> {
+pub(super) fn field_type(machine: &Machine, ctx: usize, expression: &str) -> Option<String> {
     let (buffer, field) = expression.split_once('.')?;
     let source = machine.stack.get(ctx)?.source;
     let table = machine.sources[source].decls.table_of_buffer(buffer)?;

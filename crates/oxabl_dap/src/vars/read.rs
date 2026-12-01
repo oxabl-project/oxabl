@@ -9,8 +9,8 @@
 use std::collections::BTreeSet;
 
 use oxabl_debug::{
-    Client, Link, MemberKind, NamedKind, Parameter, SessionError, State, Value, Variable,
-    Watchpoint,
+    Answers, AssignKind, Client, Link, MemberKind, NamedKind, Parameter, SessionError, State,
+    Value, Variable, Watchpoint,
 };
 
 use super::Handles;
@@ -155,17 +155,9 @@ fn is_root_link(row: &Variable) -> bool {
 
 fn split_variables(rows: &[Variable]) -> (Vec<Item>, Vec<Item>) {
     let Some(start) = members_start(rows) else {
-        return (
-            rows.iter()
-                .map(|row| Item::from_variable(row, ""))
-                .collect(),
-            Vec::new(),
-        );
+        return (rows.iter().map(Item::from_local).collect(), Vec::new());
     };
-    let locals = rows[..start]
-        .iter()
-        .map(|row| Item::from_variable(row, ""))
-        .collect();
+    let locals = rows[..start].iter().map(Item::from_local).collect();
     let members = rows[start..]
         .iter()
         .filter(|row| !is_root_link(row))
@@ -250,6 +242,52 @@ impl FrameData {
                     || self
                         .parameter(name)
                         .is_some_and(|parameter| handle(&parameter.type_name))
+            }
+        }
+    }
+
+    /// Whether the name is a temp-table, or a buffer of one. A database buffer runs the write
+    /// triggers of its table when a field is assigned, so `setVariable` does not set its fields.
+    #[must_use]
+    pub fn is_temp_table(&self, name: &str) -> bool {
+        let same = |row: &NamedKind| row.name.eq_ignore_ascii_case(name);
+        self.temp_tables.iter().any(same)
+            || self
+                .buffers
+                .iter()
+                .any(|row| same(row) && row.kind.to_ascii_uppercase().contains("TEMP-TABLE"))
+    }
+
+    /// Writes the value that was set into the kept lists: a variable or parameter of the frame,
+    /// or a member of `THIS-OBJECT` for a path with that prefix.
+    pub fn note_set(&mut self, target: &str, value: &Value) {
+        const MEMBER: &str = "THIS-OBJECT:";
+        let member = target
+            .get(..MEMBER.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(MEMBER));
+        let name = if member {
+            &target[MEMBER.len()..]
+        } else {
+            target
+        };
+        let end = members_start(&self.variables).unwrap_or(self.variables.len());
+        let rows = if member {
+            &mut self.variables[end..]
+        } else {
+            &mut self.variables[..end]
+        };
+        if let Some(row) = rows
+            .iter_mut()
+            .find(|row| row.name.eq_ignore_ascii_case(name))
+        {
+            row.value = value.clone();
+        } else if !member {
+            if let Some(row) = self
+                .parameters
+                .iter_mut()
+                .find(|row| row.name.eq_ignore_ascii_case(name))
+            {
+                row.value = value.clone();
             }
         }
     }
@@ -358,7 +396,10 @@ pub fn children<L: Link>(
     let found = match expand {
         Expand::None => Ok(Children::default()),
         Expand::Buffer(name) => fields(client, name, start, limit),
-        Expand::Array { expr, element, .. } => array(client, expr, element, start, limit),
+        Expand::Array {
+            expr, element, set, ..
+        } => array(client, expr, element, *set, (start, limit)),
+        Expand::Handle(name) => handle(client, name, start, limit),
         Expand::Object { expr, depth } => object(client, expr, *depth, start, limit),
         Expand::Dataset(name) => dataset(client, watches, name, start, limit),
     };
@@ -392,15 +433,15 @@ fn array<L: Link>(
     client: &mut Client<L>,
     expression: &str,
     element: &Element,
-    start: usize,
-    limit: usize,
+    set: Option<AssignKind>,
+    (start, limit): (usize, usize),
 ) -> Result<Children, SessionError> {
     let rows = client.array(expression)?;
     let items = rows
         .iter()
         .skip(start)
         .take(limit)
-        .map(|row| Item::from_array_item(row, expression, element))
+        .map(|row| Item::from_array_item(row, expression, element, set))
         .collect();
     Ok(Children {
         items,
@@ -437,6 +478,146 @@ fn object<L: Link>(
         total,
         data_members,
     })
+}
+
+// The attributes that `display` gives for a handle of each type, as they were read on 12.8.9 from
+// a handle of that type: each gave its value and ran no program code (`docs/design/debugger.md`,
+// "Handles"). A method name with no parentheses gives no value, so no method is listed. `TYPE`
+// comes first for every type; a type that is not here shows `TYPE` and `NAME`.
+const HANDLE_TABLE: [(&str, &[(&str, &str)]); 9] = [
+    (
+        "QUERY",
+        &[
+            ("NAME", "CHARACTER"),
+            ("IS-OPEN", "LOGICAL"),
+            ("PREPARE-STRING", "CHARACTER"),
+            ("NUM-BUFFERS", "INTEGER"),
+            ("NUM-RESULTS", "INTEGER"),
+            ("CURRENT-RESULT-ROW", "INTEGER"),
+            ("QUERY-OFF-END", "LOGICAL"),
+            ("FORWARD-ONLY", "LOGICAL"),
+            ("UNIQUE-ID", "INTEGER"),
+        ],
+    ),
+    (
+        "BUFFER",
+        &[
+            ("NAME", "CHARACTER"),
+            ("TABLE", "CHARACTER"),
+            ("DBNAME", "CHARACTER"),
+            ("AVAILABLE", "LOGICAL"),
+            ("RECID", "INT64"),
+            ("ROWID", "ROWID"),
+            ("NUM-FIELDS", "INTEGER"),
+            ("RECORD-LENGTH", "INTEGER"),
+        ],
+    ),
+    (
+        "PROCEDURE",
+        &[
+            ("NAME", "CHARACTER"),
+            ("FILE-NAME", "CHARACTER"),
+            ("PERSISTENT", "LOGICAL"),
+            ("PRIVATE-DATA", "CHARACTER"),
+            ("INTERNAL-ENTRIES", "CHARACTER"),
+            ("UNIQUE-ID", "INTEGER"),
+        ],
+    ),
+    (
+        "FRAME",
+        &[
+            ("NAME", "CHARACTER"),
+            ("ROW", "DECIMAL"),
+            ("COLUMN", "DECIMAL"),
+            ("VISIBLE", "LOGICAL"),
+            ("WIDTH-CHARS", "DECIMAL"),
+        ],
+    ),
+    (
+        "TEMP-TABLE",
+        &[("NAME", "CHARACTER"), ("DEFAULT-BUFFER-HANDLE", "HANDLE")],
+    ),
+    (
+        "DATASET",
+        &[("NAME", "CHARACTER"), ("NUM-BUFFERS", "INTEGER")],
+    ),
+    (
+        "BUFFER-FIELD",
+        &[
+            ("NAME", "CHARACTER"),
+            ("DATA-TYPE", "CHARACTER"),
+            ("LABEL", "CHARACTER"),
+            ("BUFFER-VALUE", "CHARACTER"),
+        ],
+    ),
+    (
+        "PSEUDO-WIDGET",
+        &[
+            ("BATCH-MODE", "LOGICAL"),
+            ("NUMERIC-FORMAT", "CHARACTER"),
+            ("DATE-FORMAT", "CHARACTER"),
+            ("CPINTERNAL", "CHARACTER"),
+        ],
+    ),
+    ("SOCKET", &[]),
+];
+
+const HANDLE_FALLBACK: &[(&str, &str)] = &[("NAME", "CHARACTER")];
+
+fn attributes_of(type_name: &str) -> &'static [(&'static str, &'static str)] {
+    HANDLE_TABLE
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(type_name))
+        .map_or(HANDLE_FALLBACK, |(_, attributes)| attributes)
+}
+
+// The attributes of a handle that is a local variable or a parameter: `display` reads each one,
+// with no watch kept. The caller opens only a handle that is not a member of an object: a
+// property that holds a handle runs its getter when the AVM reads it.
+fn handle<L: Link>(
+    client: &mut Client<L>,
+    name: &str,
+    start: usize,
+    limit: usize,
+) -> Result<Children, SessionError> {
+    let type_expression = format!("{name}:TYPE");
+    let answers = client.displays(std::slice::from_ref(&type_expression))?;
+    let Some(Value::Text(type_name)) = answers.value_of(&type_expression).map(|row| &row.value)
+    else {
+        let text = answers.errors.first().map_or_else(
+            || format!("{name} has no value that the AVM can read"),
+            |(text, _)| text.clone(),
+        );
+        return Ok(error_children(text));
+    };
+    let type_name = type_name.clone();
+    let listed = attributes_of(&type_name);
+    let expressions: Vec<String> = listed
+        .iter()
+        .map(|(attribute, _)| format!("{name}:{attribute}"))
+        .collect();
+    let rest = client.displays(&expressions)?;
+    let mut items = vec![handle_item("TYPE", "CHARACTER", &type_expression, &answers)];
+    for ((attribute, ty), expression) in listed.iter().zip(&expressions) {
+        if rest.value_of(expression).is_some() {
+            items.push(handle_item(attribute, ty, expression, &rest));
+        }
+    }
+    let total = items.len();
+    Ok(Children {
+        items: items.into_iter().skip(start).take(limit).collect(),
+        total,
+        data_members: Vec::new(),
+    })
+}
+
+fn handle_item(attribute: &str, ty: &str, expression: &str, answers: &Answers) -> Item {
+    let value = answers
+        .value_of(expression)
+        .map_or(Value::Unknown, |row| row.value.clone());
+    let mut item = Item::typed(attribute, expression.to_string(), ty, None, &value);
+    item.read_only = true;
+    item
 }
 
 // The attributes of a dataset that the AVM reads through a watch (its buffers cannot be listed:
@@ -642,6 +823,7 @@ fn plan_item(array: Plan, index: usize) -> Plan {
             expr,
             element,
             extent,
+            ..
         } if item.kind == "data" => {
             if (1..=extent).contains(&index) {
                 Plan::ArrayItem {
@@ -797,7 +979,7 @@ pub fn array_item<L: Link>(
         .iter()
         .find(|row| usize::try_from(row.index).ok() == Some(index));
     Ok(row
-        .map(|row| Item::from_array_item(row, array, element))
+        .map(|row| Item::from_array_item(row, array, element, None))
         .ok_or_else(|| format!("{array} has no item {index} in this frame")))
 }
 
@@ -1399,5 +1581,116 @@ mod tests {
             State::Closed,
             "later answers would be about another frame than the one asked for"
         );
+    }
+
+    const STACK: &str = "STACK-IDE;\nY;5;*LOCAL*;N;/work/a.p;/work/a.p;*NO_LABEL*;/work/a.p;5;\n\n";
+
+    fn shown(expression: &str, value: &str) -> String {
+        format!("MSG_ERROR;\n     (/work/a.p:5) {expression} = {value}\n")
+    }
+
+    #[test]
+    fn a_handle_opens_as_the_attributes_of_its_type_and_the_ones_that_gave_no_value_are_left_out() {
+        let (mut client, script) = scripted::stopped();
+        script.feed(&[&shown("hQ:TYPE", "\u{12}7\"QUERY\""), STACK]);
+        script.feed(&[
+            &shown("hQ:NAME", "\u{12}2\"\""),
+            &shown("hQ:IS-OPEN", "yes"),
+            "MSG_ERROR;\nThis expression is not a valid widget reference\n",
+            STACK,
+        ]);
+        let children = handle(&mut client, "hQ", 0, 100).expect("the attributes");
+        let names: Vec<&str> = children.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["TYPE", "NAME", "IS-OPEN"]);
+        assert!(children.items.iter().all(|item| item.read_only));
+        assert_eq!(children.items[2].value, "yes");
+        let sent = script.sent();
+        assert_eq!(sent[0], "display hQ:TYPE");
+        assert!(sent.iter().all(|c| {
+            !["GET-", "QUERY-OPEN", "QUERY-CLOSE", "QUERY-PREPARE"]
+                .iter()
+                .any(|method| c.contains(method))
+        }));
+        assert!(sent.iter().all(|c| !c.starts_with("watch")));
+    }
+
+    #[test]
+    fn a_handle_with_no_type_is_the_text_of_the_avm() {
+        let (mut client, script) = scripted::stopped();
+        script.feed(&[
+            "MSG_ERROR;\nInvalid handle. Not initialized or points to a deleted object. (3135)\n",
+            STACK,
+        ]);
+        let children = handle(&mut client, "hGone", 0, 100).expect("an item");
+        assert_eq!(children.items.len(), 1);
+        assert_eq!(children.items[0].name, "error");
+        assert!(children.items[0].value.contains("3135"));
+    }
+
+    // A method name that is read as an attribute gives no value, but a name in the table that is a
+    // method would be sent for every handle that opens: no entry may name one.
+    #[test]
+    fn no_attribute_of_the_handle_table_is_a_method() {
+        let verbs = [
+            "GET-", "SET-", "ADD-", "DELETE", "CREATE", "EMPTY", "COPY", "WRITE", "READ", "FILL",
+            "SAVE", "CLEAR", "RUN", "APPLY", "CLOSE", "OPEN",
+        ];
+        for (kind, attributes) in HANDLE_TABLE {
+            for (attribute, _) in attributes {
+                assert!(
+                    verbs.iter().all(|verb| !attribute.starts_with(verb)),
+                    "{kind}:{attribute}"
+                );
+            }
+        }
+        assert_eq!(attributes_of("socket"), &[] as &[(&str, &str)]);
+        assert_eq!(attributes_of("NEW-KIND"), HANDLE_FALLBACK);
+    }
+
+    #[test]
+    fn only_a_temp_table_has_fields_that_are_set() {
+        let data = FrameData {
+            temp_tables: vec![NamedKind {
+                name: "ttA".into(),
+                kind: "TEMP-TABLE".into(),
+            }],
+            buffers: vec![
+                NamedKind {
+                    name: "bTT".into(),
+                    kind: "EXPLICIT TEMP-TABLE (for ttA)".into(),
+                },
+                NamedKind {
+                    name: "bFile".into(),
+                    kind: "EXPLICIT (for _File)".into(),
+                },
+                NamedKind {
+                    name: "_File".into(),
+                    kind: "IMPLICIT ".into(),
+                },
+            ],
+            ..FrameData::default()
+        };
+        assert!(data.is_temp_table("ttA") && data.is_temp_table("BTT"));
+        assert!(!data.is_temp_table("bFile") && !data.is_temp_table("_File"));
+        assert!(!data.is_temp_table("nosuch"));
+    }
+
+    #[test]
+    fn a_set_value_is_written_into_the_lists_of_its_frame() {
+        let [next, prev] = root_links();
+        let mut data = frame_with(vec![
+            row("iNum", "INTEGER", None, MemberKind::Variable),
+            next,
+            prev,
+            row("Tag", "CHARACTER", None, MemberKind::Variable),
+        ]);
+        data.note_set("iNum", &Value::Bare("9".into()));
+        data.note_set("THIS-OBJECT:Tag", &Value::Text("x".into()));
+        data.note_set("nosuch", &Value::Bare("1".into()));
+        assert_eq!(data.variables[0].value, Value::Bare("9".into()));
+        assert_eq!(data.variables[3].value, Value::Text("x".into()));
+        // A local and a member that share a name are told apart by the prefix.
+        data.note_set("Tag", &Value::Bare("1".into()));
+        assert_eq!(data.variables[3].value, Value::Text("x".into()));
     }
 }

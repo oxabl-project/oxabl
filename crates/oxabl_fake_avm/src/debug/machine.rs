@@ -289,6 +289,14 @@ impl Machine {
                 self.create_record(&table, ctx);
                 false
             }
+            Effect::CreateQuery { variable } => {
+                self.create_query(&variable, ctx);
+                false
+            }
+            Effect::BufferHandle { variable, table } => {
+                self.buffer_handle(&variable, &table, ctx);
+                false
+            }
             Effect::Apply { event } => self.call_trigger(&event),
             Effect::OnTrigger { event, procedure } => {
                 self.triggers
@@ -360,6 +368,10 @@ impl Machine {
         let Some((loc, elem)) = self.locate(variable, ctx) else {
             return false;
         };
+        if let Some(Val::Handle(id)) = self.read(loc, elem) {
+            self.handle_method(id, name, &values);
+            return false;
+        }
         let Some(Val::Obj(id)) = self.read(loc, elem) else {
             return false;
         };

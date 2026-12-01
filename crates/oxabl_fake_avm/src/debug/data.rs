@@ -20,6 +20,8 @@ pub struct Slot {
     pub property: bool,
     /// The slot of the same layer that the getter of this property counts its reads in.
     pub counter: Option<usize>,
+    /// The slot of the same layer that the setter of this property counts its runs in.
+    pub setter: Option<usize>,
     pub values: Vec<Val>,
     /// The mode of a parameter.
     pub mode: Option<String>,
@@ -42,6 +44,7 @@ impl Slot {
             visibility: var.visibility,
             property: var.property,
             counter: None,
+            setter: None,
             values: vec![initial_of(var); var.extent.max(1)],
             mode: None,
         }
@@ -56,6 +59,7 @@ impl Slot {
             visibility: Visibility::Public,
             property: false,
             counter: None,
+            setter: None,
             values: vec![value.unwrap_or(default); param.extent.max(1)],
             mode: Some(param.mode.clone()),
         }
@@ -116,6 +120,7 @@ pub struct World {
     // The current record of a table, by source and table index.
     pub records: HashMap<(usize, usize), Vec<Val>>,
     pub watches: Vec<String>,
+    pub handle_objs: Vec<super::handle::HandleObj>,
     // The getters that the last answer ran: (object, layer, counter slot). `settle_getters`
     // counts them once the answer is built, so a row that lists the counter shows the value
     // from before the answer, as the AVM's rows do.
@@ -470,10 +475,14 @@ impl Machine {
                 .collect();
             let mut slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
             for (slot, var) in slots.iter_mut().zip(&vars) {
-                slot.counter = var.getter_counter.as_ref().and_then(|counter| {
-                    vars.iter()
-                        .position(|other| other.name.eq_ignore_ascii_case(counter))
-                });
+                let place = |counter: &Option<String>| {
+                    counter.as_ref().and_then(|counter| {
+                        vars.iter()
+                            .position(|other| other.name.eq_ignore_ascii_case(counter))
+                    })
+                };
+                slot.counter = place(&var.getter_counter);
+                slot.setter = place(&var.setter_counter);
             }
             layers.push(Layer { class: name, slots });
         }
