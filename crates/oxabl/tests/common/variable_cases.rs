@@ -48,6 +48,17 @@ pub const SET_SHADOW_LINE: u32 = 20;
 pub const HIDE: &str = "sethide.p";
 /// `RETURN Tag.` in `SetBase:Show`.
 pub const HIDE_LINE: u32 = 6;
+/// The program with an object of `ReadDerived`, whose properties `aTag` (an array) and `oTag` (an
+/// object) have the names of private variables of its base class `ReadBase`, and whose getters
+/// count in `Gets`.
+pub const READ_HIDE: &str = "readhide.p";
+/// `MESSAGE` in `ReadBase:Show`.
+pub const READ_HIDE_LINE: u32 = 10;
+/// The program whose method `ReadShadow:Shadow` has a local array with the name of an array
+/// property of the object.
+pub const READ_SHADOW: &str = "readshadow.p";
+/// `MESSAGE` in `ReadShadow:Shadow`.
+pub const READ_SHADOW_LINE: u32 = 13;
 
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
@@ -380,10 +391,8 @@ pub fn method_frames(dap: &mut Dap) {
     assert_eq!(text(&locals[0], "name"), "cOut");
     let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Memo"), "value"), "\"holder\"");
-    assert_eq!(
-        text(named(&members, "Memo"), "evaluateName"),
-        "THIS-OBJECT:Memo"
-    );
+    // The name is the plain one: the AVM reads `THIS-OBJECT:Memo` in the class of the object.
+    assert_eq!(text(named(&members, "Memo"), "evaluateName"), "Memo");
     assert_eq!(text(named(&members, "Tag"), "value"), "\"tag\"");
     assert!(
         members
@@ -1066,4 +1075,74 @@ pub fn a_local_that_has_the_name_of_a_property_is_not_set(dap: &mut Dap) {
     let members = variables(dap, this);
     assert_eq!(text(named(&members, "Plain"), "value"), "\"later\"");
     assert_eq!(text(named(&members, "Sets"), "value"), "0");
+}
+
+/// Stopped in `ReadBase:Show`, line 10, of an object of `ReadDerived`. The derived class has the
+/// properties `aTag` (an array) and `oTag` (an object), and the base class private variables of
+/// those names. The AVM reads `THIS-OBJECT:aTag` in the class of the object: `GET-ARRAY` and
+/// `GET-CLASS-INFO` of that name ran the getters of the derived class and gave their values
+/// (observed on 12.8.9, 99 and "derived"), which the list of the frame does not show. Every read
+/// of a member uses its plain name, which is read in the class of the frame: the values are the
+/// ones of the base class and `Gets`, which the getters of the derived class count in, stays 0.
+pub fn a_member_is_read_by_its_plain_name_in_the_class_of_the_frame(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Gets"), "value"), "0");
+    // The array opens with the values of the variable of the base class.
+    let array = named(&members, "aTag");
+    assert_eq!(text(array, "type"), "INTEGER[3]");
+    assert_eq!(text(array, "evaluateName"), "aTag");
+    let items = variables_with(dap, reference(array), json!({"filter": "indexed"}));
+    assert_eq!(text(named(&items, "[1]"), "value"), "11");
+    assert_eq!(text(named(&items, "[2]"), "value"), "12");
+    // The object opens as the object of the base class.
+    let object = named(&members, "oTag");
+    assert_eq!(text(object, "evaluateName"), "oTag");
+    let fields = variables(dap, reference(object));
+    assert_eq!(text(named(&fields, "Caption"), "value"), "\"base\"");
+    // The name that a person writes in a watch or a hover reads the same.
+    assert_eq!(text(&evaluate(dap, "THIS-OBJECT:aTag[2]"), "result"), "12");
+    assert_eq!(text(&evaluate(dap, "aTag[2]"), "result"), "12");
+    let hovered = evaluate(dap, "THIS-OBJECT:oTag");
+    assert!(
+        text(&hovered, "result").starts_with("ReadInner (id "),
+        "{hovered}"
+    );
+    // The next stop lists the frame again. No getter of the derived class ran for any read.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Gets"), "value"), "0");
+}
+
+/// Stopped in `ReadShadow:Shadow`, line 13. The local array `aProp` has the name of an array
+/// property of the object, which the list shows as well. The plain name reads the local, so the
+/// local opens with its own values, and the member has no form that the AVM reads in the class of
+/// the frame: it opens as the reason, and nothing is asked.
+pub fn a_member_that_a_local_shares_its_name_with_is_not_read(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&top, "Locals"));
+    let items = variables_with(
+        dap,
+        reference(named(&locals, "aProp")),
+        json!({"filter": "indexed"}),
+    );
+    assert_eq!(text(named(&items, "[1]"), "value"), "21");
+    let members = variables(dap, reference_of(&top, "THIS-OBJECT"));
+    let member = named(&members, "aProp");
+    assert!(reference(member) > 0, "{member}");
+    let children = variables(dap, reference(member));
+    assert_eq!(children.len(), 1, "{children:?}");
+    let reason = text(&children[0], "value");
+    assert!(reason.contains("shares its name"), "{reason}");
+    // A hover or a watch of the member by the long name is refused with the reason too.
+    for expression in ["THIS-OBJECT:aProp[2]", "THIS-OBJECT:aProp"] {
+        let response = dap.request(
+            "evaluate",
+            json!({"expression": expression, "context": "hover"}),
+        );
+        assert_eq!(response["success"], false, "{expression}: {response}");
+        assert!(text(&response, "message").contains("shares its name"));
+    }
 }

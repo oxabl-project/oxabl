@@ -221,20 +221,23 @@ impl Machine {
         else {
             return;
         };
-        let Some(entry) = self
+        let Some(target) = self
             .world
             .objects
-            .get_mut(object)
-            .and_then(|object| object.layers.get_mut(layer))
+            .get(object)
+            .and_then(|object| object.layers.get(layer))
+            .and_then(|entry| entry.slots.get(slot))
+            .and_then(|slot| slot.setter)
         else {
             return;
         };
-        let Some(counter) = entry.slots.get(slot).and_then(|slot| slot.setter) else {
-            return;
-        };
-        if let Some(Val::Int(count)) = entry
-            .slots
-            .get_mut(counter)
+        let (counter_layer, counter) = target;
+        if let Some(Val::Int(count)) = self
+            .world
+            .objects
+            .get_mut(object)
+            .and_then(|object| object.layers.get_mut(counter_layer))
+            .and_then(|entry| entry.slots.get_mut(counter))
             .and_then(|slot| slot.values.first_mut())
         {
             *count += 1;

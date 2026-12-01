@@ -721,6 +721,28 @@ fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_member_is_read_by_its_plain_name_in_the_class_of_the_frame() {
+    program_case(
+        cases::READ_HIDE,
+        "ReadBase.cls",
+        cases::READ_HIDE_LINE,
+        cases::a_member_is_read_by_its_plain_name_in_the_class_of_the_frame,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_member_that_a_local_shares_its_name_with_is_not_read() {
+    program_case(
+        cases::READ_SHADOW,
+        "ReadShadow.cls",
+        cases::READ_SHADOW_LINE,
+        cases::a_member_that_a_local_shares_its_name_with_is_not_read,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_local_that_has_the_name_of_a_property_is_not_set() {
     program_case(
         cases::SETVALS,

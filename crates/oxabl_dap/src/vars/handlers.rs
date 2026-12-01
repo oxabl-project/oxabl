@@ -348,7 +348,7 @@ fn hover_opens(item: &Item) -> bool {
     match &item.expand {
         Expand::None | Expand::Buffer(_) | Expand::Dataset(_) => true,
         // A handle's attributes are asked with `display`, which a hover does not need.
-        Expand::Handle(_) => false,
+        Expand::Handle(_) | Expand::Refused(_) => false,
         Expand::Array { .. } => item.kind == "data",
         Expand::Object { .. } => false,
     }
