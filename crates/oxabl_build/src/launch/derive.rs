@@ -2,7 +2,6 @@
 
 use oxabl_workspace::RunMode;
 
-use super::Platform;
 use crate::worker::command::expand_values;
 
 const PROGRAM: &str = "{program}";
@@ -12,7 +11,6 @@ pub struct Session<'a> {
     /// The workspace root as the session sees it.
     pub root: &'a str,
     pub mode: RunMode,
-    pub platform: Platform,
     /// The procedure to start, as the runtime finds it.
     pub program: Option<&'a str>,
     pub parameters: &'a [String],
@@ -40,17 +38,9 @@ fn without_program(command: &[String]) -> Result<Vec<String>, String> {
     Ok(kept)
 }
 
-/// Whether an argument names the OpenEdge client, `_progres`.
-fn is_client(arg: &str) -> bool {
-    let name = arg.rsplit(['/', '\\']).next().unwrap_or(arg);
-    let stem = name.strip_suffix(".exe").unwrap_or(name);
-    stem.eq_ignore_ascii_case("_progres")
-}
-
 /// Sets the kind of session in `args`: `-b` for batch, none for the
-/// character client, and the graphical client in place of `_progres` for
-/// `gui`, where the platform has it.
-fn set_mode(args: &mut Vec<String>, mode: RunMode, platform: Platform) -> Result<(), String> {
+/// character client.
+fn set_mode(args: &mut Vec<String>, mode: RunMode) {
     match mode {
         RunMode::Batch => {
             if !args.iter().any(|arg| arg == "-b") {
@@ -58,24 +48,14 @@ fn set_mode(args: &mut Vec<String>, mode: RunMode, platform: Platform) -> Result
             }
         }
         RunMode::Character => args.retain(|arg| arg != "-b"),
-        RunMode::Gui => {
-            if platform != Platform::Windows {
-                return Err("mode \"gui\" needs the graphical client (prowin), which this platform does not have; use \"character\" or \"batch\"".to_string());
-            }
-            args.retain(|arg| arg != "-b");
-            let client = args.iter_mut().find(|arg| is_client(arg)).ok_or(
-                "mode \"gui\" needs `_progres` in the command, to put `prowin` in its place",
-            )?;
-            *client = client.replace("_progres", "prowin");
-        }
     }
-    Ok(())
 }
 
 impl Session<'_> {
     /// The session command made from the worker command `base`: no worker
     /// program, the kind of session, `-p <program>` and the extra parameters.
-    pub fn command_from(&self, base: &[String]) -> Result<Vec<String>, String> {
+    /// With it, the place of the program name in the command.
+    pub fn command_from(&self, base: &[String]) -> Result<(Vec<String>, Vec<usize>), String> {
         let stripped = without_program(base)?;
         let values = [
             ("root", self.root.to_string()),
@@ -83,13 +63,15 @@ impl Session<'_> {
             ("build", "run".to_string()),
         ];
         let mut args = expand_values(&stripped, &values)?;
-        set_mode(&mut args, self.mode, self.platform)?;
+        set_mode(&mut args, self.mode);
+        let mut program_at = Vec::new();
         if let Some(program) = self.program {
             args.push("-p".to_string());
+            program_at.push(args.len());
             args.push(program.to_string());
         }
         args.extend(self.parameters.iter().cloned());
-        Ok(args)
+        Ok((args, program_at))
     }
 }
 
@@ -101,30 +83,24 @@ mod tests {
         text.split(' ').map(str::to_string).collect()
     }
 
-    fn made(
-        base: &str,
-        mode: RunMode,
-        platform: Platform,
-        program: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    fn made(base: &str, mode: RunMode, program: Option<&str>) -> Result<Vec<String>, String> {
         let parameters = words("-param demo");
         let session = Session {
             root: "/w",
             mode,
-            platform,
             program,
             parameters: match mode {
                 RunMode::Character => &parameters,
                 _ => &[],
             },
         };
-        session.command_from(&words(base))
+        session.command_from(&words(base)).map(|(args, _)| args)
     }
 
     #[test]
     fn the_worker_program_pair_is_taken_out_and_the_program_added() {
         let base = "docker exec -i -w {root} dev _progres -b -q -pf /w/b.pf -p {program}";
-        let got = made(base, RunMode::Batch, Platform::Unix, Some("a.p")).unwrap();
+        let got = made(base, RunMode::Batch, Some("a.p")).unwrap();
         assert_eq!(
             got,
             words("docker exec -i -w /w dev _progres -b -q -pf /w/b.pf -p a.p")
@@ -133,12 +109,7 @@ mod tests {
 
     #[test]
     fn a_bare_worker_program_is_taken_out_alone() {
-        let got = made(
-            "fake {program} --env e.json",
-            RunMode::Batch,
-            Platform::Unix,
-            Some("a.p"),
-        );
+        let got = made("fake {program} --env e.json", RunMode::Batch, Some("a.p"));
         assert_eq!(got.unwrap(), words("fake --env e.json -b -p a.p"));
     }
 
@@ -147,36 +118,36 @@ mod tests {
         let got = made(
             "_progres -b -q -p {program}",
             RunMode::Character,
-            Platform::Unix,
             Some("a.p"),
         );
         assert_eq!(got.unwrap(), words("_progres -q -p a.p -param demo"));
     }
 
     #[test]
-    fn the_graphical_client_exists_on_windows_only() {
-        let base = "C:\\dlc\\bin\\_progres.exe -b -p {program}";
-        let unix = made(base, RunMode::Gui, Platform::Unix, Some("a.p"));
-        assert!(unix.unwrap_err().contains("prowin"));
-        let windows = made(base, RunMode::Gui, Platform::Windows, Some("a.p"));
-        assert_eq!(windows.unwrap(), words("C:\\dlc\\bin\\prowin.exe -p a.p"));
+    fn the_place_of_the_program_is_the_word_this_command_added() {
+        let session = Session {
+            root: "/w",
+            mode: RunMode::Batch,
+            program: Some("a.p"),
+            parameters: &["a.p".to_string()],
+        };
+        let (args, at) = session
+            .command_from(&words("_progres -p {program}"))
+            .unwrap();
+        assert_eq!(args, words("_progres -b -p a.p a.p"));
+        assert_eq!(at, [3]);
     }
 
     #[test]
     fn a_program_inside_a_longer_argument_is_refused() {
-        let got = made(
-            "_progres -p={program}",
-            RunMode::Batch,
-            Platform::Unix,
-            None,
-        );
+        let got = made("_progres -p={program}", RunMode::Batch, None);
         assert!(got.unwrap_err().contains("set [run].command"));
     }
 
     #[test]
     fn a_worker_placeholder_has_a_value() {
         let base = "_progres -pf /w/pf-{worker}-{build}.pf -p {program}";
-        let got = made(base, RunMode::Batch, Platform::Unix, None).unwrap();
+        let got = made(base, RunMode::Batch, None).unwrap();
         assert_eq!(got, words("_progres -pf /w/pf-1-run.pf -b"));
     }
 }

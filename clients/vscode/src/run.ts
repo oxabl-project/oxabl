@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 
 import { readLaunch } from "./cli";
 import { Once, type Memory } from "./once";
-import { approvalKey, approvalText, commandLine, findProjectRoot, notRunnable, runArgs, terminalOptions, type Launch } from "./runModel";
+import { approvalKey, approvalText, commandLine, findProjectRoot, hashFiles, notRunnable, runArgs, terminalOptions, type Launch } from "./runModel";
 
 /** What the commands need from the extension. */
 export interface RunDeps {
@@ -13,13 +13,17 @@ export interface RunDeps {
   binary(): string | undefined;
   /** What the workspace remembers between two windows. */
   memory: Memory;
+  /**
+   * Resolves when the build of the project in `root` has nothing running or wanted, so the
+   * run finds the r-code of what is on disk. `false` when the person cancelled the wait.
+   */
+  settled(root: string): Promise<boolean>;
 }
 
 /** The tools that a command opens, by the name that `oxabl run --tool` takes. */
 export const TOOLS = {
   dictionary: "Data Dictionary",
   editor: "Procedure Editor",
-  appbuilder: "AppBuilder",
   proenv: "ProEnv",
 } as const;
 
@@ -71,6 +75,14 @@ export class Runner {
     await this.start(await this.pickRoot(), undefined, "startup procedure");
   }
 
+  /** Command `oxabl.clearRunApprovals`: the next run of each command asks again. */
+  async clearApprovals(): Promise<void> {
+    const count = await this.approvals.forget();
+    void vscode.window.showInformationMessage(
+      count === 0 ? "oxabl: no run command was approved." : `oxabl: forgot ${count} approved run ${count === 1 ? "command" : "commands"}. Each asks again before it runs.`,
+    );
+  }
+
   /** The commands that open a tool. */
   async openTool(tool: ToolName): Promise<void> {
     if (!(await this.trusted())) {
@@ -115,6 +127,9 @@ export class Runner {
       void vscode.window.showErrorMessage('oxabl: the CLI is not installed. Run "oxabl: Install or Update the CLI" first.');
       return;
     }
+    if (!(await this.deps.settled(root))) {
+      return;
+    }
     const { launch, error } = await readLaunch(binary, runArgs(root, this.extraArgs(), what));
     if (!launch) {
       this.deps.log.warn(`oxabl run: ${error}`);
@@ -124,6 +139,10 @@ export class Runner {
     if (!(await this.approved(root, launch))) {
       return;
     }
+    for (const warning of launch.warnings) {
+      this.deps.log.warn(`oxabl run: ${warning}`);
+      void vscode.window.showWarningMessage(`oxabl: ${warning}`);
+    }
     this.deps.log.info(`oxabl run: ${commandLine(launch)}`);
     const terminal = vscode.window.createTerminal(terminalOptions(launch, `oxabl: ${title}`));
     terminal.show();
@@ -131,7 +150,7 @@ export class Runner {
 
   /** The first run of a command asks; the answer holds until the command changes. */
   private async approved(root: string, launch: Launch): Promise<boolean> {
-    const key = approvalKey(launch);
+    const key = approvalKey(launch, await hashFiles(launch.parameterFiles));
     if (this.approvals.shown(root, key)) {
       return true;
     }

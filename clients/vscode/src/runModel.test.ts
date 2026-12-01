@@ -1,4 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,6 +9,7 @@ import {
   approvalText,
   commandLine,
   findProjectRoot,
+  hashFiles,
   launchError,
   notRunnable,
   overlayArgs,
@@ -15,6 +19,12 @@ import {
   type Launch,
 } from "./runModel";
 
+/** The JSON of `oxabl run --print-command --json` for a launch. */
+function document(value: Launch): string {
+  const { programAt, parameterFiles, ...rest } = value;
+  return JSON.stringify({ ...rest, program_at: programAt, parameter_files: parameterFiles }) + "\n";
+}
+
 const launch: Launch = {
   command: ["_progres", "-b", "-pf", "/w/my dir/db.pf", "-p", "a.p"],
   env: { PROPATH: "/w/build/r:/w/src", TERM: "dumb" },
@@ -23,16 +33,26 @@ const launch: Launch = {
   program: "a.p",
   tool: null,
   propath: ["/w/build/r", "/w/src"],
+  programAt: [5],
+  parameterFiles: ["/w/my dir/db.pf"],
+  warnings: [],
 };
 
 describe("parseLaunch", () => {
   it("reads the document of oxabl run --print-command --json", () => {
-    expect(parseLaunch(JSON.stringify(launch) + "\n")).toEqual(launch);
+    expect(parseLaunch(document(launch))).toEqual(launch);
   });
 
   it("keeps a missing program and tool as null", () => {
     const { program: _program, tool: _tool, ...rest } = launch;
     expect(parseLaunch(JSON.stringify(rest))).toMatchObject({ program: null, tool: null });
+  });
+
+  it("reads the places of the program, the parameter files and the warnings, and has none of them for an older binary", () => {
+    const text = JSON.stringify({ ...launch, program_at: [5, 7], parameter_files: ["/w/a.pf"], warnings: ["stale"] });
+    expect(parseLaunch(text)).toMatchObject({ programAt: [5, 7], parameterFiles: ["/w/a.pf"], warnings: ["stale"] });
+    const { programAt: _at, parameterFiles: _files, warnings: _warnings, ...old } = launch;
+    expect(parseLaunch(JSON.stringify(old))).toMatchObject({ programAt: [], parameterFiles: [], warnings: [] });
   });
 
   it("refuses any other shape", () => {
@@ -64,6 +84,69 @@ describe("approvalKey", () => {
     expect(approvalKey({ ...launch, env: { ...launch.env, LD_PRELOAD: "/x.so" } })).not.toBe(approvalKey(launch));
     expect(approvalKey({ ...launch, cwd: "/elsewhere" })).not.toBe(approvalKey(launch));
     expect(approvalKey({ ...launch, command: [...launch.command, "-extra"] })).not.toBe(approvalKey(launch));
+  });
+
+  it("hides the program only where oxabl run put it", () => {
+    // `[run].command = ["{program}", ...]`: the program is the executable. A new startup is a new command.
+    const asProgram = { ...launch, command: ["start-a.sh", "-x"], program: "start-a.sh", programAt: [] };
+    expect(approvalKey({ ...asProgram, command: ["start-b.sh", "-x"], program: "start-b.sh" })).not.toBe(approvalKey(asProgram));
+    // `["bash", "-lc", "_progres -p {program}"]`: the name is inside a shell word, which is part of the command.
+    const inShell = { ...launch, command: ["bash", "-lc", "_progres -p a.p"], program: "a.p", programAt: [] };
+    expect(approvalKey({ ...inShell, command: ["bash", "-lc", "_progres -p b.p"], program: "b.p" })).not.toBe(approvalKey(inShell));
+    // A word that equals the program name but is not where the command put it stays in the key.
+    const same = { ...launch, command: ["_progres", "-p", "a.p", "a.p"], programAt: [2] };
+    expect(approvalKey({ ...same, command: ["_progres", "-p", "b.p", "a.p"], program: "b.p" })).toBe(approvalKey(same));
+    expect(approvalKey({ ...same, command: ["_progres", "-p", "a.p", "b.p"] })).not.toBe(approvalKey(same));
+  });
+
+  it("never hides the program word", () => {
+    const first = { ...launch, command: ["a.p", "-x"], program: "a.p", programAt: [0] };
+    expect(approvalKey({ ...first, command: ["b.p", "-x"], program: "b.p" })).not.toBe(approvalKey(first));
+  });
+
+  it("changes with the content of a parameter file", () => {
+    expect(approvalKey(launch, ["aa"])).not.toBe(approvalKey(launch, ["bb"]));
+    expect(approvalKey(launch, ["aa"])).toBe(approvalKey(launch, ["aa"]));
+  });
+});
+
+describe("hashFiles", () => {
+  it("hashes the content, so another content is another hash, and names a file that cannot be read", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-run-"));
+    try {
+      const file = path.join(dir, "a.pf");
+      fs.writeFileSync(file, "-db one");
+      const [one] = await hashFiles([file]);
+      fs.writeFileSync(file, "-db two");
+      const [two, missing] = await hashFiles([file, path.join(dir, "none.pf")]);
+      expect(one).toMatch(/^[0-9a-f]{64}$/);
+      expect(two).not.toBe(one);
+      expect(missing).toBe("unreadable");
+    } finally {
+      fs.rmSync(dir, { recursive: true });
+    }
+  });
+});
+
+describe("control and direction characters", () => {
+  const tricky = { ...launch, env: { TERM: "dumb", NOTE: "a\nb\u001b[2Jc\u202ed" }, command: ["x", "line\none", "it's\ttab", "\u2066z"] };
+
+  it("are written out in the command line, in the quoting that a shell reads", () => {
+    const line = commandLine(tricky);
+    expect(line).toBe("TERM=dumb NOTE=$'a\\nb\\x1b[2Jc\\u202ed' x $'line\\none' $'it\\'s\\ttab' $'\\u2066z'");
+    expect(line).not.toMatch(/[\u0000-\u001f\u202e\u2066]/);
+  });
+
+  it("are written out in the question, also in the directory and the root", () => {
+    const { detail } = approvalText("/w\u202e/x\n", { ...tricky, cwd: "/w\u001b[2J" });
+    expect(detail).not.toMatch(/[\u001b\u202e\u2066]/);
+    expect(detail.split("\n").length).toBe(3);
+    expect(detail).toContain("/w\\x1b[2J");
+    expect(detail).toContain("/w\\u202e/x\\n");
+  });
+
+  it("leave ordinary text, also non-ASCII, as it was", () => {
+    expect(commandLine({ ...launch, env: {}, command: ["x", "café ü"] })).toBe("x 'café ü'");
   });
 });
 

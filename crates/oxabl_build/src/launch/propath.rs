@@ -78,12 +78,56 @@ impl Search {
     /// The entries as the session sees them: a path below the host root is
     /// below `worker_root` (empty: the same root).
     pub fn entries(&self, worker_root: &str) -> Vec<String> {
-        let moved = |entry: &String| match (worker_root, Path::new(entry).strip_prefix(&self.root))
-        {
-            ("", _) | (_, Err(_)) => entry.clone(),
+        self.host
+            .iter()
+            .map(|entry| self.for_session(entry, worker_root))
+            .collect()
+    }
+
+    /// `path` as the session sees it: below `worker_root` when it is below the
+    /// host root (empty `worker_root`: the same root).
+    pub fn for_session(&self, path: &str, worker_root: &str) -> String {
+        match (worker_root, Path::new(path).strip_prefix(&self.root)) {
+            ("", _) | (_, Err(_)) => path.to_string(),
             (worker_root, Ok(rest)) => text(&Path::new(worker_root).join(rest)),
+        }
+    }
+
+    /// The r-code that the runtime would run in place of the source of
+    /// `name`, when it is older than that source. The runtime takes `x.r` in
+    /// place of `x.p` in the first entry that has either. `source` is the file
+    /// the person named; a name on the PROPATH has the first file an entry
+    /// holds.
+    pub fn stale_rcode(&self, name: &str, source: Option<&Path>) -> Option<Stale> {
+        let rcode_name = Path::new(name).with_extension("r");
+        let entries: Vec<PathBuf> = match rcode_name.is_absolute() {
+            true => vec![PathBuf::new()],
+            false => self.host.iter().map(PathBuf::from).collect(),
         };
-        self.host.iter().map(moved).collect()
+        let mut rcode = None;
+        for entry in &entries {
+            let candidate = entry.join(&rcode_name);
+            if candidate.is_file() {
+                rcode = Some(candidate);
+                break;
+            }
+            if entry.join(name).is_file() {
+                return None;
+            }
+        }
+        let rcode = rcode?;
+        let source = source.map(Path::to_path_buf).or_else(|| {
+            entries
+                .iter()
+                .map(|entry| entry.join(name))
+                .find(|candidate| candidate.is_file())
+        })?;
+        let modified = |file: &Path| {
+            std::fs::metadata(file)
+                .and_then(|meta| meta.modified())
+                .ok()
+        };
+        (modified(&rcode)? < modified(&source)?).then_some(Stale { rcode, source })
     }
 
     /// The name of the program for the runtime: its path below the first
@@ -98,6 +142,24 @@ impl Search {
             .iter()
             .find_map(|entry| file.strip_prefix(entry).ok());
         text(below.unwrap_or(file))
+    }
+}
+
+/// A source that is newer than the r-code that the runtime runs for it.
+pub struct Stale {
+    pub rcode: PathBuf,
+    pub source: PathBuf,
+}
+
+impl Stale {
+    /// The warning, with the paths below `root` written relative to it.
+    pub fn warning(&self, root: &Path) -> String {
+        let shown = |path: &Path| text(path.strip_prefix(root).unwrap_or(path));
+        format!(
+            "{} is older than its source {}, and the session runs the r-code. Run `oxabl build` first.",
+            shown(&self.rcode),
+            shown(&self.source)
+        )
     }
 }
 
@@ -143,5 +205,13 @@ mod tests {
         };
         assert_eq!(search.entries("/work"), ["/work/src", "/opt/dlc"]);
         assert_eq!(search.entries(""), ["/home/me/w/src", "/opt/dlc"]);
+        assert_eq!(
+            search.for_session("/home/me/w/src/a.p", "/work"),
+            "/work/src/a.p"
+        );
+        assert_eq!(
+            search.for_session("/home/me/other/a.p", "/work"),
+            "/home/me/other/a.p"
+        );
     }
 }

@@ -23,31 +23,11 @@ use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::worker::command::expand_values;
 
-/// The kind of system that the session starts on. It decides which clients
-/// exist: Windows has the graphical client and tools, a Unix system the
-/// character client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Platform {
-    Unix,
-    Windows,
-}
+/// The separator of the entries of a PROPATH.
+const SEPARATOR: &str = ":";
 
-impl Platform {
-    pub fn current() -> Self {
-        match cfg!(windows) {
-            true => Platform::Windows,
-            false => Platform::Unix,
-        }
-    }
-
-    /// The separator of the entries of a PROPATH.
-    fn separator(self) -> char {
-        match self {
-            Platform::Unix => ':',
-            Platform::Windows => ';',
-        }
-    }
-}
+/// The placeholders of `[run].command`.
+pub const RUN_PLACEHOLDERS: [&str; 3] = ["root", "propath", "program"];
 
 /// What the process that runs `oxabl run` knows about OpenEdge.
 #[derive(Debug, Clone, Default)]
@@ -98,7 +78,6 @@ pub struct Request<'a> {
     pub target: Target<'a>,
     /// Overrides `[run].mode` for a program.
     pub mode: Option<RunMode>,
-    pub platform: Platform,
     pub environment: &'a Environment,
 }
 
@@ -118,12 +97,21 @@ pub struct Launch {
     pub tool: Option<Tool>,
     /// The runtime PROPATH, in search order, as the session sees it.
     pub propath: Vec<String>,
+    /// The places in `command` where the program name is, as this command
+    /// put it there. A name anywhere else is part of the command.
+    pub program_at: Vec<usize>,
+    /// The files that `-pf` names in `command`, as paths on this host. The
+    /// session reads them, so what they hold is part of what runs.
+    pub parameter_files: Vec<PathBuf>,
+    /// What a person should know before the session starts.
+    pub warnings: Vec<String>,
 }
 
 /// The command of the session that `request` asks for, in `workspace`.
 pub fn resolve(workspace: &BuildWorkspace, request: &Request<'_>) -> Result<Launch, BuildError> {
     let settings = &workspace.settings;
     let workers = &workspace.config.build.workers;
+    let worker_root = workers.root.as_deref().unwrap_or("");
     let mut env = workers.env.clone();
     if let Target::Tool(tool) = request.target
         && let Some(launch) = tools::standalone(tool, request, workspace, &env)?
@@ -143,14 +131,28 @@ pub fn resolve(workspace: &BuildWorkspace, request: &Request<'_>) -> Result<Laun
         .unwrap_or(&settings.root);
     let tail = env_propath(&env, request);
     let search = propath::Search::new(workspace, request, base, &tail);
-    let program = startup
+    let host_name = startup
         .as_deref()
         .map(|text| search.name(text, located.as_deref()));
-    let entries = search.entries(workers.root.as_deref().unwrap_or(""));
-    let command = command(workspace, request, program.as_deref(), mode, &entries)?;
-    let separator = request.platform.separator().to_string();
-    env.insert("PROPATH".to_string(), entries.join(&separator));
-    install::check(&command, &env, request.environment, &settings.root)?;
+    let program = host_name
+        .as_deref()
+        .map(|name| search.for_session(name, worker_root));
+    let entries = search.entries(worker_root);
+    let (mut command, program_at) =
+        command(workspace, request, program.as_deref(), mode, &entries)?;
+    if entries.is_empty() {
+        env.remove("PROPATH");
+    } else {
+        env.insert("PROPATH".to_string(), entries.join(SEPARATOR));
+    }
+    install::check(&mut command, &env, request.environment, &settings.root)?;
+    let warnings = host_name
+        .as_deref()
+        .and_then(|name| search.stale_rcode(name, located.as_deref()))
+        .map(|stale| stale.warning(&settings.root))
+        .into_iter()
+        .collect();
+    let parameter_files = parameter_files(&command, &settings.root, worker_root);
 
     Ok(Launch {
         command,
@@ -160,7 +162,26 @@ pub fn resolve(workspace: &BuildWorkspace, request: &Request<'_>) -> Result<Laun
         program,
         tool: tool_of(request),
         propath: entries,
+        program_at,
+        parameter_files,
+        warnings,
     })
+}
+
+/// The files that `-pf` names, on this host: a path below the worker root is
+/// below the host root, a relative one is read from the root.
+fn parameter_files(command: &[String], root: &Path, worker_root: &str) -> Vec<PathBuf> {
+    command
+        .windows(2)
+        .filter(|pair| pair[0] == "-pf")
+        .map(|pair| {
+            let named = Path::new(&pair[1]);
+            match (worker_root, named.strip_prefix(worker_root)) {
+                ("", _) | (_, Err(_)) => root.join(named),
+                (_, Ok(rest)) => root.join(rest),
+            }
+        })
+        .collect()
 }
 
 fn tool_of(request: &Request<'_>) -> Option<Tool> {
@@ -180,7 +201,7 @@ fn is_class(file: &Path) -> bool {
 fn env_propath(env: &BTreeMap<String, String>, request: &Request<'_>) -> Vec<String> {
     match env.get("PROPATH") {
         Some(text) => text
-            .split(request.platform.separator())
+            .split(SEPARATOR)
             .filter(|entry| !entry.is_empty())
             .map(str::to_string)
             .collect(),
@@ -197,7 +218,7 @@ fn startup_and_mode(
     let run = &workspace.config.run;
     match request.target {
         Target::Tool(tool) => {
-            let (program, mode) = tools::program(tool, request.platform)?;
+            let (program, mode) = tools::program(tool)?;
             Ok((Some(program.to_string()), mode))
         }
         Target::Program(named) => {
@@ -214,15 +235,17 @@ fn startup_and_mode(
     }
 }
 
-/// The argument list: `[run].command` with its placeholders, or the worker
-/// command made into a session.
+/// The argument list, and where the program name is in it: `[run].command`
+/// with its placeholders, or the worker command made into a session. In
+/// `[run].command` the name is hidden only where a word is exactly
+/// `{program}`, and never in the program word or in the text of a shell.
 fn command(
     workspace: &BuildWorkspace,
     request: &Request<'_>,
     program: Option<&str>,
     mode: RunMode,
     entries: &[String],
-) -> Result<Vec<String>, BuildError> {
+) -> Result<(Vec<String>, Vec<usize>), BuildError> {
     let run = &workspace.config.run;
     let workers = &workspace.config.build.workers;
     let root = workers
@@ -232,14 +255,17 @@ fn command(
     if !run.command.is_empty() {
         let values = [
             ("root", root),
-            (
-                "propath",
-                entries.join(&request.platform.separator().to_string()),
-            ),
+            ("propath", entries.join(SEPARATOR)),
             ("program", program.unwrap_or_default().to_string()),
         ];
-        return expand_values(&run.command, &values)
-            .map_err(|error| BuildError::Usage(format!("[run].command: {error}")));
+        let words = expand_values(&run.command, &values)
+            .map_err(|error| BuildError::Usage(format!("[run].command: {error}")))?;
+        let at = (1..run.command.len())
+            .filter(|&index| {
+                run.command[index] == "{program}" && !is_shell_text_flag(&run.command[index - 1])
+            })
+            .collect();
+        return Ok((words, at));
     }
     let base = match workers.command.is_empty() {
         true => vec![install::default_program(request.environment)],
@@ -248,11 +274,17 @@ fn command(
     let session = derive::Session {
         root: &root,
         mode,
-        platform: request.platform,
         program,
         parameters: &run.parameters,
     };
     session
         .command_from(&base)
         .map_err(|error| BuildError::Usage(format!("[build.workers].command: {error}")))
+}
+
+/// Whether a word is the option of a shell that takes a command text (`-c`,
+/// `-lc`, `-ec`): the next word is run as shell code.
+fn is_shell_text_flag(word: &str) -> bool {
+    word.strip_prefix('-')
+        .is_some_and(|rest| rest.ends_with('c') && rest.chars().all(|c| c.is_ascii_alphabetic()))
 }

@@ -23,38 +23,55 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// The directories to search for a bare program name: the PATH of the
-/// session, then the `bin` of the installation.
-fn search_dirs(env: &BTreeMap<String, String>, environment: &Environment) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = match env.get("PATH") {
+/// The directories of the `PATH` that the session has.
+fn path_dirs(env: &BTreeMap<String, String>, environment: &Environment) -> Vec<PathBuf> {
+    match env.get("PATH") {
         Some(path) => std::env::split_paths(path).collect(),
         None => environment.path.clone(),
-    };
-    if let Some(dlc) = &environment.dlc {
-        dirs.push(dlc.join("bin"));
-    }
-    dirs
-}
-
-/// Whether `program` can be started: a path that is an executable file, or a
-/// name that one of `dirs` holds.
-fn found(program: &str, dirs: &[PathBuf], root: &Path) -> bool {
-    match program.contains('/') {
-        true => is_executable(&root.join(program)),
-        false => dirs.iter().any(|dir| is_executable(&dir.join(program))),
     }
 }
 
-/// One clear error when the program of `command` is not there.
+/// Where `program` is, for a start that looks in the `PATH` only: `None` when
+/// the `PATH` finds it (or the program is a path that is there); else the
+/// absolute path in `$DLC/bin` when that holds it. `Err` when it is nowhere.
+fn locate(
+    program: &str,
+    env: &BTreeMap<String, String>,
+    environment: &Environment,
+    root: &Path,
+) -> Result<Option<PathBuf>, ()> {
+    if program.contains('/') {
+        return is_executable(&root.join(program)).then_some(None).ok_or(());
+    }
+    if path_dirs(env, environment)
+        .iter()
+        .any(|dir| is_executable(&dir.join(program)))
+    {
+        return Ok(None);
+    }
+    environment
+        .dlc
+        .iter()
+        .map(|dlc| dlc.join("bin").join(program))
+        .find(|candidate| is_executable(candidate))
+        .map(Some)
+        .ok_or(())
+}
+
+/// One clear error when the program of `command` is not there. A bare name
+/// that only `$DLC/bin` holds becomes its absolute path, so the command that
+/// is shown is the command that starts.
 pub fn check(
-    command: &[String],
+    command: &mut [String],
     env: &BTreeMap<String, String>,
     environment: &Environment,
     root: &Path,
 ) -> Result<(), BuildError> {
     let program = command.first().map(String::as_str).unwrap_or_default();
-    let dirs = search_dirs(env, environment);
-    if found(program, &dirs, root) {
+    if let Ok(found) = locate(program, env, environment, root) {
+        if let Some(path) = found {
+            command[0] = path.to_string_lossy().into_owned();
+        }
         return Ok(());
     }
     let place = match &environment.dlc {

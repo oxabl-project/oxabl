@@ -7,7 +7,7 @@ use std::process::{Command, ExitCode};
 
 use oxabl_build::config::{BuildWorkspace, Overlay, OverlayOrigin};
 use oxabl_build::error::BuildError;
-use oxabl_build::launch::{Environment, Launch, Platform, Request, Target, Tool, resolve};
+use oxabl_build::launch::{Environment, Launch, Request, Target, Tool, resolve};
 use oxabl_workspace::RunMode;
 use serde_json::json;
 
@@ -47,20 +47,67 @@ fn parse_mode(name: Option<&str>) -> Result<Option<RunMode>, BuildError> {
         None => Ok(None),
         Some("batch") => Ok(Some(RunMode::Batch)),
         Some("character") => Ok(Some(RunMode::Character)),
-        Some("gui") => Ok(Some(RunMode::Gui)),
         Some(other) => Err(BuildError::Usage(format!("unknown mode `{other}`"))),
     }
 }
 
-/// One word of a shell command line, quoted when it needs it.
+/// A character that a person cannot see as what it is: a control character,
+/// a zero-width or direction mark.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// `word` as the text of a `$'...'` string, with each hidden character
+/// written out.
+fn escaped(word: &str) -> String {
+    let mut out = String::new();
+    for c in word.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if !is_hidden(c) => out.push(c),
+            c if (c as u32) < 0x80 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c => out.push_str(&format!("\\u{:04x}", c as u32)),
+        }
+    }
+    out
+}
+
+/// One word of a shell command line, quoted when it needs it. A hidden
+/// character is written out, so the line shows what runs.
 fn shell_word(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
-    match plain {
-        true => word.to_string(),
-        false => format!("'{}'", word.replace('\'', "'\\''")),
+    match (plain, word.chars().any(is_hidden)) {
+        (true, _) => word.to_string(),
+        (false, true) => format!("$'{}'", escaped(word)),
+        (false, false) => format!("'{}'", word.replace('\'', "'\\''")),
+    }
+}
+
+/// `NAME=value` for the environment of the command.
+fn env_word(name: &str, value: &str) -> String {
+    let valid = name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    match valid {
+        true => format!("{name}={}", shell_word(value)),
+        false => shell_word(&format!("{name}={value}")),
     }
 }
 
@@ -70,7 +117,7 @@ fn render_text(launch: &Launch) -> String {
     let mut words: Vec<String> = launch
         .env
         .iter()
-        .map(|(name, value)| format!("{name}={}", shell_word(value)))
+        .map(|(name, value)| env_word(name, value))
         .collect();
     words.extend(launch.command.iter().map(|word| shell_word(word)));
     format!("{}\n", words.join(" "))
@@ -85,6 +132,9 @@ fn render_json(launch: &Launch) -> String {
         "program": launch.program,
         "tool": launch.tool.map(Tool::name),
         "propath": launch.propath,
+        "program_at": launch.program_at,
+        "parameter_files": launch.parameter_files,
+        "warnings": launch.warnings,
     });
     format!("{document}\n")
 }
@@ -136,13 +186,15 @@ pub fn run(options: Options<'_>) -> ExitCode {
     let request = Request {
         target,
         mode,
-        platform: Platform::current(),
         environment: &environment,
     };
     let launch = match resolve(&workspace, &request) {
         Ok(launch) => launch,
         Err(error) => return fail(&error),
     };
+    for warning in &launch.warnings {
+        eprintln!("warning: {warning}");
+    }
     if !print_command {
         return start(&launch);
     }

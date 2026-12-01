@@ -113,6 +113,6 @@ oxabl run --print-command --tool dictionary
 oxabl run --mode character src/orders/post.p
 ```
 
-- `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool` and `propath`. Use it to see what a run would do.
-- `--tool dictionary|editor|appbuilder|proenv` opens an OpenEdge tool. On Linux the AppBuilder is refused (exit 2): it is a graphical tool.
-- `mode = "gui"` needs `prowin`, which only Windows has. `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).
+- `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool`, `propath`, `program_at`, `parameter_files` and `warnings`. Use it to see what a run would do. A warning says that the r-code which the PROPATH reaches first is older than its source: run `oxabl build` first.
+- `--tool dictionary|editor|proenv` opens an OpenEdge tool. The graphical client (`gui` mode) and the AppBuilder are not available.
+- `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).

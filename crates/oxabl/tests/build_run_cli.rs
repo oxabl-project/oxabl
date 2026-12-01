@@ -210,23 +210,28 @@ fn a_run_without_a_program_or_with_a_class_says_what_is_wrong() {
 }
 
 #[test]
-fn the_graphical_client_and_the_appbuilder_are_refused_on_this_platform() {
+fn the_graphical_client_and_the_appbuilder_are_not_available() {
     let workspace = project("");
     let gui = run(oxabl(
         &workspace,
         &["--mode", "gui", "--print-command", "a.p"],
     ));
     assert_eq!(gui.status.code(), Some(2));
-    assert!(stderr(&gui).contains("prowin"), "{}", stderr(&gui));
+    assert!(stderr(&gui).contains("batch"), "{}", stderr(&gui));
     let builder = run(oxabl(
         &workspace,
         &["--tool", "appbuilder", "--print-command"],
     ));
     assert_eq!(builder.status.code(), Some(2));
+    assert!(stderr(&builder).contains("proenv"), "{}", stderr(&builder));
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write("oxabl.toml", &format!("{config}\n[run]\nmode = \"gui\"\n"));
+    let configured = run(oxabl(&workspace, &["--print-command", "a.p"]));
+    assert_eq!(configured.status.code(), Some(2));
     assert!(
-        stderr(&builder).contains("AppBuilder"),
+        stderr(&configured).contains("gui"),
         "{}",
-        stderr(&builder)
+        stderr(&configured)
     );
 }
 
@@ -356,4 +361,209 @@ fn the_installation_directory_is_named_when_it_lacks_the_client() {
         "{}",
         stderr(&output)
     );
+}
+
+/// A project whose worker command is `command` (a TOML array), with `extra`
+/// after it.
+fn with_command(command: &str, extra: &str) -> Workspace {
+    let workspace = Workspace::bare();
+    workspace.write(
+        "oxabl.toml",
+        &format!(
+            "[workspace]\nname = \"bare\"\n\n[workspace.sources]\ndirectories = [\"src\"]\n\n[build.workers]\ncommand = {command}\n\n{extra}\n"
+        ),
+    );
+    workspace.write("src/a.p", "");
+    workspace
+}
+
+#[test]
+fn a_bare_name_that_only_the_installation_holds_is_started_by_its_path() {
+    let workspace = with_command(
+        "[\"_progres\", \"-b\", \"-p\", \"{program}\"]",
+        "[run]\nstartup = \"a.p\"\n",
+    );
+    let dlc = installation(&workspace);
+    let mut started = oxabl(&workspace, &[]);
+    started.env("DLC", &dlc).env("PATH", workspace.root());
+    let output = run(started);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let mut printing = oxabl(&workspace, &["--print-command", "--json"]);
+    printing.env("DLC", &dlc).env("PATH", workspace.root());
+    let launch: Value = serde_json::from_str(&stdout(&run(printing))).unwrap();
+    assert_eq!(words(&launch["command"])[0], format!("{dlc}/bin/_progres"));
+}
+
+/// Sets the modification time of `path` to `seconds` before now.
+fn age(path: &std::path::Path, seconds: u64) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    file.set_modified(then).unwrap();
+}
+
+#[test]
+fn old_r_code_that_the_runtime_would_run_is_a_warning() {
+    let workspace = project("");
+    let rcode = workspace.write("build/r/a.r", "r-code");
+    age(&rcode, 100);
+    let launch = printed(&workspace, &["src/a.p"]);
+    let warnings = launch["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let text = warnings[0].as_str().unwrap();
+    assert!(text.contains("build/r/a.r is older than"), "{text}");
+    assert!(text.contains("src/a.p"), "{text}");
+    let mut command = oxabl(&workspace, &["--print-command", "src/a.p"]);
+    command.env("TERM", "dumb");
+    let output = run(command);
+    assert!(
+        stderr(&output).contains("warning: build/r/a.r is older"),
+        "{}",
+        stderr(&output)
+    );
+
+    age(&workspace.path("src/a.p"), 200);
+    let fresh = printed(&workspace, &["src/a.p"]);
+    assert_eq!(fresh["warnings"], serde_json::json!([]));
+    let other = printed(&workspace, &["src/pkg/none.p"]);
+    assert_eq!(other["warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn a_source_that_comes_first_on_the_path_is_not_old_r_code() {
+    let workspace = project("");
+    let rcode = workspace.write("lib/a.r", "r-code");
+    age(&rcode, 100);
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace(
+            "include_paths = [\"src\"]",
+            "include_paths = [\"src\", \"lib\"]",
+        ),
+    );
+    let launch = printed(&workspace, &["src/a.p"]);
+    assert_eq!(launch["warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn a_program_that_no_path_entry_holds_is_named_for_the_session_root_too() {
+    let workspace = with_command(
+        "[\"_progres\", \"-p\", \"{program}\"]",
+        "[run]\nstartup = \"src/a.p\"\n",
+    );
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("[build.workers]\n", "[build.workers]\nroot = \"/work\"\n"),
+    );
+    let dlc = installation(&workspace);
+    let mut command = oxabl(&workspace, &["--print-command", "--json"]);
+    command.env("DLC", &dlc).env("PATH", workspace.root());
+    let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
+    assert_eq!(launch["program"], "/work/src/a.p");
+    assert_eq!(words(&launch["command"]).last(), Some(&"/work/src/a.p"));
+    assert_eq!(launch["propath"], serde_json::json!([]));
+    assert!(launch["env"].get("PROPATH").is_none(), "{}", launch["env"]);
+}
+
+#[test]
+fn only_the_word_that_the_command_put_there_is_the_program() {
+    let fake = fake_avm().to_string_lossy().into_owned();
+    let cases: [(&str, &str, &[u64]); 4] = [
+        ("[\"fake\", \"-p\", \"{program}\"]", "", &[3]),
+        (
+            "[\"fake\"]",
+            "command = [\"fake\", \"{program}\", \"-x\"]",
+            &[1],
+        ),
+        ("[\"fake\"]", "command = [\"{program}\", \"-x\"]", &[]),
+        (
+            "[\"fake\"]",
+            "command = [\"bash\", \"-lc\", \"fake -p {program}\"]",
+            &[],
+        ),
+    ];
+    for (command, run_table, expected) in cases {
+        let workspace = with_command(
+            &command.replace("fake", &fake),
+            &format!(
+                "[run]\nstartup = \"a.p\"\n{}\n",
+                run_table.replace("fake", &fake)
+            ),
+        );
+        // The program of the third case is the file name itself.
+        fs::set_permissions(workspace.path("src/a.p"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut printing = oxabl(&workspace, &["--print-command", "--json"]);
+        let system = std::env::var("PATH").unwrap_or_default();
+        printing.env(
+            "PATH",
+            format!("{}:{system}", workspace.path("src").display()),
+        );
+        let output = run(printing);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let launch: Value = serde_json::from_str(&stdout(&output)).unwrap();
+        let at: Vec<u64> = launch["program_at"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|index| index.as_u64().unwrap())
+            .collect();
+        assert_eq!(at, expected, "{command} {run_table}");
+    }
+}
+
+#[test]
+fn the_parameter_files_are_reported_as_paths_on_this_host() {
+    let workspace = with_command(
+        "[\"_progres\", \"-pf\", \"/work/b.pf\", \"-p\", \"{program}\"]",
+        "[run]\nstartup = \"a.p\"\nparameters = [\"-pf\", \"extra.pf\"]\n",
+    );
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("[build.workers]\n", "[build.workers]\nroot = \"/work\"\n"),
+    );
+    let dlc = installation(&workspace);
+    let mut command = oxabl(&workspace, &["--print-command", "--json"]);
+    command.env("DLC", &dlc).env("PATH", workspace.root());
+    let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
+    let root = workspace.root().to_string_lossy().into_owned();
+    assert_eq!(
+        words(&launch["parameter_files"]),
+        [format!("{root}/b.pf"), format!("{root}/extra.pf")]
+    );
+}
+
+#[test]
+fn control_and_direction_characters_are_written_out_in_the_printed_command() {
+    let workspace = project("");
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace(
+            "env = { TERM = \"dumb\" }",
+            "env = { TERM = \"dumb\", NOTE = \"a\\nb\\u001b[2Jc\\u202ed\" }",
+        ),
+    );
+    let output = run(oxabl(&workspace, &["--print-command", "src/a.p"]));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.contains("NOTE=$'a\\nb\\x1b[2Jc\\u202ed'"), "{text:?}");
+    assert!(!text.contains('\u{202e}') && !text.contains('\u{1b}'));
+}
+
+#[test]
+fn a_placeholder_that_run_command_does_not_have_is_refused_when_the_configuration_loads() {
+    let workspace = project("[run]\ncommand = [\"x\", \"{nope}\"]\n");
+    let output = run(oxabl(&workspace, &["--print-command", "a.p"]));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("nope"), "{}", stderr(&output));
+    let mut build = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    build
+        .current_dir(workspace.root())
+        .args(["build", "--plan"]);
+    let output = run(build);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("nope"), "{}", stderr(&output));
 }

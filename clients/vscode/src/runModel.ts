@@ -6,6 +6,7 @@
 // Like `server.ts`, this module is free of any `vscode` import.
 
 import * as crypto from "node:crypto";
+import * as fs from "node:fs";
 import * as path from "node:path";
 
 /** The command of a session, as `oxabl run --print-command --json` reports it. */
@@ -19,6 +20,12 @@ export interface Launch {
   program: string | null;
   tool: string | null;
   propath: string[];
+  /** The indexes in `command` of the program name, where `oxabl run` put it. */
+  programAt: number[];
+  /** The files that `-pf` names, on this host: what they hold is part of what runs. */
+  parameterFiles: string[];
+  /** What the person should know before the session starts. */
+  warnings: string[];
 }
 
 const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -35,7 +42,7 @@ export function parseLaunch(stdout: string): Launch | undefined {
   } catch {
     return undefined;
   }
-  const { command, env, cwd, mode, program, tool, propath } = value ?? {};
+  const { command, env, cwd, mode, program, tool, propath, program_at, parameter_files, warnings } = value ?? {};
   if (!isStrings(command) || command.length === 0 || !isStringMap(env) || typeof cwd !== "string" || typeof mode !== "string" || !isStrings(propath)) {
     return undefined;
   }
@@ -47,17 +54,61 @@ export function parseLaunch(stdout: string): Launch | undefined {
     program: typeof program === "string" ? program : null,
     tool: typeof tool === "string" ? tool : null,
     propath,
+    programAt: Array.isArray(program_at) ? program_at.filter((at): at is number => Number.isInteger(at)) : [],
+    parameterFiles: isStrings(parameter_files) ? parameter_files : [],
+    warnings: isStrings(warnings) ? warnings : [],
   };
 }
 
-/** One word of a shell command line, quoted when it needs it. */
+/** A character that a person cannot see as what it is: a control character, a zero-width or direction mark. */
+const HIDDEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/;
+
+/** `text` with each hidden character written out as a `$'...'` string writes it. */
+function escapeHidden(text: string): string {
+  let out = "";
+  for (const char of text) {
+    const code = char.codePointAt(0) as number;
+    if (char === "\\") {
+      out += "\\\\";
+    } else if (char === "'") {
+      out += "\\'";
+    } else if (char === "\n") {
+      out += "\\n";
+    } else if (char === "\r") {
+      out += "\\r";
+    } else if (char === "\t") {
+      out += "\\t";
+    } else if (!HIDDEN.test(char)) {
+      out += char;
+    } else if (code < 0x80) {
+      out += `\\x${code.toString(16).padStart(2, "0")}`;
+    } else {
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
+    }
+  }
+  return out;
+}
+
+/** `text` for a line of the dialog: hidden characters written out, nothing quoted. */
+export function visible(text: string): string {
+  return HIDDEN.test(text) ? escapeHidden(text) : text;
+}
+
+/** One word of a shell command line, quoted when it needs it, with hidden characters written out. */
 function shellWord(word: string): string {
-  return /^[A-Za-z0-9_\-./:=,@%+]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+  if (/^[A-Za-z0-9_\-./:=,@%+]+$/.test(word)) {
+    return word;
+  }
+  return HIDDEN.test(word) ? `$'${escapeHidden(word)}'` : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+function envWord(name: string, value: string): string {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ? `${name}=${shellWord(value)}` : shellWord(`${name}=${value}`);
 }
 
 /** The command as a person reads it: the variables it adds, then the program and its arguments. */
 export function commandLine(launch: Launch): string {
-  const env = Object.entries(launch.env).map(([name, value]) => `${name}=${shellWord(value)}`);
+  const env = Object.entries(launch.env).map(([name, value]) => envWord(name, value));
   return [...env, ...launch.command.map(shellWord)].join(" ");
 }
 
@@ -65,20 +116,41 @@ export function commandLine(launch: Launch): string {
 export function approvalText(root: string, launch: Launch): { message: string; detail: string } {
   return {
     message: "Run this command from oxabl.toml?",
-    detail: `It starts in ${launch.cwd}. It comes from the [build.workers] and [run] tables of the oxabl.toml of ${root}, and runs with your rights.\n\n${commandLine(launch)}`,
+    detail: `It starts in ${visible(launch.cwd)}. It comes from the [build.workers] and [run] tables of the oxabl.toml of ${visible(root)}, and runs with your rights.\n\n${commandLine(launch)}`,
   };
 }
 
+/** A hash of the content of each file, or a fixed word for a file that cannot be read. */
+export async function hashFiles(files: string[]): Promise<string[]> {
+  return Promise.all(
+    files.map(async (file) => {
+      try {
+        return crypto.createHash("sha256").update(await fs.promises.readFile(file)).digest("hex");
+      } catch {
+        return "unreadable";
+      }
+    }),
+  );
+}
+
 /**
- * The key of an approval: the command and the environment it adds, without
- * what changes with the program or the project's own directories (the program
- * name, the PROPATH). A change of the command, of the variables or of the
- * directory asks again.
+ * The key of an approval: the command, the environment it adds and the
+ * directory, and the content of the `-pf` files (`fileHashes`). The program
+ * name is hidden only where `oxabl run` put it, so a change of the startup
+ * procedure or of the program's file never asks again, and a name anywhere
+ * else in the command is part of the key. The PROPATH is left out, because it
+ * follows the project's directories.
+ *
+ * The key does not cover: the program that is started and the r-code the
+ * session finds on the PROPATH, a `.pf` that another `.pf` names, what a bare
+ * program word finds on the `PATH` when the command starts, and the
+ * environment of VS Code itself.
  */
-export function approvalKey(launch: Launch): string {
+export function approvalKey(launch: Launch, fileHashes: string[] = []): string {
   const { PROPATH: _propath, ...env } = launch.env;
-  const command = launch.command.map((word) => (launch.program !== null && word === launch.program ? "{program}" : word));
-  return crypto.createHash("sha256").update(JSON.stringify({ command, env, cwd: launch.cwd })).digest("hex");
+  const hidden = new Set(launch.programAt.filter((at) => at > 0));
+  const command = launch.command.map((word, index) => (hidden.has(index) ? "{program}" : word));
+  return crypto.createHash("sha256").update(JSON.stringify({ command, env, cwd: launch.cwd, files: fileHashes })).digest("hex");
 }
 
 /**

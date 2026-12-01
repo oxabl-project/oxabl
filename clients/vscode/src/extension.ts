@@ -69,6 +69,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
       return found.kind === "found" ? found.command : undefined;
     },
     memory: context.workspaceState,
+    settled: (root) => builds.settled(root),
   });
   clients = new Clients(log, {
     attach: (client) => inactiveRegions.attach(client),
@@ -118,6 +119,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.installSkill", installSkillCommand),
     vscode.commands.registerCommand("oxabl.run", () => runner.runActiveFile()),
     vscode.commands.registerCommand("oxabl.runStartup", () => runner.runStartup()),
+    vscode.commands.registerCommand("oxabl.clearRunApprovals", () => runner.clearApprovals()),
     ...(Object.keys(TOOLS) as ToolName[]).map((tool) =>
       vscode.commands.registerCommand(`oxabl.open.${tool}`, () => runner.openTool(tool)),
     ),

@@ -34,6 +34,8 @@ const STATUS_THROTTLE_MS = 100;
 // apart. A burst of writes on disk (an agent, a checkout) would otherwise
 // outlast a debounce of that length between two batches.
 const WATCHER_SLACK_MS = 600;
+// A run waits this long for the build of its root, then starts anyway.
+const RUN_WAIT_MS = 60_000;
 
 /** What the controller needs from the extension. */
 export interface BuildDeps {
@@ -100,6 +102,8 @@ export class BuildController implements vscode.Disposable {
   private readonly spinner = vscode.window.createStatusBarItem("oxabl.build.spinner", vscode.StatusBarAlignment.Left, 0.001);
   private readonly subscriptions: vscode.Disposable[] = [];
   private readonly shownErrors = new Set<string>();
+  /** The file events that are being read: a save is not in the scheduler until its event is done. */
+  private readonly events = new Set<Promise<void>>();
   private readonly unkeyedNotices: Once;
   private readonly finishedNotices: Once;
   private started = false;
@@ -136,15 +140,15 @@ export class BuildController implements vscode.Disposable {
       const w = vscode.workspace.createFileSystemWatcher(glob);
       this.subscriptions.push(
         w,
-        w.onDidCreate((uri) => void this.onFile(uri, "disk")),
-        w.onDidChange((uri) => void this.onFile(uri, "disk")),
-        w.onDidDelete((uri) => void this.onFile(uri, "disk", true)),
+        w.onDidCreate((uri) => this.track(this.onFile(uri, "disk"))),
+        w.onDidChange((uri) => this.track(this.onFile(uri, "disk"))),
+        w.onDidDelete((uri) => this.track(this.onFile(uri, "disk", true))),
       );
     }
     this.subscriptions.push(
       vscode.workspace.onDidSaveTextDocument((doc) => {
         if (doc.uri.scheme === "file") {
-          void this.onFile(doc.uri, "save");
+          this.track(this.onFile(doc.uri, "save"));
         }
       }),
     );
@@ -152,6 +156,45 @@ export class BuildController implements vscode.Disposable {
     for (const root of this.roots.values()) {
       root.scheduler.requestNow();
     }
+  }
+
+  private track(work: Promise<void>): void {
+    this.events.add(work);
+    void work.finally(() => this.events.delete(work));
+  }
+
+  /**
+   * Wait until the build loop of the root `dir` has no build running or wanted, so that a
+   * run sees the r-code of the files on disk. Gives up after a minute (a build that keeps
+   * being stopped by another process). `false` when the person cancelled the wait.
+   */
+  async settled(dir: string): Promise<boolean> {
+    const root = this.roots.get(dir);
+    if (!root || !this.enabled()) {
+      return true;
+    }
+    await Promise.all([...this.events]);
+    if (root.scheduler.isIdle()) {
+      return true;
+    }
+    return vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "oxabl: waiting for the build before the run", cancellable: true },
+      async (_progress, token) => {
+        let timer: NodeJS.Timeout | undefined;
+        let listener: vscode.Disposable | undefined;
+        const outcome = await Promise.race([
+          root.scheduler.whenIdle().then(() => "ready"),
+          new Promise<string>((resolve) => (timer = setTimeout(() => resolve("timeout"), RUN_WAIT_MS))),
+          new Promise<string>((resolve) => (listener = token.onCancellationRequested(() => resolve("cancelled")))),
+        ]);
+        clearTimeout(timer);
+        listener?.dispose();
+        if (outcome === "timeout") {
+          this.deps.log.warn(`run: the build of ${dir} did not end in ${RUN_WAIT_MS / 1000} s; starting the run`);
+        }
+        return outcome !== "cancelled";
+      },
+    );
   }
 
   /** Stop watching and stop every build; keeps the diagnostics. */

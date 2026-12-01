@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunConfig {
-    /// The kind of session: `batch` (default, `-b`), `character`, or `gui`
-    /// (the `prowin` client, only where the platform has it).
+    /// The kind of session: `batch` (default, `-b`) or `character`. The
+    /// graphical client is not available.
     pub mode: RunMode,
 
     /// The procedure that `oxabl run` starts when no program is named, as a
@@ -40,8 +40,6 @@ pub enum RunMode {
     Batch,
     /// The character client, which needs a terminal.
     Character,
-    /// The graphical client (`prowin`).
-    Gui,
 }
 
 impl RunMode {
@@ -49,7 +47,6 @@ impl RunMode {
         match self {
             RunMode::Batch => "batch",
             RunMode::Character => "character",
-            RunMode::Gui => "gui",
         }
     }
 }

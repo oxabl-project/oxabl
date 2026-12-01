@@ -656,7 +656,7 @@
             }
           ],
           "default": "batch",
-          "description": "The kind of session: `batch` (default, `-b`), `character`, or `gui` (the `prowin` client, only where the platform has it)."
+          "description": "The kind of session: `batch` (default, `-b`) or `character`. The graphical client is not available."
         },
         "parameters": {
           "default": [],
@@ -691,13 +691,6 @@
           "description": "The character client, which needs a terminal.",
           "enum": [
             "character"
-          ],
-          "type": "string"
-        },
-        {
-          "description": "The graphical client (`prowin`).",
-          "enum": [
-            "gui"
           ],
           "type": "string"
         }

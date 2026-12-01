@@ -42,7 +42,7 @@
     "onCommand:oxabl.runStartup",
     "onCommand:oxabl.open.dictionary",
     "onCommand:oxabl.open.editor",
-    "onCommand:oxabl.open.appbuilder",
+    "onCommand:oxabl.clearRunApprovals",
     "onCommand:oxabl.open.proenv",
     "onCommand:oxabl.build",
     "onCommand:oxabl.selectIncluderContext",
@@ -106,8 +106,8 @@
         "title": "oxabl: Open Procedure Editor"
       },
       {
-        "command": "oxabl.open.appbuilder",
-        "title": "oxabl: Open AppBuilder"
+        "command": "oxabl.clearRunApprovals",
+        "title": "oxabl: Forget Approved Run Commands"
       },
       {
         "command": "oxabl.open.proenv",
@@ -487,7 +487,7 @@
       "editor/title/run": [
         {
           "command": "oxabl.run",
-          "when": "resourceExtname =~ /^\\.(p|w)$/i",
+          "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
           "group": "navigation@1"
         }
       ]

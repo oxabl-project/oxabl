@@ -161,7 +161,7 @@ what differs.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `mode` | `batch` | `batch` (`-b`), `character` (the character client, which needs a terminal) or `gui` (`prowin`, only where the platform has it; a Unix system has not, and the command stops with exit code 2 and says so). `--mode` overrides it. |
+| `mode` | `batch` | `batch` (`-b`) or `character` (the character client, which needs a terminal). The graphical client (`gui`) is not available: `oxabl run` is for Unix systems and WSL, and any other value is a configuration error. `--mode` overrides it. |
 | `startup` | none | The procedure that `oxabl run` starts when no program is named: a file below the root or a name on the PROPATH. |
 | `parameters` | `[]` | Startup parameters that follow the program. |
 | `command` | `[]` | The whole command, when the worker command cannot serve (a container exec that needs `-it`, for one). Placeholders: `{root}`, `{propath}` and `{program}`. `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`. |
@@ -189,25 +189,39 @@ that runs in a container.
 
 **The program.** A file below the root is named by its path below the first directory
 entry that holds it, as the compile name is, so the session runs the r-code of the output
-directory first. A file that no entry holds is named by its whole path. Any other text is
-the name as written. A class cannot start with `-p`.
+directory first. A file that no entry holds is named by its whole path, below
+`[build.workers].root` when the session runs in a container. Any other text is the name as
+written. A class cannot start with `-p`. The runtime takes `x.r` before `x.p` in each PROPATH
+entry, so a run can start old r-code. `oxabl run` finds the `.r` that the PROPATH reaches first
+for the program, and when it is older than the source it prints `warning: <r-code> is older than
+its source <source>, and the session runs the r-code. Run `oxabl build` first.` to standard
+error (in `--json` it is also in `warnings`). It does not stop the run, and it does not look at
+include files or at other programs that the program runs.
 
-**Tools.** `--tool dictionary|editor|appbuilder|proenv` opens an OpenEdge tool in place of a
-program, with the same command, `PROPATH` and parameters. A Unix system has the character
-Data Dictionary (`_dict.p`) and Procedure Editor (`_edit.p`) and the `proenv` script of
-`$DLC/bin`. The AppBuilder is a graphical tool: there the command stops with exit code 2.
-Windows has the graphical tools (`prowin -p _dict.p`, `_edit.p`, `_ab.p`) and `proenv.bat`.
+**Tools.** `--tool dictionary|editor|proenv` opens an OpenEdge tool in place of a program, with
+the same command, `PROPATH` and parameters: the character Data Dictionary (`_dict.p`) and
+Procedure Editor (`_edit.p`) and the `proenv` script of `$DLC/bin`. The graphical tools, the
+AppBuilder among them, are not available.
 
 **A missing installation.** When the program of the command is not an executable file (on
 the `PATH`, in `$DLC/bin`, or at the path given), the command stops with exit code 3 and one
 line that names the program and says to install OpenEdge and set `DLC`, or to name the
-command. `oxabl run --print-command` gives the same answer.
+command. `oxabl run --print-command` gives the same answer. A bare name that only `$DLC/bin`
+holds is put in the command as its absolute path, so the command that is shown is the command
+that starts.
 
 `oxabl run [--root DIR] [--config-overlay FILE] [--mode MODE | --tool TOOL]
 [--print-command [--json]] [PROGRAM]` starts the session, and the session replaces the
 `oxabl` process: its terminal, signals and exit code are its own. `--print-command` starts
 nothing and prints the variables that it adds and the command, as one shell line, or with
-`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath"}`. The VS Code
+`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath", "program_at",
+"parameter_files", "warnings"}`. `program_at` lists the places in `command` where the program
+name is, as `oxabl run` put it there: the word after the `-p` that it adds, or a word of
+`[run].command` that is exactly `{program}` and is neither the first word nor the word after a
+shell's `-c`. `parameter_files` lists the files that `-pf` names, as paths on this host. In text
+a character that a person cannot see (a control or direction character) is written out as a
+`$'...'` string. A `[run].command` with a placeholder that is not `{root}`, `{propath}` or
+`{program}` is a configuration error when the configuration loads. The VS Code
 extension reads that document and starts the command in its own terminal
 ([vscode-extension.md](../vscode-extension.md#run-and-the-openedge-tools)).
 

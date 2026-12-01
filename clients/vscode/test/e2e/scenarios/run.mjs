@@ -10,7 +10,8 @@ import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 // A real `oxabl` (OXABL_E2E_OXABL) in a real VS Code, with the fake AVM as the OpenEdge runtime:
 // "oxabl: Run Program" starts a session in a terminal that shows the output of the program and its exit
 // code, with the PROPATH of the project. The first run of a command from oxabl.toml asks; a changed
-// command asks again; a missing installation gives one message; an untrusted workspace runs nothing.
+// command asks again; a missing installation gives one message; r-code older than its source is a warning;
+// an untrusted workspace runs nothing.
 // OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
 
 const until = (what, fn, timeout = 30_000) =>
@@ -38,13 +39,14 @@ const dialogText = (page) => page.locator(".monaco-dialog-box").first().innerTex
 
 const toastTexts = (page) => page.locator(".notifications-toasts .notification-list-item-message").allTextContents();
 
+/** `command: null` leaves the worker command out, so the session is the default `_progres` of the installation. */
 function toml(fake, { command, startup = "start.p", env = "TERM = \"dumb\"" } = {}) {
-  const worker = command ?? `[${JSON.stringify(fake)}, "{program}", "--env", "{root}/env.json"]`;
+  const worker = command === null ? undefined : (command ?? `[${JSON.stringify(fake)}, "{program}", "--env", "{root}/env.json"]`);
   return [
     '[workspace]\nname = "run"\n[workspace.preprocessor]\nproversion = "12.8"\n',
     '[workspace.sources]\ndirectories = ["src"]\ninclude_paths = ["src"]\n',
     '[build]\noutput = "build/r"\n',
-    `[build.workers]\ncommand = ${worker}\ncount = 1\nenv = { ${env} }\n`,
+    `[build.workers]\n${worker ? `command = ${worker}\n` : ""}env = { ${env} }\n`,
     `[run]\nstartup = "${startup}"\n`,
   ].join("\n");
 }
@@ -93,7 +95,7 @@ export async function runProgram(ctx) {
   const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
   const vs = await launch(ctx.exe, profile, {
     open: ["src/a.p"],
-    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },
+    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, DLC: "" },
   });
   const page = vs.page;
   try {
@@ -146,28 +148,35 @@ export async function runProgram(ctx) {
     await sleep(1500);
     check(`${name}: a refused command starts no session`, (await terminalText(page)) === before, await terminalText(page));
 
-    // 6. A missing OpenEdge install gives one message and starts nothing.
-    writeProject(profile, { "oxabl.toml": toml(fake, { command: '["no-such-client-anywhere", "{program}"]' }) });
+    // 6. A missing OpenEdge install gives one message and starts nothing. The command is the default one
+    // (`_progres`), with no DLC and no OpenEdge on the PATH.
+    writeProject(profile, { "oxabl.toml": toml(fake, { command: null }) });
     await sleep(500);
     await runCommand(page, "oxabl: Run Startup Procedure");
     const message = await until("the message", async () => (await toastTexts(page)).some((t) => t.includes("OpenEdge was not found")));
     const seen = await toastTexts(page);
-    check(`${name}: a missing installation gives one clear message`, message && seen.filter((t) => t.includes("oxabl")).length === 1 && seen.some((t) => t.includes("`no-such-client-anywhere`") && t.includes("DLC")), JSON.stringify(seen));
+    check(`${name}: a missing installation gives one clear message`, message && seen.filter((t) => t.includes("oxabl")).length === 1 && seen.some((t) => t.includes("`_progres`") && t.includes("DLC")), JSON.stringify(seen));
     check(`${name}: a missing installation asks nothing`, !(await dialogText(page)).includes("Run this command"));
     await screenshot(page, `${name}-missing-install`);
 
-    // 7. The AppBuilder is a graphical tool: this platform says so, and the Data Dictionary starts with `-p _dict.p`.
+    // 7. The Data Dictionary starts with `-p _dict.p`.
     writeProject(profile, { "oxabl.toml": toml(fake) });
     await sleep(500);
-    await runCommand(page, "oxabl: Open AppBuilder");
-    const builder = await until("the AppBuilder message", async () => (await toastTexts(page)).some((t) => t.includes("cannot open the AppBuilder here")));
-    check(`${name}: the AppBuilder is refused with a reason on this platform`, builder, JSON.stringify(await toastTexts(page)));
     await runCommand(page, "oxabl: Open Data Dictionary");
     await until("the question", async () => (await dialogText(page)).includes("Run this command from oxabl.toml?"));
     check(`${name}: the Data Dictionary starts the character tool with the project settings`, (await dialogText(page)).includes("-p _dict.p") && !(await dialogText(page)).includes(" -b "), await dialogText(page));
     await answer(page, "Run");
     const tool = await until("the tool output", async () => (text = await terminalText(page)).includes('"_dict.p" was not found'), 60_000);
     check(`${name}: the tool session shows its output and exit code`, tool && text.includes("[oxabl] exited with code 1"), text);
+
+    // 8. R-code that is older than its source is a warning with the file.
+    const stale = path.join(profile.workspace, "build/r/b.r");
+    writeProject(profile, { "build/r/b.r": "r-code" });
+    const past = new Date(Date.now() - 600_000);
+    fs.utimesSync(stale, past, past);
+    await runCommand(page, "oxabl: Run Program");
+    const warned = await until("the warning", async () => (await toastTexts(page)).some((t) => t.includes("build/r/b.r is older than its source src/b.p")));
+    check(`${name}: old r-code gives a warning that names the r-code and its source`, warned, JSON.stringify(await toastTexts(page)));
     check(`${name}: no file of the project changed`, fs.readFileSync(path.join(profile.workspace, "src/a.p"), "utf8") === files["src/a.p"]);
     check(`${name}: the page never shows a stack trace`, !(await bodyText(page)).includes("    at "));
   } finally {

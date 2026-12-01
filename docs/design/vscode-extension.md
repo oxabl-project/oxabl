@@ -629,30 +629,48 @@ code from the folder.
 Six commands start an OpenEdge session in a terminal: **oxabl: Run Program** (`oxabl.run`,
 the active `.p` or `.w` file; a play button in the editor title bar), **oxabl: Run Startup
 Procedure** (`oxabl.runStartup`, the `[run].startup` of the project), and the tools **oxabl:
-Open Data Dictionary**, **Open Procedure Editor**, **Open AppBuilder** and **Open ProEnv**
-(`oxabl.open.<tool>`). The settings are those of the workers, with a `[run]` table for what
-differs ([config.md](build-tool/config.md#run)).
+Open Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** (`oxabl.open.<tool>`).
+The settings are those of the workers, with a `[run]` table for what differs
+([config.md](build-tool/config.md#run)). `oxabl run` is for Unix systems and WSL, as `oxabl
+build` is. The graphical client (`gui` mode) and the AppBuilder are not available; they need
+work for Windows that does not exist yet.
 
 **The CLI resolves the command, the extension starts it.** The extension runs `oxabl run
 --root <root> --print-command --json [--config-overlay <file>] [--tool <tool> | -- <file>]`
-(`cli.ts`, `readLaunch`) and gets `{command, env, cwd, mode, program, tool, propath}`. The
-CLI holds every rule (the derived command, the runtime PROPATH, the name of the program, the
-tools of the platform), so another editor gets them too. The root is the nearest directory
+(`cli.ts`, `readLaunch`) and gets `{command, env, cwd, mode, program, tool, propath,
+program_at, parameter_files, warnings}`. The CLI holds every rule (the derived command, the
+runtime PROPATH, the name of the program, the tools), so another editor gets them too. The root is the nearest directory
 at or above the file that holds an `oxabl.toml` (`findProjectRoot`); for a command with no file
 it is the project of the active file, the only project of the window, or one the person picks.
 Only the `--config-overlay` of `oxabl.build.args` reaches `oxabl run`; the other arguments
 are flags of `oxabl build`. A dirty file is saved before it runs, because the session reads
 the file on disk.
 
+**Old r-code.** The runtime takes `x.r` before `x.p` in each PROPATH entry, and the PROPATH
+starts with the r-code directory, so a run can start the r-code of an earlier build. Before
+`oxabl run` is asked, the extension waits for the build loop of the root to have no build
+running or wanted (`BuildController.settled`: it first waits for the file events of a save,
+shows a progress notification that the person can cancel, and gives up after 60 s). The CLI
+then looks for the `.r` that the PROPATH reaches first, and when it is older than the source
+it reports a warning. The extension shows each warning once for a run, with both files. A run
+with the build loop off (`oxabl.build.enable`) does not wait. Include files are not compared.
+
 **Approval.** The first run of a command asks, in a modal dialog that shows the command, the
 variables it adds and the directory (`approvalText`). The answer is kept in the workspace
-state for the root. The key (`approvalKey`) holds the command, the variables and the
-directory, and leaves out the name of the program and the `PROPATH`, so a second program of the
-same command runs with no question, and a change of the command, of a variable (an
-`LD_PRELOAD`, say) or of the directory asks again. The question is no boundary against a
-person who edits `oxabl.toml` in the moment between the question and the start: `oxabl run`
-is not asked again. A workspace that is not trusted runs nothing and says why (the command
-is code from the folder, as for a build).
+state for the root; **oxabl: Forget Approved Run Commands** (`oxabl.clearRunApprovals`)
+removes them all. The dialog writes out control and direction characters (`$'\n'`,
+`$'\u202e'`), so a variable cannot hide the real command. The key (`approvalKey`) holds the
+command, the variables, the directory and a hash of the content of each `-pf` file (the CLI
+reports them in `parameter_files`). It hides the name of the program only at the places that
+`oxabl run` reports in `program_at`, so the same command runs a second program with no
+question, a `{program}` in the first word or in the text of a shell is part of the key, and a
+change of the command, of a variable (an `LD_PRELOAD`, say), of the directory or of a `.pf`
+asks again. The key does not cover: the program that starts and the r-code the PROPATH finds
+for it, a `.pf` that another `.pf` names, the PROPATH, what a bare program word finds on the
+`PATH` when the command starts, and the environment of VS Code. The extension starts the
+command that it showed and does not resolve it again, so a change of `oxabl.toml` after the
+question changes nothing. A workspace that is not trusted runs nothing and says why (the
+command is code from the folder, as for a build); the play button is not shown there.
 
 **The terminal.** The terminal runs `/bin/sh -c <script> oxabl-run <command...>` (`runModel.ts`,
 `terminalOptions`), with the working directory and the variables of the launch. The command is
@@ -664,12 +682,11 @@ starts no Pseudoterminal.
 
 **Errors.** One message each: a binary that has no `oxabl run`, a missing OpenEdge installation
 ("OpenEdge was not found: _progres is not on the PATH, and DLC is not set" and how to fix
-it, exit code 3 of the CLI), a tool that the platform does not have (the AppBuilder on Linux), a mode that it does not
-have (`gui`), no `oxabl.toml` above the file, an untrusted workspace. An include file
+it, exit code 3 of the CLI), no `oxabl.toml` above the file, an untrusted workspace. An include file
 does not run, and a class cannot (the CLI says so).
 
-**Tests.** `runModel.test.ts` (vitest: the launch document, the quoting, the approval key,
-the root, the arguments, and the script run with a real `sh`: the output, the exit code, one
+**Tests.** `runModel.test.ts` (vitest: the launch document, the quoting and the written-out
+control characters, the approval key and the `-pf` hashes, the root, the arguments, and the script run with a real `sh`: the output, the exit code, one
 word for an argument with a quote, the wait for Enter). The e2e scenarios `run` and
 `run-untrusted` use `oxabl_fake_avm` as the runtime and read the text of the terminal.
 `crates/oxabl/tests/build_run_cli.rs` tests the CLI.

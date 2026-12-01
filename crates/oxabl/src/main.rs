@@ -619,13 +619,13 @@ enum Cli {
         config_overlay: Option<PathBuf>,
 
         /// The kind of session; overrides `[run].mode`.
-        #[arg(long, value_name = "MODE", value_parser = ["batch", "character", "gui"], conflicts_with = "tool")]
+        #[arg(long, value_name = "MODE", value_parser = ["batch", "character"], conflicts_with = "tool")]
         mode: Option<String>,
 
         /// Open an OpenEdge tool in place of a program: the Data Dictionary,
-        /// the Procedure Editor, the AppBuilder or ProEnv, where the platform
-        /// has it.
-        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "appbuilder", "proenv"], conflicts_with = "program")]
+        /// the Procedure Editor or ProEnv. The graphical tools (the
+        /// AppBuilder) are not available.
+        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "proenv"], conflicts_with = "program")]
         tool: Option<String>,
 
         /// Print the command and the environment it adds, and start nothing.
