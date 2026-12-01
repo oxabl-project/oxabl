@@ -85,6 +85,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     },
     layoutChanged: () => schema.layoutChanged(),
     loadedFolders: () => schema.loadedFolders(),
+    describeHover: (markdown, uri) => docs?.describeHover(markdown, uri) ?? Promise.resolve(markdown),
   });
   expandedUnits = new ExpandedUnits((uri) => clients.forUri(uri));
   compileViews = new CompileViews((uri) => clients.forUri(uri));
