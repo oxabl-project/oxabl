@@ -306,7 +306,9 @@ starts, and when there is no `oxabl` binary.
 The old side of a Git diff is a `git:` document. The language client takes
 `git` and `gitlens` documents in its selector (with the pattern of the folder of
 the client), and a `didOpen` middleware names the file of each one to the
-server before the document opens (`oxabl/readOnlyDocument`). The server then
+server before the document opens (`oxabl/readOnlyDocument`), but only when the
+server says in `initialize` that it takes the message (`experimental.readOnlyDocuments`).
+An older server never gets such a document. The server then
 gives it semantic tokens, document links, the outline and the folds, and
 nothing else: no diagnostics, no code action, no edit. A document outside every
 workspace folder is not sent, and the grammar colours it. The rules, the limit

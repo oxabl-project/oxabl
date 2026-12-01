@@ -20,7 +20,7 @@ import {
   semanticTokenSettings,
 } from "./config";
 import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
-import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, viewedFile } from "./readOnly";
+import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments } from "./readOnly";
 import { isInside } from "./roots";
 
 /** A workspace folder, with the fields the rules and the logs read. */
@@ -445,27 +445,37 @@ export class Clients implements vscode.Disposable {
     // The roots that a read-only document may be in: the server serves nothing outside them.
     const roots = () => (folder ? [folder.fsPath] : this.owning().map((owner) => owner.fsPath));
     let current: LanguageClient | undefined;
+    const readOnly = new ReadOnlySync(roots, () => serverTakesReadOnlyDocuments(current?.initializeResult?.capabilities));
 
     const clientOptions: LanguageClientOptions = {
       documentSelector,
       middleware: {
         // The old side of a diff is a document of another scheme. The server takes it only when
-        // the client has named the file it shows, so that message goes first. A document that
-        // shows no file in a root is not sent: the grammar colours it.
-        didOpen: async (document, next) => {
+        // the client has named the file it shows, so that message goes first, and only a server
+        // that said it takes the message gets the document. A document that shows no file in a
+        // root is not sent: the grammar colours it.
+        didOpen: (document, next) => {
           if (document.uri.scheme === "file") {
             return next(document);
           }
-          const file = viewedFile(document.uri, roots());
+          const file = current === undefined ? undefined : readOnly.open(document.uri);
           if (file === undefined || current === undefined) {
-            return;
+            return Promise.resolve();
           }
-          await current.sendNotification(READ_ONLY_METHOD, {
-            uri: current.code2ProtocolConverter.asUri(document.uri),
-            path: file,
-          });
+          this.log.info(`announcing the read-only document ${document.uri.toString()}`);
+          // Not awaited: the write completes in a later turn of the event loop, and a request of
+          // the editor for the new model must not go out before the `didOpen` below. The two
+          // messages keep their order in the writer.
+          current
+            .sendNotification(READ_ONLY_METHOD, {
+              uri: current.code2ProtocolConverter.asUri(document.uri),
+              path: file,
+            })
+            .catch((error: unknown) => this.log.warn(`could not announce ${document.uri.toString()}: ${String(error)}`));
           return next(document);
         },
+        didChange: (event, next) => (readOnly.sent(event.document.uri) ? next(event) : Promise.resolve()),
+        didClose: (document, next) => (readOnly.close(document.uri) ? next(document) : Promise.resolve()),
       },
       // With a folder, the client sends only that folder as the root, so the
       // server reads that folder's `oxabl.toml`.

@@ -26,3 +26,54 @@ export function viewedFile(uri: { scheme: string; fsPath: string }, roots: reado
   }
   return roots.some((root) => isInside(uri.fsPath, root)) ? uri.fsPath : undefined;
 }
+
+/** Whether the server says in `initialize` that it takes `oxabl/readOnlyDocument`. */
+export function serverTakesReadOnlyDocuments(capabilities: { experimental?: unknown } | undefined): boolean {
+  const experimental = capabilities?.experimental;
+  return (
+    typeof experimental === "object" &&
+    experimental !== null &&
+    (experimental as { readOnlyDocuments?: unknown }).readOnlyDocuments === true
+  );
+}
+
+interface DocumentUri {
+  scheme: string;
+  fsPath: string;
+  toString(): string;
+}
+
+/**
+ * What the client sends of the documents that are not files. The server takes such a document as
+ * read-only only after an announcement, and takes it for a buffer otherwise (an older server never
+ * announces), so a document goes to the server only when the server has said that it knows the
+ * announcement, and only when it shows a file in a root. Its later `didChange` and `didClose` go
+ * only when its `didOpen` went.
+ */
+export class ReadOnlySync {
+  private readonly announced = new Set<string>();
+
+  constructor(
+    private readonly roots: () => readonly string[],
+    private readonly serverTakes: () => boolean,
+  ) {}
+
+  /** The file to announce for a document that opens, or `undefined` when the document stays with the grammar. */
+  open(uri: DocumentUri): string | undefined {
+    const file = this.serverTakes() ? viewedFile(uri, this.roots()) : undefined;
+    if (file !== undefined) {
+      this.announced.add(uri.toString());
+    }
+    return file;
+  }
+
+  /** Whether the server has the document at `uri`: a file, or a document that was announced. */
+  sent(uri: DocumentUri): boolean {
+    return uri.scheme === "file" || this.announced.has(uri.toString());
+  }
+
+  /** Forget a document that closes. Gives whether the server has it, so its `didClose` goes. */
+  close(uri: DocumentUri): boolean {
+    return uri.scheme === "file" || this.announced.delete(uri.toString());
+  }
+}

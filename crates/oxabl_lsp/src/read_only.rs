@@ -26,14 +26,28 @@ use crate::{Server, uri_to_path};
 /// The notification that names the file a read-only document shows.
 pub(crate) const METHOD: &str = "oxabl/readOnlyDocument";
 
+/// The `experimental` server capability: the server takes `oxabl/readOnlyDocument`.
+/// A client that does not see it must send the document of another scheme to no
+/// one, because an older server would take it for a buffer.
+pub(crate) fn capability() -> serde_json::Value {
+    serde_json::json!({ "readOnlyDocuments": true })
+}
+
 /// The most read-only documents one client has served at once. A walk through
 /// the history of a file opens one old revision after another, and each holds its
-/// text. The oldest one that is served stops being served first.
+/// text. The one announced or asked about the longest time ago stops being served
+/// first.
 pub(crate) const MAX_SERVED: usize = 32;
 
 /// The most announcements one client keeps. An entry holds a URI and a path and
-/// no text, but a limit it must have. The oldest leaves first.
+/// no text, but a limit it must have. The one used the longest time ago leaves
+/// first.
 pub(crate) const MAX_KNOWN: usize = 1024;
+
+/// The most URIs of left announcements that are still refused as buffers. A
+/// document whose announcement left must not become a buffer when its `didOpen`
+/// comes late.
+pub(crate) const MAX_LEFT: usize = 1024;
 
 const _: () = assert!(MAX_SERVED <= MAX_KNOWN);
 
@@ -62,9 +76,12 @@ struct Entry {
 /// The read-only documents of one client, announced or open.
 #[derive(Default)]
 pub(crate) struct ReadOnly {
-    /// The announced documents, oldest first. At most [`MAX_KNOWN`], of which at
+    /// The announced documents, the one used the longest time ago first. At most [`MAX_KNOWN`], of which at
     /// most [`MAX_SERVED`] have a path.
     known: VecDeque<Entry>,
+    /// The URIs whose announcement left [`known`](Self::known) for the bound. They
+    /// stay read-only and unserved until their `didClose`.
+    left: VecDeque<Uri>,
     /// The text of the served documents that the client opened.
     texts: DocumentStore,
 }
@@ -95,16 +112,30 @@ impl ReadOnly {
             && let Some(oldest) = self.known.pop_front()
         {
             self.texts.close(&oldest.uri);
-            dropped.push(oldest.uri);
+            dropped.push(oldest.uri.clone());
+            self.left.push_back(oldest.uri);
+            if self.left.len() > MAX_LEFT {
+                self.left.pop_front();
+            }
         }
         assert!(self.known.len() <= MAX_KNOWN);
+        assert!(self.left.len() <= MAX_LEFT);
         assert!(self.texts.len() <= MAX_SERVED);
         dropped
     }
 
     /// Whether `uri` was announced: it is read-only, served or not.
     pub(crate) fn contains(&self, uri: &Uri) -> bool {
-        self.known.iter().any(|entry| entry.uri == *uri)
+        self.known.iter().any(|entry| entry.uri == *uri) || self.left.contains(uri)
+    }
+
+    /// Mark `uri` as used just now. The document that a client still asks about
+    /// is the last one to stop being served.
+    pub(crate) fn touch(&mut self, uri: &Uri) {
+        if let Some(at) = self.known.iter().position(|entry| entry.uri == *uri) {
+            let entry = self.known.remove(at);
+            self.known.extend(entry);
+        }
     }
 
     /// The path of the file that `uri` shows, when the server serves it.
@@ -141,16 +172,18 @@ impl ReadOnly {
     /// Drop `uri`: its announcement and its text.
     pub(crate) fn forget(&mut self, uri: &Uri) {
         self.known.retain(|entry| entry.uri != *uri);
+        self.left.retain(|left| left != uri);
         self.texts.close(uri);
     }
 }
 
 impl Server<'_> {
     /// The answer for a request about a read-only document that it does not
-    /// serve: `null`, which the protocol allows for each `textDocument/*`
-    /// request. `None` when the request is not about such a document or it is
-    /// one that the document serves.
-    pub(crate) fn read_only_refusal(&self, req: &Request) -> Option<Response> {
+    /// serve, or whose text has not arrived yet (the client may ask before its
+    /// `didOpen` is read): `null`, which the protocol allows for each
+    /// `textDocument/*` request. `None` when the request is not about such a
+    /// document or it is one that the document serves.
+    pub(crate) fn read_only_refusal(&mut self, req: &Request) -> Option<Response> {
         if !req.method.starts_with("textDocument/") {
             return None;
         }
@@ -158,8 +191,13 @@ impl Server<'_> {
         if !self.read_only.contains(&uri) {
             return None;
         }
-        let answered = SERVED.contains(&req.method.as_str()) && self.read_only.path(&uri).is_some();
-        (!answered).then(|| Response::new_ok(req.id.clone(), serde_json::Value::Null))
+        let answered =
+            SERVED.contains(&req.method.as_str()) && self.read_only.document(&uri).is_some();
+        if answered {
+            self.read_only.touch(&uri);
+            return None;
+        }
+        Some(Response::new_ok(req.id.clone(), serde_json::Value::Null))
     }
 
     /// Whether `not` is a `didOpen`, `didChange`, `didSave` or `didClose` of a

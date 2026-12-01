@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { READ_ONLY_SCHEMES, viewedFile } from "./readOnly";
+import { READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments, viewedFile } from "./readOnly";
 
 const root = path.join(path.sep, "w", "project");
 const file = path.join(root, "src", "main.p");
@@ -32,5 +32,64 @@ describe("viewedFile", () => {
 
   it("refuses a path that is not absolute", () => {
     expect(viewedFile({ scheme: "git", fsPath: path.join("src", "main.p") }, [root])).toBeUndefined();
+  });
+});
+
+describe("serverTakesReadOnlyDocuments", () => {
+  it("is true only when the server says so in the experimental capabilities", () => {
+    expect(serverTakesReadOnlyDocuments({ experimental: { readOnlyDocuments: true } })).toBe(true);
+    expect(serverTakesReadOnlyDocuments({ experimental: { readOnlyDocuments: false } })).toBe(false);
+    expect(serverTakesReadOnlyDocuments({ experimental: { readOnlyDocuments: "yes" } })).toBe(false);
+    expect(serverTakesReadOnlyDocuments({ experimental: {} })).toBe(false);
+    expect(serverTakesReadOnlyDocuments({ experimental: true })).toBe(false);
+    expect(serverTakesReadOnlyDocuments({ experimental: null })).toBe(false);
+    expect(serverTakesReadOnlyDocuments({})).toBe(false);
+    expect(serverTakesReadOnlyDocuments(undefined)).toBe(false);
+  });
+});
+
+describe("ReadOnlySync", () => {
+  const git = { scheme: "git", fsPath: file, toString: () => `git:${file}?old` };
+  const untitled = { scheme: "untitled", fsPath: "Untitled-1", toString: () => "untitled:Untitled-1" };
+  const plain = { scheme: "file", fsPath: file, toString: () => `file://${file}` };
+
+  it("announces a document when the server takes the announcement", () => {
+    const sync = new ReadOnlySync(() => [root], () => true);
+    expect(sync.open(git)).toBe(file);
+    expect(sync.sent(git)).toBe(true);
+    expect(sync.close(git)).toBe(true);
+    expect(sync.sent(git)).toBe(false);
+  });
+
+  it("sends no document to a server that does not know the announcement", () => {
+    // An older server takes a `git:` document for a buffer and analyses it as one.
+    const sync = new ReadOnlySync(() => [root], () => false);
+    expect(sync.open(git)).toBeUndefined();
+    expect(sync.sent(git)).toBe(false);
+    expect(sync.close(git)).toBe(false);
+  });
+
+  it("drops the change and the close of a document that was never announced", () => {
+    const sync = new ReadOnlySync(() => [root], () => true);
+    expect(sync.open(untitled)).toBeUndefined();
+    expect(sync.sent(untitled)).toBe(false);
+    expect(sync.close(untitled)).toBe(false);
+    const outside = { scheme: "git", fsPath: path.join(path.sep, "w", "other", "a.p"), toString: () => "git:/w/other/a.p" };
+    expect(sync.open(outside)).toBeUndefined();
+    expect(sync.close(outside)).toBe(false);
+  });
+
+  it("lets a file document through whatever the server says", () => {
+    const sync = new ReadOnlySync(() => [root], () => false);
+    expect(sync.sent(plain)).toBe(true);
+    expect(sync.close(plain)).toBe(true);
+  });
+
+  it("asks the server and the roots at each document", () => {
+    let takes = false;
+    const sync = new ReadOnlySync(() => [root], () => takes);
+    expect(sync.open(git)).toBeUndefined();
+    takes = true;
+    expect(sync.open(git)).toBe(file);
   });
 });

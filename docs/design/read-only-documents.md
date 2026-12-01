@@ -13,6 +13,8 @@ The server answers these requests for a read-only document, with the same code a
 
 Every other `textDocument/*` request about it gets `null`: hover, definition, highlights, completion, signature help, references, call hierarchy, formatting, code actions, code lenses and inlay hints. `null` is a valid answer for each of them, so the client shows nothing and logs no failure. Hover and definition need the effect summaries and the index of the file as it is on disk, and these do not match an old text. They may come later, with their own rules.
 
+A request that comes after the announcement and before the `didOpen` (the editor can ask for the new model as soon as it exists) gets `null` too, because the document has no text yet. It never gets an error. The editor asks again when the text changes.
+
 It gets no diagnostics, no quick fix, no edit and no build. A client that asks for `oxabl/compileView` on such a document gets the same error as for any URI that is not a file.
 
 ## How it is analysed
@@ -36,23 +38,32 @@ The server never reads a URI of another scheme to find a path. The query of a `g
 
 A document that was not announced is an ordinary buffer, as before: an `untitled:` document or a document of a client that knows nothing of this method still gets diagnostics.
 
+The server says that it knows the announcement in its answer to `initialize`: `capabilities.experimental.readOnlyDocuments` is `true`. A client sends a document of another scheme only to a server that says so. An older server ignores the unknown notification, and it would take the document for a buffer: it would publish the findings of the old revision and share the text with the other clients of the session.
+
 An announced document is never a buffer, whatever the server decides:
 
 - The announcement of a `file:` URI, and of a URI that has an open buffer, is ignored. A file is a buffer.
 - A document is **served** only when `path` is absolute and inside the workspace root that the client declared at `initialize` (a client that declares none has any absolute path served). Any other document is known as read-only and not served. It has no token and no link, its `didOpen` is dropped, and the client's own grammar colours it. This is the rule "outside every workspace folder stays TextMate only".
-- The server serves at most 32 read-only documents for a client (`MAX_SERVED` in `crates/oxabl_lsp/src/read_only.rs`). When a 33rd is announced, the oldest one that is served stops being served and loses its text. A walk through the history of a file opens many old revisions, and each holds its text. The server keeps at most 1,024 announcements (`MAX_KNOWN`); the oldest leaves first.
+- The server serves at most 32 read-only documents for a client (`MAX_SERVED` in `crates/oxabl_lsp/src/read_only.rs`). When a 33rd is announced, the document that was announced or asked about the longest time ago stops being served and loses its text. A diff that the editor still asks about (a refresh, a change of theme) stays served. A walk through the history of a file opens many old revisions, and each holds its text.
+- The server keeps at most 1,024 announcements (`MAX_KNOWN`); the one that is used the longest time ago leaves first. The URI of a document that left stays in a second list of at most 1,024 URIs (`MAX_LEFT`). Such a document is still read-only and not served: a late `didOpen` of it never makes a buffer. Its `didClose` removes it from the list.
 - `didChange` applies to the text of a served document. `didClose` forgets it and its announcement.
 
 ## The VS Code extension
 
 `src/clients.ts` adds to the selector of each language client one entry for each scheme of `READ_ONLY_SCHEMES` in `src/readOnly.ts` (`git`, `gitlens`), each with the pattern of the workspace folder of the client, so a document outside every folder does not match. The file of the document is the path of its URI. `viewedFile` checks that it is absolute and inside a root of the client.
 
-The client has a `didOpen` middleware. For a document that is not a `file:` document it sends `oxabl/readOnlyDocument`, waits for the send, and then lets the library send `didOpen`. A document that `viewedFile` refuses is not sent at all.
+The client has a `didOpen` middleware (`ReadOnlySync` in `src/readOnly.ts` makes the decisions). For a document that is not a `file:` document it sends `oxabl/readOnlyDocument`, and then lets the library send `didOpen`. It does not wait for the write of the announcement: the write ends in a later turn of the event loop, and a request of the editor for the new model could go out before the `didOpen`. The writer keeps the order of the two messages.
+
+A document goes to the server only when the server has said `readOnlyDocuments` in `initialize` and `viewedFile` accepts it. Otherwise the middleware drops its `didOpen`, and the grammar colours it. The `didChange` and `didClose` middleware drop the events of a document that was not sent: the library keeps such a document in its list of synchronised documents, and its close would reach the server as the close of a buffer.
+
+VS Code's Quick Diff (the change marks in the gutter) reads the committed text of each modified file as a `git:` model. In VS Code 1.145 these models do not reach the extension host, so a file that is only open in an editor announces nothing. The scenario `diff-view` opens 37 modified files of a Git repository and checks that the output channel logs no announcement until the diff opens. If a later VS Code sends these models, that check fails, and the client must then send only the documents that a diff tab shows (`window.tabGroups`, `TabInputTextDiff`).
+
+Hover, definition and document highlights are not served for the old side. Highlights and definition would use the same overlay gate as the links. They are a possible follow-up.
 
 A window with several folders has a client for each folder (`vscode-extension.md`). A read-only document goes to the client of the folder that holds its file.
 
 ## Tests
 
-- `crates/oxabl/tests/read_only_lsp.rs` runs `oxabl lsp` over stdio with `git:` URIs: the same tokens as a file with the same text, the text of the document and not of the buffer of its file, a file that is not on disk, links resolved from the root of the file, outline and folding, no diagnostics, the open buffer, the workspace symbols and the outline of the file unchanged, `null` for each request that is not served, the root and the limit.
-- `clients/vscode/src/readOnly.test.ts` tests which documents the client sends and the path it names.
+- `crates/oxabl/tests/read_only_lsp.rs` runs `oxabl lsp` over stdio with `git:` URIs: the capability in `initialize`, the same tokens as a `file:` document with the same text (also after a `didChange`), the text of the document and not of the buffer of its file, a file that is not on disk, links resolved from the root of the file, outline and folding, no diagnostics, the open buffer, the workspace symbols and the outline of the file unchanged, requests of the file that run while a token job of the old side holds its text, `null` for each request that is not served and for each request before the `didOpen`, the root, the limit of served documents, the last-asked ranking, and a document whose announcement left the bound.
+- `clients/vscode/src/readOnly.test.ts` tests which documents the client sends, the path it names, the capability gate and the drop of the events of a document that was never sent.
 - The scenario `diff-view` of `clients/vscode/test/e2e` opens a real Git diff in VS Code and compares the colours of both sides line by line (`clients/vscode/test/e2e/README.md`).

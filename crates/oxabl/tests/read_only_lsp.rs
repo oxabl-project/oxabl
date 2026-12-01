@@ -104,6 +104,14 @@ fn open_uri(session: &mut Session, uri: &str, text: &str) {
     }));
 }
 
+fn change_uri(session: &mut Session, uri: &str, version: i32, text: &str) {
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {"textDocument": {"uri": uri, "version": version},
+                   "contentChanges": [{"text": text}]}
+    }));
+}
+
 fn close_uri(session: &mut Session, uri: &str) {
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didClose",
@@ -137,6 +145,20 @@ fn tokens(session: &mut Session, uri: &str) -> Value {
         json!({"textDocument": {"uri": uri}}),
     )["data"]
         .clone()
+}
+
+/// The tokens of a `file:` document that holds `text` at a path of the workspace: what
+/// the tokens of a read-only document with that text must be.
+fn tokens_of_file(session: &mut Session, ws: &Workspace, name: &str, text: &str) -> Value {
+    let path = ws.path(name);
+    std::fs::write(&path, text).unwrap();
+    session.open(&path, text);
+    let data = tokens(session, &file_uri(&path));
+    assert!(
+        data.as_array().is_some_and(|data| !data.is_empty()),
+        "the file document has tokens: {data}"
+    );
+    data
 }
 
 /// The diagnostics that the server published for `uri`, until `quiet` passes
@@ -305,7 +327,7 @@ fn a_read_only_document_publishes_no_diagnostics_and_changes_nothing_of_its_file
     let broken = "DEFINE VARIABLE iNever AS INTEGER NO-UNDO.\nDEFINE DEFINE VARIABLE.\nRUN OldProc.\n\
         PROCEDURE OldProc:\nEND PROCEDURE.\n";
     let uri = open_read_only(&mut session, &main, broken);
-    assert!(tokens(&mut session, &uri).is_array());
+    let first = tokens(&mut session, &uri);
     assert_eq!(
         published_for(&session, &uri, Duration::from_millis(800)),
         Vec::<Value>::new(),
@@ -314,7 +336,7 @@ fn a_read_only_document_publishes_no_diagnostics_and_changes_nothing_of_its_file
     // Closing and opening it again changes nothing either.
     close_uri(&mut session, &uri);
     let reopened = open_read_only(&mut session, &main, broken);
-    assert!(tokens(&mut session, &reopened).is_array());
+    let second = tokens(&mut session, &reopened);
     close_uri(&mut session, &reopened);
     assert_eq!(
         published_for(&session, &uri, Duration::from_millis(300)),
@@ -333,6 +355,11 @@ fn a_read_only_document_publishes_no_diagnostics_and_changes_nothing_of_its_file
     // The workspace pass reads the open buffer of the file, never the document.
     assert_eq!(symbol_names(&mut session, "NewProc"), ["NewProc"]);
     assert_eq!(symbol_names(&mut session, "OldProc"), Vec::<String>::new());
+    // Only now is a file document of the same text opened: it would be a buffer that
+    // the workspace pass reads.
+    let of_file = tokens_of_file(&mut session, &ws, "broken.p", broken);
+    assert_eq!(first, of_file);
+    assert_eq!(second, of_file);
     // A second round of diagnostics for the buffer is what the first was.
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didChange",
@@ -462,8 +489,9 @@ fn a_document_outside_the_root_is_read_only_and_not_served() {
     );
     // The same name inside the root is served.
     let inside = ws.path("inside.p");
+    let of_file = tokens_of_file(&mut session, &ws, "reference.p", OLD);
     let served = open_read_only(&mut session, &inside, OLD);
-    assert!(tokens(&mut session, &served).is_array());
+    assert_eq!(tokens(&mut session, &served), of_file);
 }
 
 #[test]
@@ -494,7 +522,11 @@ fn only_a_bounded_number_of_read_only_documents_are_served() {
         "the oldest document is no longer served"
     );
     // The 32nd from the end is the last one that is served.
-    assert!(tokens(&mut session, &uris[2]).is_array());
+    assert!(
+        tokens(&mut session, &uris[2])
+            .as_array()
+            .is_some_and(|data| !data.is_empty())
+    );
     assert_eq!(
         answer(
             &mut session,
@@ -502,5 +534,259 @@ fn only_a_bounded_number_of_read_only_documents_are_served() {
             json!({"textDocument": {"uri": uris[1]}}),
         ),
         Value::Null
+    );
+}
+
+#[test]
+fn the_server_says_in_initialize_that_it_takes_read_only_documents() {
+    let ws = Workspace::new();
+    let session = Session::start_with(&ws.root, capabilities());
+    assert_eq!(
+        session.initialized["result"]["capabilities"]["experimental"]["readOnlyDocuments"],
+        json!(true),
+        "{}",
+        session.initialized
+    );
+}
+
+#[test]
+fn a_request_that_comes_before_the_did_open_gets_null_and_never_an_error() {
+    let ws = Workspace::new();
+    let main = ws.path("main.p");
+    let mut session = Session::start_with(&ws.root, capabilities());
+    let of_file = tokens_of_file(&mut session, &ws, "reference.p", OLD);
+    let uri = git_uri(&main);
+    announce(&mut session, &uri, &main);
+
+    // The editor asks for the new model as soon as it exists, and its request can
+    // reach the server before the text does.
+    let whole = json!({"textDocument": {"uri": uri}});
+    let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 4, "character": 0}});
+    let asks: Vec<(&str, Value)> = vec![
+        ("textDocument/semanticTokens/full", whole.clone()),
+        (
+            "textDocument/semanticTokens/full/delta",
+            json!({"textDocument": {"uri": uri}, "previousResultId": "none"}),
+        ),
+        (
+            "textDocument/semanticTokens/range",
+            json!({"textDocument": {"uri": uri}, "range": range}),
+        ),
+        ("textDocument/documentLink", whole.clone()),
+        ("textDocument/documentSymbol", whole.clone()),
+        ("textDocument/foldingRange", whole.clone()),
+        (
+            "textDocument/selectionRange",
+            json!({"textDocument": {"uri": uri}, "positions": [{"line": 0, "character": 0}]}),
+        ),
+    ];
+    for (method, params) in asks {
+        let answer = session.request(method, params);
+        assert_eq!(
+            answer["result"],
+            Value::Null,
+            "`{method}` before the `didOpen` gives null: {answer}"
+        );
+        assert!(answer.get("error").is_none(), "`{method}`: {answer}");
+    }
+
+    open_uri(&mut session, &uri, OLD);
+    assert_eq!(tokens(&mut session, &uri), of_file);
+}
+
+/// The old side after an edit: a variable of the schema's table and a new procedure.
+const CHANGED: &str = "DEFINE VARIABLE iChanged AS INTEGER NO-UNDO.\n\
+    FOR EACH Customer NO-LOCK:\n\
+    \x20   iChanged = Customer.CustNum.\n\
+    END.\n\
+    PROCEDURE ChangedProc:\n\
+    END PROCEDURE.\n";
+
+#[test]
+fn a_change_of_a_read_only_document_changes_its_tokens_and_nothing_else() {
+    let ws = Workspace::new();
+    let main = ws.path("main.p");
+    let mut session = Session::start_with(&ws.root, capabilities());
+    let uri = open_read_only(&mut session, &main, OLD);
+    let before = tokens(&mut session, &uri);
+    change_uri(&mut session, &uri, 2, CHANGED);
+    let after = tokens(&mut session, &uri);
+    let names = answer(
+        &mut session,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let names: Vec<&str> = names
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert!(names.contains(&"ChangedProc"), "{names:?}");
+    assert!(!names.contains(&"OldProc"), "{names:?}");
+    // A change is not a buffer: no diagnostics, and the workspace does not see the text.
+    assert_eq!(
+        published_for(&session, &uri, Duration::from_millis(500)),
+        Vec::<Value>::new()
+    );
+    assert_eq!(
+        symbol_names(&mut session, "ChangedProc"),
+        Vec::<String>::new()
+    );
+    // The tokens are those of a file with the same text, before and after the change.
+    let of_old = tokens_of_file(&mut session, &ws, "old.p", OLD);
+    let of_new = tokens_of_file(&mut session, &ws, "changed.p", CHANGED);
+    assert_ne!(of_old, of_new);
+    assert_eq!(before, of_old);
+    assert_eq!(after, of_new);
+}
+
+/// The text of a read-only document whose token job holds the overlay for 3 s.
+const HELD_OLD: &str = "/* OXABL-TEST-HOLD:lsp.semantic-snapshot@3000 */\n\
+    {defs.i}\n{defs.i}\n{defs.i}\n\
+    PROCEDURE OldProc:\n\
+    END PROCEDURE.\n";
+
+#[test]
+fn a_request_for_the_file_runs_while_a_token_job_of_the_old_side_holds_its_text() {
+    let ws = Workspace::new();
+    let main = ws.path("main.p");
+    let mut session = Session::start_with(&ws.root, capabilities());
+    session.open(&main, NEW);
+    let file = file_uri(&main);
+    let links_before = answer(
+        &mut session,
+        "textDocument/documentLink",
+        json!({"textDocument": {"uri": file}}),
+    );
+    assert_eq!(links_before.as_array().unwrap().len(), 1, "{links_before}");
+    let tokens_before = tokens(&mut session, &file);
+    let of_held = tokens_of_file(
+        &mut session,
+        &ws,
+        "held.p",
+        &HELD_OLD.replace("@3000", "@0"),
+    );
+
+    let uri = open_read_only(&mut session, &main, HELD_OLD);
+    let held = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": held, "method": "textDocument/semanticTokens/full",
+        "params": {"textDocument": {"uri": uri}}
+    }));
+    // The worker holds the old text for 3 s; the file's own requests do not wait for it.
+    std::thread::sleep(Duration::from_millis(400));
+    let started = std::time::Instant::now();
+    let links = answer(
+        &mut session,
+        "textDocument/documentLink",
+        json!({"textDocument": {"uri": file}}),
+    );
+    assert_eq!(
+        links, links_before,
+        "the links of the file are those of its buffer"
+    );
+    let symbols = answer(
+        &mut session,
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": file}}),
+    );
+    let names: Vec<&str> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|symbol| symbol["name"].as_str())
+        .collect();
+    assert!(
+        names.contains(&"NewProc") && !names.contains(&"OldProc"),
+        "{names:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(2500),
+        "the requests for the file waited for the held job: {:?}",
+        started.elapsed()
+    );
+
+    let old = session.wait_for(|m| m["id"] == json!(held));
+    assert!(old.get("error").is_none(), "{old}");
+    assert_eq!(old["result"]["data"], of_held);
+    assert_eq!(tokens(&mut session, &file), tokens_before);
+}
+
+#[test]
+fn a_document_whose_announcement_left_the_bound_is_still_not_a_buffer() {
+    let ws = Workspace::new();
+    let main = ws.path("main.p");
+    let mut session = Session::start_with(&ws.root, capabilities());
+    // One announcement more than the server keeps: the first one leaves.
+    let uris: Vec<String> = (0..=1024)
+        .map(|revision| {
+            let uri = format!("git:{}?%7B%22ref%22%3A%22r{revision}%22%7D", main.display());
+            announce(&mut session, &uri, &main);
+            uri
+        })
+        .collect();
+
+    // Its text arrives late. It is still read-only: no buffer, no diagnostics,
+    // and nothing served.
+    let broken = "DEFINE VARIABLE iNever AS INTEGER NO-UNDO.\nDEFINE DEFINE VARIABLE.\n";
+    open_uri(&mut session, &uris[0], broken);
+    let result = answer(
+        &mut session,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uris[0]}}),
+    );
+    assert_eq!(result, Value::Null);
+    assert_eq!(
+        published_for(&session, &uris[0], Duration::from_millis(800)),
+        Vec::<Value>::new(),
+        "no diagnostics for a document whose announcement left"
+    );
+    assert_eq!(symbol_names(&mut session, "iNever"), Vec::<String>::new());
+    // The newest one is kept and served as before.
+    open_uri(&mut session, uris.last().unwrap(), OLD);
+    assert!(
+        tokens(&mut session, uris.last().unwrap())
+            .as_array()
+            .is_some_and(|data| !data.is_empty())
+    );
+}
+
+#[test]
+fn the_document_that_the_client_still_asks_about_is_the_last_to_stop_being_served() {
+    let ws = Workspace::new();
+    let mut session = Session::start_with(&ws.root, capabilities());
+    let path = ws.path("main.p");
+    let mut uris = Vec::new();
+    for revision in 0..32 {
+        let uri = format!("git:{}?%7B%22ref%22%3A%22r{revision}%22%7D", path.display());
+        announce(&mut session, &uri, &path);
+        open_uri(&mut session, &uri, OLD);
+        uris.push(uri);
+    }
+    // The oldest document is asked about again, as a diff that refreshes does.
+    assert!(
+        tokens(&mut session, &uris[0])
+            .as_array()
+            .is_some_and(|data| !data.is_empty())
+    );
+    let newer = format!("git:{}?%7B%22ref%22%3A%22newer%22%7D", path.display());
+    announce(&mut session, &newer, &path);
+    open_uri(&mut session, &newer, OLD);
+
+    assert!(
+        tokens(&mut session, &uris[0])
+            .as_array()
+            .is_some_and(|data| !data.is_empty()),
+        "the document that was asked about last stays served"
+    );
+    assert_eq!(
+        answer(
+            &mut session,
+            "textDocument/semanticTokens/full",
+            json!({"textDocument": {"uri": uris[1]}}),
+        ),
+        Value::Null,
+        "the document that nobody asked about stops being served instead"
     );
 }
