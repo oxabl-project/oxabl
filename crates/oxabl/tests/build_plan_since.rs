@@ -22,7 +22,7 @@ fn workspace() -> Workspace {
     );
     workspace.write("src/user.p", "DEFINE VARIABLE h AS app.Holder NO-UNDO.\n");
     workspace.commit_all("base");
-    workspace.plan().succeeded();
+    workspace.baseline_build();
     workspace
 }
 
@@ -71,7 +71,7 @@ fn a_committed_edit_counts_when_the_revision_is_older() {
     let workspace = workspace();
     workspace.write("inc/inner.i", "DEFINE VARIABLE other AS INTEGER NO-UNDO.\n");
     workspace.commit_all("edit the include");
-    workspace.plan().succeeded();
+    workspace.baseline_build();
     let head = workspace.run(&["--plan", "--since", "HEAD"]);
     head.succeeded();
     assert!(head.rebuild().is_empty(), "{}", head.stdout);
@@ -121,7 +121,7 @@ fn an_ignored_untracked_file_is_not_named() {
     workspace.git(&["add", ".gitignore"]);
     workspace.git(&["commit", "--quiet", "-m", "ignore"]);
     workspace.write("src/skip.p", "MESSAGE \"skip\".\n");
-    workspace.plan().succeeded();
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--since", "HEAD"]);
     run.succeeded();
     assert!(run.rebuild().is_empty(), "{}", run.stdout);
@@ -242,7 +242,7 @@ fn since_needs_plan() {
 
 #[test]
 fn a_workspace_below_the_git_root_sees_only_its_own_files() {
-    let workspace = Workspace::with_sources("");
+    let workspace = Workspace::with_sources("include_paths = [\"src\"]");
     workspace.write("src/a.p", "MESSAGE \"a\".\n");
     workspace.write("other/b.p", "MESSAGE \"b\".\n");
     workspace.commit_all("base");
@@ -252,17 +252,21 @@ fn a_workspace_below_the_git_root_sees_only_its_own_files() {
     std::fs::rename(workspace.path("src"), root.join("src")).unwrap();
     workspace.git(&["add", "-A"]);
     workspace.git(&["commit", "--quiet", "-m", "move"]);
+    let overlay = workspace.fake_overlay(None);
     let command = |args: &[&str]| {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_oxabl"));
         command
             .arg("build")
             .arg("--root")
             .arg(&root)
+            .arg("--config-overlay")
+            .arg(&overlay)
             .args(args)
+            .env("OXABL_CACHE_MODE", "ci")
             .current_dir(&root);
         build_support::run_of(command.output().unwrap())
     };
-    command(&["--plan"]).succeeded();
+    command(&[]).succeeded();
     workspace.write("sub/src/a.p", "MESSAGE \"a2\".\n");
     workspace.write("other/b.p", "MESSAGE \"b2\".\n");
     let run = command(&["--plan", "--since", "HEAD"]);

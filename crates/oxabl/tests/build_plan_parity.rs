@@ -37,9 +37,13 @@ fn plan_document() -> String {
 
 #[test]
 fn the_scenarios_on_the_synthetic_corpus_miss_nothing() {
+    let holder = Workspace::with_config("");
+    let overlay = holder.fake_overlay(None);
     let output = Command::new("bash")
         .arg(scripts().join("parity/run.sh"))
         .env("OXABL", env!("CARGO_BIN_EXE_oxabl"))
+        .env("OXABL_BUILD_OVERLAY", &overlay)
+        .env("OXABL_CACHE_MODE", "ci")
         .output()
         .unwrap();
     let run = run_of(output);
@@ -92,10 +96,10 @@ fn an_empty_plan_with_a_non_empty_list_misses_everything() {
 
 #[test]
 fn units_that_are_up_to_date_are_not_in_the_rebuild_set() {
-    let workspace = Workspace::with_sources("");
+    let workspace = Workspace::with_sources("include_paths = [\"src\"]");
     workspace.write("src/a.p", "MESSAGE \"a\".\n");
     workspace.write("src/b.p", "MESSAGE \"b\".\n");
-    workspace.plan().succeeded();
+    workspace.baseline_build();
     workspace.write("src/a.p", "MESSAGE \"a2\".\n");
     let plan = workspace.run(&["--plan", "--json", "--all"]);
     plan.succeeded();

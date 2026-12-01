@@ -143,7 +143,7 @@ fn build_without_plan_and_without_a_worker_command_says_what_is_missing() {
 
 fn dlc_workspace() -> (Workspace, tempfile::TempDir) {
     let dlc = tempfile::tempdir().unwrap();
-    let workspace = Workspace::with_sources("include_paths = [\"$DLC/src\", \"inc\"]");
+    let workspace = Workspace::with_sources("include_paths = [\"$DLC/src\", \"inc\", \"src\"]");
     std::fs::create_dir_all(dlc.path().join("src")).unwrap();
     std::fs::write(
         dlc.path().join("src/vendor.i"),
@@ -167,6 +167,9 @@ fn an_include_under_the_dlc_directory_is_found_through_the_environment() {
                 .unwrap(),
         )
     };
+    workspace
+        .baseline_build_with(&[("OXABL_DLC_SOURCES", dlc.path())], Some(dlc.path()))
+        .succeeded();
     plan(&workspace).succeeded();
 
     std::fs::write(
@@ -194,10 +197,13 @@ fn an_include_under_the_dlc_directory_is_found_through_the_dlc_key() {
     )
     .unwrap();
     let workspace = Workspace::with_sources(&format!(
-        "include_paths = [\"$DLC/src\"]\ndlc = \"{}\"",
+        "include_paths = [\"$DLC/src\", \"src\"]\ndlc = \"{}\"",
         dlc.path().display()
     ));
     workspace.write("src/uses.p", "{vendor.i}\n");
+    workspace
+        .baseline_build_with(&[], Some(dlc.path()))
+        .succeeded();
     workspace.plan().succeeded();
 
     std::fs::write(
@@ -218,7 +224,9 @@ fn an_include_under_the_dlc_directory_is_found_through_the_dlc_key() {
 #[test]
 fn an_include_under_the_dlc_directory_does_not_resolve_without_one() {
     let (workspace, dlc) = dlc_workspace();
-    workspace.plan().succeeded();
+    workspace
+        .baseline_build_with(&[], Some(dlc.path()))
+        .succeeded();
     std::fs::write(
         dlc.path().join("src/vendor.i"),
         "DEFINE VARIABLE v AS DECIMAL NO-UNDO.\n",
@@ -226,7 +234,12 @@ fn an_include_under_the_dlc_directory_does_not_resolve_without_one() {
     .unwrap();
     let run = workspace.plan();
     run.succeeded();
-    assert_eq!(run.rebuild(), Vec::<String>::new(), "{}", run.stdout);
+    assert_eq!(
+        run.rebuild(),
+        ["rebuild src/uses.p unkeyable: no key at the last build"],
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

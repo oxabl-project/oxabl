@@ -27,6 +27,7 @@ fn workspace() -> Workspace {
 #[test]
 fn a_named_include_lists_the_units_that_reach_it() {
     let workspace = workspace();
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "inc/inner.i"]);
     run.succeeded();
     assert_eq!(
@@ -43,6 +44,7 @@ fn a_named_include_lists_the_units_that_reach_it() {
 #[test]
 fn a_file_reached_through_a_class_names_the_way() {
     let workspace = workspace();
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "inc/members.i"]);
     run.succeeded();
     assert_eq!(
@@ -59,6 +61,7 @@ fn a_file_reached_through_a_class_names_the_way() {
 #[test]
 fn a_named_unit_is_listed_itself() {
     let workspace = workspace();
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "src/alone.p"]);
     run.succeeded();
     assert_eq!(
@@ -72,6 +75,7 @@ fn a_named_unit_is_listed_itself() {
 #[test]
 fn several_named_files_are_listed_together() {
     let workspace = workspace();
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "inc/outer.i", "src/alone.p"]);
     run.succeeded();
     assert_eq!(
@@ -89,6 +93,7 @@ fn several_named_files_are_listed_together() {
 fn a_named_file_outside_the_graph_changes_nothing() {
     let workspace = workspace();
     workspace.write("notes.txt", "not part of any build\n");
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "notes.txt", "missing.i"]);
     run.succeeded();
     assert_eq!(run.rebuild(), Vec::<String>::new(), "{}", run.stdout);
@@ -104,6 +109,7 @@ fn a_named_file_outside_the_graph_changes_nothing() {
 #[test]
 fn naming_a_file_does_not_move_the_store_generation() {
     let workspace = workspace();
+    workspace.baseline_build();
     let before = workspace.plan();
     let named = workspace.run(&["--plan", "--files", "inc/inner.i"]);
     named.succeeded();
@@ -116,6 +122,7 @@ fn naming_a_file_does_not_move_the_store_generation() {
 fn a_file_changed_on_disk_and_named_is_listed_once() {
     let workspace = workspace();
     workspace.write("inc/inner.i", "DEFINE VARIABLE inner AS DECIMAL NO-UNDO.\n");
+    workspace.baseline_build();
     let run = workspace.run(&["--plan", "--files", "inc/inner.i"]);
     run.succeeded();
     assert_eq!(
