@@ -145,7 +145,10 @@ fn check_writes_nothing() {
 
 #[test]
 fn a_refusal_exits_1_names_the_reason_and_writes_nothing() {
-    let dynamic = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nRUN VALUE(c).\n";
+    // `lib.p` runs persistently in `main.p`: a computed call through a handle
+    // can reach `doWork`.
+    let dynamic = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+        DEFINE INPUT PARAMETER h AS HANDLE NO-UNDO.\nRUN VALUE(c) IN h.\n";
     let (_dir, root) = project(&[
         ("lib.p", LIB.as_bytes()),
         ("main.p", MAIN.as_bytes()),

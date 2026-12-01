@@ -23,7 +23,8 @@ use std::time::Duration;
 use oxabl_index::calls::MAX_SITES;
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
-    RenameSubject, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    RenameSubject, ReverseGraph, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    includers_of,
 };
 
 use crate::SessionHost;
@@ -174,6 +175,27 @@ struct Rename {
     new_name: String,
 }
 
+impl Rename {
+    /// Why the new name is unsafe for the workspace as a whole: a routine that
+    /// takes the name of a string that a callback, an event or a computed
+    /// `RUN` can read as a routine name.
+    fn workspace_reasons(&self, dynamic: &oxabl_index::calls::DynamicCalls) -> Vec<String> {
+        let routine = matches!(
+            self.subject.kind,
+            oxabl_pipeline::OutlineKind::Procedure | oxabl_pipeline::OutlineKind::Function
+        );
+        let new = &self.new_name;
+        let same = new.eq_ignore_ascii_case(&self.subject.referent.name);
+        if routine && !same && dynamic.string_names(new) {
+            return vec![format!(
+                "a string of the workspace is the name `{new}`: a callback, an event or a \
+                 `RUN VALUE` that names it would run the renamed routine"
+            )];
+        }
+        Vec::new()
+    }
+}
+
 /// Answer `query` for the unit `root` of the workspace at `session_root`.
 ///
 /// Blocks until a workspace pass is current when other files can name the
@@ -279,6 +301,7 @@ pub fn answer_batch(
         };
     }
     let cancelled = || every(ReferenceError::Cancelled);
+    let mut pass_graph: Option<Arc<ReverseGraph>> = None;
     if searches.iter().any(|search| !search.referent.is_local()) {
         if stop() {
             return cancelled();
@@ -297,6 +320,7 @@ pub fn answer_batch(
                 Ok(Ok(graph)) => {
                     search.volatile = !graph.gaps.is_empty();
                     search.pass = Some(Pass(Arc::downgrade(&graph.graph)));
+                    pass_graph = Some(Arc::clone(&graph.graph));
                     search
                         .gaps
                         .extend(graph.gaps.iter().cloned().map(Gap::of_referent));
@@ -304,6 +328,11 @@ pub fn answer_batch(
                     search.gaps.extend(found.gaps);
                     search.count_reasons = found.counts;
                     search.hidden = found.hidden;
+                    if let Some(rename) = &search.rename {
+                        search
+                            .hidden
+                            .extend(rename.workspace_reasons(graph.graph.dynamic_calls()));
+                    }
                     search.units = found.units;
                 }
                 Ok(Err(reason)) => {
@@ -427,6 +456,16 @@ pub fn answer_batch(
             }
         }
         let at = search.at;
+        let mut search = search;
+        if let (Some(rename), Some(graph)) = (&search.rename, &pass_graph) {
+            let analysed: Vec<&Path> = std::iter::once(root)
+                .chain(search.units.iter().map(PathBuf::as_path))
+                .collect();
+            let local = search.local.iter();
+            let parts: Vec<&Part> = local.chain(remote.iter().map(|(part, _)| part)).collect();
+            let reasons = unreached_includers(graph, &analysed, &parts, &rename.subject);
+            search.hidden.extend(reasons);
+        }
         answers[at] = Some(Ok(search.finish(remote, failed)));
     }
     BatchAnswer {
@@ -456,6 +495,47 @@ fn reach_includers(referent: &mut Referent, part: &Part) {
             referent.reach.push(reach);
         }
     }
+}
+
+/// A place of the name in an include that a unit includes and that no search
+/// of the rename analysed: that unit can bind the place to another
+/// declaration, and the edit would break it. `parts` are the units the search
+/// analysed.
+fn unreached_includers(
+    graph: &ReverseGraph,
+    analysed: &[&Path],
+    parts: &[&Part],
+    subject: &RenameSubject,
+) -> Vec<String> {
+    let mut includes: Vec<&Path> = Vec::new();
+    for part in parts {
+        if let Part::References(found) = part {
+            for occurrence in &found.occurrences {
+                let path = occurrence.place.path.as_path();
+                if oxabl_workspace::is_include_fragment(path) && !includes.contains(&path) {
+                    includes.push(path);
+                }
+            }
+        }
+    }
+    let mut reasons = Vec::new();
+    for include in includes {
+        let missed: Vec<PathBuf> = includers_of(graph, include)
+            .into_iter()
+            .filter(|includer| !analysed.contains(&includer.as_path()))
+            .collect();
+        if let Some(first) = missed.first() {
+            reasons.push(format!(
+                "`{}` is written in the include {}, which {} unit(s) also include and no search \
+                 of this rename read, such as {}: one of them can bind it to another declaration",
+                subject.referent.name,
+                include.file_name().unwrap_or_default().to_string_lossy(),
+                missed.len(),
+                first.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    reasons
 }
 
 /// A query whose referent other files can name, while its search runs.
@@ -620,6 +700,11 @@ fn unit_part(
                     navigation.rename_references(&rename.subject, &rename.new_name, memo);
                 found.gaps.extend(navigation.rename_definition_gaps(
                     &rename.subject.referent.name,
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found.gaps.extend(navigation.rename_inactive_gaps(
+                    &[&rename.subject.referent.name, &rename.new_name],
                     &unit.source,
                     &|path| unit.read(path),
                 ));

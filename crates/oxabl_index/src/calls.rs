@@ -196,6 +196,51 @@ pub struct DynamicCalls {
     pub event_names: std::collections::BTreeSet<String>,
     /// One of those statements names its event with no string: any routine.
     pub event_computed: bool,
+    /// A `RUN VALUE(...) IN h`, a `DYNAMIC-FUNCTION(... IN h)`, a `CALL`
+    /// object or an `ON ... PERSISTENT RUN VALUE(...)`: a routine of another
+    /// program, by a name that is computed, through a handle.
+    pub routine_in_handle: bool,
+    /// The folded names, without directory and extension, of the programs that
+    /// a `RUN name PERSISTENT` starts: their routines stay callable.
+    pub persistent_runs: std::collections::BTreeSet<String>,
+    /// A `RUN VALUE(...) PERSISTENT`: any program can be run persistently.
+    pub persistent_computed: bool,
+    /// The file hands out `THIS-PROCEDURE` (anything but `IN THIS-PROCEDURE`
+    /// and an attribute of it): another program can call its routines through
+    /// the handle although it is not persistent.
+    pub exposes_procedure: bool,
+    /// The folded strings that are one name, or a list of names with commas
+    /// and no space, such as a callback name. A string can name a routine
+    /// that a call runs by that name.
+    pub name_strings: std::collections::BTreeSet<String>,
+}
+
+/// The calls of one file that decide whether a routine of that file can be
+/// reached by a computed name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnCalls {
+    /// `RUN VALUE(...)` or `CREATE CALL`.
+    pub run_value: bool,
+    pub dynamic_function: bool,
+    pub adds_super_procedure: bool,
+    pub exposes_procedure: bool,
+    /// A `SUBSCRIBE` or `RUN-PROCEDURE` with a name that is computed.
+    pub event_computed: bool,
+}
+
+impl OwnCalls {
+    /// Whether any of the calls is made.
+    pub fn any(&self) -> bool {
+        *self != OwnCalls::default()
+    }
+}
+
+/// The folded base name of a program as written: `dir/Lib.p` is `lib`.
+pub fn program_stem(program: &str) -> String {
+    let name = program.trim_matches(['"', '\'']);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    name.to_ascii_lowercase()
 }
 
 impl DynamicCalls {
@@ -204,6 +249,9 @@ impl DynamicCalls {
     pub fn is_empty(&self) -> bool {
         let mut calls = self.clone();
         calls.plain_runs.clear();
+        calls.name_strings.clear();
+        calls.persistent_runs.clear();
+        calls.exposes_procedure = false;
         calls == DynamicCalls::default()
     }
 
@@ -223,6 +271,35 @@ impl DynamicCalls {
         self.adds_super_procedure |= other.adds_super_procedure;
         self.event_names.extend(other.event_names.iter().cloned());
         self.event_computed |= other.event_computed;
+        self.routine_in_handle |= other.routine_in_handle;
+        self.persistent_runs
+            .extend(other.persistent_runs.iter().cloned());
+        self.persistent_computed |= other.persistent_computed;
+        self.exposes_procedure |= other.exposes_procedure;
+        self.name_strings.extend(other.name_strings.iter().cloned());
+    }
+
+    /// The calls of this file that its own routines depend on.
+    pub fn own(&self) -> OwnCalls {
+        OwnCalls {
+            run_value: self.run_value,
+            dynamic_function: self.dynamic_function,
+            adds_super_procedure: self.adds_super_procedure,
+            exposes_procedure: self.exposes_procedure,
+            event_computed: self.event_computed,
+        }
+    }
+
+    /// Whether a program called `program` (a file name, with or without
+    /// directory and extension) is run persistently by a file, or can be.
+    pub fn runs_persistently(&self, program: &str) -> bool {
+        self.persistent_computed || self.persistent_runs.contains(&program_stem(program))
+    }
+
+    /// Whether a string of the workspace is the name `name`, or one name of a
+    /// list.
+    pub fn string_names(&self, name: &str) -> bool {
+        self.name_strings.contains(&name.to_ascii_lowercase())
     }
 
     /// Whether a super procedure that the workspace adds can supply a routine
@@ -234,7 +311,12 @@ impl DynamicCalls {
     /// Whether an event statement of the workspace can run a routine named
     /// `name`.
     pub fn names_event(&self, name: &str) -> bool {
-        self.event_computed || self.event_names.contains(&name.to_ascii_lowercase())
+        self.event_computed || self.names_event_string(name)
+    }
+
+    /// Whether a string of an event statement of the workspace is `name`.
+    pub fn names_event_string(&self, name: &str) -> bool {
+        self.event_names.contains(&name.to_ascii_lowercase())
     }
 
     /// Whether a call through a handle that is not followed or a super
@@ -284,7 +366,9 @@ impl FileCalls {
             } = &s.kind
             {
                 dynamic.run_value = true;
+                dynamic.routine_in_handle = true;
             }
+            note_run_facts(s, pools, tokens, &mut dynamic);
             if let Some(site) = run_site(s, pools, tokens, &decls) {
                 if matches!(
                     (&site.target, &s.kind),
@@ -303,6 +387,7 @@ impl FileCalls {
         });
         expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
         note_event_names(source, tokens, &mut dynamic);
+        note_name_facts(source, tokens, &mut dynamic);
         note_site_names(&out.sites, &mut dynamic);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if out.sites.len() > MAX_SITES {
@@ -787,6 +872,97 @@ fn receiver(source: &str, toks: &[&Token], colon: usize, decls: &Decls) -> Recei
     }
 }
 
+/// What a `RUN` statement says about which programs run persistently and about
+/// a routine reached by a computed name through a handle.
+fn note_run_facts(s: &Statement, pools: &AstPools, tokens: &[Token], dynamic: &mut DynamicCalls) {
+    let StatementKind::Run {
+        target,
+        in_handle,
+        persistent,
+        persistent_handle,
+        ..
+    } = &s.kind
+    else {
+        return;
+    };
+    let persistent = *persistent || persistent_handle.is_some();
+    match target {
+        RunTarget::Dynamic(_) => {
+            let own = in_handle.is_some_and(|h| is_this_procedure(tokens, pools.expr(h)));
+            dynamic.routine_in_handle |= in_handle.is_some() && !own;
+            dynamic.persistent_computed |= persistent;
+        }
+        RunTarget::Literal { name, .. } if persistent => {
+            dynamic
+                .persistent_runs
+                .insert(program_stem(pools.name(*name)));
+        }
+        RunTarget::Literal { .. } => {}
+    }
+}
+
+/// Whether the token at `at` is the attribute or method name after a colon
+/// that is written with no space: `h:Subscribe(`, not the `DO:` that ends a
+/// block header before a statement that starts with the same word.
+fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
+    at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
+}
+
+/// Whether `content` is a name, or a list of names with commas and no space.
+fn is_name_list(content: &str) -> bool {
+    !content.is_empty()
+        && content.len() <= 128
+        && content.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'#' | b'$' | b'%' | b'&' | b'-' | b'_' | b',')
+        })
+}
+
+/// The strings that can name a routine, a handle that hands out the program,
+/// and `DYNAMIC-FUNCTION(... IN h)`.
+fn note_name_facts(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) {
+    for (at, token) in tokens.iter().enumerate() {
+        match token.kind {
+            Kind::StringLiteral => {
+                let content = text(source, token).trim_matches(['"', '\'']);
+                if is_name_list(content) {
+                    for part in content.split(',').filter(|part| !part.is_empty()) {
+                        dynamic.name_strings.insert(part.to_ascii_lowercase());
+                    }
+                }
+            }
+            Kind::ThisProcedure => {
+                let after_in = at > 0 && tokens[at - 1].kind == Kind::KwIn;
+                let attribute = tokens
+                    .get(at + 1)
+                    .is_some_and(|next| next.kind == Kind::Colon && next.start == token.end);
+                dynamic.exposes_procedure |= !after_in && !attribute;
+            }
+            Kind::DynamicFunction
+                if tokens
+                    .get(at + 1)
+                    .is_some_and(|next| next.kind == Kind::LeftParen) =>
+            {
+                let mut depth = 0i32;
+                for inner in &tokens[at + 1..] {
+                    match inner.kind {
+                        Kind::LeftParen => depth += 1,
+                        Kind::RightParen => {
+                            depth -= 1;
+                            if depth <= 0 {
+                                break;
+                            }
+                        }
+                        Kind::KwIn if depth == 1 => dynamic.routine_in_handle = true,
+                        Kind::Eof => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The names that a rename must not change under a call that no search
 /// follows: a call through a handle, a super procedure or an object, and a
 /// `RUN` of a name that no file of the unit declares.
@@ -829,16 +1005,17 @@ fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) 
         if !matches!(
             token.kind,
             Kind::Subscribe | Kind::Unsubscribe | Kind::Publish | Kind::RunProcedure
-        ) || (at > 0 && tokens[at - 1].kind == Kind::Colon)
+        ) || after_attribute_colon(tokens, at)
         {
             // Not an event statement: a method of that name, as in
             // `oEvent:Subscribe(...)`, which `subscribed` covers.
             continue;
         }
         if token.kind == Kind::RunProcedure {
-            // The local name of a subscription: an identifier.
+            // The local name of a subscription is a character expression: only
+            // a string says the name.
             match tokens.get(at + 1) {
-                Some(next) if matches!(next.kind, Kind::Identifier | Kind::StringLiteral) => {
+                Some(next) if next.kind == Kind::StringLiteral => {
                     let name = text(source, next).trim_matches(['"', '\'']);
                     dynamic.event_names.insert(name.to_ascii_lowercase());
                 }
@@ -940,6 +1117,8 @@ fn expression_calls(
         let t = toks[i];
         let next = toks.get(i + 1).map(|n| n.kind);
         let prev = i.checked_sub(1).map(|p| toks[p].kind);
+        // The colon of `h:name`, with no space: a block header's colon has one.
+        let attr = prev == Some(Kind::Colon) && toks[i - 1].end == t.start;
         let span = Span {
             start: t.start,
             end: t.end,
@@ -964,17 +1143,18 @@ fn expression_calls(
             Kind::Create if next == Some(Kind::Call) => {
                 // A CALL object runs a program or a method by a computed name.
                 dynamic.run_value = true;
+                dynamic.routine_in_handle = true;
                 dynamic.dynamic_invoke = true;
             }
             _ => {}
         }
         if t.kind != Kind::StringLiteral {
             let word = text(source, t);
-            if next == Some(Kind::LeftParen) && prev == Some(Kind::Colon) && is_reflection(word) {
+            if next == Some(Kind::LeftParen) && attr && is_reflection(word) {
                 dynamic.reflection = true;
             }
             if next == Some(Kind::LeftParen)
-                && prev == Some(Kind::Colon)
+                && attr
                 && (same(word, "Subscribe") || same(word, "Unsubscribe"))
             {
                 note_subscribe(source, &toks, i + 2, dynamic);
@@ -991,7 +1171,7 @@ fn expression_calls(
             continue;
         }
         let adjacent = toks[i + 1].start == t.end;
-        if prev == Some(Kind::Colon) && i >= 2 {
+        if attr && i >= 2 {
             // `x:name(`: a method of a handle or of an object.
             if toks[i - 1].end != t.start {
                 continue;

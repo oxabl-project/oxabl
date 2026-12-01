@@ -75,6 +75,8 @@ enum FoldKind {
     Unmodelled(String),
     Unresolved(String),
     Unplaced(String),
+    /// A reason of a rename that each unit gives, with the same words.
+    InUnit(String),
 }
 
 impl Gap {
@@ -96,6 +98,12 @@ impl Gap {
         }
     }
 
+    /// A reason that the unit `path` gives for a rename: units that give the
+    /// same words are one reason that counts them.
+    pub fn in_unit(reason: String, path: PathBuf) -> Gap {
+        Gap::of_file(FoldKind::InUnit(reason), path, 1)
+    }
+
     /// A gap of one file. `count` is how many names or places the file has.
     fn of_file(kind: FoldKind, path: PathBuf, count: usize) -> Gap {
         let fold = Fold {
@@ -105,7 +113,7 @@ impl Gap {
             count,
         };
         Gap {
-            reason: fold.reason(1),
+            reason: fold.reason(std::slice::from_ref(&fold.path)),
             standing: false,
             fold: Some(fold),
         }
@@ -113,10 +121,18 @@ impl Gap {
 }
 
 impl Fold {
-    /// The text for this gap when it covers `files` files; the file is one
+    /// The text for this gap when it covers `paths`; the first file is the
     /// example.
-    fn reason(&self, files: usize) -> String {
+    fn reason(&self, paths: &[PathBuf]) -> String {
         let (file, count) = (&self.file, self.count);
+        let files = paths.len();
+        if let FoldKind::InUnit(reason) = &self.kind {
+            if files == 1 {
+                return format!("{reason} (in {file})");
+            }
+            let first: Vec<String> = paths.iter().take(3).map(|p| file_name(p)).collect();
+            return format!("{reason} (in {files} units, such as {})", first.join(", "));
+        }
         match (&self.kind, files) {
             (FoldKind::ParseErrors, 1) => {
                 format!("{file} has parse errors: uses in the damaged statements can be missed")
@@ -147,6 +163,7 @@ impl Fold {
                 "{count} place(s) in {files} file(s), such as {file}, that name `{name}` \
                  come from text no file writes"
             ),
+            (FoldKind::InUnit(_), _) => String::new(),
         }
     }
 }
@@ -180,7 +197,7 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
     }
     for (at, fold, files) in folded {
         out[at] = Gap {
-            reason: fold.reason(files.len()),
+            reason: fold.reason(&files),
             standing: false,
             fold: None,
         };
@@ -467,11 +484,32 @@ impl Referent {
                 Reach::Routine { program } => {
                     handles = true;
                     note(HANDLE_SHORT);
-                    if dynamic.run_value {
+                    // A computed name reaches a routine only through its own
+                    // program, through a handle of a program that stays
+                    // callable, or through a super procedure.
+                    let own = graph.own_calls(&search::normalize_lexically(&program));
+                    let stem = program.file_name().and_then(|name| name.to_str());
+                    let callable = own.exposes_procedure
+                        || stem.is_some_and(|stem| dynamic.runs_persistently(stem));
+                    if own.run_value {
                         hide(RUN_VALUE_SHORT);
                     }
-                    if dynamic.dynamic_function {
+                    if own.dynamic_function {
                         hide("a DYNAMIC-FUNCTION can call it");
+                    }
+                    if callable && dynamic.routine_in_handle {
+                        hide(
+                            "a RUN VALUE or DYNAMIC-FUNCTION through a handle can reach a program \
+                             that stays callable by its handle, as this one does",
+                        );
+                    }
+                    if ((callable && dynamic.adds_super_procedure) || own.adds_super_procedure)
+                        && (dynamic.run_value || dynamic.dynamic_function)
+                    {
+                        hide(
+                            "this program can be a super procedure, and a RUN VALUE or \
+                             DYNAMIC-FUNCTION of the workspace can then call it",
+                        );
                     }
                     if dynamic.unfollowed_names(&self.name) {
                         hide(
@@ -484,11 +522,21 @@ impl Referent {
                              adds a super procedure, which can supply the routine",
                         );
                     }
-                    if dynamic.names_event(&self.name) {
+                    if own.event_computed || (callable && dynamic.event_computed) {
                         hide(
-                            "a SUBSCRIBE, PUBLISH or RUN-PROCEDURE statement of the workspace can \
-                             name it as an event or a routine, in a string",
+                            "a SUBSCRIBE or RUN-PROCEDURE with a computed name can run a routine \
+                             of this program",
                         );
+                    }
+                    // A string that is the name: a callback, an event statement
+                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`) or a computed
+                    // `RUN` reads it as a routine name.
+                    if dynamic.string_names(&self.name) || dynamic.names_event_string(&self.name) {
+                        hide(&format!(
+                            "a string of the workspace is the name `{}`: a callback, an event \
+                             or a `RUN VALUE` can run the routine by it",
+                            self.name
+                        ));
                     }
                     if unknown_calls {
                         hide(UNKNOWN_FILE_SHORT);
@@ -651,6 +699,26 @@ impl Referent {
             hidden,
         }
     }
+}
+
+/// The root files that include `include`, at any depth, by the graph of the
+/// workspace pass.
+pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
+    let subject = Subject::file(include);
+    let mut found: Vec<PathBuf> = graph
+        .file_edges(&subject)
+        .iter()
+        .filter(|edge| {
+            matches!(
+                edge.kind,
+                EdgeKind::DirectInclude | EdgeKind::TransitiveInclude
+            )
+        })
+        .map(|edge| graph.file_path(edge.file).to_path_buf())
+        .collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// What a unit resolves for [`Navigation::references_with`], kept for the

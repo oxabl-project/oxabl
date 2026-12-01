@@ -17,6 +17,14 @@ fn calls(source: &str) -> FileCalls {
     FileCalls::extract(program.statements, &program.pools, source, &tokens)
 }
 
+/// The calls of a source that the parser reads with errors: the facts of the
+/// tokens do not depend on the tree.
+fn calls_recovered(source: &str) -> FileCalls {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
+    FileCalls::extract(program.statements, &program.pools, source, &tokens)
+}
+
 fn targets(source: &str) -> Vec<(CallKind, CallTarget)> {
     calls(source)
         .sites
@@ -284,13 +292,19 @@ fn event_statements_and_super_procedures_are_read_for_a_rename() {
     let dynamic = |src: &str| calls(src).dynamic;
     let subscribed = dynamic(
         "SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n\
-         SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE OnOther.\n\
+         SUBSCRIBE TO \"evt\" IN h.\n\
          PUBLISH \"Fired\".\n",
     );
-    for name in ["onsaved", "EVT", "onother", "fired"] {
+    for name in ["onsaved", "EVT", "fired"] {
         assert!(subscribed.names_event(name), "{name}");
     }
     assert!(!subscribed.names_event("third") && !subscribed.event_computed);
+    // The local name of a subscription is a character expression: a string
+    // is the name, any other token is a computed one.
+    let local = calls_recovered("SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE \"OnOther\".\n").dynamic;
+    assert!(local.names_event_string("onother") && !local.event_computed);
+    let local = dynamic("SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE cProc.\n");
+    assert!(local.event_computed && !local.names_event_string("cproc"));
     // A subscription by a computed name can run any routine; a publication
     // or an unsubscription runs none by its own name.
     assert!(dynamic("SUBSCRIBE PROCEDURE h TO VALUE(c) ANYWHERE.\n").event_computed);
@@ -316,6 +330,77 @@ fn event_statements_and_super_procedures_are_read_for_a_rename() {
     let mut joined = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n");
     joined.absorb(&dynamic("RUN doWork.\nPUBLISH \"x\".\n"));
     assert!(joined.supplied_by_super("doWork") && joined.names_event("x"));
+}
+
+#[test]
+fn an_event_statement_that_starts_a_block_body_is_read() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    // The colon of a block header is not the colon of a method call.
+    for (what, src) in [
+        (
+            "DO",
+            "IF TRUE THEN DO:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND.\n",
+        ),
+        (
+            "FOR EACH",
+            "FOR EACH t:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND.\n",
+        ),
+        (
+            "PROCEDURE",
+            "PROCEDURE p:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND PROCEDURE.\n",
+        ),
+        ("PUBLISH", "DO:\n  PUBLISH \"onSaved\".\nEND.\n"),
+    ] {
+        assert!(dynamic(src).names_event("onsaved"), "{what}");
+    }
+    let computed = dynamic("DO:\n  SUBSCRIBE PROCEDURE h TO VALUE(c) ANYWHERE.\nEND.\n");
+    assert!(computed.event_computed);
+    // A method of an object, with no space after the colon, is no statement.
+    let method = dynamic("o:Subscribe(OnSym).\nx = o:Publish.\n");
+    assert!(method.event_names.is_empty() && !method.event_computed);
+}
+
+#[test]
+fn the_facts_that_say_whether_a_routine_can_be_reached_by_a_computed_name_are_read() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    // A computed name reaches another program only through a handle.
+    assert!(dynamic("RUN VALUE(c) IN h.\n").routine_in_handle);
+    assert!(dynamic("x = DYNAMIC-FUNCTION(\"f\" IN h, 1).\n").routine_in_handle);
+    assert!(dynamic("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE CALL h.\n").routine_in_handle);
+    for plain in [
+        "RUN VALUE(c).\n",
+        "RUN VALUE(c) IN THIS-PROCEDURE.\n",
+        "x = DYNAMIC-FUNCTION(\"f\", 1).\n",
+    ] {
+        assert!(!dynamic(plain).routine_in_handle, "{plain}");
+    }
+    // The programs that run persistently, by their base name.
+    let persistent = dynamic(
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN sub/Lib.p PERSISTENT SET h.\nRUN other PERSISTENT.\nRUN plain.p.\n",
+    );
+    assert!(persistent.runs_persistently("LIB.P") && persistent.runs_persistently("/x/y/other.w"));
+    assert!(!persistent.runs_persistently("plain.p") && !persistent.persistent_computed);
+    assert!(dynamic("RUN VALUE(c) PERSISTENT SET h.\n").runs_persistently("anything.p"));
+    // The handle of the program handed out, and not used as a handle.
+    for handed in ["h = THIS-PROCEDURE.\n", "RUN b.p (INPUT THIS-PROCEDURE).\n"] {
+        assert!(dynamic(handed).exposes_procedure, "{handed}");
+    }
+    for kept in [
+        "RUN doWork IN THIS-PROCEDURE.\nPROCEDURE doWork:\nEND PROCEDURE.\n",
+        "MESSAGE THIS-PROCEDURE:FILE-NAME.\n",
+    ] {
+        assert!(!dynamic(kept).exposes_procedure, "{kept}");
+    }
+    // A string that is a name, or a list of names with no space.
+    let strings = dynamic("MESSAGE \"onEnd\" \"a,B\" \"not a name\" \"x.p\".\n");
+    assert!(
+        strings.string_names("ONEND") && strings.string_names("a") && strings.string_names("b")
+    );
+    assert!(!strings.string_names("not") && !strings.string_names("x"));
+    // A file keeps the calls that decide for its own routines.
+    let own = dynamic("RUN VALUE(c).\nSESSION:ADD-SUPER-PROCEDURE(h).\n").own();
+    assert!(own.run_value && own.adds_super_procedure && !own.dynamic_function && own.any());
+    assert!(!dynamic("RUN a.p.\n").own().any());
 }
 
 #[test]

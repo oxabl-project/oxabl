@@ -12,6 +12,7 @@ use oxabl_lexer::Kind;
 use oxabl_semantic::NamespaceId;
 use oxabl_semantic::{IndexAnswer, IndexName};
 
+mod include;
 mod label;
 mod scan;
 
@@ -191,7 +192,8 @@ impl Navigation<'_, '_> {
     /// `new_name` unsafe here: a declared name that the new name would hide or
     /// join, a name that the unit writes already, a schema name it would clash
     /// with, and text that can mean the old name at run time or that the
-    /// search does not read.
+    /// search does not read. Each reason is the same text for every unit that
+    /// gives it, so a fan-out of many units is one reason that counts them.
     pub fn rename_references(
         &self,
         subject: &RenameSubject,
@@ -204,13 +206,22 @@ impl Navigation<'_, '_> {
             self.add_function_prototypes(&subject.referent.name, &mut found);
         }
         let root = self.root_path().unwrap_or_default();
-        let unit = file_name_of(&root);
         let mut reasons = Vec::new();
         if !new_name.eq_ignore_ascii_case(&subject.referent.name) {
-            reasons.extend(self.new_name_reasons(subject, new_name, &found, &unit));
+            reasons.extend(self.new_name_reasons(subject, new_name, &found));
         }
-        reasons.extend(self.old_name_reasons(subject, &unit));
-        found.gaps.extend(reasons.into_iter().map(Gap::of_referent));
+        reasons.extend(self.old_name_reasons(subject));
+        if let Some((include, times)) = self.repeated_include(&found) {
+            reasons.push(format!(
+                "the include {include} is expanded {times} times and has a place of the name: \
+                 each expansion can bind the name to another declaration"
+            ));
+        }
+        found.gaps.extend(
+            reasons
+                .into_iter()
+                .map(|reason| Gap::in_unit(reason, root.clone())),
+        );
         found
     }
 
@@ -220,15 +231,15 @@ impl Navigation<'_, '_> {
         subject: &RenameSubject,
         new_name: &str,
         found: &UnitReferences,
-        unit: &str,
     ) -> Vec<String> {
         let mut reasons = Vec::new();
-        reasons.extend(self.collision(found, new_name, unit));
+        reasons.extend(self.collision(found, new_name));
         reasons.extend(self.schema_clash(new_name));
-        let written = self
-            .writes_identifier(new_name)
-            .then(|| unit.to_string())
-            .or_else(|| self.inactive_holding(new_name));
+        let written = if self.writes_identifier(new_name) {
+            Some("the unit".to_string())
+        } else {
+            self.inactive_holding(new_name)
+        };
         if let Some(file) = written {
             reasons.push(format!(
                 "`{new_name}` is written in {file}: it can be a field, a member that a \
@@ -256,13 +267,13 @@ impl Navigation<'_, '_> {
 
     /// Why the old name is unsafe to change in this unit: text that can mean
     /// it and that the search does not read or no rename can change.
-    fn old_name_reasons(&self, subject: &RenameSubject, unit: &str) -> Vec<String> {
+    fn old_name_reasons(&self, subject: &RenameSubject) -> Vec<String> {
         let old = &subject.referent.name;
         let mut reasons = Vec::new();
         if self.string_holds(old) {
             reasons.push(format!(
-                "a string in {unit} holds `{old}`: the compiler can read a string as a name at \
-                 run time (`BUFFER-FIELD(\"...\")`, `RUN VALUE(\"...\")`, a query string)"
+                "a string holds `{old}`: the compiler can read a string as a name at run \
+                 time (`BUFFER-FIELD(\"...\")`, `RUN VALUE(\"...\")`, a query string)"
             ));
         }
         if let Some(file) = self.inactive_holding(old) {
@@ -272,17 +283,21 @@ impl Navigation<'_, '_> {
             ));
         }
         if self.like_names(old) {
-            reasons.push(format!(
-                "a LIKE in {unit} names `{old}`: a rename does not change it"
-            ));
+            reasons.push(format!("a LIKE names `{old}`: a rename does not change it"));
         }
-        if subject.kind == OutlineKind::Field
-            && let Some(written) = self.abbreviation_of(old)
-        {
-            reasons.push(format!(
-                "{unit} writes `{written}`, which looks like an abbreviation of the field \
-                 `{old}`: the search does not resolve an abbreviation"
-            ));
+        if subject.kind == OutlineKind::Field {
+            if let Some(written) = self.abbreviation_of(old) {
+                reasons.push(format!(
+                    "`{written}` looks like an abbreviation of the field `{old}`: the search \
+                     does not resolve an abbreviation"
+                ));
+            }
+            if let Some(form) = self.copies_by_name() {
+                reasons.push(format!(
+                    "`{form}` matches fields by name: renaming `{old}` would change what it \
+                     copies or compares"
+                ));
+            }
         }
         let table = matches!(
             subject.kind,
@@ -293,8 +308,8 @@ impl Navigation<'_, '_> {
         );
         if table && let Some(form) = self.leaves_unit() {
             reasons.push(format!(
-                "`{old}` leaves {unit} (`{form}`): other code reads the names of a temp-table \
-                 and its fields at run time"
+                "`{old}` leaves the unit (`{form}`): other code reads the names of a \
+                 temp-table and its fields at run time"
             ));
         }
         reasons
@@ -338,15 +353,15 @@ impl Navigation<'_, '_> {
     /// A name declared in the scope of an occurrence that `new_name` would
     /// hide, or be hidden by. Each occurrence is looked up from its innermost
     /// scope, in every namespace.
-    fn collision(&self, found: &UnitReferences, new_name: &str, unit: &str) -> Option<String> {
+    fn collision(&self, found: &UnitReferences, new_name: &str) -> Option<String> {
         let tree = &self.model.semantic.scope_tree;
         for occurrence in &found.occurrences {
             let scope = tree.innermost_at(occurrence.expanded.start);
             for namespace in NamespaceId::ALL {
                 if tree.resolve_name(scope, namespace, new_name).is_some() {
                     return Some(format!(
-                        "`{new_name}` is already declared where `{}` is used in {unit}: the \
-                         new name would hide it or be hidden",
+                        "`{new_name}` is already declared where `{}` is used: the new name \
+                         would hide it or be hidden",
                         self.text(occurrence.expanded).unwrap_or_default().trim()
                     ));
                 }

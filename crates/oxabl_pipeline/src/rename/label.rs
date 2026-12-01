@@ -8,12 +8,10 @@ use std::sync::Arc;
 
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
+use oxabl_semantic::NamespaceId;
 
 use crate::references::file_name;
 use crate::{Gap, Navigation, Occurrence, OutlineKind, RenameSubject, Target};
-
-/// How far back from a name the scan looks for the statement that holds it.
-const LOOK_BACK: usize = 400;
 
 impl Navigation<'_, '_> {
     /// The gap for a variable or a field with a default label that a statement
@@ -47,7 +45,19 @@ impl Navigation<'_, '_> {
             return Vec::new();
         }
         let old = &subject.referent.name;
-        let Some(place) = self.first_showing(old, &declared) else {
+        let mine = Mine {
+            declared: &declared,
+            used: occurrences
+                .iter()
+                .map(|occurrence| occurrence.expanded.start)
+                .collect(),
+            tables: if field {
+                self.tables_of(declared[0])
+            } else {
+                Vec::new()
+            },
+        };
+        let Some(place) = self.first_showing(old, &mine) else {
             return Vec::new();
         };
         let text = if Some(&place.path) == self.root_path().as_ref() {
@@ -63,33 +73,93 @@ impl Navigation<'_, '_> {
                 format!(":{}", before.matches('\n').count() + 1)
             })
             .unwrap_or_default();
-        vec![Gap::of_referent(format!(
-            "its default label `{old}` shows in {}{line}: a name with no LABEL is its own label, \
-             so the rename changes what a person sees",
-            file_name(&place.path)
-        ))]
+        let root = self.root_path().unwrap_or_default();
+        vec![Gap::in_unit(
+            format!(
+                "its default label `{old}` shows in {}{line}: a name with no LABEL is its own \
+                 label, so the rename changes what a person sees",
+                file_name(&place.path)
+            ),
+            root,
+        )]
     }
 
     /// The place of the first identifier that is the name, not a declaration
-    /// and shown by its statement. Every identifier counts, not only a
-    /// resolved site: a statement that the model does not read shows the label
-    /// too.
-    fn first_showing(&self, name: &str, declared: &[u32]) -> Option<Target> {
+    /// and shown by its statement. A place that the search found counts. So
+    /// does any other identifier spelled like the name that no other
+    /// declaration binds: a statement that the model does not read shows the
+    /// label too. For a field, the name of its table or of a buffer of it
+    /// shows all its fields (`DISPLAY tt`).
+    fn first_showing(&self, name: &str, mine: &Mine) -> Option<Target> {
         let tokens = self.parsed().tokens;
         let (_, token) = tokens.iter().enumerate().find(|(at, token)| {
-            token.kind == Kind::Identifier
-                && !declared.contains(&token.start)
-                && self
-                    .word_of(token)
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|last| last.eq_ignore_ascii_case(name))
-                && self.shows_label(*at)
+            if token.kind != Kind::Identifier || mine.declared.contains(&token.start) {
+                return false;
+            }
+            let word = self.word_of(token);
+            let spelled = word
+                .rsplit('.')
+                .next()
+                .is_some_and(|last| last.eq_ignore_ascii_case(name));
+            let mine_here = mine.used.contains(&token.start)
+                || (spelled && !self.bound_elsewhere(token.start, name, mine.declared));
+            // `tt` alone is every field; `tt.f` is one.
+            let qualifier = tokens.get(*at + 1).is_some_and(|next| {
+                next.kind == Kind::Period && next.start == token.end && !self.ends_statement(next)
+            });
+            let whole_table = !qualifier
+                && mine
+                    .tables
+                    .iter()
+                    .any(|table| table.eq_ignore_ascii_case(word));
+            (mine_here || whole_table) && self.shows_label(*at)
         })?;
         self.place_or_site(VirtualSpan {
             start: token.start,
             end: token.end,
         })
+    }
+
+    /// Whether another declaration than the one at `declared` binds `name`
+    /// where `offset` of the expanded text is.
+    fn bound_elsewhere(&self, offset: u32, name: &str, declared: &[u32]) -> bool {
+        let tree = &self.model.semantic.scope_tree;
+        let symbols = &self.model.semantic.symbols;
+        let scope = tree.innermost_at(offset);
+        NamespaceId::ALL.into_iter().any(|namespace| {
+            tree.resolve_name(scope, namespace, name)
+                .is_some_and(|id| !declared.contains(&symbols.get(id).name_span.start))
+        })
+    }
+
+    /// The name of the temp-table that has the field declared at expanded
+    /// offset `start`, and the names of the buffers `DEFINE BUFFER b FOR`
+    /// that table.
+    fn tables_of(&self, start: u32) -> Vec<String> {
+        let tokens = self.parsed().tokens;
+        let at = tokens.partition_point(|t| t.start < start);
+        let Some(table) = tokens[..at.min(tokens.len())]
+            .iter()
+            .rposition(|token| token.kind == Kind::TempTable)
+            .and_then(|found| tokens.get(found + 1))
+        else {
+            return Vec::new();
+        };
+        let table = self.word_of(table).to_string();
+        let mut names = vec![table.clone()];
+        for window in tokens.windows(5) {
+            let [define, buffer, name, for_, target] = window else {
+                continue;
+            };
+            if define.kind == Kind::Define
+                && buffer.kind == Kind::Buffer
+                && for_.kind == Kind::KwFor
+                && self.word_of(target).eq_ignore_ascii_case(&table)
+            {
+                names.push(self.word_of(name).to_string());
+            }
+        }
+        names
     }
 
     /// Whether the declaration whose name is token `at` gives a label of its
@@ -111,7 +181,7 @@ impl Navigation<'_, '_> {
     }
 
     /// Whether the name at token `at` is shown by the statement that holds it,
-    /// or has its label read.
+    /// or has its label read. A statement with `NO-LABELS` shows no label.
     fn shows_label(&self, at: usize) -> bool {
         let tokens = self.parsed().tokens;
         let word = |token: &Token| {
@@ -128,16 +198,23 @@ impl Navigation<'_, '_> {
         if reads_label {
             return true;
         }
-        let first = at.saturating_sub(LOOK_BACK);
-        for back in (first..at).rev() {
+        // The statement starts after the last period or block colon before
+        // the name, and ends at the next one.
+        let start = (0..at)
+            .rev()
+            .find(|&back| self.ends_statement(&tokens[back]))
+            .map_or(0, |back| back + 1);
+        let end = (at..tokens.len())
+            .find(|&next| self.ends_statement(&tokens[next]) || tokens[next].kind == Kind::Eof)
+            .unwrap_or(tokens.len());
+        if tokens[start..end].iter().any(|t| t.kind == Kind::NoLabels) {
+            return false;
+        }
+        (start..at).any(|back| {
             let token = &tokens[back];
-            if self.ends_statement(token) {
-                return false;
-            }
-            let after_boundary = back == 0
-                || self.ends_statement(&tokens[back - 1])
-                || matches!(tokens[back - 1].kind, Kind::Then | Kind::KwElse);
-            let shows = match token.kind {
+            let after_boundary =
+                back == start || matches!(tokens[back - 1].kind, Kind::Then | Kind::KwElse);
+            match token.kind {
                 Kind::Display
                 | Kind::Update
                 | Kind::PromptFor
@@ -150,12 +227,8 @@ impl Navigation<'_, '_> {
                     .get(back + 1)
                     .is_some_and(|next| matches!(next.kind, Kind::Frame | Kind::Browse)),
                 _ => false,
-            };
-            if shows {
-                return true;
             }
-        }
-        false
+        })
     }
 
     /// Whether `token` ends a statement or a block header: a period or a colon
@@ -170,4 +243,15 @@ impl Navigation<'_, '_> {
                 .get(token.end as usize)
                 .is_none_or(u8::is_ascii_whitespace)
     }
+}
+
+/// The places that are the name being renamed, as the scan of the label sees
+/// them.
+struct Mine<'a> {
+    /// The start, in the expanded text, of each declaration of the name.
+    declared: &'a [u32],
+    /// The start of each place that the search found.
+    used: Vec<u32>,
+    /// For a field: its table and the buffers of that table.
+    tables: Vec<String>,
 }

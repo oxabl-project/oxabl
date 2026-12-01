@@ -4,14 +4,13 @@
 //! only looks for text that can mean the name, so a rename that finds it
 //! refuses.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_ast::NodeId;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
-use oxabl_semantic::{ScopeId, SymbolKind};
+use oxabl_semantic::{NamespaceId, ScopeId, SymbolKind};
 
 use super::holds_word;
 use crate::references::file_name;
@@ -59,15 +58,27 @@ fn like_target_holds(rest: &str, name: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(name))
 }
 
-/// Whether `word`, the name of an attribute or a method after a colon, hands
-/// the names of a table or a field to other code.
+/// Whether `word`, the name of a method after a colon, hands the names of a
+/// table or a field to other code, whatever the receiver is.
 fn hands_over_names(word: &str) -> bool {
-    let word = word.to_ascii_lowercase();
-    word == "handle"
-        || word == "buffer-field"
-        || word == "default-buffer-handle"
-        || word.starts_with("write-")
-        || word.starts_with("read-")
+    const METHODS: [&str; 8] = [
+        "buffer-field",
+        "default-buffer-handle",
+        "write-xml",
+        "write-json",
+        "write-xmlschema",
+        "read-xml",
+        "read-json",
+        "read-xmlschema",
+    ];
+    METHODS.iter().any(|name| word.eq_ignore_ascii_case(name))
+}
+
+/// Whether token `at` is written right after a colon with no space: an
+/// attribute or a method, where a block header's colon has a space or a line
+/// break after it.
+pub(super) fn after_attribute_colon(tokens: &[Token], at: usize) -> bool {
+    at > 0 && tokens[at - 1].kind == Kind::Colon && tokens[at - 1].end == tokens[at].start
 }
 
 impl Navigation<'_, '_> {
@@ -101,7 +112,20 @@ impl Navigation<'_, '_> {
             let path = if skipped.site.file == expanded.root_file() {
                 self.root_path()
             } else {
-                expanded.file_path(skipped.site.file).map(Path::to_path_buf)
+                expanded
+                    .file_path(skipped.site.file)
+                    .map(Path::to_path_buf)
+                    .or_else(|| {
+                        // An include with no active text keeps no path: it is
+                        // the file that holds these bytes.
+                        let span = skipped.site.span;
+                        let fs = self.run.file_system();
+                        expanded.dependency_paths().iter().find_map(|path| {
+                            let read = fs.read(path).ok()?;
+                            (read.get(span.start as usize..span.end as usize) == Some(text))
+                                .then(|| path.clone())
+                        })
+                    })
             };
             Some(path.map(|path| file_name(&path)).unwrap_or_default())
         })
@@ -109,31 +133,45 @@ impl Navigation<'_, '_> {
 
     /// The gaps for a preprocessor definition that holds `name`, in the text
     /// of the unit and of each include it read. A `{&define}` that expands the
-    /// body writes the name where no rename can change it.
+    /// body writes the name where no rename can change it. A file that
+    /// AppBuilder keeps (it has `&ANALYZE-SUSPEND` blocks) has its own reason:
+    /// AppBuilder rewrites those lists from its own tables.
     pub fn rename_definition_gaps(
         &self,
         name: &str,
         source: &str,
         read: &dyn Fn(&Path) -> Option<Arc<str>>,
     ) -> Vec<Gap> {
-        let mut found: Vec<(String, usize)> = Vec::new();
+        let mut found: Vec<(String, usize, bool)> = Vec::new();
+        let appbuilder = |text: &str| text.to_ascii_lowercase().contains("&analyze-suspend");
         if let Some(line) = definition_holding(source, name) {
             let root = self.root_path().map(|path| file_name(&path));
-            found.push((root.unwrap_or_default(), line));
+            found.push((root.unwrap_or_default(), line, appbuilder(source)));
         }
         for path in self.expanded.dependency_paths() {
             let Some(text) = read(path) else { continue };
             if let Some(line) = definition_holding(&text, name) {
-                found.push((file_name(path), line));
+                found.push((file_name(path), line, appbuilder(&text)));
             }
         }
+        let root = self.root_path().unwrap_or_default();
         found
             .into_iter()
-            .map(|(file, line)| {
-                Gap::of_referent(format!(
-                    "a preprocessor definition in {file}:{line} holds `{name}`: a `{{&...}}` \
-                     that expands it writes the name where a rename cannot change it"
-                ))
+            .map(|(file, line, appbuilder)| {
+                let reason = if appbuilder {
+                    format!(
+                        "{file}:{line} is a part of an AppBuilder file that holds `{name}` in a \
+                         list that AppBuilder keeps (a `&ANALYZE-SUSPEND` block or a \
+                         `&Scoped-define` list): rename it in AppBuilder"
+                    )
+                } else {
+                    format!(
+                        "a preprocessor definition in {file}:{line} holds `{name}`: a \
+                         `{{&...}}` that expands it writes the name where a rename cannot \
+                         change it"
+                    )
+                };
+                Gap::in_unit(reason, root.clone())
             })
             .collect()
     }
@@ -149,34 +187,38 @@ impl Navigation<'_, '_> {
     }
 
     /// An identifier of the expanded text that is a part of the field `name`
-    /// from its start, shorter than it, and that no declaration of the unit
-    /// has: a field written by an abbreviation, which the search does not
-    /// resolve to the field.
+    /// from its start, shorter than it, and that is no declared name where it
+    /// is written: a field written by an abbreviation, which the search does
+    /// not resolve to the field. A name written with a qualifier (`tt.cust`)
+    /// counts whatever its qualifier is.
     pub(super) fn abbreviation_of(&self, name: &str) -> Option<String> {
-        let symbols = &self.model.semantic.symbols;
         let tokens = self.parsed().tokens;
-        let mut declared: Option<HashSet<String>> = None;
-        for (at, token) in tokens.iter().enumerate() {
-            let word = self.word_of(token);
-            if token.kind != Kind::Identifier
-                || word.is_empty()
-                || word.len() >= name.len()
-                || !name.as_bytes()[..word.len()].eq_ignore_ascii_case(word.as_bytes())
-                || (at > 0 && tokens[at - 1].kind == Kind::Colon)
-            {
-                continue;
+        tokens.iter().enumerate().find_map(|(at, token)| {
+            if token.kind != Kind::Identifier || after_attribute_colon(tokens, at) {
+                return None;
             }
-            let declared = declared.get_or_insert_with(|| {
-                symbols
-                    .iter()
-                    .map(|(_, symbol)| symbol.name.to_string())
-                    .collect()
-            });
-            if !declared.contains(&word.to_ascii_lowercase()) {
-                return Some(word.to_string());
-            }
-        }
-        None
+            let full = self.word_of(token);
+            let after_period =
+                at > 0 && tokens[at - 1].kind == Kind::Period && tokens[at - 1].end == token.start;
+            let (qualified, word) = match full.rfind('.') {
+                Some(dot) => (true, &full[dot + 1..]),
+                None => (after_period, full),
+            };
+            let short = !word.is_empty()
+                && word.len() < name.len()
+                && name.as_bytes()[..word.len()].eq_ignore_ascii_case(word.as_bytes());
+            (short && (qualified || !self.declared_at(token.start, word))).then(|| full.to_string())
+        })
+    }
+
+    /// Whether `word` is a declared name that is visible at `offset` of the
+    /// expanded text, in any namespace.
+    fn declared_at(&self, offset: u32, word: &str) -> bool {
+        let tree = &self.model.semantic.scope_tree;
+        let scope = tree.innermost_at(offset);
+        NamespaceId::ALL
+            .into_iter()
+            .any(|namespace| tree.resolve_name(scope, namespace, word).is_some())
     }
 
     /// A field of the same temp-table as the field `old` whose name is a
@@ -201,9 +243,10 @@ impl Navigation<'_, '_> {
     }
 
     /// How a temp-table, a dataset or their fields leave the unit, if the
-    /// expanded text shows one: as a parameter, as a handle, or through a
-    /// method that reads or writes their names. Other code then reads the
-    /// names at run time.
+    /// expanded text shows one: as a parameter, as a handle of a table, a
+    /// buffer or a dataset, a `BUFFER` argument, or through a method that
+    /// reads or writes their names. Other code then reads the names at run
+    /// time. The handle of a procedure, a frame or a widget is none.
     pub(super) fn leaves_unit(&self) -> Option<String> {
         const DEFINITION: [Kind; 7] = [
             Kind::Define,
@@ -218,18 +261,55 @@ impl Navigation<'_, '_> {
         tokens.iter().enumerate().find_map(|(at, token)| {
             let previous = at.checked_sub(1).map(|before| tokens[before].kind);
             let word = self.word_of(token);
+            let attribute = after_attribute_colon(tokens, at);
             let leaves = match token.kind {
                 Kind::TableHandle | Kind::DatasetHandle | Kind::Table => true,
                 Kind::Dataset => !previous.is_some_and(|kind| DEFINITION.contains(&kind)),
-                _ => previous == Some(Kind::Colon) && hands_over_names(word),
+                // `RUN p (BUFFER b)`: the other program reads the fields by name.
+                Kind::Buffer => matches!(previous, Some(Kind::LeftParen | Kind::Comma)),
+                Kind::Handle => attribute && self.table_receiver(at),
+                _ => attribute && hands_over_names(word),
             };
-            let colon = if previous == Some(Kind::Colon) {
-                ":"
-            } else {
-                ""
-            };
+            let colon = if attribute { ":" } else { "" };
             leaves.then(|| format!("{colon}{word}"))
         })
+    }
+
+    /// Whether the receiver of the attribute at token `at` (`tt:HANDLE`) is a
+    /// temp-table, a buffer or a dataset: written with its keyword
+    /// (`BUFFER tt:HANDLE`), or a declared one.
+    fn table_receiver(&self, at: usize) -> bool {
+        let tokens = self.parsed().tokens;
+        let Some(receiver) = at.checked_sub(2) else {
+            return false;
+        };
+        if receiver > 0
+            && matches!(
+                tokens[receiver - 1].kind,
+                Kind::Buffer | Kind::TempTable | Kind::Dataset
+            )
+        {
+            return true;
+        }
+        let word = self.word_of(&tokens[receiver]);
+        let name = word.rsplit('.').next().unwrap_or(word).to_ascii_lowercase();
+        self.model.semantic.symbols.iter().any(|(_, symbol)| {
+            matches!(
+                symbol.kind,
+                SymbolKind::TempTable | SymbolKind::Buffer | SymbolKind::Dataset
+            ) && *symbol.name == *name
+        })
+    }
+
+    /// A `BUFFER-COPY` or `BUFFER-COMPARE`, as a statement or as a method of
+    /// the expanded text: it matches fields by name, so the rename of one
+    /// field would stop it from copying or comparing it.
+    pub(super) fn copies_by_name(&self) -> Option<String> {
+        self.parsed()
+            .tokens
+            .iter()
+            .find(|token| matches!(token.kind, Kind::BufferCopy | Kind::BufferCompare))
+            .map(|token| self.word_of(token).to_ascii_uppercase())
     }
 
     /// The names of `FUNCTION name ...` of the expanded text: the definition

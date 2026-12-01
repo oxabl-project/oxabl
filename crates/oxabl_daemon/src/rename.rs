@@ -233,14 +233,16 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
 
 /// A place that the edit changes and that a unit binds to another declaration,
 /// when no search of the rename binds it to the name in that unit: renaming it
-/// for the other units would break that unit.
+/// for the other units would break that unit. One reason for each file, with
+/// the count of units and the first of them, so a fan-out of many units that
+/// include one file is one line.
 fn other_bindings(answer: &ReferenceAnswer, files: &BTreeMap<PathBuf, Vec<Span>>) -> Vec<String> {
     let bound: std::collections::HashSet<(&Path, &Path, Option<Span>)> = answer
         .bound_here
         .iter()
         .map(|b| (b.unit.as_path(), b.place.path.as_path(), b.place.span))
         .collect();
-    let mut reasons = Vec::new();
+    let mut by_file: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
     for other in &answer.elsewhere {
         let Some(span) = other.place.span else {
             continue;
@@ -257,15 +259,26 @@ fn other_bindings(answer: &ReferenceAnswer, files: &BTreeMap<PathBuf, Vec<Span>>
         );
         if edited && !bound.contains(&key) {
             let unit = other.unit.file_name().unwrap_or_default().to_string_lossy();
-            reasons.push(format!(
-                "{} writes `{}` at a place that {unit} binds to another declaration: the \
-                 rename would break {unit}",
-                other.place.path.display(),
-                answer.name,
-            ));
+            let units = by_file.entry(other.place.path.as_path()).or_default();
+            if !units.iter().any(|known| *known == *unit) {
+                units.push(unit.into_owned());
+            }
         }
     }
-    reasons
+    by_file
+        .into_iter()
+        .map(|(path, units)| {
+            let first: Vec<&str> = units.iter().take(3).map(String::as_str).collect();
+            format!(
+                "{} writes `{}` at a place that {} unit(s) bind to another declaration, such \
+                 as {}: the rename would break them",
+                path.display(),
+                answer.name,
+                units.len(),
+                first.join(", ")
+            )
+        })
+        .collect()
 }
 
 /// Why the spans of one file cannot all be replaced: a span that does not hold
