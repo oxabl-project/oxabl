@@ -2172,9 +2172,78 @@ fn a_table_like_the_table_of_a_field_shows_its_default_label() {
             "default label",
         );
     }
+    // Each form that makes a table or a buffer of the field's table.
+    let tt = "DEFINE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n";
+    for (what, body) in [
+        (
+            "a table LIKE-SEQUENTIAL the table",
+            "DEFINE TEMP-TABLE t2 NO-UNDO LIKE-SEQUENTIAL tt.\nCREATE t2.\nDISPLAY t2.\n",
+        ),
+        (
+            "a buffer FOR TEMP-TABLE the table",
+            "DEFINE BUFFER bt FOR TEMP-TABLE tt.\nCREATE bt.\nDISPLAY bt.\n",
+        ),
+        (
+            "a buffer parameter of the table",
+            "CREATE tt.\nPROCEDURE p:\nDEFINE PARAMETER BUFFER bp FOR tt.\nDISPLAY bp.\n\
+             END PROCEDURE.\n",
+        ),
+        (
+            "a buffer FOR TEMP-TABLE of a LIKE table",
+            "DEFINE TEMP-TABLE t2 NO-UNDO LIKE tt.\nDEFINE BUFFER b2 FOR TEMP-TABLE t2.\n\
+             CREATE b2.\nDISPLAY b2.\n",
+        ),
+        (
+            "a buffer of a buffer of the table",
+            "DEFINE BUFFER b1 FOR tt.\nDEFINE BUFFER b2 FOR b1.\nCREATE b2.\nDISPLAY b2.\n",
+        ),
+        (
+            "a buffer in a procedure that shows the table",
+            "PROCEDURE p:\nDEFINE BUFFER bq FOR tt.\nCREATE bq.\nDISPLAY bq.\nEND PROCEDURE.\n",
+        ),
+    ] {
+        let text = format!("{tt}{body}");
+        refused_for(
+            what,
+            &[("a.p", &text)],
+            "a.p",
+            ("custName AS", 0),
+            "clientName",
+            "default label",
+        );
+    }
+    let class = "CLASS C:\n\
+        DEFINE PRIVATE TEMP-TABLE tt NO-UNDO FIELD custName AS CHARACTER.\n\
+        DEFINE PRIVATE BUFFER bt FOR tt.\n\
+        METHOD PUBLIC VOID m():\n\
+        CREATE bt.\n\
+        DISPLAY bt.\n\
+        END METHOD.\n\
+        END CLASS.\n";
+    refused_for(
+        "a private buffer of the table in a class",
+        &[("C.cls", class)],
+        "C.cls",
+        ("custName AS", 0),
+        "clientName",
+        "default label",
+    );
+    // A buffer of a table that the analysis cannot resolve may be a buffer of
+    // this one, so it shows the label.
+    let text = format!("{tt}DEFINE BUFFER bx FOR unknowntable.\nDISPLAY bx.\n");
+    refused_for(
+        "a buffer of a table that does not resolve",
+        &[("a.p", &text)],
+        "a.p",
+        ("custName AS", 0),
+        "clientName",
+        "default label",
+    );
     // A table that is not LIKE it shows nothing of this field.
     let text = format!(
-        "{tables}DEFINE TEMP-TABLE t9 NO-UNDO FIELD other AS INTEGER.\nCREATE t9.\nDISPLAY t9.\n"
+        "{tables}DEFINE TEMP-TABLE t9 NO-UNDO FIELD other AS INTEGER.\nCREATE t9.\nDISPLAY t9.\n\
+         DEFINE BUFFER b9 FOR t9.\nDEFINE BUFFER c9 FOR b9.\nDEFINE BUFFER d9 FOR TEMP-TABLE t9.\n\
+         DISPLAY b9 c9 d9.\n"
     );
     let ws = Workspace::new(&[("a.p", &text)]);
     let file = ws.path("a.p");

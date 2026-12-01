@@ -647,7 +647,11 @@ impl<'a> Walker<'a> {
                     .as_ref()
                     .and_then(|t| self.record_source_of(t, scope));
                 let routine = self.tree.var_binding_scope(scope);
-                self.declare_temp_table(stmt, routine, name, fields, like, flags);
+                let unresolved = like_table.is_some() && like.is_none();
+                let declared = self.declare_temp_table(stmt, routine, name, fields, like, flags);
+                if let (Some(sym), true) = (declared, unresolved) {
+                    self.symbols.record_unlinked(sym);
+                }
             }
 
             // ---- Buffer ---------------------------------------------------
@@ -1327,7 +1331,7 @@ impl<'a> Walker<'a> {
         fields: &[oxabl_ast::TempTableField],
         like: Option<RecordSource>,
         flags: SymbolFlags,
-    ) {
+    ) -> Option<SymbolId> {
         let tt_sym = self.declare(
             stmt,
             scope,
@@ -1347,9 +1351,7 @@ impl<'a> Walker<'a> {
         // twice in the *same* temp-table still raises SEM0001 within this
         // scope. Namespace `Values` is a simplification for v1 — Phase 4a
         // will likely route field lookups through the temp-table symbol.
-        let Some(tt_sym) = tt_sym else {
-            return;
-        };
+        let tt_sym = tt_sym?;
         let field_scope =
             self.tree
                 .push(ScopeKind::TempTable, scope, stmt.id, self.scope_span(stmt));
@@ -1372,6 +1374,7 @@ impl<'a> Walker<'a> {
                 None,
             );
         }
+        Some(tt_sym)
     }
 
     fn declare_simple(
@@ -1417,20 +1420,31 @@ impl<'a> Walker<'a> {
             flags,
             table_id,
         );
-        if let (Some(sym), Some(RecordSource::TempTable(tt))) = (sym, source) {
-            self.symbols.record_buffer_for(sym, tt);
+        match (sym, source) {
+            (Some(sym), Some(RecordSource::TempTable(tt))) => {
+                self.symbols.record_buffer_for(sym, tt);
+            }
+            (Some(sym), None) => self.symbols.record_unlinked(sym),
+            _ => {}
         }
     }
 
     /// The record a table name in a `FOR` / `LIKE` clause names: a temp-table
     /// visible from `scope` wins over a schema table of the same name, as in
-    /// ABL.
+    /// ABL. A buffer visible from `scope` names the record it reads.
     fn record_source_of(&self, table: &Identifier, scope: ScopeId) -> Option<RecordSource> {
         if let Some(folded) = self.lookup_fid(table)
             && let Some(sym) = self.tree.resolve(scope, NamespaceId::Buffers, folded)
-            && self.symbols.get(sym).kind == SymbolKind::TempTable
         {
-            return Some(RecordSource::TempTable(sym));
+            match self.symbols.get(sym).kind {
+                SymbolKind::TempTable => return Some(RecordSource::TempTable(sym)),
+                SymbolKind::Buffer => {
+                    if let Some(source) = self.symbols.record_source(sym) {
+                        return Some(source);
+                    }
+                }
+                _ => {}
+            }
         }
         self.schema_table_id(table).map(RecordSource::Schema)
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
-use oxabl_semantic::NamespaceId;
+use oxabl_semantic::{NamespaceId, RecordSource, SymbolId, SymbolKind};
 
 use crate::references::file_name;
 use crate::{Gap, Navigation, Occurrence, OutlineKind, RenameSubject, Target};
@@ -45,17 +45,27 @@ impl Navigation<'_, '_> {
             return Vec::new();
         }
         let old = &subject.referent.name;
+        let tables = if field {
+            let Some(tables) = self.tables_of(declared[0]) else {
+                return vec![Gap::in_unit(
+                    format!(
+                        "the table of the field `{old}` is not known, so a statement that \
+                         shows the table may show its default label"
+                    ),
+                    self.root_path().unwrap_or_default(),
+                )];
+            };
+            Some(tables)
+        } else {
+            None
+        };
         let mine = Mine {
             declared: &declared,
             used: occurrences
                 .iter()
                 .map(|occurrence| occurrence.expanded.start)
                 .collect(),
-            tables: if field {
-                self.tables_of(declared[0])
-            } else {
-                Vec::new()
-            },
+            tables,
         };
         let Some(place) = self.first_showing(old, &mine) else {
             return Vec::new();
@@ -107,11 +117,7 @@ impl Navigation<'_, '_> {
             let qualifier = tokens.get(*at + 1).is_some_and(|next| {
                 next.kind == Kind::Period && next.start == token.end && !self.ends_statement(next)
             });
-            let whole_table = !qualifier
-                && mine
-                    .tables
-                    .iter()
-                    .any(|table| table.eq_ignore_ascii_case(word));
+            let whole_table = !qualifier && self.shows_table(token.start, word, &mine.tables);
             (mine_here || whole_table) && self.shows_label(*at)
         })?;
         self.place_or_site(VirtualSpan {
@@ -132,73 +138,58 @@ impl Navigation<'_, '_> {
         })
     }
 
-    /// The name of the temp-table that has the field declared at expanded
-    /// offset `start`, the temp-tables that are `LIKE` it (at any depth: a
-    /// field with no label gives its default label to the same field of a
-    /// `LIKE` table), and the buffers `DEFINE BUFFER b FOR` any of them.
-    fn tables_of(&self, start: u32) -> Vec<String> {
-        let tokens = self.parsed().tokens;
-        let at = tokens.partition_point(|t| t.start < start);
-        let Some(table) = tokens[..at.min(tokens.len())]
+    /// The temp-table that has the field declared at expanded offset `start`
+    /// and the temp-tables that are `LIKE` or `LIKE-SEQUENTIAL` it, at any
+    /// depth: a field with no label gives its default label to the same field
+    /// of a `LIKE` table. `None` when the model does not find the table.
+    fn tables_of(&self, start: u32) -> Option<Vec<SymbolId>> {
+        let symbols = &self.model.semantic.symbols;
+        let scope = self.model.semantic.scope_tree.innermost_at(start);
+        let temp_tables: Vec<SymbolId> = symbols
             .iter()
-            .rposition(|token| token.kind == Kind::TempTable)
-            .and_then(|found| tokens.get(found + 1))
-        else {
-            return Vec::new();
-        };
-        let mut names = vec![self.word_of(table).to_string()];
-        // The compiler needs a table before a `LIKE` or a buffer of it, so one
-        // pass in source order finds every depth.
-        for (at, token) in tokens.iter().enumerate() {
-            let found = match token.kind {
-                Kind::TempTable => tokens
-                    .get(at + 1)
-                    .filter(|_| self.is_like_one_of(at + 1, &names)),
-                Kind::Define => self.buffer_of_one_of(at, &names),
-                _ => None,
-            };
-            if let Some(name) = found.map(|name| self.word_of(name))
-                && !contains_name(&names, name)
-            {
-                names.push(name.to_string());
+            .filter(|(_, symbol)| symbol.kind == SymbolKind::TempTable)
+            .map(|(id, _)| id)
+            .collect();
+        let own = temp_tables
+            .iter()
+            .copied()
+            .find(|id| symbols.temp_table_fields(*id) == Some(scope))?;
+        let mut found = vec![own];
+        // Each pass adds the tables that copy one found so far; a pass that
+        // adds none ends the walk, so a chain of any depth and order is found.
+        loop {
+            let before = found.len();
+            for id in &temp_tables {
+                if !found.contains(id)
+                    && let Some(RecordSource::TempTable(source)) = symbols.temp_table_like(*id)
+                    && found.contains(&source)
+                {
+                    found.push(*id);
+                }
+            }
+            if found.len() == before {
+                return Some(found);
             }
         }
-        names
     }
 
-    /// The name token of `DEFINE BUFFER name FOR table` at token `at` when
-    /// `table` is one of `names`.
-    fn buffer_of_one_of(&self, at: usize, names: &[String]) -> Option<&Token> {
-        let tokens = self.parsed().tokens;
-        let [define, buffer, name, for_, target] = tokens.get(at..at + 5)? else {
-            return None;
+    /// Whether the name `word` at expanded offset `at` is a table or a buffer
+    /// that shows the fields of one of `tables`, or one whose record the
+    /// model could not resolve (it may be one of them).
+    fn shows_table(&self, at: u32, word: &str, tables: &Option<Vec<SymbolId>>) -> bool {
+        let Some(tables) = tables else {
+            return false;
         };
-        (define.kind == Kind::Define
-            && buffer.kind == Kind::Buffer
-            && for_.kind == Kind::KwFor
-            && contains_name(names, self.word_of(target)))
-        .then_some(name)
-    }
-
-    /// Whether the statement that has the name at token `at` has a `LIKE` of
-    /// one of `names` (a table, not a field of one).
-    fn is_like_one_of(&self, at: usize, names: &[String]) -> bool {
-        let tokens = self.parsed().tokens;
-        let mut next = at + 1;
-        while let Some(token) = tokens.get(next) {
-            if self.ends_statement(token) || token.kind == Kind::Eof {
-                return false;
-            }
-            if token.kind == Kind::Like
-                && tokens
-                    .get(next + 1)
-                    .is_some_and(|target| contains_name(names, self.word_of(target)))
-            {
-                return true;
-            }
-            next += 1;
-        }
-        false
+        let tree = &self.model.semantic.scope_tree;
+        let symbols = &self.model.semantic.symbols;
+        let scope = tree.innermost_at(at);
+        tree.resolve_name(scope, NamespaceId::Buffers, word)
+            .is_some_and(|id| {
+                symbols.is_unlinked(id)
+                    || symbols
+                        .temp_table_of(id)
+                        .is_some_and(|table| tables.contains(&table))
+            })
     }
 
     /// Whether the declaration whose name is token `at` gives a label of its
@@ -291,11 +282,7 @@ struct Mine<'a> {
     declared: &'a [u32],
     /// The start of each place that the search found.
     used: Vec<u32>,
-    /// For a field: its table and the buffers of that table.
-    tables: Vec<String>,
-}
-
-/// Whether `names` holds `word`, in any case.
-fn contains_name(names: &[String], word: &str) -> bool {
-    names.iter().any(|name| name.eq_ignore_ascii_case(word))
+    /// For a field: its table and the tables that are `LIKE` it. A buffer of
+    /// one of them shows the field too. `None` for a name that is no field.
+    tables: Option<Vec<SymbolId>>,
 }
