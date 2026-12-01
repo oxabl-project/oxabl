@@ -151,6 +151,37 @@ fn a_match_at_the_start_of_a_name_comes_before_a_fitting_inner_one() {
     list.assert_before("cName", "iCount");
 }
 
+/// The word is matched in order from the start of the label or of one of its
+/// parts, so `cusnu` finds `CustNum` and `us` does not.
+#[test]
+fn the_letters_of_a_camel_case_name_find_it() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let prelude = "DEFINE VARIABLE CustNum AS INTEGER NO-UNDO.\n\
+                   DEFINE VARIABLE CustName AS CHARACTER NO-UNDO.\n\
+                   DEFINE VARIABLE order-total AS DECIMAL NO-UNDO.\n";
+    let ask = |ws: &mut completion::Ws, file: &str, word: &str| {
+        ws.complete(
+            file,
+            &format!("{prelude}DEFINE VARIABLE x AS DECIMAL NO-UNDO.\nx = {word}|"),
+        )
+    };
+
+    let answer = ask(&mut ws, "a.p", "cusnu");
+    let list = answer.list();
+    list.contains(VARIABLE, &["CustNum"]);
+    list.lacks(&["CustName"]);
+
+    let answer = ask(&mut ws, "b.p", "us");
+    answer.list().lacks(&["CustNum", "CustName"]);
+
+    let answer = ask(&mut ws, "c.p", "ot");
+    answer.list().contains(VARIABLE, &["order-total"]);
+
+    let answer = ws.complete("d.p", "DISPLAY Customer.cn|");
+    answer.list().contains(FIELD, &["CustNum"]);
+    answer.list().lacks(&["Name", "Phone"]);
+}
+
 /// Config N with the include path `src`.
 fn src_files() -> Files {
     Files::config_n(Case::Upper).file(

@@ -1192,7 +1192,35 @@ It is measured in two ways:
   statement answers before the hold ends, and a request that needs a base
   waits for it.
 
-The first request after a document opens makes its base and can take longer.
+- A third black-box test (`crates/oxabl/tests/completion_speed_lsp.rs`) holds
+  the limit itself. It opens four files of 10,000 lines, asks once (the base),
+  then asks nine times at the same text and nine times after a one-character
+  edit above the cursor, and fails when the median of a series is 100 ms or
+  more. A request that analyses the file takes over 200 ms in a test build, so
+  it fails the test; the contexts are the ones that a test build answers in
+  under 30 ms. The release numbers of the other contexts are in the benches.
+- `scripts/bench/lsp-completion.py <oxabl> <workspace> <runtime dir> [<file>]`
+  measures the same through `oxabl lsp` on a file of the `erp` workspace of
+  `scripts/bench/gen-workspace`, for eight contexts. Release build, 9,414 lines
+  (`src/app/m31/p3161.p`), 30 requests for each series, in milliseconds:
+
+  | Context | First | Fresh p50 | Fresh p95 | Stale p50 | Stale p95 |
+  | --- | --- | --- | --- | --- | --- |
+  | `FI` (statement) | 91.5 | 2.6 | 3.2 | 8.2 | 10.6 |
+  | `DEFINE ` | 92.8 | 2.3 | 2.8 | 7.1 | 9.1 |
+  | `x = g` (expression) | 87.6 | 11.5 | 17.1 | 16.7 | 21.0 |
+  | `FIND FIRST tbl00` (200 items) | 99.3 | 8.6 | 10.1 | 12.5 | 20.3 |
+  | `DISPLAY tbl0001.` | 88.9 | 2.4 | 2.8 | 7.6 | 8.8 |
+  | `WHERE tbl0001.fld01 = ` (200 items) | 108.0 | 9.8 | 12.2 | 15.0 | 21.0 |
+  | `RUN src/app/m1` | 79.5 | 2.1 | 2.9 | 7.2 | 9.5 |
+  | `AS cls.pk3.C1` (40 items) | 9.1 | 5.5 | 8.7 | 6.3 | 10.1 |
+
+  With the file of 17,958 lines (`src/app/m17/p1792.p`) the worst p95 is 39 ms
+  (a `WHERE`, stale) and the first request takes 108 to 121 ms.
+
+The first request after a document opens makes its base and can take longer:
+it is the analysis of the file, 80 to 110 ms for 9,400 lines in the table
+above. The limit of 100 ms is for each request after it.
 
 ## Out of scope, and the seams left
 
