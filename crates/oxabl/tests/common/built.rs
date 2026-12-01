@@ -379,6 +379,7 @@ impl Built {
             .filter(|what| {
                 what != "start"
                     && what != "exit"
+                    && !what.starts_with("startup ")
                     && !what.starts_with("schema ")
                     && !what.starts_with("raw ")
             })
