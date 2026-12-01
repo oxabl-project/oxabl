@@ -60,6 +60,7 @@ mod outline_includes;
 pub mod position;
 mod quick_fix;
 mod range_formatting;
+mod read_only;
 mod reference_lens;
 mod references;
 mod schema;
@@ -1337,6 +1338,9 @@ fn finish_handshake(
     result["capabilities"]["inactiveRegionsProvider"] = serde_json::Value::Bool(true);
     // `lsp_types` has no field for it.
     result["capabilities"]["typeHierarchyProvider"] = serde_json::Value::Bool(true);
+    // The client sends the old side of a diff only to a server that says it takes it. This sets
+    // the whole object: a later experimental capability must merge into it, never replace it.
+    result["capabilities"]["experimental"] = read_only::capability();
     // The options type has no `rangesSupport` field either.
     result["capabilities"]["documentRangeFormattingProvider"] = range_formatting::capability();
     connection
@@ -1484,6 +1488,8 @@ struct Server<'c> {
     folding_range_limit: Option<usize>,
     /// Open buffers, keyed by URI (R4).
     documents: DocumentStore,
+    /// The read-only documents of a diff view. Never open buffers.
+    read_only: read_only::ReadOnly,
     /// The daemon's one session map. No analysis state lives in this client.
     host: SessionHost,
     /// The session this LSP connection shares with every other client.
@@ -1638,6 +1644,7 @@ impl<'c> Server<'c> {
             quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
             documents: DocumentStore::new(),
+            read_only: read_only::ReadOnly::default(),
             host,
             session_root,
             config_resolved: false,
@@ -1714,6 +1721,10 @@ impl<'c> Server<'c> {
                     let Ok(msg) = msg else { break; };
                     match msg {
                         Message::Request(req) => {
+                            if let Some(refusal) = self.read_only_refusal(&req) {
+                                self.respond(refusal)?;
+                                continue;
+                            }
                             if req.method == "shutdown" {
                                 shutdown_received = true;
                                 self.respond(Response::new_ok(req.id, serde_json::Value::Null))?;
@@ -2007,6 +2018,10 @@ impl<'c> Server<'c> {
     /// recompute (R13). Unknown notifications are ignored (per LSP, servers
     /// must not error on them).
     fn handle_notification(&mut self, not: Notification) {
+        if self.is_read_only_notification(&not) {
+            self.handle_read_only_notification(not);
+            return;
+        }
         if matches!(
             not.method.as_str(),
             "textDocument/didOpen"
@@ -2017,6 +2032,7 @@ impl<'c> Server<'c> {
             self.lenses.invalidate();
         }
         match not.method.as_str() {
+            read_only::METHOD => self.handle_read_only_announcement(not.params),
             lsp_types::notification::Cancel::METHOD => {
                 if let Ok(params) = serde_json::from_value::<lsp_types::CancelParams>(not.params) {
                     let id = match params.id {
@@ -2819,10 +2835,19 @@ impl<'c> Server<'c> {
             }
         };
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get(&uri) else {
+        let Some(doc) = self
+            .read_only
+            .document(&uri)
+            .or_else(|| self.documents.get(&uri))
+        else {
             return self.respond(Response::new_ok(req.id, serde_json::Value::Null));
         };
-        if self.outline_settings.includes && self.handle_document_symbol_includes(&req.id, &uri) {
+        // The declarations of the includes come from files that the text of a
+        // read-only document may not match.
+        if self.outline_settings.includes
+            && !self.read_only.contains(&uri)
+            && self.handle_document_symbol_includes(&req.id, &uri)
+        {
             return Ok(());
         }
         let units = self.raw_units();
@@ -2863,7 +2888,11 @@ impl<'c> Server<'c> {
             }
         };
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get(&uri) else {
+        let Some(doc) = self
+            .read_only
+            .document(&uri)
+            .or_else(|| self.documents.get(&uri))
+        else {
             return self.respond(Response::new_ok(req.id, serde_json::Value::Null));
         };
         let units = self.raw_units();
@@ -2903,7 +2932,11 @@ impl<'c> Server<'c> {
             }
         };
         let uri = params.text_document.uri;
-        let Some(doc) = self.documents.get(&uri) else {
+        let Some(doc) = self
+            .read_only
+            .document(&uri)
+            .or_else(|| self.documents.get(&uri))
+        else {
             return self.respond(Response::new_ok(req.id, serde_json::Value::Null));
         };
         let offsets: Vec<u32> = params

@@ -393,6 +393,17 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   or `editor.semanticHighlighting.enabled` to `false` for every extension.
   Preprocessor names (`{&name}`) are not tokens yet. See
   `docs/design/semantic-tokens.md` in the repository.
+- **Diff views.** The two sides of a Git diff get the same highlighting. The
+  old side is a read-only `git:` document (a `gitlens:` document too), and the
+  server gives it the same semantic tokens as the file, from its own text: the
+  includes, the schema and the `oxabl.toml` are those of the workspace folder
+  of the file, and the file need not exist now. The old side also has document
+  links, an outline and folds. It has no diagnostics (it adds nothing to the
+  Problems panel), no code action, no formatting, and no hover, completion or
+  go to definition yet. A document of a file outside every workspace folder
+  keeps the colours of the grammar. The server serves at most 32 such
+  documents at once; older ones go back to the grammar. See
+  `docs/design/read-only-documents.md`.
 - **Database inlay hints.** Short labels in the code show the database facts
   that ABL does not show. `index <name>` after a search (with `WHOLE-INDEX` when
   no condition brackets the index) shows in every project, with no strict rule.
