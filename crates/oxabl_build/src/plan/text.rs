@@ -20,19 +20,20 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
         .rebuild
         .iter()
         .map(|entry| {
-            let mut reason = entry
+            let mut reason_text = entry
                 .reasons
                 .first()
                 .map_or_else(String::new, |r| r.describe());
-            let unkeyable = entry
-                .reasons
-                .iter()
-                .skip(1)
-                .find(|r| matches!(r, Reason::Unkeyable(_)));
-            if let Some(unkeyable) = unkeyable {
-                reason.push_str(&format!("; {}", unkeyable.describe()));
+            // A named file is the answer to `--files` and `--since`, so it
+            // stays visible behind a leading `new` or `failed`.
+            let leading = matches!(entry.reasons.first(), Some(Reason::New | Reason::Failed));
+            let later = entry.reasons.iter().skip(1).filter(|r| {
+                matches!(r, Reason::Unkeyable(_)) || (leading && matches!(r, Reason::Named(_)))
+            });
+            for reason in later {
+                reason_text.push_str(&format!("; {}", reason.describe()));
             }
-            ("rebuild", entry.path.as_str(), reason)
+            ("rebuild", entry.path.as_str(), reason_text)
         })
         .collect();
     lines.extend(

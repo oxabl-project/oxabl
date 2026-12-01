@@ -497,6 +497,9 @@ struct RecordLinks {
     fields: FxHashMap<SymbolId, ScopeId>,
     /// A `TempTable` symbol → the record its `LIKE` clause copies.
     like: FxHashMap<SymbolId, RecordSource>,
+    /// The temp-tables and buffers whose `LIKE` or `FOR` names a record the
+    /// declare pass could not resolve.
+    unlinked: FxHashSet<SymbolId>,
 }
 
 /// The `SymbolTable` side maps only a class-bearing file or an index-backed run
@@ -1251,6 +1254,20 @@ impl SymbolTable {
         if let Some(like) = like {
             records.like.insert(temp_table, like);
         }
+    }
+
+    /// Record that the `LIKE` or `FOR` of `sym` names a record that did not
+    /// resolve.
+    pub(crate) fn record_unlinked(&mut self, sym: SymbolId) {
+        self.records_mut().unlinked.insert(sym);
+    }
+
+    /// Whether the `LIKE` or `FOR` of the temp-table or buffer `sym` names a
+    /// record that did not resolve, so what it reads is not known.
+    pub fn is_unlinked(&self, sym: SymbolId) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| records.unlinked.contains(&sym))
     }
 
     /// The record buffer-like symbol `sym` reads from: its schema table, the

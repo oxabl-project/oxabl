@@ -6,6 +6,7 @@
 pub mod built;
 pub mod cache;
 pub mod dap;
+pub mod fake_binary;
 pub mod fake_exe;
 pub mod fake_github;
 pub mod fake_runtime;
@@ -21,38 +22,11 @@ pub mod zip_writer;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-/// The `oxabl_fake_avm` binary, built next to the `oxabl` binary on first use.
-pub fn fake_avm() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let exe = Path::new(env!("CARGO_BIN_EXE_oxabl"));
-        let profile_dir = exe.parent().expect("the oxabl binary has a directory");
-        let target_dir = profile_dir
-            .parent()
-            .expect("a profile directory has a parent");
-        let mut cargo = Command::new(env!("CARGO"));
-        cargo
-            .args(["build", "--quiet", "-p", "oxabl_fake_avm", "--target-dir"])
-            .arg(target_dir);
-        let profile = profile_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("debug");
-        if profile != "debug" {
-            cargo.args(["--profile", profile]);
-        }
-        let status = cargo.status().expect("cargo runs");
-        assert!(status.success(), "building oxabl_fake_avm failed");
-        let fake = profile_dir.join("oxabl_fake_avm");
-        assert!(fake.exists(), "{} was not built", fake.display());
-        fake
-    })
-}
+pub use fake_binary::fake_avm;
 
 /// A workspace root in a temporary directory.
 pub struct Workspace {

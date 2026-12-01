@@ -178,7 +178,7 @@ fn empty_directory_exits_2() {
     assert!(stderr.contains("No ABL files found in"), "got:\n{stderr}");
 }
 
-/// The visible CLI is **exactly** `check`, `explain`, `format`, `fix`, `lsp`, `mcp`, `schema`, `skill`, `build` (R23), with
+/// The visible CLI is **exactly** `check`, `explain`, `format`, `fix`, `lsp`, `mcp`, `schema`, `skill`, `run`, `build` (R23), with
 /// both instruments — `conformance` and `analyze` — reachable but hidden.
 ///
 /// Asserted as an exact set rather than a list of `contains` checks: the point of
@@ -203,11 +203,22 @@ fn the_visible_surface_is_exactly_the_user_facing_commands() {
     assert_eq!(
         listed,
         vec![
-            "check", "explain", "format", "fix", "lsp", "mcp", "schema", "skill", "build", "help"
+            "check",
+            "explain",
+            "format",
+            "fix",
+            "lsp",
+            "mcp",
+            "debug-adapter",
+            "schema",
+            "skill",
+            "run",
+            "build",
+            "help"
         ],
         "the advertised surface must not grow, got:\n{help}"
     );
-    for hidden in ["conformance", "analyze"] {
+    for hidden in ["conformance", "analyze", "rename"] {
         assert!(
             !help.contains(hidden),
             "`{hidden}` is an instrument, not part of the advertised surface, got:\n{help}"

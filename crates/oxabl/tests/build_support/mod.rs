@@ -8,8 +8,14 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+#[path = "../common/fake_binary.rs"]
+mod fake_binary;
+
 pub struct Workspace {
     dir: TempDir,
+    /// The files of the fake AVM, outside the root so that no file of the
+    /// workspace changes while a build runs.
+    fake: std::cell::OnceCell<TempDir>,
 }
 
 /// The answer of one `oxabl build` run.
@@ -46,7 +52,29 @@ impl Run {
             .split("store generation ")
             .nth(1)
             .unwrap_or_else(|| panic!("no generation in {:?}", self.summary()));
-        tail.split_whitespace().next().unwrap().parse().unwrap()
+        tail.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// The `--json` document of a run that succeeded.
+    pub fn json(&self) -> serde_json::Value {
+        self.succeeded();
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {}", self.stdout))
+    }
+
+    /// The reasons that a `--json` plan gives for `unit`; none when the
+    /// unit is not in its list.
+    pub fn reasons(&self, unit: &str) -> Vec<serde_json::Value> {
+        let doc = self.json();
+        let row = doc["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == unit);
+        row.map_or_else(Vec::new, |row| row["reasons"].as_array().unwrap().clone())
     }
 
     pub fn succeeded(&self) -> &Self {
@@ -72,6 +100,7 @@ impl Workspace {
     pub fn with_config(config: &str) -> Self {
         let workspace = Workspace {
             dir: TempDir::new().unwrap(),
+            fake: std::cell::OnceCell::new(),
         };
         workspace.write("oxabl.toml", config);
         workspace
@@ -113,6 +142,11 @@ impl Workspace {
             .args(arguments)
             .current_dir(self.root())
             .env_remove("OXABL_DLC_SOURCES");
+        // The overlay stays on every later run: its `proversion` is a source
+        // setting, and a run without it would analyse every file again.
+        if let Some(overlay) = self.overlay() {
+            command.arg("--config-overlay").arg(overlay);
+        }
         command
     }
 
@@ -123,6 +157,69 @@ impl Workspace {
     /// `oxabl build --plan`.
     pub fn plan(&self) -> Run {
         self.run(&["--plan"])
+    }
+
+    /// [`Workspace::baseline_build_any`] that must succeed.
+    pub fn baseline_build(&self) {
+        self.baseline_build_any().succeeded();
+    }
+
+    fn overlay(&self) -> Option<PathBuf> {
+        let overlay = self.fake.get()?.path().join("overlay.toml");
+        overlay.exists().then_some(overlay)
+    }
+
+    /// Run `oxabl build` over the units with the fake AVM as the worker, so
+    /// that the store holds a result for each unit: a plan then lists what
+    /// changed since. The exit code is the caller's to check. The worker
+    /// comes from an overlay file outside the root, so `oxabl.toml` and the
+    /// root stay as the test wrote them.
+    pub fn baseline_build_any(&self) -> Run {
+        self.baseline_build_with(&[], None)
+    }
+
+    /// Write the overlay file that names the fake AVM as the worker, and
+    /// give its path. `dlc` is the `$DLC` of the fake worker.
+    pub fn fake_overlay(&self, dlc: Option<&Path>) -> PathBuf {
+        let aside = self
+            .fake
+            .get_or_init(|| TempDir::new().expect("a temporary directory"));
+        fs::write(aside.path().join("env.json"), "{}").unwrap();
+        fs::create_dir_all(aside.path().join("state")).unwrap();
+        let command = [
+            fake_binary::fake_avm().to_string_lossy().into_owned(),
+            "{program}".to_string(),
+            "--env".to_string(),
+            aside.path().join("env.json").to_string_lossy().into_owned(),
+        ];
+        let quoted: Vec<String> = command.iter().map(|arg| format!("{arg:?}")).collect();
+        let dlc = dlc
+            .map(|dlc| format!(", FAKE_AVM_DLC = {:?}", dlc.to_string_lossy()))
+            .unwrap_or_default();
+        fs::write(
+            aside.path().join("overlay.toml"),
+            format!(
+                "[workspace.preprocessor]\nproversion = \"12.8\"\n\n[build]\noutput = \"build/r\"\n\n[build.workers]\ncommand = [{}]\ncount = 1\nenv = {{ FAKE_AVM_LOG = {:?}, FAKE_AVM_STATE = {:?}{dlc} }}\n",
+                quoted.join(", "),
+                aside.path().join("log").to_string_lossy(),
+                aside.path().join("state").to_string_lossy(),
+            ),
+        )
+        .unwrap();
+        aside.path().join("overlay.toml")
+    }
+
+    /// [`Workspace::baseline_build_any`] with environment variables for
+    /// `oxabl`, and `dlc` as the `$DLC` of the fake worker.
+    pub fn baseline_build_with(&self, environment: &[(&str, &Path)], dlc: Option<&Path>) -> Run {
+        self.fake_overlay(dlc);
+        let mut command = self.command(&[]);
+        command
+            .env("OXABL_CACHE_MODE", "ci")
+            .env_remove("OXABL_BUILD_CACHE_DIR")
+            .env_remove("CI")
+            .envs(environment.iter().copied());
+        run_of(command.output().unwrap())
     }
 }
 

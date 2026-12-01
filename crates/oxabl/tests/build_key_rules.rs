@@ -921,22 +921,27 @@ fn a_class_conflict_stays_when_only_the_user_changes() {
 
 #[test]
 fn unkeyable_units_are_in_the_rebuild_set_at_every_plan() {
-    let workspace = Keyed::simple();
+    let workspace = common::built::Built::new();
     workspace.write("src/ok.p", "MESSAGE \"ok\".\n");
     workspace.write("src/bad.p", "{missing.i}\n");
-    workspace.plan();
+    workspace.build();
 
-    let plan = workspace.plan();
-
-    assert_eq!(plan.action("src/ok.p"), "up-to-date");
-    assert_eq!(plan.action("src/bad.p"), "rebuild");
-    let reasons = plan.unit("src/bad.p")["reasons"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(reasons[0]["kind"], "unkeyable");
-    assert_eq!(plan.document["summary"]["unkeyable"], 1);
-    assert_eq!(plan.document["summary"]["rebuild"], 1);
+    for _ in 0..2 {
+        let plan = workspace.plan();
+        let action = |path: &str| common::built::unit(&plan, path)["action"].clone();
+        assert_eq!(action("src/ok.p"), "up-to-date", "{plan}");
+        assert_eq!(action("src/bad.p"), "rebuild", "{plan}");
+        let reasons = common::built::unit(&plan, "src/bad.p")["reasons"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            reasons.iter().any(|reason| reason["kind"] == "unkeyable"),
+            "{plan}"
+        );
+        assert_eq!(plan["summary"]["unkeyable"], 1);
+        assert_eq!(plan["summary"]["rebuild"], 1);
+    }
 }
 
 #[test]

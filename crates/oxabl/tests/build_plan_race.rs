@@ -15,11 +15,29 @@ const ATTEMPTS: usize = 30;
 /// slower than one.
 const PAUSES_MS: [u64; 5] = [6, 12, 25, 50, 100];
 
+/// The units whose reasons name a file: no build ran, so every unit is `new`
+/// and the `named` reason comes after it.
+fn named_units(run: &build_support::Run) -> usize {
+    let plan: serde_json::Value = serde_json::from_str(&run.stdout).expect("one JSON document");
+    plan["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|unit| {
+            unit["reasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason["kind"] == "named")
+        })
+        .count()
+}
+
 /// An include that names one of two other includes, rewritten without pause
 /// while the first plan runs. Each rewrite is atomic: a reader sees one
 /// version or the other.
 fn attempt(attempt: usize) {
-    let workspace = Workspace::with_sources("include_paths = [\"inc\"]");
+    let workspace = Workspace::with_sources("include_paths = [\"inc\", \"src\"]");
     workspace.write("inc/one.i", "DEFINE VARIABLE one AS INTEGER NO-UNDO.\n");
     workspace.write("inc/two.i", "DEFINE VARIABLE two AS INTEGER NO-UNDO.\n");
     let version = |n: u32| format!("{{{}.i}}\n", if n == 1 { "one" } else { "two" });
@@ -70,18 +88,18 @@ fn attempt(attempt: usize) {
     } else {
         ("inc/two.i", "inc/one.i")
     };
-    let named = workspace.run(&["--plan", "--files", reached]);
+    let named = workspace.run(&["--plan", "--json", "--files", reached]);
     named.succeeded();
     assert_eq!(
-        named.rebuild().len(),
+        named_units(&named),
         UNITS,
         "attempt {attempt}: units that include shared.i must reach {reached}\n{}",
         named.summary()
     );
-    let other = workspace.run(&["--plan", "--files", not_reached]);
+    let other = workspace.run(&["--plan", "--json", "--files", not_reached]);
     other.succeeded();
     assert_eq!(
-        other.rebuild().len(),
+        named_units(&other),
         0,
         "attempt {attempt}: no unit may reach {not_reached}\n{}",
         other.summary()

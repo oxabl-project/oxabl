@@ -5,7 +5,9 @@
 //! The environment comes from the JSON file named by `--env`, else by
 //! `FAKE_AVM_ENV`.
 //!
-//! Two more forms stand in for the AVM outside the worker protocol. Both take
+//! Two more forms stand in for the AVM outside the worker protocol. A session
+//! command may put `-b`, `-q` and the worker's `--env <file>` before them; the
+//! fake ignores those. Both take
 //! the PROPATH from the `PROPATH` variable (entries split at `,` and `:`), and
 //! fail when it is unset or empty.
 //! - The runtime: `oxabl_fake_avm -p <program>` runs a program by a name or a
@@ -125,12 +127,34 @@ fn check_program(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The arguments of a runtime or compile form without the flags that a
+/// session command may carry and the fake ignores: `-b`, `-q` and the
+/// worker's `--env <file>`. The worker form is left as it is.
+fn without_session_flags(args: &[String]) -> Vec<String> {
+    let runtime = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-p" | "-new" | "-c"));
+    let mut kept = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match (runtime, arg.as_str()) {
+            (true, "-b" | "-q") => {}
+            (true, "--env") => {
+                rest.next();
+            }
+            _ => kept.push(arg.clone()),
+        }
+    }
+    kept
+}
+
 /// The runtime and compile forms; `None` for the worker form.
 fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
-    if let Some(result) = debug::run(args) {
+    let args = without_session_flags(args);
+    if let Some(result) = debug::run(&args) {
         return Some(result);
     }
-    match args {
+    match args.as_slice() {
         [start, target] if start == "-p" || start == "-new" => {
             Some(compile::runtime::run(start, target))
         }

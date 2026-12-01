@@ -29,7 +29,7 @@ fn usage(message: String) -> BuildError {
 }
 
 /// Refuse a key an overlay may not set: anything outside `[workspace]`
-/// (`name`, `sources`, `preprocessor`, `schema`) and `[build]`.
+/// (`name`, `sources`, `preprocessor`, `schema`), `[build]` and `[run]`.
 pub fn check_overlay_keys(overlay: &Table, file: &str) -> Result<(), BuildError> {
     for (key, value) in overlay {
         match (key.as_str(), value) {
@@ -39,18 +39,19 @@ pub fn check_overlay_keys(overlay: &Table, file: &str) -> Result<(), BuildError>
                 )));
             }
             ("build", _) => {}
+            ("run", Value::Table(_)) => {}
             ("workspace", Value::Table(workspace)) => {
                 for inner in workspace.keys() {
                     if !OVERLAY_WORKSPACE_KEYS.contains(&inner.as_str()) {
                         return Err(usage(format!(
-                            "{file}: [workspace] `{inner}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, and [build]"
+                            "{file}: [workspace] `{inner}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, [build] and [run]"
                         )));
                     }
                 }
             }
             _ => {
                 return Err(usage(format!(
-                    "{file}: `{key}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, and [build]"
+                    "{file}: `{key}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, [build] and [run]"
                 )));
             }
         }

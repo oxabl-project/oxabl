@@ -35,6 +35,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
 | The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
 | R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
+| `oxabl run`: the command of a session from `[build.workers]` and `[run]`, the runtime PROPATH, the tools, a missing installation | `crates/oxabl/tests/build_run_cli.rs` (the fake AVM is the runtime) |
 | Parity | `scripts/plan-parity.sh` |
 
 ## The fake AVM
@@ -170,9 +171,13 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 
 ### Slice 2: store, refresh, `--plan --files`
 
-- Edit an include: the plan lists exactly its includers, reason `dependency-changed`.
-- No change: the second plan reports nothing changed, and `--plan --json` shows the same
-  store generation as the first.
+- Build, then edit an include: the plan lists exactly its includers, reason
+  `dependency-changed`.
+- Build, then no change: the plan reports nothing changed, and `--plan --json` shows the
+  same store generation as the plan before.
+- No build: two plans in a row both say `rebuild`, reason `new`, for each unit, and the
+  output directory does not exist (`build_plan_never_compiled.rs`). The build then compiles
+  the units that the plans listed, and after an edit the plan and the build agree.
 - Create a file that shadows an include: its includers are analysed again and listed with
   `closure-changed`.
 - Delete an include: its includers are listed; their edge sets are now degraded.
@@ -192,7 +197,14 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
   `--since HEAD` names the right units with `named` reasons.
 - `--json` shape: field names and types, `format: 1`.
 - `scripts/plan-parity.sh` on a synthetic pair of plans reports a planted miss and exits 1;
-  with no miss it exits 0 and lists extras by reason.
+  with no miss it exits 0 and lists extras by reason. `scripts/parity/run.sh` builds the
+  corpus first, with a worker from `OXABL_BUILD_OVERLAY`, and stops with exit 2 when the
+  plan after that build holds anything but the unit that fails on purpose. A scenario can
+  list `<path> <reason kind>` lines in `reasons.txt`: `include-appears` wants
+  `closure-changed` on the unit that was `failed`, so it cannot pass on the baseline failure
+  alone.
+- On a store with no build, `--since` and `--files` give each unit that the change reaches a
+  `named` reason after `new` (JSON and text).
 
 ### Slice 4: worker protocol
 

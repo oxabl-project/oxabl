@@ -464,21 +464,7 @@ impl Server<'_> {
                                 ),
                             }
                         }
-                        Ok(Err(ReferenceError::Cancelled)) => Response::new_err(
-                            id,
-                            ErrorCode::RequestCanceled as i32,
-                            "oxabl-lsp: the request was cancelled".to_string(),
-                        ),
-                        Ok(Err(ReferenceError::Failed(reason))) => Response::new_err(
-                            id,
-                            ErrorCode::RequestFailed as i32,
-                            format!("oxabl-lsp: {} gives no answer: {reason}", root.display()),
-                        ),
-                        Ok(Err(ReferenceError::Modified)) => Response::new_err(
-                            id,
-                            ErrorCode::ContentModified as i32,
-                            "oxabl-lsp: an edit replaced this analysis".to_string(),
-                        ),
+                        Ok(Err(error)) => error_response(id, &error, &root),
                         Err(panic) => Response::new_err(
                             id,
                             ErrorCode::InternalError as i32,
@@ -498,6 +484,28 @@ impl Server<'_> {
         }
         Ok(())
     }
+}
+
+/// The response for a request that ended without an answer.
+fn error_response(id: RequestId, error: &ReferenceError, root: &std::path::Path) -> Response {
+    let (code, message) = match error {
+        ReferenceError::Cancelled => (
+            ErrorCode::RequestCanceled,
+            "oxabl-lsp: the request was cancelled".to_string(),
+        ),
+        ReferenceError::Failed(reason) => (
+            ErrorCode::RequestFailed,
+            format!("oxabl-lsp: {} gives no answer: {reason}", root.display()),
+        ),
+        ReferenceError::Refused(reason) => {
+            (ErrorCode::RequestFailed, format!("oxabl-lsp: {reason}"))
+        }
+        ReferenceError::Modified => (
+            ErrorCode::ContentModified,
+            "oxabl-lsp: an edit replaced this analysis".to_string(),
+        ),
+    };
+    Response::new_err(id, code as i32, message)
 }
 
 /// `gaps`, and one more when the rendering dropped places.
