@@ -352,6 +352,13 @@ impl Built {
         serde_json::from_str(&stdout(&output)).expect("one JSON document")
     }
 
+    /// `oxabl build --plan --json --all`, with no probe.
+    pub fn plan_unkeyed(&self) -> Value {
+        let output = run(self.command(&["--plan", "--json", "--all"]));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        serde_json::from_str(&stdout(&output)).expect("one JSON document")
+    }
+
     /// Every line of the fake log: the worker process and what it logged.
     pub fn log_lines(&self) -> Vec<(u32, String)> {
         fs::read_to_string(self.log())
@@ -372,6 +379,7 @@ impl Built {
             .filter(|what| {
                 what != "start"
                     && what != "exit"
+                    && !what.starts_with("startup ")
                     && !what.starts_with("schema ")
                     && !what.starts_with("raw ")
             })

@@ -165,6 +165,17 @@ FUNCTION fromWire RETURNS CHARACTER (INPUT pcValue AS CHARACTER):
     RETURN cOut.
 END FUNCTION.
 
+/* The fields of a protocol line from piFrom on, decoded and joined by tabs. */
+FUNCTION wireTail RETURNS CHARACTER (INPUT pcLine AS CHARACTER, INPUT piFrom AS INTEGER):
+    DEFINE VARIABLE cList AS CHARACTER NO-UNDO INITIAL "".
+    DEFINE VARIABLE i     AS INTEGER   NO-UNDO.
+
+    DO i = piFrom TO NUM-ENTRIES(pcLine, gcTab):
+        cList = cList + (IF i > piFrom THEN gcTab ELSE "") + fromWire(ENTRY(i, pcLine, gcTab)).
+    END.
+    RETURN cList.
+END FUNCTION.
+
 FUNCTION ptrDesc RETURNS CHARACTER (INPUT pcKey AS CHARACTER):
     FIND FIRST ttPtr WHERE ttPtr.cKey = pcKey NO-ERROR.
     IF AVAILABLE ttPtr THEN RETURN ttPtr.cDesc.
@@ -254,8 +265,63 @@ PROCEDURE putEnv:
     RUN sendLine("ENV" + gcTab + toWire(pcName) + gcTab + toWire(pcValue)).
 END PROCEDURE.
 
+/* A failure of the startup program: the code page the text is in (the
+   handshake has not read the environment yet), then the text. */
+PROCEDURE startupFailed:
+    DEFINE INPUT PARAMETER pcText AS CHARACTER NO-UNDO.
+
+    RUN sendLine("STARTUP" + gcTab + "failed" + gcTab + toWire(SESSION:CPINTERNAL)
+                 + gcTab + toWire(pcText)).
+    glQuit = TRUE.
+END PROCEDURE.
+
+/* Runs the startup program before the environment is reported, so its
+   aliases show in the DB lines. It copies the program, hashes the copy and
+   reports STARTUP begin with its size and SHA-256 before it runs the copy,
+   or STARTUP failed with the messages, and quits. pcDir is the private
+   directory for the copy, and pcEntries holds the PROPATH of the run,
+   separated by tabs. */
+PROCEDURE startup:
+    DEFINE INPUT  PARAMETER pcPath    AS CHARACTER NO-UNDO.
+    DEFINE INPUT  PARAMETER pcDir     AS CHARACTER NO-UNDO.
+    DEFINE INPUT  PARAMETER pcEntries AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER plOk      AS LOGICAL   NO-UNDO.
+
+    DEFINE VARIABLE cFound   AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cPrivate AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cSize    AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cSha     AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cText    AS CHARACTER NO-UNDO.
+
+    plOk = FALSE.
+    IF pcDir = "" THEN DO:
+        RUN startupFailed("HELLO names no private directory for the program").
+        RETURN.
+    END.
+    RUN findStartup(pcPath, OUTPUT cFound).
+    IF cFound = ? THEN DO:
+        RUN startupFailed("the program is not below " + gcCwd + " and not on the PROPATH").
+        RETURN.
+    END.
+    RUN privateName(pcDir, cFound, OUTPUT cPrivate).
+    RUN copyStartup(cFound, cPrivate, OUTPUT cSize, OUTPUT cSha, OUTPUT cText).
+    IF cText = "" THEN DO:
+        RUN sendLine("STARTUP" + gcTab + "begin" + gcTab + cSize + gcTab + cSha).
+        RUN runStartup(cPrivate, pcEntries, OUTPUT cText).
+    END.
+    OS-DELETE VALUE(cPrivate).
+    IF cText <> "" THEN DO:
+        RUN startupFailed(cText).
+        RETURN.
+    END.
+    plOk = TRUE.
+END PROCEDURE.
+
 PROCEDURE hello:
-    DEFINE INPUT PARAMETER pcToken AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcToken   AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcStartup AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcDir     AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcEntries AS CHARACTER NO-UNDO.
 
     DEFINE VARIABLE cDlc     AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cVersion AS CHARACTER NO-UNDO INITIAL "".
@@ -263,8 +329,13 @@ PROCEDURE hello:
     DEFINE VARIABLE cAliases AS CHARACTER NO-UNDO.
     DEFINE VARIABLE i        AS INTEGER   NO-UNDO.
     DEFINE VARIABLE j        AS INTEGER   NO-UNDO.
+    DEFINE VARIABLE lOk      AS LOGICAL   NO-UNDO.
 
     giCount = 0.
+    IF pcStartup <> "" THEN DO:
+        RUN startup(pcStartup, pcDir, pcEntries, OUTPUT lOk).
+        IF NOT lOk THEN RETURN.
+    END.
     RUN sendLine("HELLO" + gcTab + "1" + gcTab + toWire(pcToken)).
 
     cDlc = OS-GETENV("DLC").
@@ -1452,7 +1523,10 @@ PROCEDURE dispatch:
             IF fromWire(ENTRY(3, pcLine, gcTab)) <> "1" THEN
                 RUN failWith("unsupported protocol version " + fromWire(ENTRY(3, pcLine, gcTab))).
             ELSE
-                RUN hello(fromWire(ENTRY(4, pcLine, gcTab))).
+                RUN hello(fromWire(ENTRY(4, pcLine, gcTab)),
+                          IF NUM-ENTRIES(pcLine, gcTab) >= 5 THEN fromWire(ENTRY(5, pcLine, gcTab)) ELSE "",
+                          IF NUM-ENTRIES(pcLine, gcTab) >= 6 THEN fromWire(ENTRY(6, pcLine, gcTab)) ELSE "",
+                          wireTail(pcLine, 7)).
         END.
         WHEN "SCHEMA" THEN
             RUN schemaImage(fromWire(ENTRY(3, pcLine, gcTab)),

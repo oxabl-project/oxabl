@@ -8,6 +8,7 @@ mod file_system;
 mod include_paths;
 mod observations;
 mod observing;
+mod run_config;
 mod workspace;
 
 pub use build_config::{
@@ -40,4 +41,5 @@ pub use include_paths::{
 };
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;
+pub use run_config::{RunConfig, RunMode};
 pub use workspace::Workspace;

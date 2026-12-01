@@ -19,10 +19,13 @@ pub mod raw_digest;
 pub mod record;
 pub mod resolution;
 pub mod schema_image;
+pub mod startup;
 pub mod tree;
 
 pub use digest::{FileDigest, TreeAnswer, TreeFile};
-pub use environment::{Database, DatabaseInfo, Environment, Facts, Fingerprint, Library, Profile};
+pub use environment::{
+    Database, DatabaseInfo, Environment, Facts, Fingerprint, Library, Profile, Startup,
+};
 pub use parameters::Parameter;
 pub use raw_digest::{RawDigest, RawPart, RawPiece};
 pub use schema_image::{SchemaEntry, SchemaImage, SchemaPart};

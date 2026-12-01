@@ -1,0 +1,323 @@
+{
+  "comment": "Each code point is a case for `is_hidden` in crates/oxabl/src/run_cmd.rs and `HIDDEN` in clients/vscode/src/runModel.ts: whether the dialog and the printed command write it out, and how.",
+  "cases": [
+    {
+      "code": "0000",
+      "hidden": true,
+      "escaped": "\\x00"
+    },
+    {
+      "code": "0001",
+      "hidden": true,
+      "escaped": "\\x01"
+    },
+    {
+      "code": "001B",
+      "hidden": true,
+      "escaped": "\\x1b"
+    },
+    {
+      "code": "0020",
+      "hidden": false
+    },
+    {
+      "code": "0041",
+      "hidden": false
+    },
+    {
+      "code": "007E",
+      "hidden": false
+    },
+    {
+      "code": "007F",
+      "hidden": true,
+      "escaped": "\\x7f"
+    },
+    {
+      "code": "0085",
+      "hidden": true,
+      "escaped": "\\u0085"
+    },
+    {
+      "code": "009F",
+      "hidden": true,
+      "escaped": "\\u009f"
+    },
+    {
+      "code": "00A0",
+      "hidden": false
+    },
+    {
+      "code": "00A1",
+      "hidden": false
+    },
+    {
+      "code": "00AD",
+      "hidden": true,
+      "escaped": "\\u00ad"
+    },
+    {
+      "code": "00E9",
+      "hidden": false
+    },
+    {
+      "code": "0600",
+      "hidden": true,
+      "escaped": "\\u0600"
+    },
+    {
+      "code": "0605",
+      "hidden": true,
+      "escaped": "\\u0605"
+    },
+    {
+      "code": "0606",
+      "hidden": false
+    },
+    {
+      "code": "061C",
+      "hidden": true,
+      "escaped": "\\u061c"
+    },
+    {
+      "code": "06DD",
+      "hidden": true,
+      "escaped": "\\u06dd"
+    },
+    {
+      "code": "070F",
+      "hidden": true,
+      "escaped": "\\u070f"
+    },
+    {
+      "code": "0890",
+      "hidden": true,
+      "escaped": "\\u0890"
+    },
+    {
+      "code": "0891",
+      "hidden": true,
+      "escaped": "\\u0891"
+    },
+    {
+      "code": "08E2",
+      "hidden": true,
+      "escaped": "\\u08e2"
+    },
+    {
+      "code": "180A",
+      "hidden": false
+    },
+    {
+      "code": "180B",
+      "hidden": true,
+      "escaped": "\\u180b"
+    },
+    {
+      "code": "180D",
+      "hidden": true,
+      "escaped": "\\u180d"
+    },
+    {
+      "code": "180E",
+      "hidden": true,
+      "escaped": "\\u180e"
+    },
+    {
+      "code": "180F",
+      "hidden": true,
+      "escaped": "\\u180f"
+    },
+    {
+      "code": "200B",
+      "hidden": true,
+      "escaped": "\\u200b"
+    },
+    {
+      "code": "200E",
+      "hidden": true,
+      "escaped": "\\u200e"
+    },
+    {
+      "code": "200F",
+      "hidden": true,
+      "escaped": "\\u200f"
+    },
+    {
+      "code": "2010",
+      "hidden": false
+    },
+    {
+      "code": "2028",
+      "hidden": true,
+      "escaped": "\\u2028"
+    },
+    {
+      "code": "2029",
+      "hidden": true,
+      "escaped": "\\u2029"
+    },
+    {
+      "code": "202A",
+      "hidden": true,
+      "escaped": "\\u202a"
+    },
+    {
+      "code": "202E",
+      "hidden": true,
+      "escaped": "\\u202e"
+    },
+    {
+      "code": "205F",
+      "hidden": false
+    },
+    {
+      "code": "2060",
+      "hidden": true,
+      "escaped": "\\u2060"
+    },
+    {
+      "code": "2061",
+      "hidden": true,
+      "escaped": "\\u2061"
+    },
+    {
+      "code": "2064",
+      "hidden": true,
+      "escaped": "\\u2064"
+    },
+    {
+      "code": "2066",
+      "hidden": true,
+      "escaped": "\\u2066"
+    },
+    {
+      "code": "2069",
+      "hidden": true,
+      "escaped": "\\u2069"
+    },
+    {
+      "code": "206F",
+      "hidden": true,
+      "escaped": "\\u206f"
+    },
+    {
+      "code": "2070",
+      "hidden": false
+    },
+    {
+      "code": "4E2D",
+      "hidden": false
+    },
+    {
+      "code": "E000",
+      "hidden": false
+    },
+    {
+      "code": "FE00",
+      "hidden": true,
+      "escaped": "\\ufe00"
+    },
+    {
+      "code": "FE0F",
+      "hidden": true,
+      "escaped": "\\ufe0f"
+    },
+    {
+      "code": "FE10",
+      "hidden": false
+    },
+    {
+      "code": "FEFF",
+      "hidden": true,
+      "escaped": "\\ufeff"
+    },
+    {
+      "code": "FF00",
+      "hidden": false
+    },
+    {
+      "code": "FFF9",
+      "hidden": true,
+      "escaped": "\\ufff9"
+    },
+    {
+      "code": "FFFB",
+      "hidden": true,
+      "escaped": "\\ufffb"
+    },
+    {
+      "code": "110BD",
+      "hidden": true,
+      "escaped": "\\U000110bd"
+    },
+    {
+      "code": "110CD",
+      "hidden": true,
+      "escaped": "\\U000110cd"
+    },
+    {
+      "code": "13430",
+      "hidden": true,
+      "escaped": "\\U00013430"
+    },
+    {
+      "code": "1BCA0",
+      "hidden": true,
+      "escaped": "\\U0001bca0"
+    },
+    {
+      "code": "1D173",
+      "hidden": true,
+      "escaped": "\\U0001d173"
+    },
+    {
+      "code": "1F600",
+      "hidden": false
+    },
+    {
+      "code": "E0001",
+      "hidden": true,
+      "escaped": "\\U000e0001"
+    },
+    {
+      "code": "E0020",
+      "hidden": true,
+      "escaped": "\\U000e0020"
+    },
+    {
+      "code": "E007F",
+      "hidden": true,
+      "escaped": "\\U000e007f"
+    },
+    {
+      "code": "E0080",
+      "hidden": false
+    },
+    {
+      "code": "E0100",
+      "hidden": true,
+      "escaped": "\\U000e0100"
+    },
+    {
+      "code": "E01EF",
+      "hidden": true,
+      "escaped": "\\U000e01ef"
+    },
+    {
+      "code": "000A",
+      "hidden": true,
+      "escaped": "\\n"
+    },
+    {
+      "code": "0009",
+      "hidden": true,
+      "escaped": "\\t"
+    },
+    {
+      "code": "000D",
+      "hidden": true,
+      "escaped": "\\r"
+    }
+  ]
+}

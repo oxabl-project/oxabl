@@ -672,6 +672,43 @@ count = 16
 Each worker is one OpenEdge batch client with its own database connections,
 so the databases must accept that many more connections.
 
+## Run a program and open the OpenEdge tools
+
+**oxabl: Run Program** (also the play button in the title bar of a `.p` or `.w`
+file) runs the active program in a new OpenEdge session in a terminal. **oxabl:
+Run Startup Procedure** runs the `startup` of the `[run]` table. **oxabl: Open
+Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** open the
+OpenEdge tools with the same settings. The terminal keeps the output and says
+the exit code, then waits for Enter. `oxabl run` is for Linux, macOS and WSL. The
+graphical client (`gui` mode) and the AppBuilder are not available.
+
+The session uses the settings of the workers: the command of
+`[build.workers]` (its `.pf` connects the databases), its `env`, and a PROPATH
+made from the r-code directory and `include_paths`. A `[run]` table holds only
+what differs:
+
+```toml
+[run]
+mode = "batch"          # or "character"
+startup = "main.p"
+parameters = ["-param", "demo"]
+```
+
+The first run of a command from `oxabl.toml` shows the command and asks. A
+second program of the same command starts with no question, and a change of
+the command, its variables, its directory or the content of a `-pf` file asks
+again. **oxabl: Forget Approved Run Commands** makes each command ask again. A
+workspace that is not trusted runs nothing. Without OpenEdge (`DLC` is not set
+and `_progres` is not on the `PATH` or in `$DLC/bin`), one message says what to
+install or set.
+
+The OpenEdge runtime runs the r-code of a program before its source. A run waits
+for the build of the project to end, and warns when the r-code that it finds
+first is older than its source (the message names both files). Build the project
+again to fix it. The same session starts from a terminal with `oxabl run`, which
+prints the same warning. See `docs/design/build-tool/config.md` (the `[run]` table) and
+`docs/design/vscode-extension.md`.
+
 The commands **oxabl: Build**, **oxabl: Cancel Build** and **oxabl: Show Build
 Log** do what their names say. The build log is the output channel `oxabl
 build`.

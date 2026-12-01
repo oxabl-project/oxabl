@@ -254,6 +254,7 @@
             "env": {},
             "root": null,
             "start_timeout": "1m",
+            "startup": null,
             "unit_timeout": "10m"
           },
           "description": "How workers start."
@@ -384,6 +385,14 @@
           ],
           "default": "1m",
           "description": "Time for one handshake. Default `60s`."
+        },
+        "startup": {
+          "default": null,
+          "description": "An ABL program that each worker runs once, after it starts and before its first compile, to set up the session: a `CREATE ALIAS`, for example. Relative to the worker root, ASCII. A failing program, or one that prints an error message, fails the worker. A program that is not a source file below the root gives no compile key. Default: none.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "unit_timeout": {
           "allOf": [
@@ -632,6 +641,65 @@
           "description": "Beside the source of the unit: `a/x.p` gives `a/x.r`.",
           "enum": [
             "beside-source"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "RunConfig": {
+      "additionalProperties": false,
+      "description": "The `[run]` table.",
+      "properties": {
+        "command": {
+          "default": [],
+          "description": "The whole command, for a session that cannot come from `[build.workers].command` (a container exec that needs a terminal, for one). Placeholders: `{root}` (the workspace root as the session sees it), `{propath}` (the runtime PROPATH) and `{program}` (the startup procedure). `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RunMode"
+            }
+          ],
+          "default": "batch",
+          "description": "The kind of session: `batch` (default, `-b`) or `character`. The graphical client is not available."
+        },
+        "parameters": {
+          "default": [],
+          "description": "Startup parameters added after the command, for example `[\"-param\", \"demo\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "startup": {
+          "default": null,
+          "description": "The procedure that `oxabl run` starts when no program is named, as a path below the workspace root or a name on the PROPATH.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunMode": {
+      "description": "The kind of OpenEdge session that a run starts.",
+      "oneOf": [
+        {
+          "description": "A batch session (`-b`): no terminal screen, output on standard output.",
+          "enum": [
+            "batch"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The character client, which needs a terminal.",
+          "enum": [
+            "character"
           ],
           "type": "string"
         }
@@ -1334,10 +1402,25 @@
           "env": {},
           "root": null,
           "start_timeout": "1m",
+          "startup": null,
           "unit_timeout": "10m"
         }
       },
       "description": "How `oxabl build` keeps state and compiles (`[build]`)."
+    },
+    "run": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RunConfig"
+        }
+      ],
+      "default": {
+        "command": [],
+        "mode": "batch",
+        "parameters": [],
+        "startup": null
+      },
+      "description": "What differs when `oxabl run` starts a session for a person (`[run]`)."
     },
     "workspace": {
       "$ref": "#/definitions/WorkspaceSection"

@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Building and compiling run the worker command from oxabl.toml, so no build and no compile view runs in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
+      "description": "Building, compiling and running OpenEdge start the worker command from oxabl.toml, so no build, no compile view and no run happens in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
       "restrictedConfigurations": [
         "oxabl.server.path",
         "oxabl.build.args"
@@ -38,6 +38,12 @@
     "onCommand:oxabl.checkForUpdates",
     "onCommand:oxabl.installCli",
     "onCommand:oxabl.installSkill",
+    "onCommand:oxabl.run",
+    "onCommand:oxabl.runStartup",
+    "onCommand:oxabl.open.dictionary",
+    "onCommand:oxabl.open.editor",
+    "onCommand:oxabl.clearRunApprovals",
+    "onCommand:oxabl.open.proenv",
     "onCommand:oxabl.build",
     "onCommand:oxabl.selectIncluderContext",
     "onCommand:oxabl.showExpandedUnit",
@@ -88,6 +94,31 @@
       {
         "command": "oxabl.installSkill",
         "title": "oxabl: Install agent skill"
+      },
+      {
+        "command": "oxabl.run",
+        "title": "oxabl: Run Program",
+        "icon": "$(play)"
+      },
+      {
+        "command": "oxabl.runStartup",
+        "title": "oxabl: Run Startup Procedure"
+      },
+      {
+        "command": "oxabl.open.dictionary",
+        "title": "oxabl: Open Data Dictionary"
+      },
+      {
+        "command": "oxabl.open.editor",
+        "title": "oxabl: Open Procedure Editor"
+      },
+      {
+        "command": "oxabl.clearRunApprovals",
+        "title": "oxabl: Forget Approved Run Commands"
+      },
+      {
+        "command": "oxabl.open.proenv",
+        "title": "oxabl: Open ProEnv"
       },
       {
         "command": "oxabl.build",
@@ -565,6 +596,13 @@
         {
           "command": "oxabl.docs.openPage",
           "when": "false"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "oxabl.run",
+          "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
+          "group": "navigation@1"
         }
       ]
     },

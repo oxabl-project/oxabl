@@ -164,6 +164,13 @@ pub struct BuildWorkers {
 
     /// Extra environment variables for the command. Never a secret.
     pub env: BTreeMap<String, String>,
+
+    /// An ABL program that each worker runs once, after it starts and before
+    /// its first compile, to set up the session: a `CREATE ALIAS`, for
+    /// example. Relative to the worker root, ASCII. A failing program, or one
+    /// that prints an error message, fails the worker. A program that is not a
+    /// source file below the root gives no compile key. Default: none.
+    pub startup: Option<String>,
 }
 
 impl Default for BuildWorkers {
@@ -176,6 +183,7 @@ impl Default for BuildWorkers {
             unit_timeout: TimeSpan(Duration::from_secs(10 * 60)),
             cancel_grace: TimeSpan(Duration::from_secs(30)),
             env: BTreeMap::new(),
+            startup: None,
         }
     }
 }

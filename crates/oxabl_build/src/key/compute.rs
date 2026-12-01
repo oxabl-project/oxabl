@@ -16,6 +16,7 @@ use super::keyability::{ExternalPackage, Resolved, Rules, Verdict};
 use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
+use super::startup;
 use super::tree::{self, ReadSet, ReadsKind, Verifier};
 use crate::config::BuildWorkspace;
 use crate::graph::Scratch;
@@ -359,10 +360,17 @@ pub fn compute(
         .map(|(id, _)| *id);
     let class_sources = closure::class_sources(outcome, class_units);
     let external = ExternalPackage::lower(&build.external_packages);
+    let startup = startup::reads(outcome, &paths, environment);
+    let unknown: Vec<String> = environment
+        .unknown
+        .iter()
+        .chain(&startup.unknown)
+        .cloned()
+        .collect();
     let rules = Rules {
         outcome,
         external: &external,
-        environment_unknown: &environment.unknown,
+        environment_unknown: &unknown,
         digests: &hashed.entries,
         mirror_mismatch: &mirror_mismatch,
         class_sources: &class_sources,
@@ -501,7 +509,7 @@ pub fn compute(
         })
         .collect();
     let base = KeyBase {
-        environment: environment.identity(),
+        environment: startup.fold(environment.identity()),
         settings: CompileSettings::lower(build),
         worker: program::key_digest(),
         propaths: propath_digests,
@@ -691,7 +699,7 @@ pub fn compute(
         units,
         propaths,
         environment: Some(base.environment),
-        environment_record: Some(super::record::record(environment)),
+        environment_record: Some(super::record::record(environment, &startup.record_fields())),
         warnings,
         dlc: dlc_sha,
         base: Some(base),

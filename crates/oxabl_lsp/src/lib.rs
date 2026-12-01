@@ -2086,6 +2086,7 @@ impl<'c> Server<'c> {
                     if let Some(path) = uri_to_path(&doc.uri) {
                         self.schedule_context_users(&path);
                     }
+                    self.prewarm_completion(&doc.uri);
                     // Open shows diagnostics at once (no debounce window), but
                     // on a worker: the analysis of a large file takes seconds,
                     // and the main loop answers every other message meanwhile.
@@ -2127,6 +2128,7 @@ impl<'c> Server<'c> {
                         self.schedule_context_users(&path);
                     }
                     self.schedule_lens_refresh_for_edit(&uri);
+                    self.cancel_completion_prewarm(&uri);
                     self.debouncer.schedule(uri, std::time::Instant::now());
                 }
             }
@@ -2679,6 +2681,9 @@ impl<'c> Server<'c> {
         self.host.with(|sessions| {
             sessions.for_root(&self.session_root).bump_schema();
         });
+        // The last drop of the bases of the event, and the only requeue: a job
+        // that an earlier requeue started would analyse for nothing.
+        self.prewarm_open_completion();
     }
 
     /// Record a buffer's include dependency set, **keeping the previous one when

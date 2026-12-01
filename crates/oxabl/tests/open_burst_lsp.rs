@@ -3,7 +3,10 @@
 //! without waiting, the requests it makes for a shown file. The answers are large
 //! and the files are large, so both directions of the socket between `oxabl lsp`
 //! and the daemon fill. Every request must get its answer: neither process may
-//! stop reading one direction while it waits to write the other.
+//! stop reading one direction while it waits to write the other. The burst runs
+//! also with a client that declares completion: each open then starts the first
+//! completion base of its file in the background, and the editor asks for a
+//! completion at once.
 
 #![cfg(unix)]
 
@@ -52,9 +55,11 @@ fn large_source() -> String {
         .collect()
 }
 
-fn capabilities() -> Value {
+fn capabilities(completes: bool) -> Value {
+    let completion = if completes { json!({}) } else { Value::Null };
     json!({
         "textDocument": {
+            "completion": completion,
             "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
             "semanticTokens": {
                 "requests": {"full": {"delta": true}, "range": true},
@@ -68,7 +73,12 @@ fn capabilities() -> Value {
 
 fn params(method: &str, uri: &str) -> Value {
     let document = json!({"textDocument": {"uri": uri}});
-    if method == "textDocument/inlayHint" {
+    if method == "textDocument/completion" {
+        let mut params = document;
+        params["position"] = json!({"line": 2, "character": 3});
+        params["context"] = json!({"triggerKind": 1});
+        params
+    } else if method == "textDocument/inlayHint" {
         let mut params = document;
         params["range"] = json!({
             "start": {"line": 0, "character": 0},
@@ -82,6 +92,20 @@ fn params(method: &str, uri: &str) -> Value {
 
 #[test]
 fn large_files_opened_together_get_every_answer() {
+    burst(false);
+}
+
+#[test]
+fn large_files_opened_together_by_a_client_that_completes_get_every_answer() {
+    burst(true);
+}
+
+fn burst(completes: bool) {
+    let burst: Vec<&str> = BURST
+        .iter()
+        .copied()
+        .chain(completes.then_some("textDocument/completion"))
+        .collect();
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     std::fs::write(root.join("oxabl.toml"), "[workspace]\nname = \"burst\"\n").unwrap();
@@ -95,7 +119,7 @@ fn large_files_opened_together_get_every_answer() {
 
     let mut session = Session::start_with_options(
         root,
-        capabilities(),
+        capabilities(completes),
         json!({"inlayHints": true, "semanticTokens": true}),
     );
 
@@ -109,7 +133,7 @@ fn large_files_opened_together_get_every_answer() {
                 "uri": uri, "languageId": "abl", "version": 1, "text": text
             }}
         }));
-        for method in BURST {
+        for method in &burst {
             let id = session.next_request_id();
             messages.push(json!({
                 "jsonrpc": "2.0", "id": id, "method": method, "params": params(method, &uri)
@@ -150,7 +174,7 @@ fn large_files_opened_together_get_every_answer() {
         wanted.is_empty(),
         "no answer within {LIMIT:?} to {} of {} requests: {:?}",
         wanted.len(),
-        FILES * BURST.len(),
+        FILES * burst.len(),
         wanted.values().collect::<Vec<_>>()
     );
 }

@@ -628,6 +628,75 @@ sit next to the `oxabl` diagnostics and neither replaces the other. The commands
 refuse in an untrusted workspace, as the build loop does: the worker command is
 code from the folder.
 
+## Run and the OpenEdge tools
+
+Six commands start an OpenEdge session in a terminal: **oxabl: Run Program** (`oxabl.run`,
+the active `.p` or `.w` file; a play button in the editor title bar), **oxabl: Run Startup
+Procedure** (`oxabl.runStartup`, the `[run].startup` of the project), and the tools **oxabl:
+Open Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** (`oxabl.open.<tool>`).
+The settings are those of the workers, with a `[run]` table for what differs
+([config.md](build-tool/config.md#run)). `oxabl run` is for Unix systems and WSL, as `oxabl
+build` is. The graphical client (`gui` mode) and the AppBuilder are not available; they need
+work for Windows that does not exist yet.
+
+**The CLI resolves the command, the extension starts it.** The extension runs `oxabl run
+--root <root> --print-command --json [--config-overlay <file>] [--tool <tool> | -- <file>]`
+(`cli.ts`, `readLaunch`) and gets `{command, env, cwd, mode, program, tool, propath,
+program_at, parameter_files, warnings}`. The CLI holds every rule (the derived command, the
+runtime PROPATH, the name of the program, the tools), so another editor gets them too. The root is the nearest directory
+at or above the file that holds an `oxabl.toml` (`findProjectRoot`); for a command with no file
+it is the project of the active file, the only project of the window, or one the person picks.
+Only the `--config-overlay` of `oxabl.build.args` reaches `oxabl run`; the other arguments
+are flags of `oxabl build`. A dirty file is saved before it runs, because the session reads
+the file on disk.
+
+**Old r-code.** The runtime takes `x.r` before `x.p` in each PROPATH entry, and the PROPATH
+starts with the r-code directory, so a run can start the r-code of an earlier build. Before
+`oxabl run` is asked, the extension waits for the build loop of the root to have no build
+running or wanted (`BuildController.settled`: it first waits for the file events of a save,
+shows a progress notification that the person can cancel, and gives up after 60 s with a warning message: the run then starts with the r-code that is there). The CLI
+then looks for the `.r` that the PROPATH reaches first, and when it is older than the source
+it reports a warning. The extension shows each warning once for a run, with both files. A run
+with the build loop off (`oxabl.build.enable`) does not wait. Include files are not compared.
+
+**Approval.** The first run of a command asks, in a modal dialog that shows the command, the
+variables it adds and the directory (`approvalText`). The answer is kept in the workspace
+state for the root; **oxabl: Forget Approved Run Commands** (`oxabl.clearRunApprovals`)
+removes them all. The dialog writes out the characters that a person cannot see (the Unicode categories Cc, Cf, Zl
+and Zp, and the variation selectors: `$'\n'`, `$'\u202e'`; the shared table
+`clients/vscode/test/hidden-characters.json` keeps the extension and `oxabl run` in step), so a variable cannot hide the real command. The key (`approvalKey`) holds the
+command, the variables, the directory and a hash of the content of each `-pf` file (the CLI
+reports them in `parameter_files`). It hides the name of the program only at the places that
+`oxabl run` reports in `program_at`, so the same command runs a second program with no
+question, any other `{program}` of `[run].command` (the first word, a shell's text, `sh -e
+{program}`) is part of the key, and a
+change of the command, of a variable (an `LD_PRELOAD`, say), of the directory or of a `.pf`
+asks again. The key does not cover: the program that starts and the r-code the PROPATH finds
+for it, a `.pf` that another `.pf` names, the PROPATH, what a bare program word finds on the
+`PATH` when the command starts, and the environment of VS Code. The extension starts the
+command that it showed and does not resolve it again, so a change of `oxabl.toml` after the
+question changes nothing. A workspace that is not trusted runs nothing and says why (the
+command is code from the folder, as for a build); the play button is not shown there.
+
+**The terminal.** The terminal runs `/bin/sh -c <script> oxabl-run <command...>` (`runModel.ts`,
+`terminalOptions`), with the working directory and the variables of the launch. The command is
+the arguments of the script, so no shell reads a word of it. The script runs the command, prints
+`[oxabl] exited with code N. Press Enter to close the terminal.` and waits for Enter. Without
+that, VS Code closes a terminal whose process ended with code 0, and the output goes with it.
+The character client and the tools need the real terminal that this gives, so the extension
+starts no Pseudoterminal.
+
+**Errors.** One message each: a binary that has no `oxabl run`, a missing OpenEdge installation
+("OpenEdge was not found: _progres is not on the PATH, and DLC is not set" and how to fix
+it, exit code 3 of the CLI), no `oxabl.toml` above the file, an untrusted workspace. An include file
+does not run, and a class cannot (the CLI says so).
+
+**Tests.** `runModel.test.ts` (vitest: the launch document, the quoting and the written-out
+control characters, the approval key and the `-pf` hashes, the root, the arguments, and the script run with a real `sh`: the output, the exit code, one
+word for an argument with a quote, the wait for Enter). The e2e scenarios `run` and
+`run-untrusted` use `oxabl_fake_avm` as the runtime and read the text of the terminal.
+`crates/oxabl/tests/build_run_cli.rs` tests the CLI.
+
 ## Language model tools
 
 The extension contributes eleven language model tools (`contributes.languageModelTools`, registered with `vscode.lm.registerTool`), so Copilot agent mode and other agents in the editor can ask oxabl. They need VS Code 1.95 or newer, the first version with the stable tool API, so `engines.vscode` is `^1.95.0`.
@@ -718,7 +787,8 @@ extension ignores it. The install record names the same asset contract on every 
 extension finds and writes the record at `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`.
 
 `capabilities.untrustedWorkspaces` is `limited`. A build runs the worker
-command of `oxabl.toml`, which is code from the folder. So the build loop
+command of `oxabl.toml`, which is code from the folder. Running a program or a tool
+starts it too, so those commands refuse as well. So the build loop
 starts only in a trusted workspace (and when trust is granted,
 `onDidGrantWorkspaceTrust`), and not even `--print-config` runs before that.
 `oxabl.server.path` and `oxabl.build.args` are restricted settings: a folder
