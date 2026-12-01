@@ -20,6 +20,8 @@ use std::process::Command;
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
 /// Rust files that the VS Code client tests read: a change of one selects `vscode-client`.
 const CLIENT_READS_RUST: [&str; 1] = ["crates/oxabl_dap/src/args.rs"];
+/// The ABL file extensions that the grammar corpus and fuzz tests tokenize.
+const CLIENT_ABL_EXTENSIONS: [&str; 6] = ["p", "w", "cls", "i", "v", "abl"];
 
 /// The jobs that a local run leaves to CI.
 pub const HEAVY_JOBS: [&str; 3] = ["musl-binary", "windows-binary", "vscode-e2e"];
@@ -599,6 +601,20 @@ struct Accumulator {
     umbrella_targets: BTreeSet<String>,
 }
 
+/// An ABL file below a `tests` directory of a crate: the grammar tests of the
+/// VS Code client tokenize it. `inside` is the path within the crate.
+fn is_grammar_corpus_file(inside: &str) -> bool {
+    let mut parts: Vec<&str> = inside.split('/').collect();
+    let Some(file) = parts.pop() else {
+        return false;
+    };
+    let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+    parts.contains(&"tests")
+        && CLIENT_ABL_EXTENSIONS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(extension))
+}
+
 fn static_job(name: &str) -> &'static str {
     match JOB_NAMES.iter().find(|job| **job == name) {
         Some(job) => job,
@@ -707,7 +723,7 @@ impl Accumulator {
         if GENERATED_FILES.contains(&path) {
             self.job("grammar-drift");
         }
-        if CLIENT_READS_RUST.contains(&path) {
+        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) {
             self.job("vscode-client");
         }
     }
@@ -1000,6 +1016,31 @@ mod tests {
         assert!(selection.jobs.contains("vscode-client"));
         let selection = select_paths(&["crates/oxabl_dap/src/book.rs"]);
         assert!(!selection.jobs.contains("vscode-client"));
+    }
+
+    #[test]
+    fn an_abl_fixture_of_a_crate_selects_the_client_grammar_tests() {
+        for path in [
+            "crates/oxabl_parser/tests/fixtures/a.p",
+            "crates/oxabl/tests/fixtures/debug/deep/B.CLS",
+            "crates/oxabl_lexer/tests/x.i",
+            "crates/oxabl_lint/tests/x.abl",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is tokenized by the grammar corpus"
+            );
+        }
+        for path in [
+            "crates/oxabl_parser/tests/fixtures/a.txt",
+            "crates/oxabl_parser/src/a.p",
+            "crates/oxabl_parser/tests/p",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is not read by the grammar tests"
+            );
+        }
     }
 
     #[test]
@@ -1415,6 +1456,74 @@ mod tests {
             assert!(
                 selection.tests != Tests::Nothing,
                 "{document} is read by Rust code and selects no test"
+            );
+        }
+    }
+
+    /// The paths into `crates/` that the code of a client script names, also as a
+    /// `path.join` list of strings. The JSON fixtures are data: they name Rust
+    /// counterparts in a comment.
+    fn client_crate_paths(directory: &Path, found: &mut BTreeSet<String>) {
+        let Ok(listing) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in listing.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    client_crate_paths(&path, found);
+                }
+                continue;
+            }
+            let known = ["ts", "mjs", "js"];
+            if !path
+                .extension()
+                .is_some_and(|e| known.iter().any(|k| e == *k))
+            {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // A comment may name a Rust counterpart that the test never reads.
+            let code: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    let l = l.trim_start();
+                    !(l.starts_with("//") || l.starts_with('*') || l.starts_with("/*"))
+                })
+                .collect();
+            let text = code.join("\n").replace("\", \"", "/").replace("\",\"", "/");
+            for (at, _) in text.match_indices("crates/") {
+                let name: String = text[at..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c))
+                    .collect();
+                let name = name.trim_end_matches(['.', '/']);
+                let file = name.rsplit('/').next().unwrap_or("");
+                if name.matches('/').count() >= 2 && file.contains('.') {
+                    found.insert(name.to_string());
+                }
+            }
+        }
+    }
+
+    /// A path into `crates/` in a client file is a file that its tests may read:
+    /// it must select the client tests when it changes.
+    #[test]
+    fn the_crate_files_that_the_client_names_select_the_client_tests() {
+        let mut found = BTreeSet::new();
+        for folder in ["src", "test"] {
+            client_crate_paths(&root().join("clients/vscode").join(folder), &mut found);
+        }
+        assert!(
+            found.contains("crates/oxabl_dap/src/args.rs"),
+            "the scan finds the known reader"
+        );
+        for path in found {
+            assert!(
+                CLIENT_READS_RUST.contains(&path.as_str()),
+                "{path} is named by a client file and is not in CLIENT_READS_RUST"
             );
         }
     }
