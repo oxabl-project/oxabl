@@ -511,7 +511,13 @@ progress through the real `oxabl lsp`. A test build of the daemon writes a line
 to stderr for each build as it ends (`built`, `stopped` or `failed`; `built` is
 an index that is kept), and one when a build waits at a class file that has
 `OXABL-TEST-HOLD:daemon.hierarchy-index@<ms>` (with `OXABL_TEST_INDEX_COUNTS`
-set), and the tests count these lines. A class file with
+set), and the tests count these lines. The line of a build is written before
+the requests that wait for it wake, so a test that reads the lines after an
+answer finds the line of the build that answer waited for, and no test waits
+for a time. A class file with
+`OXABL-TEST-HOLD:daemon.finished-hierarchy-index@<ms>` makes the build wait at
+its end, after its outcome is set and before it wakes the requests, so a test
+shows that a request which polls finds the line. A class file with
 `OXABL-TEST-PANIC:daemon.hierarchy-index` makes the build panic. They test:
 
 - a pass of a session that asked for no index builds none, and the first

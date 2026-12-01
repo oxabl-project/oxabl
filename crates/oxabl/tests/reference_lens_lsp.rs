@@ -1363,9 +1363,14 @@ fn an_answer_that_a_later_request_can_change_is_not_kept() {
     let mut session = start(&ws);
     session.open(
         &calc,
-        &format!("{CALC}/* OXABL-TEST-HOLD:lsp.reference-lens@1000 */\n"),
+        &format!(
+            "{CALC}/* OXABL-TEST-HOLD:lsp.reference-lens@1000 */\n\
+             /* OXABL-TEST-HOLD:lsp.closing-reference-lens@1000 */\n"
+        ),
     );
     let listed = lenses(&mut session, &calc);
+    // The marker keeps the first batch open after its answer, so the second
+    // resolve always comes while the batch is open.
     for time in 0..2 {
         let started = std::time::Instant::now();
         let lens = resolve(&mut session, &listed[ADD]);

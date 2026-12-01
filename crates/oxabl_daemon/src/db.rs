@@ -1441,7 +1441,7 @@ impl HintSource {
         let site = oxabl_common::panic_sites::LSP_INLAY_HINTS;
         match &self.context {
             None => {
-                oxabl_common::hold_if_injected(site, &self.text);
+                hold_hints(site, &self.text);
                 let run = config.lint_pipeline();
                 let handle = run.with_file(&self.file);
                 let hints = match unit {
@@ -1460,7 +1460,7 @@ impl HintSource {
                 let Ok(source) = fs.read(root) else {
                     return (Vec::new(), vec![root.clone()]);
                 };
-                oxabl_common::hold_if_injected(site, &source);
+                hold_hints(site, &source);
                 let run =
                     LintPipeline::new(&config.pipeline, &fs).with_preprocess(config.preprocess);
                 let handle = run.with_file(root);
@@ -2306,12 +2306,14 @@ impl<'a> HierarchyUnit<'a> {
 
     /// The reverse inheritance index of `files`, class files of the
     /// workspace. `None` when `cancelled` says so, checked before each file.
-    /// `read` is called after the facts of each file are read.
+    /// `read` is called after the facts of each file are read. In test builds,
+    /// `marked` gets the text of each file before it is read.
     pub fn subtype_index(
         &self,
         files: &[PathBuf],
         cancelled: &dyn Fn() -> bool,
         read: &dyn Fn(),
+        marked: &dyn Fn(&str),
     ) -> Option<SubtypeIndex> {
         let stopped = Cell::new(false);
         let built = SubtypeIndex::build(
@@ -2338,6 +2340,7 @@ impl<'a> HierarchyUnit<'a> {
                         oxabl_common::panic_sites::HIERARCHY_INDEX,
                         &text,
                     );
+                    marked(&text);
                 }
                 let facts = self.facts(path);
                 read();
@@ -2665,6 +2668,14 @@ pub(crate) fn indexed_class_for_test(
     class: &str,
 ) -> IndexAnswer<Arc<ClassDescriptor>> {
     SnapshotIndex::new(db, None, None).class(&IndexName::new(class))
+}
+
+/// Wait at the hold site of the hint analysis, in test builds, after a line on
+/// stderr that tells a test the analysis runs.
+fn hold_hints(site: &str, text: &str) {
+    oxabl_common::hold_if_injected_with(site, text, || {
+        crate::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
+    });
 }
 
 #[cfg(test)]

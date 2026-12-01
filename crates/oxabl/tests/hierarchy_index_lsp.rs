@@ -7,11 +7,13 @@
 //! A test build of the daemon writes lines to stderr when
 //! `OXABL_TEST_INDEX_COUNTS` is set: `oxabl-test: subtype index <built|stopped|
 //! failed> for <n> class files, started by the <pass|request>` for each build
-//! as it ends (`built` is an index that is kept), and `oxabl-test: subtype index holds` when a build
+//! as it ends, before a request that waits for the build wakes (`built` is an
+//! index that is kept), and `oxabl-test: subtype index holds` when a build
 //! waits at a class file that has the marker
 //! `OXABL-TEST-HOLD:daemon.hierarchy-index@<ms>`. The tests count these lines.
 //! A class file with `OXABL-TEST-PANIC:daemon.hierarchy-index` makes the build
-//! panic. A source with `OXABL-TEST-HOLD:daemon.pass-file@<ms>` makes the
+//! panic, and one with `OXABL-TEST-HOLD:daemon.finished-hierarchy-index@<ms>`
+//! makes it wait at its end, after the outcome is set and before the wake. A source with `OXABL-TEST-HOLD:daemon.pass-file@<ms>` makes the
 //! workspace pass wait while it analyses that file.
 
 #![cfg(unix)]
@@ -245,6 +247,25 @@ fn a_session_that_never_asked_builds_no_index_after_a_pass() {
         "{:?}",
         lines(&session)
     );
+}
+
+#[test]
+fn the_line_of_a_build_is_written_before_the_request_that_waits_can_answer() {
+    // The build waits for 800 ms at its end, after its outcome is set and
+    // before it wakes the request. The request polls every 50 ms, so it
+    // answers while the hold is on, and the line must already be written.
+    let one = format!(
+        "/* OXABL-TEST-HOLD:daemon.finished-hierarchy-index@800 */\n{}",
+        sub("One", "Base")
+    );
+    let ws = Workspace::new(&[("app/Base.cls", BASE), ("app/One.cls", &one)]);
+    let base = ws.path("app/Base.cls");
+    let mut session = start(&ws.root, json!({}));
+    session.open(&base, BASE);
+    let item = base_item(&mut session, &ws);
+    let first = subtypes(&mut session, &item, None);
+    assert_eq!(names(&first.answer), ["app.One"]);
+    assert_eq!(built(&session).len(), 1, "{:?}", lines(&session));
 }
 
 #[test]
