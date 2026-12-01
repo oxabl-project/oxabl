@@ -44,7 +44,7 @@ Findings land in `fuzz/artifacts/<target>`; minimise one with
 `cargo +nightly fuzz tmin <target> <file>`. `fuzz/findings/` keeps the minimised
 inputs of the findings in the table below. `crates/oxabl/tests/format_stability.rs`
 formats each input of `findings/format` twice through `oxabl format --stdout`
-and fails when the second pass changes the output.
+and fails when the second pass changes the output. `crates/oxabl_pipeline/tests/integration/navigate_findings.rs` replays each input of `findings/navigate` through the checks of the `navigate` target (highlights and definitions at every offset).
 
 | Input | Target | Result |
 | --- | --- | --- |
@@ -58,3 +58,5 @@ and fails when the second pass changes the output.
 | `findings/outline/name-outside-statement-24b` | `outline` | An untyped parameter list (`METHOD VOID Ru(n  ):`): the parser names the parameter `$0` with a span up to the next token, past the end of the parameter statement, and `named` asserts the name is inside the statement. |
 | `findings/outline/parser-comment-tilde-2b` | `outline` (and any target built with debug assertions) | `~&`: a `Kind::Comment` token starts with `~`, and `classify_comment` in `oxabl_parser` asserts on it. Not in the outline code: the lexer left the token start on a stray `~`. The lexer keeps a stray `~` in the next token, on purpose: the formatter's guard compares token text, so it sees a lost tilde. `classify_comment` now skips leading tildes. |
 | `findings/outline/parser-comment-tilde-blank-4b` | `outline` (and any target built with debug assertions) | `~ //`: the same assertion. The lexer also keeps the blanks after a stray `~` in the comment token. `classify_comment` now skips the blanks after a leading tilde too. |
+| `findings/navigate/accumulate-name-no-span-39b` | `navigate` | `accum lv-count (average`: the parser read the lone name of an `ACCUMULATE` without the expression funnels that set a span, so the node kept the dummy span `0..0`. Document highlights then listed an empty span at the start of the file. The parser now gives the name its own span. |
+| `findings/navigate/dynamic-new-class-no-span-27b` | `navigate` | `h=dynamic-new c ()`: the class operand of `DYNAMIC-NEW` is an inner node that no expression funnel stamps, so it kept the dummy span `0..0`, as the `ACCUMULATE` name above. The parser now gives it its own span, asserts at the end of a parse in a debug build that no expression keeps the dummy span, and `crates/oxabl_parser/tests/expression_spans.rs` checks the same over the repository's sources. |
