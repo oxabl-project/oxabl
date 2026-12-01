@@ -46,6 +46,7 @@ mod compile_view;
 mod completion;
 pub mod debounce;
 pub mod diagnostics;
+mod doc_entry;
 pub mod document;
 mod document_symbol;
 mod editor_syntax;
@@ -1763,6 +1764,8 @@ impl<'c> Server<'c> {
                                 self.handle_completion(req)?;
                             } else if req.method == ResolveCompletionItem::METHOD {
                                 self.handle_completion_resolve(req)?;
+                            } else if req.method == doc_entry::METHOD {
+                                self.handle_doc_entry(req)?;
                             } else if req.method == call_fill::METHOD {
                                 self.handle_call_arguments(req)?;
                             } else if req.method == SignatureHelpRequest::METHOD {

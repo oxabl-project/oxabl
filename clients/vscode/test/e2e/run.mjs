@@ -53,6 +53,7 @@ import { schema, schemaConfigAbove } from "./scenarios/schema.mjs";
 import { snippets } from "./scenarios/snippets.mjs";
 import { completion } from "./scenarios/completion.mjs";
 import { callFill } from "./scenarios/call-fill.mjs";
+import { docsView } from "./scenarios/docs-view.mjs";
 import { serverCrashLoop, serverSoak } from "./scenarios/server.mjs";
 import {
   updateAuto,
@@ -95,6 +96,7 @@ const SCENARIOS = [
   ["snippets", snippets],
   ["completion", completion],
   ["call-fill", callFill],
+  ["docs-view", docsView],
   ["lm-tools", lmTools],
   ["update-auto", updateAuto],
   ["update-checksum", updateChecksum],

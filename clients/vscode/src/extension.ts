@@ -13,6 +13,7 @@ import {
 } from "./clients";
 import { shouldRestartForConfigChange } from "./config";
 import { CompileViews } from "./compileViews";
+import { DocsView } from "./docsView";
 import { VIEWS, type ViewName } from "./compileViewModel";
 import { ExpandedUnits } from "./expandedUnit";
 import { InactiveRegions } from "./inactiveRegions";
@@ -38,6 +39,7 @@ let expandedUnits: ExpandedUnits;
 let compileViews: CompileViews;
 let inactiveRegions: InactiveRegions;
 let schema: SchemaBrowser;
+let docs: DocsView;
 /** `path@version` of binaries known to support `--yield`. */
 const capable = new Set<string>();
 /** `path@version` of binaries that were too old, for which the message was shown. */
@@ -92,6 +94,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     (uri) => expandedUnits.refreshSource(uri),
   );
   schema = new SchemaBrowser(clients);
+  docs = new DocsView(context, log, (uri) => clients.forUri(uri));
   context.subscriptions.push(
     log,
     clients,
@@ -99,6 +102,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     compileViews,
     inactiveRegions,
     schema,
+    docs,
     includerContexts,
     ...registerLmTools(clients, schemasOf(context.extension.packageJSON), builds),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),

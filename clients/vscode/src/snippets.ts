@@ -78,6 +78,30 @@ function word(match: RegExpExecArray | null | undefined): string | undefined {
  * reader and the server's reader are both checked against.
  */
 export function keywordCaseOf(toml: string): KeywordCase {
+  for (const { key, value } of tomlAssignments(toml)) {
+    let setting: string | undefined;
+    if (key === "workspace.style.keyword_case") {
+      setting = word(VALUE.exec(value));
+    } else if (key === "workspace.style") {
+      setting = word(INLINE_SETTING.exec(value));
+    } else if (key === "workspace") {
+      const style = INLINE_STYLE.exec(value);
+      setting = style ? word(INLINE_SETTING.exec(style[1])) : undefined;
+    }
+    if (setting !== undefined) {
+      return setting === "Lowercase" ? "lower" : "upper";
+    }
+  }
+  return "upper";
+}
+
+/**
+ * The assignments of a TOML text, in order, each with its full dotted key
+ * (the table header and the key together) and the text after the `=`. A line
+ * reader, not a TOML parser: it skips comments, array-of-tables sections and
+ * the lines of a multi-line string.
+ */
+export function* tomlAssignments(toml: string): Generator<{ key: string; value: string }> {
   let table: string[] = [];
   let openString: string | undefined;
   for (const raw of toml.split(/\r?\n/)) {
@@ -111,20 +135,8 @@ export function keywordCaseOf(toml: string): KeywordCase {
         openString = delimiter;
       }
     }
-    let setting: string | undefined;
-    if (key === "workspace.style.keyword_case") {
-      setting = word(VALUE.exec(value));
-    } else if (key === "workspace.style") {
-      setting = word(INLINE_SETTING.exec(value));
-    } else if (key === "workspace") {
-      const style = INLINE_STYLE.exec(value);
-      setting = style ? word(INLINE_SETTING.exec(style[1])) : undefined;
-    }
-    if (setting !== undefined) {
-      return setting === "Lowercase" ? "lower" : "upper";
-    }
+    yield { key, value };
   }
-  return "upper";
 }
 
 /**
