@@ -168,6 +168,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     let source: CommandSource;
     let files: string[];
     let propathWordAt: number | undefined;
+    let dropped: string[] = [];
     if (Array.isArray(config.command)) {
       resolved = { ...config, cwd: config.cwd ?? root };
       source = "launch.json";
@@ -177,11 +178,15 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       if (!derived) {
         return null;
       }
-      ({ resolved, files, propathWordAt } = derived);
+      ({ resolved, files, propathWordAt, dropped } = derived);
       source = "oxabl.toml";
     }
-    if (!(await this.approved(root, resolved, source, files, propathWordAt, agent))) {
+    if (!(await this.approved(root, resolved, source, files, propathWordAt, agent, dropped))) {
       return null;
+    }
+    if (agent !== undefined) {
+      // The adapter refuses a file that is not the one that the person was shown.
+      resolved = { ...resolved, pasoe: { ...pasoeOf(resolved), expectSha256: agent.fileSha256 } };
     }
     this.deps.log.info(`oxabl debug: ${commandLine({ command: resolved.command as string[], env: (resolved.env as Record<string, string>) ?? {} })}`);
     return resolved as vscode.DebugConfiguration;
@@ -279,7 +284,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     config: DebugConfig,
     target: Target,
     agentPropath: boolean,
-  ): Promise<{ resolved: DebugConfig; files: string[]; propathWordAt: number | undefined } | undefined> {
+  ): Promise<{ resolved: DebugConfig; files: string[]; propathWordAt: number | undefined; dropped: string[] } | undefined> {
     const binary = this.deps.binary() as string;
     if (!(await this.deps.settled(root))) {
       return undefined;
@@ -304,10 +309,13 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     // `oxabl run` maps a worker path to its host file, which holds for the directory it chose.
     // Another `cwd` changes where a relative `-pf` is read, so the files come from the merged command.
     const files =
-      resolved.cwd === launch.cwd
+      resolved.cwd === launch.cwd && !agentPropath
         ? launch.parameterFiles
         : parameterFilesOf(resolved.command as string[], String(resolved.cwd), String(resolved.root ?? resolved.cwd));
-    return { resolved, files, propathWordAt: derived.propathWordAt };
+    if (derived.dropped.length > 0) {
+      this.deps.log.info(`oxabl debug: left out of the command of oxabl.toml (the agent connects the databases): ${derived.dropped.join("; ")}`);
+    }
+    return { resolved, files, propathWordAt: derived.propathWordAt, dropped: derived.dropped };
   }
 
   /**
@@ -324,11 +332,12 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     files: string[],
     propathWordAt: number | undefined,
     agent: PasoeAgent | undefined,
+    dropped: string[],
   ): Promise<boolean> {
-    // The `-pf` files of the agent are read by the AVM as the agent names them; the file of the instance is hashed too.
-    const named = [...files, ...(agent?.parameterFiles.map((file) => file.path) ?? [])];
-    const closure = await parameterFileClosure(named, String(config.cwd ?? root), effectiveEnv(withAgent(config, agent)));
-    const hashes = await hashFiles([...closure.files, ...(agent ? [agent.file] : [])]);
+    // The binary read the instance file and the `-pf` files of the agent, with the paths mapped as the AVM sees them: their hashes
+    // are in `agent`, and so in the key. Reading those paths here could read another file.
+    const closure = await parameterFileClosure(files, String(config.cwd ?? root), effectiveEnv(withAgent(config, agent)));
+    const hashes = await hashFiles(closure.files);
     const unverified = new Set(closure.unverified);
     for (const [index, file] of closure.files.entries()) {
       if (hashes[index] === "unreadable") {
@@ -338,7 +347,12 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if (hasHiddenParameterFile((config.command as string[] | undefined) ?? [])) {
       unverified.add("A -pf or a PROSTARTUP inside a command string names a file that is not checked.");
     }
-    return this.ask(root, config, source, hashes, [...unverified], propathWordAt, agent);
+    for (const file of agent?.parameterFiles ?? []) {
+      if (!file.readable) {
+        unverified.add(`The -pf file ${file.path} of the agent cannot be read on this machine, so a change of it is not seen.`);
+      }
+    }
+    return this.ask(root, config, source, hashes, [...unverified], propathWordAt, agent, dropped);
   }
 
   private async ask(
@@ -349,12 +363,13 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     unverified: string[],
     propathWordAt: number | undefined,
     agent: PasoeAgent | undefined,
+    dropped: string[],
   ): Promise<boolean> {
     const key = debugApprovalKey(config, source, hashes, propathWordAt, agent);
     if (this.approvals.shown(root, key)) {
       return true;
     }
-    const { message, detail } = debugApprovalText(root, config, source, unverified, agent);
+    const { message, detail } = debugApprovalText(root, config, source, unverified, agent, dropped);
     const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, "Debug");
     if (choice !== "Debug") {
       return false;

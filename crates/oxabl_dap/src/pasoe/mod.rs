@@ -18,10 +18,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use files::read_text;
-use params::{Connection, ParameterFile};
+use files::{read_bytes, sha256_hex};
+use params::{Connection, HostMap, ParameterFile};
 use properties::{Properties, Section};
-use words::{Origin, Variables};
+use words::{Origin, Place, Variables};
 
 /// The most entries of a PROPATH.
 pub const PROPATH_ENTRIES_MAX: usize = 256;
@@ -46,6 +46,9 @@ pub struct Request<'a> {
     pub avm_instance: Option<&'a str>,
     /// Variables for `${NAME}` references that the file makes and the reader cannot know.
     pub variables: &'a BTreeMap<String, String>,
+    /// The SHA-256 of `openedge.properties` that the person was shown. When it is set and the
+    /// file read now has another hash, the read fails.
+    pub expect_sha256: Option<&'a str>,
 }
 
 /// A variable that a value used, and where its value came from.
@@ -69,6 +72,8 @@ pub struct SectionRead {
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
     pub file: String,
+    /// The SHA-256 of the file as it was read.
+    pub file_sha256: String,
     pub application: String,
     pub session_manager: String,
     pub sections: Vec<SectionRead>,
@@ -96,10 +101,21 @@ pub fn resolve(request: &Request<'_>) -> Result<Agent, String> {
     check_variables(request.variables)?;
     let file = request.instance.join("conf").join("openedge.properties");
     let shown = file.display().to_string();
-    let text = read_text(&file, properties::FILE_BYTES_MAX)
+    let bytes = read_bytes(&file, properties::FILE_BYTES_MAX)
         .map_err(|why| format!("cannot read {shown}: {why}"))?;
+    let sha256 = sha256_hex(&bytes);
+    if let Some(expected) = request.expect_sha256 {
+        if expected != sha256 {
+            return Err(format!(
+                "{shown} is not the file that was shown for approval (its SHA-256 is {sha256}, \
+                 not {expected}): it changed after the question. Start the launch again"
+            ));
+        }
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("cannot read {shown}: it is not UTF-8 text"))?;
     let properties = properties::parse(&text).map_err(|why| format!("{shown}: {why}"))?;
-    from_properties(&properties, request, &file).map_err(|why| format!("{shown}: {why}"))
+    from_properties(&properties, request, &file, sha256).map_err(|why| format!("{shown}: {why}"))
 }
 
 fn check_variables(variables: &BTreeMap<String, String>) -> Result<(), String> {
@@ -123,6 +139,7 @@ fn from_properties(
     properties: &Properties,
     request: &Request<'_>,
     file: &Path,
+    file_sha256: String,
 ) -> Result<Agent, String> {
     let mut read: Vec<usize> = Vec::new();
     let (application, session_manager) = names(properties, request, &mut read)?;
@@ -145,7 +162,15 @@ fn from_properties(
     let mut used = Vec::new();
     let (propath, propath_from) = propath_of(&agent, &session_manager, &variables, &mut used)?;
     let (startup, startup_from) = startup_of(&session, &variables, &mut used)?;
-    let parameters = params::read(&startup, "agentStartupParam")?;
+    let host_text = request.instance.display().to_string();
+    let map = request
+        .avm_instance
+        .filter(|avm| *avm != host_text)
+        .map(|avm_instance| HostMap {
+            avm_instance,
+            instance: request.instance,
+        });
+    let parameters = params::read(&startup, "agentStartupParam", map)?;
     let work_dir = last_entry(&agent, "workDir")?.map(|(_, entry)| entry.value.clone());
 
     let mut notes = notes_outside(properties, &read);
@@ -154,6 +179,7 @@ fn from_properties(
     }
     Ok(Agent {
         file: file.display().to_string(),
+        file_sha256,
         application,
         session_manager,
         sections: read_sections(properties, &read),
@@ -202,7 +228,32 @@ fn startup_of(
     Ok((startup, Some(origin(section, entry.line))))
 }
 
+// The last directory of a path as the AVM or this machine writes it. A name that is not a
+// directory name is empty.
+fn instance_name(request: &Request<'_>) -> String {
+    match request.avm_instance {
+        Some(path) => path
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        None => request
+            .instance
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string(),
+    }
+}
+
 // The application, and the session manager that its agent section is named after.
+//
+// `openedge.properties.README` says that `sessionMgr` of `[AppServer]` names the session manager
+// of the server and defaults to the instance name, and that `[<application>]` can set it too. The
+// sections of the agent are named after it. A name that no section has is an error, and so is a
+// default that leaves out the sections that the application's own name has: the reader never
+// falls back to the parent's values without saying so.
 fn names(
     properties: &Properties,
     request: &Request<'_>,
@@ -213,10 +264,12 @@ fn names(
         return Err("the application name is empty".to_string());
     }
     let top = properties.section(APPLICATIONS_SECTION)?;
+    refuse_agent_keys(top)?;
     let listed = match top {
         Some((_, section)) => section.get("applications")?.map(|entry| &entry.value),
         None => None,
     };
+    let instance_name = instance_name(request);
     match listed {
         Some(list) => {
             let names: Vec<&str> = list
@@ -231,33 +284,77 @@ fn names(
             }
         }
         None => {
-            let instance_name = request.instance.file_name().and_then(|name| name.to_str());
-            if instance_name != Some(application) {
+            if instance_name != application {
                 return Err(format!(
                     "[{APPLICATIONS_SECTION}] sets no applications: the only application is the \
-                     instance name, and {application} is not it"
+                     instance name ({instance_name}), and {application} is not it"
                 ));
             }
         }
     }
     let own = session_manager_of(properties.section(application)?, read)?;
     let shared = session_manager_of(top, read)?;
-    let manager = own.or(shared).unwrap_or_else(|| application.to_string());
+    let named = own.or(shared);
+    let manager = named
+        .as_ref()
+        .map_or(instance_name.as_str(), |(name, _)| name.as_str())
+        .to_string();
     if manager.is_empty() {
-        return Err("sessionMgr is empty".to_string());
+        return Err("the session manager is empty".to_string());
     }
-    Ok((application.to_string(), manager))
+    let has = |parent: &str, name: &str| -> Result<bool, String> {
+        Ok(properties.section(&format!("{parent}.{name}"))?.is_some())
+    };
+    let sections = has(AGENT_SECTION, &manager)? || has(SESSION_MANAGER_SECTION, &manager)?;
+    match named {
+        Some((_, line)) if !sections => Err(format!(
+            "line {line}: sessionMgr={manager} names a session manager that has no \
+             [{AGENT_SECTION}.{manager}] and no [{SESSION_MANAGER_SECTION}.{manager}] section"
+        )),
+        None if manager != application
+            && (has(AGENT_SECTION, application)? || has(SESSION_MANAGER_SECTION, application)?) =>
+        {
+            Err(format!(
+                "the file sets no sessionMgr, so the session manager is the instance name \
+                 ({manager}), and the file has sections for {application}: set sessionMgr or \
+                 give the instance directory as the AVM sees it"
+            ))
+        }
+        _ => Ok((application.to_string(), manager)),
+    }
 }
 
+// Keys that the README lists for `[AppServer.Agent]` and `[AppServer.SessMgr]`. The README says
+// that the child sections inherit from `[AppServer]`, and lists neither key there. A value in
+// `[AppServer]` would have an effect that is not known, so the read stops.
+fn refuse_agent_keys(top: Option<(usize, &Section)>) -> Result<(), String> {
+    let Some((_, section)) = top else {
+        return Ok(());
+    };
+    for key in ["PROPATH", "agentStartupParam"] {
+        if let Some(entry) = section.get(key)? {
+            return Err(format!(
+                "line {}: {key} in [{APPLICATIONS_SECTION}]: the reader does not know how the agent \
+                 inherits it, and reads it in [{AGENT_SECTION}] or [{SESSION_MANAGER_SECTION}] only",
+                entry.line
+            ));
+        }
+    }
+    Ok(())
+}
+
+// The value of `sessionMgr` in a section and its line.
 fn session_manager_of(
     section: Option<(usize, &Section)>,
     read: &mut Vec<usize>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, u32)>, String> {
     let Some((index, section)) = section else {
         return Ok(None);
     };
     read.push(index);
-    Ok(section.get("sessionMgr")?.map(|entry| entry.value.clone()))
+    Ok(section
+        .get("sessionMgr")?
+        .map(|entry| (entry.value.clone(), entry.line)))
 }
 
 // The parent section and the section of the session manager, in this order, as far as the file
@@ -282,7 +379,8 @@ fn chain<'p>(
 // needs: the read stops.
 fn refuse_notes(properties: &Properties, read: &[usize]) -> Result<(), String> {
     for note in &properties.notes {
-        if note.section.is_some_and(|index| read.contains(&index)) {
+        // A header that is not understood could be the section that the reader needs.
+        if note.text.starts_with('[') || note.section.is_some_and(|index| read.contains(&index)) {
             return Err(format!(
                 "line {}: not understood: {} (it is in a section that is read)",
                 note.line, note.text
@@ -347,9 +445,13 @@ fn split_propath(
 ) -> Result<Vec<String>, String> {
     let mut entries = Vec::new();
     for part in value.split(',') {
-        let entry = words::expand(part.trim(), variables, used)?;
+        let entry = words::expand(part.trim(), variables, Place::Propath, used)?;
         if entry.is_empty() {
-            return Err("an entry is empty".to_string());
+            return Err(
+                "an entry is empty (a trailing or a doubled comma): the reader does not \
+                        guess what the agent reads for it"
+                    .to_string(),
+            );
         }
         if entry.chars().any(char::is_control) {
             return Err("an entry has a control character".to_string());
@@ -370,7 +472,7 @@ fn startup_words(
 ) -> Result<Vec<String>, String> {
     words::split(value)?
         .iter()
-        .map(|word| words::expand(word, variables, used))
+        .map(|word| words::expand(word, variables, Place::Word, used))
         .collect()
 }
 

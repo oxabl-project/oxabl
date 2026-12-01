@@ -6,8 +6,8 @@ use std::io::{BufReader, Cursor};
 use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
-use oxabl_dap::pasoe::properties;
 use oxabl_dap::pasoe::words::{self, Variables, WORD_BYTES_MAX, WORDS_MAX};
+use oxabl_dap::pasoe::{params, properties};
 use oxabl_dap::vars::format::VALUE_CHARS_MAX;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, HANDLES_MAX, Handles, items_of_reply, validate};
 use oxabl_debug::{Encoding, parse_frame};
@@ -210,10 +210,15 @@ fn a_damaged_properties_file_never_panics_and_stays_within_the_limits() {
             drop(section.get("PROPATH"));
             for entry in &section.entries {
                 assert!(entry.line <= lines && !entry.key.is_empty());
+                if let Ok(cut) = params::cut_comment(&entry.value) {
+                    assert!(entry.value.starts_with(cut));
+                }
                 if let Ok(split) = words::split(&entry.value) {
                     assert!(split.len() <= WORDS_MAX);
                     for word in &split {
-                        if let Ok(expanded) = words::expand(word, &variables, &mut Vec::new()) {
+                        if let Ok(expanded) =
+                            words::expand(word, &variables, words::Place::Word, &mut Vec::new())
+                        {
                             assert!(expanded.len() <= WORD_BYTES_MAX);
                         }
                     }

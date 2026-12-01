@@ -14,7 +14,7 @@
 //! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
 //! | `OXABL_OPENEDGE_PASOE_INSTANCE` | Only for the PASOE test. A host directory with `conf/openedge.properties` of a PASOE instance (a read-only copy of the file is enough: the test only reads it). |
 //! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. The test removes each `-pf <file>` pair from `OXABL_OPENEDGE_COMMAND`, so that only the agent's parameters connect databases. |
-//! | `OXABL_OPENEDGE_PASOE_DATABASES` | Optional. The number of databases that the agent's parameters connect, for a `-pf` file that this machine cannot read (it is in the container). Default: the connections that the reader found. |
+//! | `OXABL_OPENEDGE_PASOE_DATABASES` | Required when the agent names a `-pf` file that this machine cannot read (it is in the container): the number of databases that its parameters connect. The test fails without it, and when it is not a number. Otherwise the test counts the connections that the reader found. |
 //! | `OXABL_OPENEDGE_PASOE_AVM_INSTANCE` | Optional. The instance directory as the AVM sees it, for `${CATALINA_BASE}`. |
 //! | `OXABL_OPENEDGE_TERMINATE_COMMAND` | Optional. The `terminateCommand` of the launches, as a JSON array with `{pid}`. Without it the adapter uses its default, which exists for a command that starts with `docker exec`. |
 //!
@@ -1187,10 +1187,32 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
         .iter()
         .map(|entry| entry.as_str().expect("a text").to_string())
         .collect();
-    let databases = std::env::var("OXABL_OPENEDGE_PASOE_DATABASES")
-        .ok()
-        .and_then(|count| count.parse::<usize>().ok())
-        .unwrap_or_else(|| agent["connections"].as_array().expect("connections").len());
+    // A `-pf` file that this machine cannot read (it is in the container) hides its connections
+    // from the reader. The count must then come from the person: with the reader's own count of 0
+    // the test would pass when the agent's parameters are dropped.
+    let unread = agent["parameterFiles"]
+        .as_array()
+        .expect("parameter files")
+        .iter()
+        .any(|file| file["readable"] == false);
+    let databases = if unread {
+        let count = std::env::var("OXABL_OPENEDGE_PASOE_DATABASES").unwrap_or_else(|_| {
+            panic!(
+                "the agent has a -pf file that this machine cannot read: set \
+                 OXABL_OPENEDGE_PASOE_DATABASES to the number of databases it connects"
+            )
+        });
+        count
+            .trim()
+            .parse::<usize>()
+            .unwrap_or_else(|_| panic!("OXABL_OPENEDGE_PASOE_DATABASES is not a number: {count:?}"))
+    } else {
+        agent["connections"].as_array().expect("connections").len()
+    };
+    assert!(
+        databases > 0,
+        "the test needs an agent that connects a database"
+    );
 
     let mut pasoe = json!({"instance": instance, "application": application});
     if let Some(path) = &avm_instance {
@@ -1231,13 +1253,20 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     let seen = fs::read_to_string(&probe).expect("the probe file");
     let mut lines = seen.lines();
     let avm_propath = lines.next().expect("the PROPATH");
-    let first = avm_propath.split(',').next().unwrap_or("");
-    assert_eq!(first, setup.worker, "{avm_propath}");
-    for entry in &propath {
-        assert!(
-            avm_propath.contains(entry.as_str()),
-            "{entry} is not in {avm_propath}"
-        );
-    }
+    // The directory of the test, then the agent's entries in the agent's order.
+    let mut expected = vec![setup.worker.clone()];
+    expected.extend(propath.iter().cloned());
+    let seen_entries: Vec<&str> = avm_propath.split(',').collect();
+    assert_eq!(
+        seen_entries.get(..expected.len()),
+        Some(
+            expected
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+        ),
+        "{avm_propath}"
+    );
     assert_eq!(lines.next(), Some(databases.to_string().as_str()), "{seen}");
 }

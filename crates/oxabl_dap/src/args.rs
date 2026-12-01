@@ -72,6 +72,9 @@ pub struct PasoeArguments {
     /// Values for the `${NAME}` references of the file that the reader cannot know.
     #[serde(default)]
     pub variables: BTreeMap<String, String>,
+    /// The SHA-256 of `openedge.properties` that the person approved. A client that asks before it
+    /// launches sets it, and the launch fails when the file has changed since.
+    pub expect_sha256: Option<String>,
 }
 
 /// One pair of the path map: a directory of the editor and the same directory as the AVM sees it.

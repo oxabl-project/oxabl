@@ -9,8 +9,8 @@ use oxabl_dap::args::{
 };
 use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
 use oxabl_dap::message::parse_request;
-use oxabl_dap::pasoe::properties;
 use oxabl_dap::pasoe::words::{self, Variables, WORD_BYTES_MAX, WORDS_MAX};
+use oxabl_dap::pasoe::{params, properties};
 use oxabl_dap::pathmap::PathMap;
 use oxabl_dap::vars::{EXPRESSION_CHARS_MAX, validate};
 
@@ -78,10 +78,15 @@ fuzz_target!(|data: &[u8]| {
         };
         for section in &read.sections {
             for entry in &section.entries {
+                if let Ok(cut) = params::cut_comment(&entry.value) {
+                    assert!(entry.value.starts_with(cut));
+                }
                 if let Ok(split) = words::split(&entry.value) {
                     assert!(split.len() <= WORDS_MAX);
                     for word in &split {
-                        if let Ok(expanded) = words::expand(word, &variables, &mut Vec::new()) {
+                        if let Ok(expanded) =
+                            words::expand(word, &variables, words::Place::Word, &mut Vec::new())
+                        {
                             assert!(expanded.len() <= WORD_BYTES_MAX);
                         }
                     }

@@ -736,15 +736,19 @@ startup parameters and the database connections of the agent of that instance's 
 instance), checks the shape of the answer (`parsePasoeAgent`) and refuses with the binary's message when the file cannot be read
 as the agent of the application (an application that is not listed, a variable that has no value, a line that is not understood).
 A binary whose `debug-adapter --help` has no `--read-pasoe` gets "Update oxabl.". The derived configuration then has **no**
-`propath` (the PROPATH of `oxabl.toml` is not part of the session: the entries of `propath` in `launch.json` go in front of the agent's), and a
-`docker exec` command still gets the `-e PROPATH={propath}` word. The adapter reads the file again and does the launch; the
+`propath` (the PROPATH of `oxabl.toml` is not part of the session: the entries of `propath` in `launch.json` go in front of the agent's), a
+`docker exec` command still gets the `-e PROPATH={propath}` word, and the `-pf <file>` and `-db <name> [options]` words of the derived command are left
+out (`withoutConnections`): the AVM keeps the first connection of a database and only warns about a second, so the command's connection would win over the
+agent's. The question and the output channel list what was left out. A command of `launch.json` is not changed, and its question says that its connections win. The adapter reads the file again and does the launch; the
 extension only shows what it read and keys the approval on it. `pasoe` is for a launch: an attach with `pasoe` is refused. The question
 adds a block with the file, the PROPATH (and where it came from), the startup parameters (the value of `-P` hidden), each database
 connection and its source, each `-pf` file (a file that this machine cannot read is named, and the question asks at every launch),
 the variables that were replaced and where their values came from, the `workDir` (shown, not used), the lines that were not
-understood, and a warning when the command also has `-db` or `-pf` words. Its command line ends with the startup parameters. The key
-holds the `pasoe` field and everything the reader found, the hash of `openedge.properties` and the hashes of the `-pf` files, so a
-change of the file, of a PROPATH entry, of a connection or of a `-pf` file asks again.
+understood, the words that were left out of the command, and a warning when the command still has `-db` or `-pf` words. Its command line ends with the startup parameters. The key
+holds the `pasoe` field and everything the reader found, with the hash of `openedge.properties` and the hash of each `-pf` file that the binary read (the binary
+reads them, with a path under `avmInstance` mapped to `instance`; the extension never opens a path of the agent itself, because on this machine it could be another file), so a
+change of the file, of a PROPATH entry, of a connection or of a `-pf` file asks again. A `-pf` file that this machine cannot read makes the question come at every launch.
+After the person agrees, the extension gives the adapter the hash of the instance file as `pasoe.expectSha256`, and the launch fails when the file changed after the question.
 
 **The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
 `remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with

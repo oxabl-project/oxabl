@@ -310,9 +310,17 @@ impl<W: Write> Adapter<W> {
             application: &pasoe.application,
             avm_instance: pasoe.avm_instance.as_deref(),
             variables: &pasoe.variables,
+            expect_sha256: pasoe.expect_sha256.as_deref(),
         };
         let agent = pasoe::resolve(&request)?;
         self.out.output("console", &pasoe_summary(&agent));
+        if arguments
+            .command
+            .iter()
+            .any(|word| word == "-db" || word == "-pf")
+        {
+            self.out.output("console", COMMAND_CONNECTS);
+        }
         arguments.propath.extend(agent.propath.iter().cloned());
         Ok(agent.startup)
     }
@@ -664,6 +672,12 @@ fn capabilities() -> Value {
         "exceptionBreakpointFilters": []
     })
 }
+
+// The AVM keeps the first connection of a database and gives only a warning (1012) for a second
+// `-db` of the same name, so the command's connection would shadow the agent's.
+const COMMAND_CONNECTS: &str = "oxabl: the command also has -db or -pf words, and they come before \
+    the agent's. The AVM keeps the first connection of a database and only warns about the \
+    second, so the command's connection wins over the agent's.\n";
 
 // What the editor is told about the agent that a launch read. A `-pf` file that this machine
 // cannot read is counted: its connections are not in the number of connections found.

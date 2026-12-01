@@ -1,18 +1,18 @@
 //! Reads a text file that a launch configuration names, with a bound: a regular file (no link,
-//! no FIFO, no device) of at most the size that the caller gives, in UTF-8.
+//! no FIFO, no device) of at most the size that the caller gives.
 
 use std::io::Read;
 use std::path::Path;
 
 use crate::debuggee::open_for_check;
 
-/// The text of the file.
+/// The bytes of the file, read once.
 ///
 /// # Errors
 ///
-/// The text that says why the file was not read: it is not there, it is not a regular file, it is
-/// longer than `bytes_max`, or it is not UTF-8.
-pub fn read_text(path: &Path, bytes_max: u64) -> Result<String, String> {
+/// The text that says why the file was not read: it is not there, it is not a regular file, or it
+/// is longer than `bytes_max`.
+pub fn read_bytes(path: &Path, bytes_max: u64) -> Result<Vec<u8>, String> {
     let file = open_for_check(path).map_err(|error| format!("cannot open it: {error}"))?;
     let is_regular = file.metadata().is_ok_and(|meta| meta.is_file());
     if !is_regular {
@@ -25,7 +25,20 @@ pub fn read_text(path: &Path, bytes_max: u64) -> Result<String, String> {
     if u64::try_from(bytes.len()).map_or(true, |length| length > bytes_max) {
         return Err(format!("it is longer than {bytes_max} bytes"));
     }
-    String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())
+    Ok(bytes)
+}
+
+/// The SHA-256 of `bytes` as 64 lower case hex digits.
+#[must_use]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -38,13 +51,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "héllo").unwrap();
-        assert_eq!(read_text(&file, 100).unwrap(), "héllo");
-        assert!(read_text(&file, 3).unwrap_err().contains("longer"));
-        std::fs::write(&file, [0xff, 0xfe]).unwrap();
-        assert!(read_text(&file, 100).unwrap_err().contains("UTF-8"));
-        assert!(read_text(&dir, 100).unwrap_err().contains("regular"));
+        assert_eq!(read_bytes(&file, 100).unwrap(), "héllo".as_bytes());
+        assert!(read_bytes(&file, 3).unwrap_err().contains("longer"));
+        assert!(read_bytes(&dir, 100).unwrap_err().contains("regular"));
         assert!(
-            read_text(&dir.join("none"), 100)
+            read_bytes(&dir.join("none"), 100)
                 .unwrap_err()
                 .contains("cannot open")
         );
@@ -52,8 +63,16 @@ mod tests {
         {
             let link = dir.join("link");
             std::os::unix::fs::symlink(&file, &link).unwrap();
-            assert!(read_text(&link, 100).is_err());
+            assert!(read_bytes(&link, 100).is_err());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_hash_is_sha256_in_hex() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

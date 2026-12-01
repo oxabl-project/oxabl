@@ -4,7 +4,9 @@
 //! The grammar that the reader knows is the one that the file shows: `[section]` headers, `key=value`
 //! lines, blank lines and comment lines (`#` or `%` first). A value is the text after the first `=`
 //! with the white space at both ends removed. It has no escapes and no continuation line: a value
-//! that ends with a backslash is a line that the reader does not understand.
+//! that ends with a backslash is a line that the reader does not understand. A byte order mark at
+//! the start of the file is skipped. A section name is matched exactly: a name that differs only
+//! in case is an error, as a key is.
 
 /// The largest file that is read.
 pub const FILE_BYTES_MAX: u64 = 1 << 20;
@@ -56,6 +58,7 @@ pub fn parse(text: &str) -> Result<Properties, String> {
     if text.contains('\0') {
         return Err("the file has a NUL byte".to_string());
     }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut properties = Properties::default();
     for (index, raw) in text.lines().enumerate() {
         let line = u32::try_from(index + 1).map_err(|_| "the file has too many lines")?;
@@ -125,14 +128,22 @@ fn note(properties: &mut Properties, line: u32, text: &str) {
 
 impl Properties {
     /// The section with this name. Two sections of one name are an error: the reader does not
-    /// pick one.
+    /// pick one. A section whose name differs from the wanted one only in case is an error too:
+    /// the file's spelling is not guessed, and the section that the reader falls back to would be
+    /// a wrong one.
     ///
     /// # Errors
     ///
-    /// The text that names both lines.
+    /// The text that names the lines.
     pub fn section(&self, name: &str) -> Result<Option<(usize, &Section)>, String> {
         let mut found: Option<(usize, &Section)> = None;
         for (index, section) in self.sections.iter().enumerate() {
+            if section.name != name && section.name.eq_ignore_ascii_case(name) {
+                return Err(format!(
+                    "line {}: the section [{}] is not understood (the section is spelled [{name}])",
+                    section.line, section.name
+                ));
+            }
             if section.name != name {
                 continue;
             }
@@ -225,6 +236,19 @@ mod tests {
         assert!(parse(&long).unwrap_err().contains("line 1"));
         let many = "\n".repeat(LINES_MAX + 1);
         assert!(parse(&many).unwrap_err().contains("lines"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_skipped_and_a_section_in_another_case_is_an_error() {
+        let properties = parse("\u{feff}[AppServer]\napplications=a\n[Agent.A]\nk=v\n").unwrap();
+        assert!(properties.notes.is_empty(), "{:?}", properties.notes);
+        assert_eq!(properties.sections[0].name, "AppServer");
+        let error = properties.section("Agent.a").unwrap_err();
+        assert!(
+            error.contains("line 3") && error.contains("[Agent.A]"),
+            "{error}"
+        );
+        assert!(properties.section("Agent.A").unwrap().is_some());
     }
 
     #[test]
