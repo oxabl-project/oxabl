@@ -5,6 +5,7 @@
 
 pub mod built;
 pub mod cache;
+pub mod dap;
 pub mod fake_binary;
 pub mod fake_exe;
 pub mod fake_github;

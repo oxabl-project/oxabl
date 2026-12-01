@@ -1,0 +1,71 @@
+#![no_main]
+
+use std::io::{self, BufReader, Read};
+
+use libfuzzer_sys::fuzz_target;
+use oxabl_dap::args::{self, AttachArguments, LaunchArguments, SetBreakpointsArguments};
+use oxabl_dap::framing::{BODY_BYTES_MAX, read_message};
+use oxabl_dap::message::parse_request;
+
+// A reader that gives at most `piece` bytes at a time, as a pipe cuts a stream anywhere.
+struct Pieces<'a> {
+    rest: &'a [u8],
+    piece: usize,
+}
+
+impl Read for Pieces<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.piece.min(buffer.len()).min(self.rest.len());
+        buffer[..count].copy_from_slice(&self.rest[..count]);
+        self.rest = &self.rest[count..];
+        Ok(count)
+    }
+}
+
+// The messages of a stream up to its end or its first error, and that error as text.
+fn messages_of(stream: &[u8], piece: usize) -> (Vec<Vec<u8>>, Option<String>) {
+    let source = Pieces {
+        rest: stream,
+        piece,
+    };
+    let mut reader = BufReader::with_capacity(piece.max(1), source);
+    let mut bodies = Vec::new();
+    loop {
+        match read_message(&mut reader) {
+            Ok(Some(body)) => bodies.push(body),
+            Ok(None) => return (bodies, None),
+            Err(error) => return (bodies, Some(error.to_string())),
+        }
+    }
+}
+
+// The first byte picks the size of the pieces; the rest is the stream. The messages never depend
+// on where the stream is cut, a body is never over the limit, and a body that is not a request
+// is a `Malformed` with a reason, never a panic. A request's arguments are read as each request
+// type, and an error is text.
+fuzz_target!(|data: &[u8]| {
+    let Some((&control, stream)) = data.split_first() else {
+        return;
+    };
+    let whole = messages_of(stream, stream.len().max(1));
+    let cut = messages_of(stream, usize::from(control) + 1);
+    assert_eq!(whole, cut, "the messages depend on the cut");
+
+    for body in &whole.0 {
+        assert!(body.len() <= BODY_BYTES_MAX);
+        match parse_request(body) {
+            Ok(request) => {
+                if let Err(text) = args::read::<LaunchArguments>(&request.arguments) {
+                    assert!(!text.is_empty());
+                }
+                if let Err(text) = args::read::<AttachArguments>(&request.arguments) {
+                    assert!(!text.is_empty());
+                }
+                if let Err(text) = args::read::<SetBreakpointsArguments>(&request.arguments) {
+                    assert!(!text.is_empty());
+                }
+            }
+            Err(malformed) => assert!(!malformed.reason.is_empty()),
+        }
+    }
+});

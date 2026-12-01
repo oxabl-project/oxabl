@@ -30,6 +30,7 @@ oxabl_lint = { path = "../oxabl_lint", version = "8.0.0" }
 oxabl_lsp = { path = "../oxabl_lsp", version = "4.0.0", optional = true }
 oxabl_daemon = { path = "../oxabl_daemon", version = "0.11.0", optional = true }
 oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.5.0", optional = true }
+oxabl_dap = { path = "../oxabl_dap", version = "0.1.0", optional = true }
 oxabl_formatter = { path = "../oxabl_formatter", version = "4.0.0" }
 oxabl_style = { path = "../oxabl_style", version = "0.3.0" }
 clap = { version = "4", features = ["derive"], optional = true }
@@ -106,6 +107,7 @@ cli = [
     "dep:oxabl_lsp",
     "dep:oxabl_daemon",
     "dep:oxabl_daemon_protocol",
+    "dep:oxabl_dap",
     "dep:oxabl_build",
     "dep:schemars",
     "dep:serde_json",

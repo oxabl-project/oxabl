@@ -306,6 +306,22 @@ impl<L: Link> Client<L> {
         self.send(&Command::Interrupt)
     }
 
+    /// Ends the program while it is stopped: the AVM runs no more statement, sends `MSG_EXIT`
+    /// and ends (`docs/design/debugger.md`, "Ending the program"). It is not the same as closing
+    /// the connection, after which the AVM runs the program to its end. The call returns when
+    /// the command is sent; `poll` or `wait_stop` then gives `Event::Exited`.
+    ///
+    /// # Errors
+    ///
+    /// `State` unless the program is stopped; `Io` when the command cannot be sent.
+    pub fn stop_program(&mut self) -> Result<(), SessionError> {
+        self.require(State::Stopped, "stop_program")?;
+        self.send(&Command::Stop)?;
+        // The AVM answers with `MSG_EXIT` only, as it does to a `cont` that ends the program.
+        self.state = State::Running;
+        Ok(())
+    }
+
     /// Reads the frames that the AVM has sent, for at most `timeout`, and gives the first event:
     /// a stop, the end of the program, or the reply to a `break` sent while the program ran.
     /// `None` is a time-out. Nothing is lost between two calls, also when a call ends between

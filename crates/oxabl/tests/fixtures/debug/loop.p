@@ -1,0 +1,5 @@
+DEFINE VARIABLE i AS INTEGER NO-UNDO.
+MESSAGE "loop started".
+i = 1.
+PAUSE 60.
+i = 2.

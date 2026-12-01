@@ -2513,6 +2513,7 @@ dependencies = [
  "oxabl_common",
  "oxabl_daemon",
  "oxabl_daemon_protocol",
+ "oxabl_dap",
  "oxabl_effects",
  "oxabl_flow",
  "oxabl_formatter",
@@ -2727,6 +2728,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "oxabl_dap"
+version = "0.1.0"
+dependencies = [
+ "oxabl_debug",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

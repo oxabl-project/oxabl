@@ -26,6 +26,11 @@
 //!   of `<name>` as `COMPILE <name> SAVE [INTO <dir>]` does, beside the source
 //!   it found on the PROPATH or below `<dir>`.
 //!
+//! A third form stands in for a debugged AVM: `oxabl_fake_avm ... -p <wrapper>
+//! -debugReady <port> -param <program>` listens on the port and speaks the
+//! classic debug protocol while it runs `<program>` in a small model of ABL
+//! (`debug/mod.rs`).
+//!
 //! A `HELLO` with a third field names a startup program, which the fake runs
 //! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
 //! <text>`, `FAKE-FAIL-HEX <hex>`, `FAKE-STOP`, `FAKE-QUIT`, `FAKE-OUT <text>`,
@@ -95,6 +100,7 @@
 //! `bounds`, `bad-hash`, `bad-count`, `error` (an `ERROR` line) or `exit`.
 
 mod compile;
+mod debug;
 mod faults;
 mod frame;
 mod hashing;
@@ -158,6 +164,9 @@ fn without_session_flags(args: &[String]) -> Vec<String> {
 /// The runtime and compile forms; `None` for the worker form.
 fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
     let args = without_session_flags(args);
+    if let Some(result) = debug::run(&args) {
+        return Some(result);
+    }
     match args.as_slice() {
         [start, target] if start == "-p" || start == "-new" => {
             Some(compile::runtime::run(start, target))

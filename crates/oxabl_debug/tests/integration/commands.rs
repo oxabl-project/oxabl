@@ -27,6 +27,7 @@ fn commands_are_the_observed_text_and_a_nul() {
         (Command::Step, "step"),
         (Command::StepOut, "step-out"),
         (Command::Interrupt, "interrupt"),
+        (Command::Stop, "stop"),
         (Command::ShowStackIde, "show stack-ide"),
         (Command::ShowWatch, "show watch"),
         (Command::ListVariables, "list variables"),
