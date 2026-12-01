@@ -1,5 +1,5 @@
 {
-  "about": "Texts of oxabl.toml with the keyword case the server uses for them. The vitest file src/snippets.test.ts and the Rust test crates/oxabl/tests/vscode_snippets.rs both read this file: the first checks keywordCaseOf, the second checks WorkspaceConfig. `expected` is what the server uses (upper when the file is rejected). `rejected` is true when the server refuses the text. `reader` is the answer of keywordCaseOf where it is known to differ from `expected`.",
+  "about": "Texts of oxabl.toml with the keyword case the server uses for them. The vitest file src/snippets.test.ts and the Rust test crates/oxabl/tests/cli_tests/vscode_snippets.rs both read this file: the first checks keywordCaseOf, the second checks WorkspaceConfig. `expected` is what the server uses (upper when the file is rejected). `rejected` is true when the server refuses the text. `reader` is the answer of keywordCaseOf where it is known to differ from `expected`.",
   "cases": [
     {
       "name": "plain table",

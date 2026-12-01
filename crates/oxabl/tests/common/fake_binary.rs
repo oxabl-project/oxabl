@@ -8,8 +8,14 @@ use std::sync::OnceLock;
 pub fn fake_avm() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
-        let exe = Path::new(env!("CARGO_BIN_EXE_oxabl"));
+        let exe = std::env::var_os("NEXTEST_BIN_EXE_oxabl")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_oxabl")));
         let profile_dir = exe.parent().expect("the oxabl binary has a directory");
+        let fake = profile_dir.join(format!("oxabl_fake_avm{}", std::env::consts::EXE_SUFFIX));
+        if std::env::var_os("OXABL_FAKE_AVM_PREBUILT").is_some() && fake.exists() {
+            return fake;
+        }
         let target_dir = profile_dir
             .parent()
             .expect("a profile directory has a parent");
@@ -26,7 +32,6 @@ pub fn fake_avm() -> &'static Path {
         }
         let status = cargo.status().expect("cargo runs");
         assert!(status.success(), "building oxabl_fake_avm failed");
-        let fake = profile_dir.join("oxabl_fake_avm");
         assert!(fake.exists(), "{} was not built", fake.display());
         fake
     })

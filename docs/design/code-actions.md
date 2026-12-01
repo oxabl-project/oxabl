@@ -214,7 +214,7 @@ A provider of quick fixes (`quickfix`, one for each diagnostic that carries a fi
 
 `QuickFixProvider` has the kind `quickfix`. It follows `diagnostics` in `[workspace.features]`, and the source actions follow `format`. The handler makes the raw unit only for a provider that needs it (`ActionProvider::needs_unit`). The model, the mapping from the expansion to the file and the first fixes are in `docs/design/quick-fixes.md`.
 5. An edit must never touch an include file that other units include, or text that the preprocessor made. The edits of the actions above are in the raw text of the buffer, so they meet this rule by construction.
-6. Add a black-box test in `crates/oxabl/tests/code_actions_lsp.rs` and a CLI form, and break the code once to show that the test goes red.
+6. Add a black-box test in `crates/oxabl/tests/lsp_tests/code_actions_lsp.rs` and a CLI form, and break the code once to show that the test goes red.
 
 ## VS Code
 

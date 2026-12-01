@@ -477,7 +477,7 @@ same request with root-relative paths and 9.0 s for the subtypes of
 
 ## Tests
 
-`crates/oxabl/tests/hierarchy_lsp.rs` runs the real `oxabl lsp` over stdio
+`crates/oxabl/tests/lsp_tests/hierarchy_lsp.rs` runs the real `oxabl lsp` over stdio
 with synthetic classes and interfaces in files that are not open: an
 interface with implementing classes in other files, an interface that extends
 another, an abstract method, an override chain of three levels walked down
@@ -506,7 +506,7 @@ buffer whose name, or whole definition, a preprocessor name writes; a
 method that the outline does not list, alone or with an overload it lists; an enum; a protected method that does not implement
 an interface method; and a list cut at `MAX_LISTED`.
 
-`crates/oxabl/tests/hierarchy_index_lsp.rs` tests the kept index and the
+`crates/oxabl/tests/lsp_tests/hierarchy_index_lsp.rs` tests the kept index and the
 progress through the real `oxabl lsp`. A test build of the daemon writes a line
 to stderr for each build as it ends (`built`, `stopped` or `failed`; `built` is
 an index that is kept), and one when a build waits at a class file that has

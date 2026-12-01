@@ -8,8 +8,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-#[path = "../common/fake_binary.rs"]
-mod fake_binary;
+use crate::common::fake_binary;
 
 pub struct Workspace {
     dir: TempDir,

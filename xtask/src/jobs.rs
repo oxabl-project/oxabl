@@ -154,6 +154,10 @@ const GIT: Need = Need::Tool {
     name: "git",
     hint: "Install git.",
 };
+const NEXTEST: Need = Need::Tool {
+    name: "cargo-nextest",
+    hint: "Install it (`cargo install --locked cargo-nextest`) or put `cargo-nextest` on PATH.",
+};
 
 /// The names of the jobs, in the order of `ci.yml`.
 pub const JOB_NAMES: [&str; 15] = [
@@ -226,10 +230,156 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
     jobs
 }
 
-/// The steps of the `test` job. With nothing selected the job has one step that says so: a
-/// job never has no step.
-fn test_job(tests: &Tests) -> Job {
-    let steps = match tests {
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+fn use_nextest() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some()
+        || non_empty_env("OXABL_NEXTEST_PARTITION").is_some()
+        || find_on_path("cargo-nextest").is_some()
+}
+
+fn nextest_run_args(extra: &[String]) -> Vec<String> {
+    let mut args = vec!["nextest".to_owned(), "run".to_owned()];
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        args.push("--profile".into());
+        args.push("ci".into());
+    }
+    args.push("--no-tests=pass".into());
+    args.extend(extra.iter().cloned());
+    if let Some(partition) = non_empty_env("OXABL_NEXTEST_PARTITION") {
+        args.push("--partition".into());
+        args.push(partition);
+    }
+    args
+}
+
+fn test_job_archive_build(archive: &str) -> Vec<Step> {
+    assert!(!archive.is_empty(), "an archive path is non-empty");
+    let archive_args = vec![
+        "nextest".to_owned(),
+        "archive".to_owned(),
+        "--profile".to_owned(),
+        "ci".to_owned(),
+        "--workspace".to_owned(),
+        "--archive-file".to_owned(),
+        archive.to_owned(),
+    ];
+    vec![
+        step(
+            "build oxabl_fake_avm",
+            Command::cargo(&["build", "-p", "oxabl_fake_avm"]),
+        ),
+        step("archive workspace tests", cargo_owned(archive_args)).needing(NEXTEST),
+        step(
+            "cargo test --workspace --doc",
+            Command::cargo(&["test", "--workspace", "--doc"]),
+        ),
+    ]
+}
+
+fn test_job_archive_run(archive: &str) -> Vec<Step> {
+    assert!(!archive.is_empty(), "an archive path is non-empty");
+    let extra = vec![
+        "--archive-file".to_owned(),
+        archive.to_owned(),
+        "--extract-to".to_owned(),
+        ".".to_owned(),
+        "--extract-overwrite".to_owned(),
+        "--workspace-remap".to_owned(),
+        ".".to_owned(),
+    ];
+    let command = cargo_owned(nextest_run_args(&extra)).with_env("OXABL_FAKE_AVM_PREBUILT", "1");
+    vec![step("cargo nextest run (archive)", command).needing(NEXTEST)]
+}
+
+fn test_job_nextest_scoped(
+    packages: &std::collections::BTreeSet<String>,
+    umbrella: &Umbrella,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if !packages.is_empty() {
+        let mut pkg_args = Vec::with_capacity(packages.len() * 2);
+        for package in packages {
+            pkg_args.push("-p".into());
+            pkg_args.push(package.clone());
+        }
+        steps.push(
+            step(
+                "cargo nextest run (changed crates)",
+                cargo_owned(nextest_run_args(&pkg_args)),
+            )
+            .needing(NEXTEST),
+        );
+        let mut doc_args = vec!["test".to_owned(), "--doc".to_owned()];
+        doc_args.extend(pkg_args);
+        steps.push(step(
+            "cargo test --doc (changed crates)",
+            cargo_owned(doc_args),
+        ));
+    }
+    match umbrella {
+        Umbrella::None => {}
+        Umbrella::All => {
+            steps.push(
+                step(
+                    "cargo nextest run -p oxabl",
+                    cargo_owned(nextest_run_args(&["-p".into(), "oxabl".into()])),
+                )
+                .needing(NEXTEST),
+            );
+            steps.push(step(
+                "cargo test --doc -p oxabl",
+                Command::cargo(&["test", "--doc", "-p", "oxabl"]),
+            ));
+        }
+        Umbrella::Targets(targets) => {
+            let mut extra: Vec<String> = ["-p", "oxabl"].map(str::to_owned).into();
+            for target in targets {
+                extra.push("--test".into());
+                extra.push(target.clone());
+            }
+            steps.push(
+                step(
+                    "cargo nextest run -p oxabl (selected tests)",
+                    cargo_owned(nextest_run_args(&extra)),
+                )
+                .needing(NEXTEST),
+            );
+        }
+    }
+    assert!(!steps.is_empty(), "a scoped selection has a test");
+    steps
+}
+
+fn test_job_nextest(tests: &Tests) -> Vec<Step> {
+    match tests {
+        Tests::Full => {
+            let mut steps = vec![
+                step(
+                    "cargo nextest run --workspace",
+                    cargo_owned(nextest_run_args(&["--workspace".to_owned()])),
+                )
+                .needing(NEXTEST),
+            ];
+            let first_or_unsharded = non_empty_env("OXABL_NEXTEST_PARTITION")
+                .is_none_or(|p| p.starts_with("count:1/") || p.starts_with("hash:1/"));
+            if first_or_unsharded {
+                steps.push(step(
+                    "cargo test --workspace --doc",
+                    Command::cargo(&["test", "--workspace", "--doc"]),
+                ));
+            }
+            steps
+        }
+        Tests::Nothing => vec![step("no test is selected", Command::new("true", &[]))],
+        Tests::Scoped { packages, umbrella } => test_job_nextest_scoped(packages, umbrella),
+    }
+}
+
+fn test_job_cargo(tests: &Tests) -> Vec<Step> {
+    match tests {
         Tests::Full => vec![step(
             "cargo test --workspace",
             Command::cargo(&["test", "--workspace"]),
@@ -266,6 +416,20 @@ fn test_job(tests: &Tests) -> Job {
             assert!(!steps.is_empty(), "a scoped selection has a test");
             steps
         }
+    }
+}
+
+/// The steps of the `test` job. With nothing selected the job has one step that says so: a
+/// job never has no step.
+fn test_job(tests: &Tests) -> Job {
+    let steps = if let Some(archive) = non_empty_env("OXABL_NEXTEST_BUILD_ARCHIVE") {
+        test_job_archive_build(&archive)
+    } else if let Some(archive) = non_empty_env("OXABL_NEXTEST_ARCHIVE") {
+        test_job_archive_run(&archive)
+    } else if use_nextest() {
+        test_job_nextest(tests)
+    } else {
+        test_job_cargo(tests)
     };
     job("test", steps)
 }
@@ -720,44 +884,64 @@ fn vscode_client() -> Job {
 }
 
 fn vscode_e2e(context: &Context) -> Job {
-    let runtime = std::env::var("OXABL_E2E_RUNTIME")
-        .unwrap_or_else(|_| std::env::temp_dir().join("oxrt").display().to_string());
-    let binary = context
-        .root
-        .join("target/debug/oxabl")
-        .display()
-        .to_string();
+    let build_oxabl = step(
+        "build oxabl",
+        Command::cargo(&[
+            "build",
+            "-p",
+            "oxabl",
+            "--locked",
+            "--features",
+            "oxabl_common/test-panics",
+        ]),
+    );
+    if non_empty_env("OXABL_E2E_PREPARE_ONLY").is_some() {
+        let package = step(
+            "package",
+            Command::new("bash", &["scripts/package-vsix.sh", "dist"])
+                .in_directory("clients/vscode"),
+        )
+        .needing(BASH)
+        .needing(NODE)
+        .needing(PNPM);
+        return job(
+            "vscode-e2e",
+            vec![
+                build_oxabl,
+                pnpm("install", &["install", "--frozen-lockfile"]),
+                package,
+            ],
+        );
+    }
+    let runtime = non_empty_env("OXABL_E2E_RUNTIME")
+        .unwrap_or_else(|| std::env::temp_dir().join("oxrt").display().to_string());
+    let prebuilt_binary = non_empty_env("OXABL_E2E_OXABL");
+    let binary = prebuilt_binary.clone().unwrap_or_else(|| {
+        context
+            .root
+            .join("target/debug/oxabl")
+            .display()
+            .to_string()
+    });
     let mut run = Command::new("xvfb-run", &["-a", "pnpm", "run", "test:e2e"])
         .in_directory("clients/vscode")
         .with_env("OXABL_E2E_OXABL", binary)
         .with_env("OXABL_E2E_RUNTIME", runtime.clone());
     run.make_directories.push(PathBuf::from(runtime));
-    job(
-        "vscode-e2e",
-        vec![
-            // The outline scenario runs the real language server.
-            // The test hooks (`OXABL-TEST-HOLD`, `OXABL-TEST-PANIC` in a path) are on in
-            // this binary: the `multi-root` scenario holds and breaks a daemon start
-            // with them.
-            step(
-                "build oxabl",
-                Command::cargo(&[
-                    "build",
-                    "-p",
-                    "oxabl",
-                    "--locked",
-                    "--features",
-                    "oxabl_common/test-panics",
-                ]),
-            ),
-            pnpm("install", &["install", "--frozen-lockfile"]),
-            // The packaged VSIX in a real VS Code. The suite downloads the pinned VS Code.
-            step("end-to-end suite", run)
-                .needing(XVFB)
-                .needing(NODE)
-                .needing(PNPM),
-        ],
-    )
+    let mut steps = Vec::new();
+    // Skip compiling oxabl when CI passed a prebuilt artifact from `vscode-e2e-build`.
+    if prebuilt_binary.is_none() {
+        steps.push(build_oxabl);
+    }
+    steps.push(pnpm("install", &["install", "--frozen-lockfile"]));
+    // The packaged VSIX in a real VS Code. The suite downloads the pinned VS Code.
+    steps.push(
+        step("end-to-end suite", run)
+            .needing(XVFB)
+            .needing(NODE)
+            .needing(PNPM),
+    );
+    job("vscode-e2e", steps)
 }
 
 #[cfg(test)]
@@ -809,6 +993,10 @@ mod tests {
         block.iter().copied().filter(|line| is_call(line)).collect()
     }
 
+    /// Prep jobs that compile artifacts once before a sharded matrix job runs: `(workflow_id, xtask_job)`.
+    const PREP_JOBS: [(&str, &str); 2] =
+        [("test-archive", "test"), ("vscode-e2e-build", "vscode-e2e")];
+
     /// Each workflow job must run its xtask job, and no other, so that CI cannot drift from here.
     /// The `test` job has two calls: the scoped one of a pull request and the full one.
     #[test]
@@ -830,6 +1018,18 @@ mod tests {
             }
             counted += calls.len();
         }
+        for (workflow_id, xtask_name) in PREP_JOBS {
+            let calls = xtask_calls(&job_block(&workflow, workflow_id));
+            assert_eq!(calls.len(), 1, "prep job {workflow_id}: {calls:?}");
+            assert!(
+                calls[0]
+                    .trim_end()
+                    .ends_with(&format!("cargo xtask ci {xtask_name}")),
+                "{workflow_id}: {}",
+                calls[0]
+            );
+            counted += calls.len();
+        }
         // The `changes` job only lists jobs.
         let selection = xtask_calls(&job_block(&workflow, "changes"));
         assert!(!selection.is_empty());
@@ -847,7 +1047,10 @@ mod tests {
         let workflow = workflow("ci.yml");
         for name in JOB_NAMES {
             let block = job_block(&workflow, name).join("\n");
-            assert!(block.contains("needs: changes"), "{name} needs changes");
+            assert!(
+                block.contains("needs: changes") || block.contains("needs: [changes,"),
+                "{name} needs changes"
+            );
             assert!(
                 block.contains("github.event.action != 'closed'"),
                 "{name} skips a closed event"
@@ -857,6 +1060,23 @@ mod tests {
                     "github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), '{name}')"
                 )),
                 "{name} runs on a pull request only when selected, and always elsewhere"
+            );
+        }
+        for (workflow_id, xtask_name) in PREP_JOBS {
+            let block = job_block(&workflow, workflow_id).join("\n");
+            assert!(
+                block.contains("needs: changes"),
+                "{workflow_id} needs changes"
+            );
+            assert!(
+                block.contains("github.event.action != 'closed'"),
+                "{workflow_id} skips a closed event"
+            );
+            assert!(
+                block.contains(&format!(
+                    "github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), '{xtask_name}')"
+                )),
+                "{workflow_id} runs on a pull request only when {xtask_name} is selected"
             );
         }
         assert!(
@@ -876,7 +1096,12 @@ mod tests {
             .lines()
             .find(|line| line.trim_start().starts_with("needs:"))
             .expect("CI has needs");
-        for name in JOB_NAMES.iter().copied().chain(["changes"]) {
+        for name in JOB_NAMES
+            .iter()
+            .copied()
+            .chain(PREP_JOBS.iter().map(|(id, _)| *id))
+            .chain(["changes"])
+        {
             assert!(
                 needs.contains(&format!("{name},")) || needs.contains(&format!("{name}]")),
                 "CI does not wait for {name}"
@@ -889,8 +1114,8 @@ mod tests {
             .filter_map(|line| line.trim().strip_suffix(':'))
             .filter(|id| !id.starts_with('#'))
             .count();
-        // The jobs, `changes` and `ci`.
-        assert_eq!(ids, JOB_NAMES.len() + 2);
+        // The jobs, the prep jobs, `changes` and `ci`.
+        assert_eq!(ids, JOB_NAMES.len() + PREP_JOBS.len() + 2);
     }
 
     /// Only a newer push to a pull request may cancel a CI run; master and merge groups keep theirs.

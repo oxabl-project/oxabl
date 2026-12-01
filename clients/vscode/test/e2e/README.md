@@ -138,6 +138,15 @@ Settings through the environment:
 - `OXABL_E2E_VSCODE_VERSION=1.147.0` runs another VS Code than the pinned one.
 - `OXABL_E2E_VSIX=<file>` tests that VSIX. Without it, the run packages the
   tree with `scripts/package-vsix.sh`.
+- `OXABL_E2E_SHARD=<i>/<n>` runs shard `i` of `n`. `lib/shard.mjs` puts the
+  scenarios in shards by their weight in `SCENARIO_WEIGHTS`, so the shards end
+  at about the same time. CI runs four shards. Give a new slow scenario a weight.
+- `OXABL_E2E_JOBS=<n>` runs `n` workers on this machine, each in its own
+  `xvfb-run`, with its own work folder under `.work/worker-<i>` and its own
+  runtime folder under `OXABL_E2E_RUNTIME`. Run it without `xvfb-run` in front.
+
+The run installs the VSIX once into a template folder and copies it into the
+profile of each scenario that installs the same VSIX with no other option.
 
 `runCommand` (`lib/editor.mjs`) runs a command from the Command Palette. It waits for the list of the palette before it types. A try in which the row of the command never gets the focus is closed and made again (three tries), and the error names the input, the rows and the focused row of each try.
 

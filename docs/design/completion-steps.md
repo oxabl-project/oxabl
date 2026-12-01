@@ -130,13 +130,13 @@ in the same step, so no client loses them.
 - `AGENTS.md`: name the completion module under `crates/oxabl_pipeline` with
   a link to the design.
 
-Tests (tester): `crates/oxabl/tests/completion_keywords_lsp.rs`,
+Tests (tester): `crates/oxabl/tests/lsp_tests/completion_keywords_lsp.rs`,
 `completion_snippets_lsp.rs`, `completion_budget_lsp.rs`; the VS Code e2e
 scenario `completion` (`clients/vscode/test/e2e/scenarios/completion.mjs`) and
 its row in `clients/vscode/test/e2e/README.md`.
 
 Verify: `cargo test -p oxabl_pipeline -p oxabl_daemon -p oxabl_lsp -p oxabl_codegen`,
-`cargo test -p oxabl --test completion_keywords_lsp --test completion_snippets_lsp --test completion_budget_lsp`
+`cargo test -p oxabl --test lsp_tests -- completion_keywords_lsp:: completion_snippets_lsp:: completion_budget_lsp::`
 (the dev-dependency on `oxabl_common` arms the hold marker, as for
 `hover_cancel_lsp.rs`);
 clippy on the same; `cargo run -p oxabl_codegen -- snippets` leaves no diff;
@@ -166,7 +166,7 @@ fail; make `Preserve` always upper case, and see the keyword case test fail.
   declaration, in the base the item came from (keep the two newest bases of
   each document by id).
 
-Tests (tester): `crates/oxabl/tests/completion_names_lsp.rs`,
+Tests (tester): `crates/oxabl/tests/lsp_tests/completion_names_lsp.rs`,
 `completion_include_lsp.rs`.
 
 Verify: `cargo test -p oxabl_pipeline -p oxabl_daemon -p oxabl_lsp` and the
@@ -193,7 +193,7 @@ and the fields, and can move the record rows there.
   tables (`completion/snippets.rs` stays generated; the choice is made when
   the item is built).
 
-Tests (tester): `crates/oxabl/tests/completion_records_lsp.rs`.
+Tests (tester): `crates/oxabl/tests/lsp_tests/completion_records_lsp.rs`.
 
 As built: the record rows stay in `names.rs`; `records.rs` holds the table
 items (moved from `names.rs`), the qualified names, the fields and the
@@ -227,7 +227,7 @@ offer tables after an unknown qualifier, and see the `null` case fail.
 - `docs/design/class-members.md`: a line in "Out of scope, and the seams
   left" that completion reads the same rules through `class_surface`.
 
-Tests (tester): `crates/oxabl/tests/completion_members_lsp.rs`.
+Tests (tester): `crates/oxabl/tests/lsp_tests/completion_members_lsp.rs`.
 
 Verify: `cargo test -p oxabl_semantic -p oxabl_pipeline -p oxabl_daemon` and
 the test file; clippy. Extend `completion_bench` with `obj:`. Break: let
@@ -250,7 +250,7 @@ receiver. At a statement start, a word that is a statement and a name in scope
 (`THIS-OBJECT`) is one item. Black-box tests of what the tester's file does not state (the class
 of the open file, the inherited names of a class body, the method detail, the
 receivers that give `null`, and the facts a base keeps until a file changes)
-are in `crates/oxabl/tests/completion_members_extra_lsp.rs`.
+are in `crates/oxabl/tests/lsp_tests/completion_members_extra_lsp.rs`.
 
 ## Step 6. Types and the `USING` edit (done)
 
@@ -265,7 +265,7 @@ are in `crates/oxabl/tests/completion_members_extra_lsp.rs`.
   data types by position, packages with `editor.action.triggerSuggest`, and
   the `USING` edit with its rules (made from the current text).
 
-Tests (tester): `crates/oxabl/tests/completion_types_lsp.rs`.
+Tests (tester): `crates/oxabl/tests/lsp_tests/completion_types_lsp.rs`.
 
 Verify: `cargo test -p oxabl_daemon -p oxabl_pipeline -p oxabl_semantic` and
 the test file; clippy. Break: add the `USING` edit in an include file, and see
@@ -320,7 +320,7 @@ opt-in (`with_define_record`), so only the bases of completion pay for it.
 `{&` replays the directives with a stack for each name. The listings of
 `RUN` and `{` are bound: once per directory in a request, kept three seconds
 in the daemon, filtered by the word, at most 1000 matches of a directory.
-Black-box tests of the review: `crates/oxabl/tests/completion_cases_lsp.rs`.
+Black-box tests of the review: `crates/oxabl/tests/lsp_tests/completion_cases_lsp.rs`.
 
 Verify: `cargo test -p oxabl_preprocessor -p oxabl_analyze -p oxabl_pipeline -p oxabl_daemon`
 and the test file; clippy. Break: list directories with `None` treated as

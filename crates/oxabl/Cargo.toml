@@ -180,7 +180,7 @@ oxabl_parser = { path = "../oxabl_parser", version = "7.0.0", features = [
 oxabl_schema = { path = "../oxabl_schema", version = "0.7.0" }
 oxabl_workspace = { path = "../oxabl_workspace", version = "4.0.0" }
 # A test build of the binary counts what it lexes and parses
-# (`OXABL_TEST_LEX_PARSE`, `tests/check_lex_parse_counts.rs`).
+# (`OXABL_TEST_LEX_PARSE`, `tests/cli_tests/check_lex_parse_counts.rs`).
 oxabl_lexer = { path = "../oxabl_lexer", version = "4.0.0", features = [
     "test-counters",
 ] }

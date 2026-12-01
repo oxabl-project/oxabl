@@ -56,7 +56,7 @@ Its tooltip says that no lint rule reports it. The tests compare it with
 - `oxabl_analyze::database_hints_from_expanded` builds the analysis context
   with the same function as the lint run (`lint_context`).
 
-`crates/oxabl/tests/inlay_hints_lsp.rs` compares them black-box. Over a
+`crates/oxabl/tests/lsp_tests/inlay_hints_lsp.rs` compares them black-box. Over a
 synthetic program it asks `oxabl lsp` for the hints, and compares them with the
 findings of `oxabl check --json`, the findings the server publishes, and the
 index choices of `oxabl explain --json`.
