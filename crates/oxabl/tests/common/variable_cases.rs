@@ -20,6 +20,12 @@ pub const IN_SUB1_LINE: u32 = 22;
 pub const IN_DESCRIBE_LINE: u32 = 15;
 /// `iSeen = 1.` in `sub2`, which has a table parameter.
 pub const IN_SUB2_LINE: u32 = 45;
+/// The program with the object whose property counts the runs of its getter, and the handle.
+pub const GETTER: &str = "getter.p";
+/// `iAfter = 1.` in `getter.p`, after the object and the persistent procedure exist.
+pub const GETTER_LINE: u32 = 6;
+/// `iSeen = 1.` in `Counted:Peek`.
+pub const IN_PEEK_LINE: u32 = 12;
 
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
@@ -158,9 +164,11 @@ pub fn array_paging(dap: &mut Dap) {
     // A client that asks for a count is not given the sign.
     let counted = variables_with(dap, reference(big), json!({"start": 1400, "count": 500}));
     assert_eq!(counted.len(), 100);
-    // A count over the bound is cut to it.
+    // A count over the bound is cut to it, and the response says so: a client that asked for
+    // 5000 would otherwise believe that it has them.
     let wide = variables_with(dap, reference(big), json!({"count": 5000}));
-    assert_eq!(wide.len(), 1000);
+    assert_eq!(wide.len(), 1001, "1000 items and the sign of the rest");
+    assert_eq!(text(&wide[1000], "name"), "…");
 }
 
 /// Stopped at `values.p` line 37.
@@ -288,12 +296,23 @@ pub fn evaluate_references(dap: &mut Dap) {
         text(&evaluate(dap, "ttOrder.ordName"), "result"),
         "\"second\""
     );
-    assert_eq!(text(&evaluate(dap, "oHolder:Tag"), "result"), "\"tag\"");
-    assert_eq!(
-        text(&evaluate(dap, "oHolder:Inner:Memo"), "result"),
-        "\"nested\""
-    );
     assert_eq!(text(&evaluate(dap, "dsOrder:NUM-BUFFERS"), "result"), "1");
+
+    // A member of an object is read once the Variables view has shown it as a variable of its
+    // class: the AVM does not say which member is a property, and it runs the getter of a
+    // property whenever it reads one.
+    let before = dap.request("evaluate", json!({"expression": "oHolder:Tag"}));
+    assert_eq!(before["success"], false, "{before}");
+    let scopes = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    let holder = variables(dap, reference(named(&locals, "oHolder")));
+    let inner = variables(dap, reference(named(&holder, "Inner")));
+    assert_eq!(text(named(&inner, "Memo"), "value"), "\"nested\"");
+    assert_eq!(text(&evaluate(dap, "oHolder:Tag"), "result"), "\"tag\"");
+    assert_eq!(text(&evaluate(dap, "OHOLDER:tag"), "result"), "\"tag\"");
+    // `Memo` is a property of the class that the view lists, so it is not read by the path.
+    let property = dap.request("evaluate", json!({"expression": "oHolder:Inner:Memo"}));
+    assert_eq!(property["success"], false, "{property}");
 
     // A name that holds an array or an object opens, with its type.
     let array = evaluate(dap, "aInt");
@@ -307,7 +326,7 @@ pub fn evaluate_references(dap: &mut Dap) {
     assert_eq!(text(named(&members, "Memo"), "value"), "\"nested\"");
 
     // A reference that has no value is an error with a reason, not an empty result.
-    let nothing = dap.request("evaluate", json!({"expression": "noSuchName:Member"}));
+    let nothing = dap.request("evaluate", json!({"expression": "ttOrder.noSuchField"}));
     assert_eq!(nothing["success"], false);
     assert!(text(&nothing, "message").contains("no value"), "{nothing}");
 }
@@ -386,6 +405,8 @@ pub fn evaluate_refusals(dap: &mut Dap) {
         "\"text\"",
         "",
         "   ",
+        // The AVM gives no value for an index that is a name.
+        "aInt[iCount]",
     ];
     for expression in refused {
         let response = dap.request("evaluate", json!({"expression": expression}));
@@ -423,6 +444,11 @@ pub fn watch_bound(dap: &mut Dap) {
     // A name is still read after the limit.
     let name = dap.ok("evaluate", json!({"expression": "iCount"}));
     assert_eq!(text(&name, "result"), "1");
+    // So is a dataset, whose attributes have a budget of their own.
+    let scopes = scopes(dap, 1);
+    let datasets = variables(dap, reference_of(&scopes, "Datasets"));
+    let attributes = variables(dap, reference(&datasets[0]));
+    assert_eq!(text(named(&attributes, "NUM-BUFFERS"), "value"), "1");
 }
 
 /// Stopped in `sub2`, whose parameter is a table.
@@ -436,4 +462,129 @@ pub fn table_parameter(dap: &mut Dap) {
     let fields = variables(dap, reference(table));
     let names: Vec<String> = fields.iter().map(|field| text(field, "name")).collect();
     assert_eq!(names, ["ordNum", "ordName", "ordAmt"]);
+}
+
+/// Stopped at `values.p` line 37. What the adapter does not send, and why: the AVM reads a watch
+/// in the program, and the message names the reason.
+pub fn evaluate_not_sent(dap: &mut Dap) {
+    let cases = [
+        // A name that is not in the lists has no value, and a keyword or a class name used to
+        // take one of the watches that the AVM cannot remove.
+        ("DEFINE", "not a variable, parameter"),
+        ("Holder", "not a variable, parameter"),
+        ("sub1", "not a variable, parameter"),
+        ("noSuchName:Member", "not a variable, parameter"),
+        // A path that starts at a class loads the class and runs its static code.
+        ("Pkg.Stat:Prop", "static"),
+        ("a.b.c", "static"),
+        // A member of an object that the view has not shown as a variable may be a property or a
+        // method: the AVM runs a getter for a property, and does not say which it is.
+        ("oHolder:Describe", "variable of its class"),
+        ("oHolder:Memo", "variable of its class"),
+        ("THIS-OBJECT:Tag", "variable of its class"),
+        // A field of something that is not a buffer of the frame.
+        ("noBuffer.field", "not a buffer"),
+        // An index on something that is not an array.
+        ("iCount[1]", "not an array"),
+    ];
+    for (expression, reason) in cases {
+        for context in ["hover", "watch", "repl", "clipboard"] {
+            let response = dap.request(
+                "evaluate",
+                json!({"expression": expression, "context": context}),
+            );
+            assert_eq!(response["success"], false, "{expression:?} in {context}");
+            let message = text(&response, "message");
+            assert!(message.contains(reason), "{expression:?}: {message}");
+        }
+    }
+    // Many names that the lists do not show use no watch: the watches that the AVM cannot
+    // remove are still all free.
+    for index in 0..100 {
+        let response = dap.request("evaluate", json!({"expression": format!("Kw{index}-name")}));
+        assert_eq!(response["success"], false, "{response}");
+    }
+    let item = dap.ok("evaluate", json!({"expression": "aBig[7]"}));
+    assert_eq!(text(&item, "result"), "0");
+}
+
+/// Stopped at `getter.p` line 6. A hover or a watch never runs program code. The AVM runs the
+/// getter of a property each time it reads it (`watch`, `show watch`, `GET-CLASS-INFO`, and
+/// `list variables` in a method), and `Counted` counts the runs in `Runs`. The Variables view
+/// reads the object when the person opens it; nothing else may.
+pub fn a_hover_runs_no_getter(dap: &mut Dap) {
+    let scopes = scopes(dap, 1);
+    let locals = variables(dap, reference_of(&scopes, "Locals"));
+    let object = reference(named(&locals, "oCounted"));
+    // Opening the object lists its properties with their values: the getter runs once. The
+    // row of `Runs` comes before the row of `Hits`, so it shows the count from before.
+    let first = variables(dap, object);
+    assert_eq!(text(named(&first, "Runs"), "value"), "0");
+    assert_eq!(text(named(&first, "Hits"), "value"), "1");
+
+    // The property, a method and a name that the class does not have: none is sent, in any
+    // context, and each is a different one so that a watch that was sent could not be the same.
+    for expression in ["oCounted:Hits", "oCounted:Peek", "oCounted:Nothing"] {
+        for context in ["hover", "watch", "repl", "clipboard"] {
+            let response = dap.request(
+                "evaluate",
+                json!({"expression": expression, "context": context}),
+            );
+            assert_eq!(response["success"], false, "{expression} in {context}");
+            let message = text(&response, "message");
+            assert!(message.contains("variable of its class"), "{message}");
+        }
+    }
+    // A variable of the class is read, as often as the editor asks, and runs nothing.
+    for _ in 0..3 {
+        let runs = dap.ok(
+            "evaluate",
+            json!({"expression": "oCounted:Runs", "context": "hover"}),
+        );
+        assert_eq!(text(&runs, "result"), "1");
+        let plain = dap.ok("evaluate", json!({"expression": "oCounted:Plain"}));
+        assert_eq!(text(&plain, "result"), "\"plain\"");
+    }
+    // The count moved by the one run of the first opening, and by nothing else.
+    let second = variables(dap, object);
+    assert_eq!(text(named(&second, "Runs"), "value"), "1");
+    assert_eq!(text(named(&second, "Hits"), "value"), "2");
+}
+
+/// Stopped at `getter.p` line 6. A handle gives its attributes, and no method.
+pub fn a_handle_gives_no_method(dap: &mut Dap) {
+    for member in ["DELETE-ME", "GET-NEXT", "BUFFER-RELEASE", "NoSuchMember"] {
+        let response = dap.request(
+            "evaluate",
+            json!({"expression": format!("hProc:{member}"), "context": "hover"}),
+        );
+        assert_eq!(response["success"], false, "{member}");
+        assert!(
+            text(&response, "message").contains("not an attribute"),
+            "{response}"
+        );
+    }
+}
+
+/// Stopped in `Counted:Peek`, line 12. The AVM runs the getter of each property of the object
+/// when it lists the frame, so a stop reads the lists of a frame once and keeps them: a second
+/// `scopes` for the frame, or a hover over a name, does not list the frame again.
+pub fn a_method_frame_is_listed_once_for_each_stop(dap: &mut Dap) {
+    let first = scopes(dap, 1);
+    assert_eq!(scope_names(&first), ["Locals", "THIS-OBJECT"]);
+    let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "0");
+    assert_eq!(text(named(&members, "Hits"), "value"), "1");
+    // The same stop: the same lists, and hovers over the names read from them.
+    let again = scopes(dap, 1);
+    let members = variables(dap, reference_of(&again, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Hits"), "value"), "1");
+    assert_eq!(text(&evaluate(dap, "Hits"), "result"), "1");
+    assert_eq!(text(&evaluate(dap, "iSeen"), "result"), "0");
+    // The next stop lists the frame again, and the getter has run once more.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "1");
+    assert_eq!(text(named(&members, "Hits"), "value"), "2");
 }

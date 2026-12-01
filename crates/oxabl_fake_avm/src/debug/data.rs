@@ -3,6 +3,7 @@
 //! the AVM finds them in a frame: the locals of the unit, the members of `THIS-OBJECT`, then the
 //! variables of the program.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use super::declare::{Param, Var, Visibility};
@@ -17,6 +18,8 @@ pub struct Slot {
     pub extent: usize,
     pub visibility: Visibility,
     pub property: bool,
+    /// The slot of the same layer that the getter of this property counts its reads in.
+    pub counter: Option<usize>,
     pub values: Vec<Val>,
     /// The mode of a parameter.
     pub mode: Option<String>,
@@ -38,6 +41,7 @@ impl Slot {
             extent: var.extent,
             visibility: var.visibility,
             property: var.property,
+            counter: None,
             values: vec![initial_of(var); var.extent.max(1)],
             mode: None,
         }
@@ -51,6 +55,7 @@ impl Slot {
             extent: param.extent,
             visibility: Visibility::Public,
             property: false,
+            counter: None,
             values: vec![value.unwrap_or(default); param.extent.max(1)],
             mode: Some(param.mode.clone()),
         }
@@ -111,6 +116,10 @@ pub struct World {
     // The current record of a table, by source and table index.
     pub records: HashMap<(usize, usize), Vec<Val>>,
     pub watches: Vec<String>,
+    // The getters that the last answer ran: (object, layer, counter slot). `settle_getters`
+    // counts them once the answer is built, so a row that lists the counter shows the value
+    // from before the answer, as the AVM's rows do.
+    pub(super) getter_runs: RefCell<Vec<(usize, usize, usize)>>,
     next_object: u32,
 }
 
@@ -453,18 +462,60 @@ impl Machine {
         }
         let mut layers = Vec::new();
         for (name, at) in names.into_iter().rev() {
-            let slots = self.sources[at]
+            let vars: Vec<&Var> = self.sources[at]
                 .decls
                 .vars
                 .iter()
                 .filter(|var| var.unit == 0)
-                .map(Slot::from_var)
                 .collect();
+            let mut slots: Vec<Slot> = vars.iter().map(|var| Slot::from_var(var)).collect();
+            for (slot, var) in slots.iter_mut().zip(&vars) {
+                slot.counter = var.getter_counter.as_ref().and_then(|counter| {
+                    vars.iter()
+                        .position(|other| other.name.eq_ignore_ascii_case(counter))
+                });
+            }
             layers.push(Layer { class: name, slots });
         }
         let id = self.world.next_object_id();
         self.world.objects.push(Object { id, layers });
         Some(id)
+    }
+
+    /// Counts the getters that the answer just built ran.
+    pub fn settle_getters(&mut self) {
+        let runs: Vec<(usize, usize, usize)> =
+            self.world.getter_runs.borrow_mut().drain(..).collect();
+        for (object, layer, slot) in runs {
+            let value = self
+                .world
+                .objects
+                .get_mut(object)
+                .and_then(|object| object.layers.get_mut(layer))
+                .and_then(|layer| layer.slots.get_mut(slot))
+                .and_then(|slot| slot.values.first_mut());
+            if let Some(Val::Int(count)) = value {
+                *count += 1;
+            }
+        }
+    }
+
+    /// The value that reading a slot of a member gives: what the getter of a property returns
+    /// (the counter plus one, which the answer's end counts), and the stored value otherwise.
+    pub fn read_member(&self, object: usize, layer: usize, slot: usize) -> Option<Val> {
+        let entry = self.world.objects.get(object)?.layers.get(layer)?;
+        let slot = entry.slots.get(slot)?;
+        let Some(counter) = slot.counter else {
+            return slot.values.first().cloned();
+        };
+        let Some(Val::Int(count)) = entry.slots.get(counter)?.values.first() else {
+            return None;
+        };
+        self.world
+            .getter_runs
+            .borrow_mut()
+            .push((object, layer, counter));
+        Some(Val::Int(count + 1))
     }
 
     /// The class of the object with an id.

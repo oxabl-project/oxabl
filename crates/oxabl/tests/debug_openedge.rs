@@ -481,9 +481,13 @@ fn an_avm_that_exits_before_it_listens_fails_the_launch_at_once() {
 // The variables. The cases are those of `debug_variables_cli.rs`.
 
 fn variables_case(file: &str, line: u32, case: fn(&mut Dap)) {
+    program_case(cases::VALUES, file, line, case);
+}
+
+fn program_case(program: &str, file: &str, line: u32, case: fn(&mut Dap)) {
     let setup = Setup::new();
     let mut dap = Dap::spawn();
-    setup.stop_at(&mut dap, cases::VALUES, file, line);
+    setup.stop_at(&mut dap, program, file, line);
     case(&mut dap);
     dap.disconnect();
 }
@@ -571,6 +575,58 @@ fn evaluate_refuses_what_is_not_a_read() {
         cases::VALUES,
         cases::RUN_SUB1_LINE,
         cases::evaluate_refusals,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn what_is_not_a_read_of_the_frame_is_refused_with_its_reason() {
+    variables_case(
+        cases::VALUES,
+        cases::RUN_SUB1_LINE,
+        cases::evaluate_not_sent,
+    );
+}
+
+// A property with a getter that counts its runs: the AVM runs the getter at each read, so this
+// is what shows that a hover reads nothing that runs code.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hover_or_a_watch_never_runs_the_getter_of_a_property() {
+    program_case(
+        cases::GETTER,
+        cases::GETTER,
+        cases::GETTER_LINE,
+        cases::a_hover_runs_no_getter,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_handle_gives_its_attributes_and_no_method() {
+    program_case(
+        cases::GETTER,
+        cases::GETTER,
+        cases::GETTER_LINE,
+        |dap: &mut Dap| {
+            cases::a_handle_gives_no_method(dap);
+            // An attribute is read: these are the values of the persistent procedure.
+            let kind = cases::evaluate(dap, "hProc:TYPE");
+            assert_eq!(cases::text(&kind, "result"), "\"PROCEDURE\"");
+            let persistent = cases::evaluate(dap, "hProc:PERSISTENT");
+            assert_eq!(cases::text(&persistent, "result"), "yes");
+        },
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_method_frame_is_listed_once_for_each_stop() {
+    program_case(
+        cases::GETTER,
+        "Counted.cls",
+        cases::IN_PEEK_LINE,
+        cases::a_method_frame_is_listed_once_for_each_stop,
     );
 }
 

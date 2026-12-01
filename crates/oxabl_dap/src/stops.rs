@@ -56,20 +56,35 @@ fn frame_name(frame: &StackFrame) -> String {
     }
 }
 
+// The rows that the editor sees, each with its AVM index: the position from the newest, which is
+// what the AVM's `up` and `down` count. A row of the wrapper is left out wherever it is, and the
+// indexes of the others keep the place that they have in the whole stack.
+fn visible<'a>(
+    rows: &'a [StackFrame],
+    wrapper: Option<&'a str>,
+) -> impl Iterator<Item = (usize, &'a StackFrame)> {
+    rows.iter().rev().enumerate().filter(move |(_, row)| {
+        !is_wrapper(&row.source_file, wrapper) && !is_wrapper(&row.unit, wrapper)
+    })
+}
+
+/// The AVM indexes (newest is 0) of the frames that `frames` shows, in its order: the frame with
+/// id `n` is the AVM frame at position `n - 1` of this list.
+#[must_use]
+pub fn visible_indexes(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<usize> {
+    visible(rows, wrapper).map(|(index, _)| index).collect()
+}
+
 /// The frames of a `stackTrace` response, the current one first, with the wrapper left out. The
 /// editor gets the file and the line of the source (the include file inside an include), never
 /// the line of the expanded listing.
 #[must_use]
 pub fn frames(rows: &[StackFrame], wrapper: Option<&str>) -> Vec<Value> {
-    let visible = rows
-        .iter()
-        .rev()
-        .filter(|row| !is_wrapper(&row.source_file, wrapper) && !is_wrapper(&row.unit, wrapper));
-    visible
+    visible(rows, wrapper)
         .enumerate()
-        .map(|(index, row)| {
+        .map(|(position, (_, row))| {
             let mut frame = json!({
-                "id": index + 1,
+                "id": position + 1,
                 "name": frame_name(row),
                 // The AVM says line 0 before the first statement.
                 "line": row.source_line.max(1),
@@ -156,6 +171,35 @@ mod tests {
         assert_eq!(frames[0]["id"], 1);
         assert_eq!(frames[1]["name"], "a.p");
         assert_eq!(frames[1]["source"]["path"], "/w/a.p");
+    }
+
+    #[test]
+    fn a_frame_id_maps_to_its_avm_index_whatever_the_place_of_the_wrapper() {
+        let wrapper = Some("oxabl_debug_wrapper.p");
+        let wrapper_row = |current| {
+            row(
+                current,
+                "/w/oxabl_debug_wrapper.p",
+                "/w/oxabl_debug_wrapper.p",
+                "*NO_LABEL*",
+                5,
+            )
+        };
+        // The wrapper as the oldest row: the ids 1 and 2 are the AVM frames 0 and 1.
+        let oldest = vec![
+            wrapper_row(false),
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            row(true, "/w/Kid.cls", "Kid", "Greet", 14),
+        ];
+        assert_eq!(visible_indexes(&oldest, wrapper), [0, 1]);
+        // The wrapper between two frames: the id 2 is the AVM frame 2, not 1.
+        let between = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            wrapper_row(false),
+            row(true, "/w/Kid.cls", "Kid", "Greet", 14),
+        ];
+        assert_eq!(visible_indexes(&between, wrapper), [0, 2]);
+        assert_eq!(frames(&between, wrapper).len(), 2);
     }
 
     #[test]

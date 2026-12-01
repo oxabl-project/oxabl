@@ -31,6 +31,11 @@ pub struct Var {
     pub initial: Option<String>,
     pub visibility: Visibility,
     pub property: bool,
+    /// The variable that the getter of a property counts its reads in: the property has
+    /// `GET(): n = n + 1. RETURN n. END GET.`, and every read of it runs that block. The AVM
+    /// runs a getter whenever a debugger reads the property, and a test reads the counter to
+    /// show that a hover does not.
+    pub getter_counter: Option<String>,
     pub unit: usize,
 }
 
@@ -132,6 +137,26 @@ fn visibility_of(words: &[String]) -> Visibility {
     Visibility::Public
 }
 
+// `GET(): n = n + 1` in the words of a property: the name of the counter.
+fn getter_counter(words: &[String]) -> Option<String> {
+    let get = find(words, "GET")?;
+    if words.get(get + 1).map(String::as_str) != Some("(") {
+        return None;
+    }
+    let colon = words[get..].iter().position(|word| word == ":")? + get;
+    match &words[colon + 1..] {
+        [target, equals, source, plus, one, ..]
+            if equals == "="
+                && plus == "+"
+                && one == "1"
+                && target.eq_ignore_ascii_case(source) =>
+        {
+            Some(target.clone())
+        }
+        _ => None,
+    }
+}
+
 fn parse_var(words: &[String], unit: usize) -> Option<Var> {
     let kind = find(words, "VARIABLE").or_else(|| find(words, "PROPERTY"))?;
     let name = words.get(kind + 1)?.clone();
@@ -153,6 +178,7 @@ fn parse_var(words: &[String], unit: usize) -> Option<Var> {
         initial,
         visibility: visibility_of(words),
         property: words[kind].eq_ignore_ascii_case("PROPERTY"),
+        getter_counter: getter_counter(words),
         unit,
     })
 }
@@ -338,7 +364,10 @@ mod tests {
             "DEFINE PRIVATE VARIABLE cText AS CHARACTER NO-UNDO INITIAL \"x\".",
             "DEFINE PUBLIC PROPERTY Memo AS CHARACTER NO-UNDO GET.",
             "DEFINE VARIABLE oKid AS Child NO-UNDO.",
+            "DEFINE PUBLIC PROPERTY Hits AS INTEGER NO-UNDO GET(): Runs = Runs + 1.",
         ]);
+        assert_eq!(decls.vars[4].getter_counter.as_deref(), Some("Runs"));
+        assert_eq!(decls.vars[2].getter_counter, None);
         assert_eq!(decls.vars[0].ty, "INTEGER");
         assert_eq!(decls.vars[0].extent, 3);
         assert_eq!(decls.vars[1].visibility, Visibility::Private);

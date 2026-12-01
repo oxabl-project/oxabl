@@ -10,8 +10,9 @@ use std::fs;
 
 use common::dap::{Dap, Project};
 use common::variable_cases::{
-    self as cases, AFTER_COUNT_LINE, IN_DESCRIBE_LINE, IN_SUB1_LINE, IN_SUB2_LINE, RUN_SUB1_LINE,
-    VALUES, named, reference_of, scopes, text, variables,
+    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
+    IN_SUB1_LINE, IN_SUB2_LINE, RUN_SUB1_LINE, VALUES, named, reference_of, scopes, text,
+    variables,
 };
 use serde_json::{Value, json};
 
@@ -38,6 +39,20 @@ fn session_at(line: u32) -> (Dap, Project) {
     launch(&mut dap, &project, VALUES);
     stop_at(&mut dap, &project, VALUES, line);
     (dap, project)
+}
+
+/// A session of `getter.p` that logs the commands that the fake AVM gets, stopped at `line`.
+fn logged_getter_session(line: u32) -> (Dap, Project, String) {
+    let project = Project::new();
+    let log = project.path("commands.log");
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let mut arguments = project.launch_arguments(GETTER);
+    arguments["env"] = json!({"OXABL_FAKE_AVM_COMMAND_LOG": log});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    stop_at(&mut dap, &project, GETTER, line);
+    (dap, project, log)
 }
 
 /// A session that logs the commands that the fake AVM gets, stopped at `values.p` line 37.
@@ -144,6 +159,68 @@ fn evaluate_refuses_what_is_not_a_read_and_never_sends_it_to_the_avm() {
 }
 
 #[test]
+fn what_is_not_a_read_of_the_frame_is_refused_with_its_reason_and_never_sent() {
+    let (mut dap, _project, log) = logged_session();
+    cases::evaluate_not_sent(&mut dap);
+    // The only watch that the AVM got is the last one, `aBig[7]`.
+    let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
+    let watches: Vec<&str> = sent
+        .lines()
+        .filter(|line| line.starts_with("watch"))
+        .collect();
+    assert_eq!(watches, ["watch aBig[7]"], "{sent}");
+    dap.disconnect();
+}
+
+#[test]
+fn a_hover_or_a_watch_never_runs_the_getter_of_a_property() {
+    let (mut dap, _project, log) = logged_getter_session(GETTER_LINE);
+    cases::a_hover_runs_no_getter(&mut dap);
+    // The AVM was asked only about the variables of the class that the view had shown.
+    let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
+    let watches: Vec<&str> = sent
+        .lines()
+        .filter(|line| line.starts_with("watch"))
+        .collect();
+    assert_eq!(
+        watches,
+        ["watch oCounted:Runs", "watch oCounted:Plain"],
+        "{sent}"
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_handle_gives_its_attributes_and_no_method() {
+    let (mut dap, _project, log) = logged_getter_session(GETTER_LINE);
+    cases::a_handle_gives_no_method(&mut dap);
+    assert!(
+        !fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("watch"),
+        "no member of the handle was sent"
+    );
+    // An attribute is sent.
+    dap.request(
+        "evaluate",
+        json!({"expression": "hProc:TYPE", "context": "hover"}),
+    );
+    let sent = fs::read_to_string(&log).expect("the fake logs the commands it gets");
+    assert!(sent.contains("watch hProc:TYPE"), "{sent}");
+    dap.disconnect();
+}
+
+#[test]
+fn a_method_frame_is_listed_once_for_each_stop() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, GETTER);
+    stop_at(&mut dap, &project, "Counted.cls", IN_PEEK_LINE);
+    cases::a_method_frame_is_listed_once_for_each_stop(&mut dap);
+    dap.disconnect();
+}
+
+#[test]
 fn a_hover_over_a_name_needs_no_watch_and_the_watches_are_bounded() {
     let (mut dap, _project, log) = logged_session();
     for _ in 0..3 {
@@ -180,6 +257,11 @@ fn a_reference_ends_when_the_program_runs_and_a_new_stop_shows_new_values() {
     let scopes_after = scopes(&mut dap, 1);
     let after = variables(&mut dap, reference_of(&scopes_after, "Locals"));
     assert_eq!(text(named(&after, "iCount"), "value"), "2");
+    // The new stop has handed out references of its own, so the old one must not name one of
+    // them: it still fails, and the new one works.
+    let late = dap.request("variables", json!({"variablesReference": locals}));
+    assert_eq!(late["success"], false, "{late}");
+    assert!(text(&late, "message").contains("not valid"), "{late}");
     dap.disconnect();
 }
 
@@ -202,9 +284,15 @@ fn a_question_while_the_program_runs_or_about_a_frame_that_is_not_there_fails() 
     dap.disconnect();
 
     let (mut dap, _project) = session_at(RUN_SUB1_LINE);
-    for frame_id in [0, 99] {
+    // The stack has the wrapper below the program, which the editor does not see: its place is no
+    // frame id, and a request for it must not read the wrapper's variables.
+    for frame_id in [0, 2, 99] {
         let response = dap.request("scopes", json!({"frameId": frame_id}));
         assert_eq!(response["success"], false, "{frame_id}");
+        assert!(
+            text(&response, "message").contains("not a frame of this stop"),
+            "{response}"
+        );
     }
     // The session is still in step after the refusals.
     assert!(!scopes(&mut dap, 1).is_empty());
@@ -233,5 +321,62 @@ fn a_long_value_is_cut_whole_through_the_row_wrapping_of_the_avm() {
     assert_eq!(shown.chars().count(), 1000 + 1, "the cut and its sign");
     assert!(shown.starts_with("\"éé") && shown.ends_with('…'));
     assert_eq!(text(named(&locals, "cEmpty"), "value"), "\"\"");
+    dap.disconnect();
+}
+
+// Three visible frames: the procedure `p2` (frame 1), `p1` (frame 2) and the main block. The last
+// line makes the fake AVM refuse some of the moves that select a frame.
+fn deep_program(project: &Project, fault: &str) {
+    fs::write(
+        project.path("deep.p"),
+        format!(
+            "DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\nPROCEDURE p2:\n    DEFINE VARIABLE iTwo AS INTEGER NO-UNDO.\n    iTwo = 2.\nEND PROCEDURE.\nPROCEDURE p1:\n    DEFINE VARIABLE iMid AS INTEGER NO-UNDO.\n    iMid = 1.\n    RUN p2.\nEND PROCEDURE.\niOne = 1.\nRUN p1.\n// {fault}\n"
+        ),
+    )
+    .expect("a program");
+}
+
+fn local_names(dap: &mut Dap, frame_id: u64) -> Vec<String> {
+    let scopes = scopes(dap, frame_id);
+    variables(dap, reference_of(&scopes, "Locals"))
+        .iter()
+        .map(|variable| text(variable, "name"))
+        .collect()
+}
+
+#[test]
+fn a_move_that_fails_half_way_is_undone_and_every_frame_still_reads_its_own_variables() {
+    let project = Project::new();
+    deep_program(&project, "FAKE-REFUSE-MOVE:2");
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "deep.p");
+    stop_at(&mut dap, &project, "deep.p", 4);
+    assert_eq!(dap.frames().len(), 3);
+    // Frame 3 is two moves up. The AVM refuses the second one, after the first has moved.
+    let refused = dap.request("scopes", json!({"frameId": 3}));
+    assert_eq!(refused["success"], false, "{refused}");
+    // The selection went back: frame 1 is the newest frame, and frame 2 is its caller.
+    assert_eq!(local_names(&mut dap, 1), ["iTwo", "iOne"]);
+    assert_eq!(local_names(&mut dap, 2), ["iMid", "iOne"]);
+    // So is the next step.
+    assert_eq!(dap.step("next")["reason"], "step");
+    assert_eq!(dap.frames()[0].0, "p2");
+    dap.disconnect();
+}
+
+#[test]
+fn a_session_that_cannot_select_the_newest_frame_again_ends() {
+    let project = Project::new();
+    deep_program(&project, "FAKE-REFUSE-MOVES-FROM:2");
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "deep.p");
+    stop_at(&mut dap, &project, "deep.p", 4);
+    // The second move is refused and so is the move back: the AVM stays on the caller, and the
+    // answers of frame 1 would be those of another frame.
+    let refused = dap.request("scopes", json!({"frameId": 3}));
+    assert_eq!(refused["success"], false, "{refused}");
+    dap.event("terminated");
+    let next = dap.request("scopes", json!({"frameId": 1}));
+    assert_eq!(next["success"], false, "{next}");
     dap.disconnect();
 }

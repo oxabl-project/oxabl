@@ -26,23 +26,38 @@ fn value_text(machine: &Machine, value: &Val) -> String {
     }
 }
 
-// An array or an object is read-only in the frames, a scalar is not.
+// An array, an object and a property with a getter only are read-only in the frames, a scalar
+// is not.
 fn access_of(slot: &Slot) -> &'static str {
-    if slot.extent > 0 || holds_object(&slot.ty) {
+    if slot.extent > 0 || holds_object(&slot.ty) || slot.counter.is_some() {
         "R"
     } else {
         "RW"
     }
 }
 
-fn shown_value(machine: &Machine, slot: &Slot) -> String {
+/// Where a member lives: its object, its layer and its place in the layer. Reading a member that
+/// has a getter runs it.
+#[derive(Clone, Copy)]
+struct Owner {
+    object: usize,
+    layer: usize,
+    slot: usize,
+}
+
+fn shown_value(machine: &Machine, slot: &Slot, owner: Option<Owner>) -> String {
     if slot.extent > 0 {
         return format!("[{}]", slot.extent);
+    }
+    if let Some(owner) = owner
+        && let Some(value) = machine.read_member(owner.object, owner.layer, owner.slot)
+    {
+        return value_text(machine, &value);
     }
     value_text(machine, slot.values.first().unwrap_or(&Val::Unknown))
 }
 
-fn variable_row(machine: &Machine, slot: &Slot) -> String {
+fn variable_row(machine: &Machine, slot: &Slot, owner: Option<Owner>) -> String {
     let (ty, class) = if is_class_type(&slot.ty) {
         (OBJECT_CLASS, slot.ty.as_str())
     } else {
@@ -54,21 +69,26 @@ fn variable_row(machine: &Machine, slot: &Slot) -> String {
         if slot.property { "P" } else { "V" },
         slot.extent,
         access_of(slot),
-        shown_value(machine, slot)
+        shown_value(machine, slot, owner)
     )
 }
 
 // The members of the object of a frame that its code can see: the members of its own class and
 // the members of its bases that are not private.
-fn visible_members<'a>(machine: &'a Machine, id: u32, own_class: &str) -> Vec<&'a Slot> {
-    let Some(at) = machine.world.object_index(id) else {
+fn visible_members<'a>(machine: &'a Machine, id: u32, own_class: &str) -> Vec<(Owner, &'a Slot)> {
+    let Some(object) = machine.world.object_index(id) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for layer in &machine.world.objects[at].layers {
-        for slot in &layer.slots {
-            if slot.visibility != Visibility::Private || layer.class == own_class {
-                out.push(slot);
+    for (layer, entry) in machine.world.objects[object].layers.iter().enumerate() {
+        for (index, slot) in entry.slots.iter().enumerate() {
+            if slot.visibility != Visibility::Private || entry.class == own_class {
+                let owner = Owner {
+                    object,
+                    layer,
+                    slot: index,
+                };
+                out.push((owner, slot));
             }
         }
     }
@@ -90,15 +110,15 @@ pub fn list_variables(machine: &Machine, ctx: Option<usize>) -> String {
         return reply("MSG_VARIABLES", &rows);
     };
     for slot in frame.locals.iter().filter(|slot| slot.mode.is_none()) {
-        rows.push_str(&variable_row(machine, slot));
+        rows.push_str(&variable_row(machine, slot, None));
     }
     if let Some(id) = frame.this {
         for name in ["Next-Sibling", "Prev-Sibling"] {
             rows.push_str(&format!("{name};{OBJECT_CLASS};{OBJECT_CLASS};P;0;R;?;\n"));
         }
         let own = class_of_source(machine, ctx);
-        for slot in visible_members(machine, id, &own) {
-            rows.push_str(&variable_row(machine, slot));
+        for (owner, slot) in visible_members(machine, id, &own) {
+            rows.push_str(&variable_row(machine, slot, Some(owner)));
         }
     } else if machine.sources[frame.source].class_name.is_none() {
         for slot in machine
@@ -108,7 +128,7 @@ pub fn list_variables(machine: &Machine, ctx: Option<usize>) -> String {
             .into_iter()
             .flatten()
         {
-            rows.push_str(&variable_row(machine, slot));
+            rows.push_str(&variable_row(machine, slot, None));
         }
     }
     reply("MSG_VARIABLES", &rows)
@@ -133,7 +153,7 @@ pub fn list_parameters(machine: &Machine, ctx: Option<usize>) -> String {
             slot.name,
             slot.extent,
             access_of(slot),
-            shown_value(machine, slot)
+            shown_value(machine, slot, None)
         ));
     }
     reply("MSG_PARAMETERS", &rows)
@@ -229,7 +249,7 @@ pub fn get_array(machine: &Machine, ctx: Option<usize>, expression: &str) -> Str
     wrap_rows(&format!("MSG_ARRAY;{expression};\n{rows}\0"))
 }
 
-fn member_row(machine: &Machine, slot: &Slot) -> String {
+fn member_row(machine: &Machine, slot: &Slot, owner: Owner) -> String {
     format!(
         "{};{};{};{};{};{};",
         if slot.property { "P" } else { "V" },
@@ -237,7 +257,7 @@ fn member_row(machine: &Machine, slot: &Slot) -> String {
         slot.ty,
         slot.visibility.code(),
         access_of(slot),
-        shown_value(machine, slot)
+        shown_value(machine, slot, Some(owner))
     )
 }
 
@@ -307,21 +327,32 @@ pub fn get_class_info(
 
 // The members that a class declares: properties and variables, by access code.
 fn members_of(machine: &Machine, id: u32, class: &str) -> String {
-    let Some(at) = machine.world.object_index(id) else {
+    let Some(object) = machine.world.object_index(id) else {
         return String::new();
     };
-    let Some(layer) = machine.world.objects[at]
+    let Some(layer) = machine.world.objects[object]
         .layers
         .iter()
-        .find(|layer| layer.class == class)
+        .position(|layer| layer.class == class)
     else {
         return String::new();
     };
-    let mut slots: Vec<&Slot> = layer.slots.iter().collect();
-    slots.sort_by_key(|slot| slot.visibility.code());
+    let mut slots: Vec<(usize, &Slot)> = machine.world.objects[object].layers[layer]
+        .slots
+        .iter()
+        .enumerate()
+        .collect();
+    slots.sort_by_key(|(_, slot)| slot.visibility.code());
     slots
         .into_iter()
-        .map(|slot| member_row(machine, slot))
+        .map(|(slot, entry)| {
+            let owner = Owner {
+                object,
+                layer,
+                slot,
+            };
+            member_row(machine, entry, owner)
+        })
         .collect()
 }
 
@@ -339,7 +370,19 @@ fn watched(
     let Some((loc, elem)) = machine.locate(expression, ctx) else {
         return unknown;
     };
-    let Some(value) = machine.read(loc, elem) else {
+    // Reading a property runs its getter, as the AVM's `watch` does.
+    let value = match loc {
+        Loc::Member {
+            object,
+            layer,
+            slot,
+        } => machine
+            .read_member(object, layer, slot)
+            .filter(|_| elem == 0),
+        _ => None,
+    }
+    .or_else(|| machine.read(loc, elem));
+    let Some(value) = value else {
         return unknown;
     };
     let ty = match loc {
@@ -347,7 +390,12 @@ fn watched(
         other => machine.slot(other).map(|slot| slot.ty.clone()),
     };
     let ty = ty.unwrap_or_else(|| "UNKNOWN".to_string());
-    (ty, "RW", value_text(machine, &value))
+    // A property that has a getter only is read-only.
+    let access = match machine.slot(loc) {
+        Some(slot) if slot.counter.is_some() => "R",
+        _ => "RW",
+    };
+    (ty, access, value_text(machine, &value))
 }
 
 fn field_type(machine: &Machine, ctx: usize, expression: &str) -> Option<String> {

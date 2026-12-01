@@ -58,6 +58,19 @@ struct Avm {
     // The frame that the questions are about, counted from the newest. `up` and `down` move it,
     // and every stop starts at 0.
     selected: usize,
+    // The moves that `up` and `down` were asked for, and the moves that the program's text says
+    // to refuse: `FAKE-REFUSE-MOVE:<n>` refuses the n-th move only, `FAKE-REFUSE-MOVES-FROM:<n>`
+    // the n-th and every one after it. A refused move answers as a move past the end does.
+    moves: u32,
+    refuse_move: Option<u32>,
+    refuse_moves_from: Option<u32>,
+}
+
+// The number after a marker in the text of the program.
+fn marker_number(text: &str, marker: &str) -> Option<u32> {
+    let rest = &text[text.find(marker)? + marker.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 pub fn serve(config: Config) -> Result<(), String> {
@@ -71,6 +84,7 @@ pub fn serve(config: Config) -> Result<(), String> {
     let (wire, _) = listener.accept().map_err(|e| e.to_string())?;
     let (commands, _) = listener.accept().map_err(|e| e.to_string())?;
     let machine = Machine::start(&program_to_run(&config), config.propath.clone())?;
+    let text = std::fs::read_to_string(&config.target).unwrap_or_default();
     let (sender, inputs) = sync_channel(INPUT_QUEUE);
     spawn_key_reader(sender.clone());
     spawn_command_reader(commands, sender);
@@ -83,6 +97,9 @@ pub fn serve(config: Config) -> Result<(), String> {
         wrapper: config.wrapper,
         interrupt: false,
         selected: 0,
+        moves: 0,
+        refuse_move: marker_number(&text, "FAKE-REFUSE-MOVE:"),
+        refuse_moves_from: marker_number(&text, "FAKE-REFUSE-MOVES-FROM:"),
     };
     let result = avm.run();
     // The sockets are shut down, not only dropped: the peer sees the end at once.
@@ -381,6 +398,8 @@ impl Avm {
             _ => return Ok(false),
         };
         self.send(&answer)?;
+        // The getters that the answer ran count now, after the rows that listed their counters.
+        self.machine.settle_getters();
         Ok(true)
     }
 
@@ -388,6 +407,18 @@ impl Avm {
     // of the stack.
     fn move_frame(&mut self, up: bool) -> Result<(), String> {
         let total = self.machine.stack.len() + 1;
+        self.moves += 1;
+        let refused = self.refuse_move == Some(self.moves)
+            || self
+                .refuse_moves_from
+                .is_some_and(|from| self.moves >= from);
+        if refused {
+            return self.send(if up {
+                "MSG_STATUS;\nAlready at the top call level. (3070)\n\0"
+            } else {
+                "MSG_STATUS;\nAlready at the bottom call level. (3067)\n\0"
+            });
+        }
         match (up, self.selected) {
             (true, at) if at + 1 >= total => {
                 self.send("MSG_STATUS;\nAlready at the top call level. (3070)\n\0")

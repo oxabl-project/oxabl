@@ -7,8 +7,9 @@ use oxabl_debug::{
 };
 use serde_json::{Value as Json, json};
 
+use super::EXPRESSION_CHARS_MAX;
 use super::Handles;
-use super::format::{array_len, display, is_primitive, object_class};
+use super::format::{array_len, cut, display, is_primitive, object_class};
 
 /// The type of the items of an array.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,11 +220,24 @@ impl Item {
         item
     }
 
+    // The longest text that a question about this item would send to the AVM.
+    fn expand_chars(&self) -> usize {
+        let chars = |text: &str| text.chars().count();
+        match &self.expand {
+            Expand::None => 0,
+            Expand::Buffer(name) | Expand::Dataset(name) => chars(name),
+            Expand::Array { expr, .. } | Expand::Object { expr, .. } => chars(expr),
+        }
+    }
+
     /// The JSON of a `variables` response. An item that expands gets a reference in `handles`,
-    /// unless the table is full: then it shows with reference 0 and cannot be opened.
+    /// unless the table is full or a name is too long to send: then it shows with reference 0
+    /// and cannot be opened. Every text that the AVM gave is cut at the bound of a value, and an
+    /// expression longer than `evaluate` takes is not offered as `evaluateName`.
     pub fn to_json(&self, handles: &mut Handles, frame: usize) -> Json {
         let reference = match self.expand {
             Expand::None => 0,
+            _ if self.expand_chars() > EXPRESSION_CHARS_MAX => 0,
             _ => handles.lazy(frame, self.expand.clone()),
         };
         let mut hint = json!({"kind": self.kind});
@@ -238,13 +252,13 @@ impl Item {
             });
         }
         let mut out = json!({
-            "name": self.name,
-            "value": self.value,
-            "type": self.type_text,
+            "name": cut(&self.name),
+            "value": cut(&self.value),
+            "type": cut(&self.type_text),
             "variablesReference": reference,
             "presentationHint": hint,
         });
-        if !self.expr.is_empty() {
+        if !self.expr.is_empty() && self.expr.chars().count() <= EXPRESSION_CHARS_MAX {
             out["evaluateName"] = json!(self.expr);
         }
         if let Expand::Array { extent, .. } = &self.expand {
@@ -494,6 +508,36 @@ mod tests {
                 expr: "oHolder:Inner".into(),
                 depth: 0
             }
+        );
+    }
+
+    #[test]
+    fn every_text_that_the_avm_gave_is_cut_in_the_json() {
+        let long = "n".repeat(5000);
+        let member = ClassMember {
+            kind: MemberKind::Variable,
+            name: long.clone(),
+            type_name: "T".repeat(5000),
+            visibility: Visibility::Public,
+            access: Access::ReadWrite,
+            value: Value::Bare(format!("1002  (Class {})", "C".repeat(5000))),
+        };
+        let item = Item::from_member(&member, "oHolder");
+        let mut handles = Handles::default();
+        let json = item.to_json(&mut handles, 0);
+        for key in ["name", "value", "type"] {
+            let text = json[key].as_str().unwrap_or("");
+            assert_eq!(text.chars().count(), 1000 + 1, "{key}");
+        }
+        // The name is too long to send back to the AVM: no evaluate name, and the value does not
+        // open.
+        assert!(json.get("evaluateName").is_none());
+        assert_eq!(json["variablesReference"], 0);
+        assert!(handles.is_empty());
+        let plain = Item::named("error", &long, Expand::None).to_json(&mut handles, 0);
+        assert_eq!(
+            plain["value"].as_str().map(|v| v.chars().count()),
+            Some(1001)
         );
     }
 }

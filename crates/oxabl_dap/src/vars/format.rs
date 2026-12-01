@@ -35,7 +35,7 @@ pub fn display(value: &Value) -> String {
             }
         }
         Value::Bare(text) | Value::Counted(text) => match object_of(text) {
-            Some((id, class)) => format!("{class} (id {id})"),
+            Some((id, class)) => cut(&format!("{class} (id {id})")),
             None => cut(text),
         },
     }
@@ -142,6 +142,12 @@ mod tests {
         assert_eq!(shown.chars().count(), VALUE_CHARS_MAX + 1);
         assert!(shown.ends_with('…'));
         assert_eq!(cut("short"), "short");
+    }
+
+    #[test]
+    fn an_object_value_with_a_long_class_name_is_cut() {
+        let value = Value::Bare(format!("1002  (Class {})", "C".repeat(5000)));
+        assert_eq!(display(&value).chars().count(), VALUE_CHARS_MAX + 1);
     }
 
     #[test]

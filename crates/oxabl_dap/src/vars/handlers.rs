@@ -2,44 +2,32 @@
 
 use std::io::Write;
 
-use oxabl_debug::{Client, SessionError, State, TcpLink};
+use oxabl_debug::{SessionError, State};
 use serde_json::{Value, json};
 
 use super::item::{Expand, Item};
-use super::read::{self, Children, Scopes};
+use super::read::{self, Children, Plan, Scopes};
 use super::{Handles, Node, PAGE_MAX, expr};
 use crate::adapter::Adapter;
 use crate::args::{self, EvaluateArguments, ScopesArguments, VariablesArguments};
 use crate::session::Session;
+use crate::stops;
 
 const NOT_STOPPED: &str = "the program is running";
 
-// The DAP frame ids are the positions in the stack that the last `stackTrace` gave, from 1 for
-// the newest, with the wrapper left out: the oldest row, so the counts from the newest agree
-// with the AVM's.
-fn frame_index(frame_id: i64) -> Result<usize, String> {
-    frame_id
-        .checked_sub(1)
-        .and_then(|index| usize::try_from(index).ok())
-        .ok_or_else(|| format!("{frame_id} is not a frame id"))
-}
-
-// Runs a question about a frame: selects the frame, asks, and selects the newest frame again, so
-// that the AVM is as the stop left it. The newest frame needs no move.
-fn at_frame<T>(
-    client: &mut Client<TcpLink>,
-    frame: usize,
-    ask: impl FnOnce(&mut Client<TcpLink>) -> Result<T, SessionError>,
-) -> Result<T, SessionError> {
-    if frame == 0 {
-        return ask(client);
+// Reads the lists of a frame, once for each stop: the scopes and `evaluate` both need them, and
+// the AVM runs the getter of each property of the object of a frame when it lists the frame.
+// The members that the lists show as variables are the first that `evaluate` may read.
+fn ensure_frame(session: &mut Session, frame: usize) -> Result<(), SessionError> {
+    if session.vars.frame(frame).is_some() {
+        return Ok(());
     }
-    client.select_frame(frame)?;
-    let answer = ask(client);
-    let restored = client.select_frame(0);
-    let value = answer?;
-    restored?;
-    Ok(value)
+    let data = read::at_frame(&mut session.client, frame, read::fetch_frame)?;
+    for path in data.this_object_data_members() {
+        session.vars.note_data_member(frame, &path);
+    }
+    session.vars.keep_frame(frame, data);
+    Ok(())
 }
 
 // A scope with its items, or nothing for an empty list.
@@ -100,11 +88,13 @@ fn scopes_json(handles: &mut Handles, frame: usize, data: Scopes) -> Vec<Value> 
 }
 
 // The window that a `variables` request asks for: where it starts, how many, and whether the
-// client asked for a count (then the response has no marker for the variables left out).
+// response says that it left variables out. A client that asks for a count within the bound
+// knows what it asked for and gets no marker. A client that asks for no count, or for more than
+// the bound, would believe that it has all of them, so it gets the marker.
 struct Window {
     start: usize,
     limit: usize,
-    bounded_by_client: bool,
+    marks_the_rest: bool,
 }
 
 impl Window {
@@ -119,7 +109,7 @@ impl Window {
                 .and_then(|start| usize::try_from(start).ok())
                 .unwrap_or(0),
             limit: asked.map_or(PAGE_MAX, |count| count.min(PAGE_MAX)),
-            bounded_by_client: asked.is_some(),
+            marks_the_rest: asked.is_none_or(|count| count > PAGE_MAX),
         }
     }
 }
@@ -142,15 +132,51 @@ fn require_stopped(session: &Session) -> Result<(), String> {
 }
 
 impl<W: Write> Adapter<W> {
-    pub fn scopes(&mut self, arguments: &Value) -> Result<Value, String> {
-        let arguments: ScopesArguments = args::read(arguments)?;
-        let frame = frame_index(arguments.frame_id)?;
+    // The AVM index (newest is 0) of the frame that `stackTrace` showed with this id. The ids are
+    // positions in the list of the visible frames, so a frame that the editor never sees (the
+    // wrapper) cannot be named, wherever it is in the stack.
+    fn frame_of(&mut self, frame_id: i64) -> Result<usize, String> {
         let session = self.session()?;
         require_stopped(session)?;
-        match at_frame(&mut session.client, frame, read::fetch_scopes) {
-            Ok(data) => Ok(json!({"scopes": scopes_json(&mut session.vars, frame, data)})),
-            Err(error) => Err(self.fail(error)),
+        if session.vars.visible_frames().is_none() {
+            let rows = match session.client.stack() {
+                Ok(rows) => rows,
+                Err(error) => return Err(self.fail(error)),
+            };
+            let Ok(session) = self.session() else {
+                return Err("the session has ended".to_string());
+            };
+            let wrapper = session.wrapper.clone();
+            session
+                .vars
+                .keep_visible_frames(stops::visible_indexes(&rows, wrapper.as_deref()));
         }
+        let Ok(session) = self.session() else {
+            return Err("the session has ended".to_string());
+        };
+        frame_id
+            .checked_sub(1)
+            .and_then(|position| usize::try_from(position).ok())
+            .and_then(|position| session.vars.visible_frames()?.get(position).copied())
+            .ok_or_else(|| format!("{frame_id} is not a frame of this stop"))
+    }
+
+    pub fn scopes(&mut self, arguments: &Value) -> Result<Value, String> {
+        let arguments: ScopesArguments = args::read(arguments)?;
+        let frame = self.frame_of(arguments.frame_id)?;
+        let session = self.session()?;
+        if let Err(error) = ensure_frame(session, frame) {
+            return Err(self.fail(error));
+        }
+        let Ok(session) = self.session() else {
+            return Err("the session has ended".to_string());
+        };
+        let data = session
+            .vars
+            .frame(frame)
+            .map(read::FrameData::scopes)
+            .ok_or("the frame was not read")?;
+        Ok(json!({"scopes": scopes_json(&mut session.vars, frame, data)}))
     }
 
     pub fn variables(&mut self, arguments: &Value) -> Result<Value, String> {
@@ -180,11 +206,16 @@ impl<W: Write> Adapter<W> {
                 }
                 let asked = (window.start, window.limit);
                 let watches = &mut session.watches;
-                let answer = at_frame(&mut session.client, frame, |client| {
+                let answer = read::at_frame(&mut session.client, frame, |client| {
                     read::children(client, watches, &expand, asked)
                 });
                 match answer {
-                    Ok(children) => (frame, children),
+                    Ok(children) => {
+                        for path in &children.data_members {
+                            session.vars.note_data_member(frame, path);
+                        }
+                        (frame, children)
+                    }
                     Err(error) => return Err(self.fail(error)),
                 }
             }
@@ -198,21 +229,35 @@ impl<W: Write> Adapter<W> {
     pub fn evaluate(&mut self, arguments: &Value) -> Result<Value, String> {
         let arguments: EvaluateArguments = args::read(arguments)?;
         let expression = expr::validate(&arguments.expression)?;
-        let frame = arguments
-            .frame_id
-            .map(frame_index)
-            .transpose()?
-            .unwrap_or(0);
+        let frame = match arguments.frame_id {
+            Some(frame_id) => self.frame_of(frame_id)?,
+            None => 0,
+        };
         let session = self.session()?;
         require_stopped(session)?;
-        let watches = &mut session.watches;
-        let answer = at_frame(&mut session.client, frame, |client| {
-            read::evaluate(client, watches, expression)
-        });
-        let item = match answer {
-            Ok(Ok(item)) => item,
-            Ok(Err(text)) => return Err(text),
-            Err(error) => return Err(self.fail(error)),
+        if let Err(error) = ensure_frame(session, frame) {
+            return Err(self.fail(error));
+        }
+        let Ok(session) = self.session() else {
+            return Err("the session has ended".to_string());
+        };
+        let Some(data) = session.vars.frame(frame) else {
+            return Err("the frame was not read".to_string());
+        };
+        let item = match read::plan(data, &session.vars, frame, expression) {
+            Plan::Answer(item) => *item,
+            Plan::Refuse(text) => return Err(text),
+            Plan::Watch => {
+                let watches = &mut session.watches;
+                let answer = read::at_frame(&mut session.client, frame, |client| {
+                    read::evaluate(client, watches, expression)
+                });
+                match answer {
+                    Ok(Ok(item)) => item,
+                    Ok(Err(text)) => return Err(text),
+                    Err(error) => return Err(self.fail(error)),
+                }
+            }
         };
         let Ok(session) = self.session() else {
             return Err("the session has ended".to_string());
@@ -230,14 +275,15 @@ fn page_of(items: Vec<Item>, window: &Window) -> Children {
             .take(window.limit)
             .collect(),
         total,
+        data_members: Vec::new(),
     }
 }
 
 fn evaluate_json(handles: &mut Handles, frame: usize, item: &Item) -> Value {
     let shown = item.to_json(handles, frame);
     let mut out = json!({
-        "result": item.value,
-        "type": item.type_text,
+        "result": shown["value"],
+        "type": shown["type"],
         "variablesReference": shown["variablesReference"],
     });
     if let Some(count) = shown.get("indexedVariables") {
@@ -261,7 +307,7 @@ fn variables_json(
         .total
         .saturating_sub(window.start)
         .saturating_sub(children.items.len());
-    if rest > 0 && !window.bounded_by_client {
+    if rest > 0 && window.marks_the_rest {
         variables.push(json!({
             "name": "…",
             "value": format!("{rest} more: ask with start and count"),

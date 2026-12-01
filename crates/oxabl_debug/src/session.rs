@@ -589,6 +589,13 @@ impl<L: Link> Client<L> {
         })
     }
 
+    /// Ends the session: every later call fails with `State`. For a caller that knows that the
+    /// AVM is in a state the client cannot repair, such as a selected frame that a move failed to
+    /// restore, where the next answer would be about another frame than the one asked for.
+    pub fn abandon(&mut self) {
+        self.state = State::Closed;
+    }
+
     /// Gives back the link, which closes the sockets when it drops.
     pub fn into_link(self) -> L {
         self.link
