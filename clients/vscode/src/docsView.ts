@@ -28,11 +28,11 @@ import {
   isBundleName,
   isPageName,
   messageNumberOf,
-  nearestVersions,
+  kindOfBundle,
   versionOfBundle,
   websiteUrl,
 } from "./docsModel";
-import { type Resolved, type ServerEntry, isServerEntry, resolveEntry } from "./docsOpen";
+import { type Resolved, type ServerEntry, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
 import { SearchIndex } from "./docsSearch";
 import { DEFAULT_MAX_AGE_DAYS, DocsService, type PageResult, docsBaseFrom } from "./docsService";
 
@@ -128,6 +128,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       allowHttp,
       extensionVersion: context.extension.packageJSON.version as string,
       maxAgeMs: () => this.cacheDays() * DAY_MS,
+      onCacheError: (message) => log.warn(message),
     });
     const tree = vscode.window.createTreeView("oxabl.docs", { treeDataProvider: this });
     this.subscriptions.push(
@@ -234,8 +235,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     if (!ref || !from) {
       return;
     }
-    const kind = ref.bundle === from.api ? "api-reference" : "reference";
-    const bundle = bundleOf(version, kind);
+    const bundle = bundleOf(version, kindOfBundle(ref.bundle));
     if (bundle) {
       await this.openRef({ bundle, page: ref.page, anchor: undefined }, true);
     }
@@ -438,9 +438,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
         title,
         title,
         `The ${version.label} documentation has no ${resolved.entry.bundle === "api-reference" ? "API reference" : "reference"} bundle, so it has no page for this name.`,
-        this.offers({ bundle: version.reference, page: resolved.entry.page, anchor: undefined }, version).filter(
-          (action) => action.action !== "external",
-        ),
+        resolved.offers,
         version,
       );
       return;
@@ -449,13 +447,12 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     this.display(ref, { ref, title, result: resolved.result, note: resolved.note }, version, true);
   }
 
-  /** Open a page of a bundle, in the version that owns the bundle. */
+  /**
+   * Open a page of a bundle. A link into another version's bundle shows that
+   * page and its version in the notes; the version of the window stays.
+   */
   private async openRef(ref: PageRef, push: boolean): Promise<void> {
     const owner = versionOfBundle(ref.bundle);
-    if (owner && owner.id !== (await this.version()).id) {
-      this.override = owner;
-      this.changed.fire();
-    }
     const version = owner ?? (await this.version());
     const result = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title: "oxabl: opening the documentation page" },
@@ -628,16 +625,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
 
   /** The nearest other version first. */
   private offers(ref: PageRef, version: DocVersion): Action[] {
-    const kind = ref.bundle === version.api ? "api-reference" : "reference";
-    const actions: Action[] = [];
-    for (const other of nearestVersions(version)) {
-      const bundle = bundleOf(other, kind);
-      if (bundle) {
-        actions.push({ label: `Open in ${other.label}`, action: "open", bundle, page: ref.page });
-      }
-    }
-    actions.push({ label: "Open on the website", action: "external", url: websiteUrl(ref) });
-    return actions;
+    return offerActions(ref, version, kindOfBundle(ref.bundle));
   }
 
   private async onMessage(message: WebviewMessage): Promise<void> {

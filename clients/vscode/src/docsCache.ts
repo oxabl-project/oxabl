@@ -4,6 +4,7 @@
 // age limit and a size limit. Like `docsModel.ts`, this module has no
 // `vscode` import.
 
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 
@@ -26,9 +27,21 @@ export interface CacheOptions {
   now?: () => number;
 }
 
-/** A name that is safe in a file name on every system. */
-function fileSafe(name: string): string {
-  return name.replace(/[^A-Za-z0-9._-]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+/** The longest file name stem that the cache writes; file systems allow 255 bytes, and `.json` and `.tmp` names come after it. */
+const MAX_STEM = 120;
+
+/**
+ * A name that is safe in a file name on every system. Each other character
+ * is written as `%xx` and takes up to three times its length, so a long name
+ * is cut and given the hash of the whole name.
+ */
+export function fileSafe(name: string): string {
+  const safe = name.replace(/[^A-Za-z0-9._-]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  if (safe.length <= MAX_STEM) {
+    return safe;
+  }
+  const hash = createHash("sha256").update(name).digest("hex").slice(0, 24);
+  return `${safe.slice(0, MAX_STEM - hash.length - 1).replace(/%[0-9a-f]?$/, "")}-${hash}`;
 }
 
 export class DocsCache {

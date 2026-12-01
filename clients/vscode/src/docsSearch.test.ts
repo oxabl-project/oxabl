@@ -70,24 +70,38 @@ describe("the edit distance", () => {
   });
 });
 
-describe("the search on a large bundle", () => {
-  it("answers in under 100 ms on the index of 20,000 entries and 12,000 words", () => {
-    const big: TocEntry[] = [];
-    for (let i = 0; i < 20_000; i++) {
-      big.push(entry(`Member${i % 397}Name${i % 31} method`, `p${i}.html`, ["Class", `K${i % 300}`]));
-    }
-    big.push(entry("SUBSTRING function"));
-    const started = performance.now();
-    const built = new SearchIndex(big);
-    const buildMs = performance.now() - started;
-    for (const query of ["substrign", "member12name3", "member12nmae3", "name", "zzzzzz"]) {
-      const begin = performance.now();
+describe("the cost of a search on a large bundle", () => {
+  const big: TocEntry[] = [];
+  for (let i = 0; i < 20_000; i++) {
+    big.push(entry(`Member${i % 397}Name${i % 31} method`, `p${i}.html`, ["Class", `K${i % 300}`]));
+  }
+  big.push(entry("SUBSTRING function"));
+  const built = new SearchIndex(big);
+  // The words of the index. A scan over all of them for each query word is the most a query may do.
+  const words = built.wordCount;
+
+  it("reads each word of the index at most twice for a query word", () => {
+    for (const query of ["member12name3", "name", "substring", "substrign", "member12nmae3", "zzzzzz"]) {
       built.search(query);
-      const took = performance.now() - begin;
-      expect(took, `${query} took ${took} ms`).toBeLessThan(100);
+      const cost = built.lastCost;
+      expect(cost.wordsVisited, `${query}: ${JSON.stringify(cost)}`).toBeLessThanOrEqual(2 * words);
     }
+  });
+
+  it("runs no edit distance for a word that matches, and at most two for each word of the index otherwise", () => {
+    for (const query of ["member12name3", "name", "substring"]) {
+      built.search(query);
+      expect(built.lastCost.distances, query).toBe(0);
+    }
+    for (const query of ["substrign", "member12nmae3", "zzzzzz"]) {
+      built.search(query);
+      const cost = built.lastCost;
+      expect(cost.distances, `${query}: ${JSON.stringify(cost)}`).toBeGreaterThan(0);
+      expect(cost.distances, `${query}: ${JSON.stringify(cost)}`).toBeLessThanOrEqual(2 * words);
+    }
+  });
+
+  it("still ranks the typo of a short word first", () => {
     expect(built.search("substrign")[0].entry.title).toBe("SUBSTRING function");
-    // The index itself is built once, when the table is loaded.
-    expect(buildMs).toBeLessThan(2000);
   });
 });

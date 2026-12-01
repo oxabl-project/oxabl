@@ -127,7 +127,11 @@ function keptAttributes(tag: string, attributes: Attribute[], context: PageConte
     } else if (name === "class") {
       const classes = decodeAttribute(value);
       if (/^[\w\s-]{1,200}$/.test(classes)) {
-        out += ` class="${escapeHtml(classes.trim())}"`;
+        // The classes that start with `ox-` are the view's own: a page must not style itself as its bar.
+        const kept = classes.split(/\s+/).filter((name) => name !== "" && !/^ox-/i.test(name));
+        if (kept.length > 0) {
+          out += ` class="${escapeHtml(kept.join(" "))}"`;
+        }
       }
     } else if ((name === "colspan" || name === "rowspan") && (tag === "td" || tag === "th") && /^\d{1,3}$/.test(value)) {
       out += ` ${name}="${value}"`;

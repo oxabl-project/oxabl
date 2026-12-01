@@ -76,7 +76,10 @@ pub struct DocEntry {
 enum Receiver {
     /// A variable or a type name of a built-in class.
     Class(&'static BuiltinClass),
-    /// Anything else: a handle, an object of unknown type, a call.
+    /// A variable whose declared type is a class that has no built-in page: an
+    /// object, never a handle, whether or not the class resolves.
+    Declared,
+    /// Anything else: a handle, a variable of unknown type, a call.
     Other,
 }
 
@@ -174,6 +177,7 @@ impl Navigation<'_, '_> {
         });
         match receiver {
             Some(Receiver::Class(class)) => class_member_entry(class, name, called),
+            Some(Receiver::Declared) => None,
             _ => handle_member_entry(name, called),
         }
     }
@@ -202,9 +206,10 @@ impl Navigation<'_, '_> {
         let symbols = &self.model.semantic.symbols;
         let by_symbol = |sym| match symbols.builtin_type(sym) {
             Some(class) => Receiver::Class(class),
+            None if declares_class(symbols.get(sym)) => Receiver::Declared,
             None => Receiver::Other,
         };
-        let is_class = |receiver: &Receiver| matches!(receiver, Receiver::Class(_));
+        let is_class = |receiver: &Receiver| !matches!(receiver, Receiver::Other);
         let found = self.innermost(
             word.start,
             &by_symbol,
@@ -218,7 +223,7 @@ impl Navigation<'_, '_> {
             &is_class,
             || Receiver::Other,
         );
-        if let Some(receiver @ Receiver::Class(_)) = found {
+        if let Some(receiver @ (Receiver::Class(_) | Receiver::Declared)) = found {
             return Some(receiver);
         }
         // A type name: `OpenEdge.Core.String:Method`. The word lies before the
@@ -226,6 +231,21 @@ impl Navigation<'_, '_> {
         let back = at.checked_sub(virt.checked_sub(word.end.checked_sub(1)?)?)?;
         let (name, _) = self.builtin_type_at(file, back)?;
         oxabl_semantic::builtin_class(name).map(Receiver::Class)
+    }
+}
+
+/// Whether the declaration of `symbol` names a class as its type. A class
+/// that the workspace cannot find leaves the type `Unknown`, and no handle
+/// variable has that type: the declared type of a handle is `Handle`.
+fn declares_class(symbol: &oxabl_semantic::Symbol) -> bool {
+    use oxabl_semantic::{ResolvedType, SymbolKind};
+    match symbol.data_type {
+        Some(ResolvedType::Class(_)) => true,
+        Some(ResolvedType::Unknown) => matches!(
+            symbol.kind,
+            SymbolKind::Variable | SymbolKind::Parameter | SymbolKind::Property
+        ),
+        _ => false,
     }
 }
 

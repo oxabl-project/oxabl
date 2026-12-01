@@ -9,12 +9,22 @@ export interface SearchHit {
   score: number;
 }
 
+/** What one search did, as counts, so a test can bound the work without a clock. */
+export interface SearchCost {
+  /** Words of the index that the search looked at, counted for each query word and each scan. */
+  wordsVisited: number;
+  /** Calls of the edit distance. */
+  distances: number;
+}
+
 /** What `build` makes: the words of every title and the entries they name. */
 export class SearchIndex {
   private readonly entries: TocEntry[];
   /** The distinct words, sorted, each with the ids of the entries that hold it. */
   private readonly words: string[];
   private readonly postings: number[][];
+  /** The cost of the last `search`. */
+  lastCost: SearchCost = { wordsVisited: 0, distances: 0 };
 
   constructor(entries: TocEntry[]) {
     this.entries = entries;
@@ -33,12 +43,18 @@ export class SearchIndex {
     this.postings = this.words.map((word) => byWord.get(word) ?? []);
   }
 
+  /** The number of distinct words. */
+  get wordCount(): number {
+    return this.words.length;
+  }
+
   get size(): number {
     return this.entries.length;
   }
 
   /** The best entries for `query`, best first, at most `limit`. */
   search(query: string, limit = 50): SearchHit[] {
+    this.lastCost = { wordsVisited: 0, distances: 0 };
     const tokens = wordsOf(query);
     if (tokens.length === 0) {
       return [];
@@ -80,6 +96,11 @@ export class SearchIndex {
     return hits.slice(0, limit);
   }
 
+  private distance(a: string, b: string, limit: number, prefix: boolean): number {
+    this.lastCost.distances++;
+    return editDistance(a, b, limit, prefix);
+  }
+
   /** The score of each entry for one query word. */
   private match(token: string): Map<number, number> {
     const found = new Map<number, number>();
@@ -93,12 +114,14 @@ export class SearchIndex {
     // Exact and prefix: the words that start with the token are one run of the sorted list.
     let at = lowerBound(this.words, token);
     for (; at < this.words.length && this.words[at].startsWith(token); at++) {
+      this.lastCost.wordsVisited++;
       give(this.postings[at], this.words[at] === token ? 100 : 70 - Math.min(this.words[at].length - token.length, 20));
     }
     // A number, such as a message number, matches exactly.
     // The token inside a longer word, such as `string` in `substring`.
     if (token.length >= 3) {
       for (let i = 0; i < this.words.length; i++) {
+        this.lastCost.wordsVisited++;
         if (!this.words[i].startsWith(token) && this.words[i].includes(token)) {
           give(this.postings[i], 40);
         }
@@ -112,10 +135,11 @@ export class SearchIndex {
     }
     for (let i = 0; i < this.words.length; i++) {
       const word = this.words[i];
-      const distance = editDistance(token, word, allowed);
+      this.lastCost.wordsVisited++;
+      const distance = this.distance(token, word, allowed, false);
       if (distance <= allowed) {
         give(this.postings[i], 55 - distance * 10);
-      } else if (word.length > token.length && editDistance(token, word, allowed, true) <= allowed) {
+      } else if (word.length > token.length && this.distance(token, word, allowed, true) <= allowed) {
         // A typo in a word whose end the person did not type yet.
         give(this.postings[i], 35);
       }

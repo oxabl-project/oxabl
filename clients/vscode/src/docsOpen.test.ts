@@ -4,8 +4,8 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DocsCache } from "./docsCache";
-import { DOC_VERSIONS } from "./docsModel";
-import { type ServerEntry, isServerEntry, resolveEntry } from "./docsOpen";
+import { DOC_VERSIONS, kindOfBundle } from "./docsModel";
+import { type ServerEntry, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
 import { DocsService } from "./docsService";
 import { DocsStub } from "./docsStub";
 
@@ -73,6 +73,8 @@ describe("the page of a name", () => {
     const resolved = await resolveEntry(service, V122, member);
     expect(resolved.kind).toBe("no-bundle");
     expect(stub.requests).toHaveLength(0);
+    const offered = resolved.kind === "no-bundle" ? resolved.offers.map((a) => a.bundle) : [];
+    expect(offered).toEqual(["openedge-abl-api-reference-128", "openedge-abl-api-reference"]);
   });
 });
 
@@ -120,7 +122,27 @@ describe("the answer of the server", () => {
     expect(isServerEntry(member)).toBe(true);
     expect(isServerEntry({ ...keyword, bundle: "other" })).toBe(false);
     expect(isServerEntry({ ...member, member: { name: "x", kind: "field" } })).toBe(false);
+    expect(isServerEntry({ ...member, member: { name: "x", kind: "constructor" } })).toBe(false);
+    expect(isServerEntry({ ...member, member: { name: "x", kind: "toString" } })).toBe(false);
     expect(isServerEntry(null)).toBe(false);
     expect(isServerEntry("page")).toBe(false);
+  });
+});
+
+describe("the offers for a page that a version lacks", () => {
+  const demo = { bundle: "openedge-abl-reference-122", page: "Demo.Thing-class.html" };
+  const opens = (actions: ReturnType<typeof offerActions>) => actions.filter((a) => a.action === "open").map((a) => a.bundle);
+
+  it("name the API reference bundles for a page of the API reference, also when the version has no such bundle", () => {
+    expect(opens(offerActions(demo, V122, "api-reference"))).toEqual(["openedge-abl-api-reference-128", "openedge-abl-api-reference"]);
+  });
+
+  it("name the reference bundles for a page of the reference", () => {
+    expect(opens(offerActions(demo, V122, "reference"))).toEqual(["openedge-abl-reference-128", "abl-reference"]);
+  });
+
+  it("read the kind of a bundle from its name", () => {
+    expect(kindOfBundle("openedge-abl-api-reference")).toBe("api-reference");
+    expect(kindOfBundle("openedge-abl-reference-128")).toBe("reference");
   });
 });
