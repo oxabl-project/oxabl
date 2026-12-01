@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { proversionFor, proversionOf } from "./docsConfig";
+import { ProversionCache, proversionFor, proversionOf } from "./docsConfig";
 
 describe("the PROVERSION of an oxabl.toml", () => {
   it("is read from the table, a dotted key and an inline table", () => {
@@ -36,5 +36,45 @@ describe("the PROVERSION for a directory", () => {
 
   it("is none when no file is found", async () => {
     expect(await proversionFor("/elsewhere/x", read)).toBeUndefined();
+  });
+});
+
+describe("the PROVERSION kept for each directory", () => {
+  it("is read once for a directory, and each directory has its own", async () => {
+    const files: Record<string, string> = {
+      "/work/a/oxabl.toml": '[workspace.preprocessor]\nproversion = "12.8"\n',
+      "/work/b/oxabl.toml": '[workspace.preprocessor]\nproversion = "12.2"\n',
+    };
+    const reads: string[] = [];
+    const cache = new ProversionCache(async (file) => {
+      reads.push(file);
+      return files[file];
+    });
+    expect(await cache.get("/work/a/src")).toBe("12.8");
+    expect(await cache.get("/work/b/src")).toBe("12.2");
+    const count = reads.length;
+    expect(await cache.get("/work/a/src")).toBe("12.8");
+    expect(await cache.get("/work/b/src")).toBe("12.2");
+    expect(reads).toHaveLength(count);
+  });
+
+  it("reads again after clear, and keeps a directory with no version", async () => {
+    let text: string | undefined = '[workspace.preprocessor]\nproversion = "12.8"\n';
+    let reads = 0;
+    const cache = new ProversionCache(async () => {
+      reads++;
+      return text;
+    });
+    expect(await cache.get("/work/a")).toBe("12.8");
+    text = '[workspace.preprocessor]\nproversion = "13.0"\n';
+    expect(await cache.get("/work/a")).toBe("12.8");
+    cache.clear();
+    expect(await cache.get("/work/a")).toBe("13.0");
+    text = undefined;
+    cache.clear();
+    expect(await cache.get("/none")).toBeUndefined();
+    const before = reads;
+    expect(await cache.get("/none")).toBeUndefined();
+    expect(reads).toBe(before);
   });
 });

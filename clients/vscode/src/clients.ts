@@ -50,6 +50,11 @@ export interface ClientHooks {
   stopped(serves: (uri: vscode.Uri) => boolean): void;
   /** The folders or the mode changed, and the clients follow them. */
   layoutChanged(): void;
+  /**
+   * The text of a hover with a one-line description from a page of the documentation view's local
+   * cache, when it holds one. It sends no request.
+   */
+  describeHover(markdown: string, uri: vscode.Uri): Promise<string>;
   /** The keys of the folders whose schema node shows an answer; a restart starts them again. */
   loadedFolders(): string[];
 }
@@ -479,6 +484,25 @@ export class Clients implements vscode.Disposable {
         // server (or a document it refused) it would fail, and the library shows each failure.
         sendRequest: (type, param, token, next) =>
           readOnly.takes(param) ? next(type, param, token) : Promise.resolve(null as never),
+        // A hover on a built-in gets one line of description when the page is in the local cache
+        // of the documentation view. The page is never fetched for a hover.
+        provideHover: async (document, position, token, next) => {
+          const hover = await next(document, position, token);
+          if (!hover || !Array.isArray(hover.contents) || hover.contents.length !== 1) {
+            return hover;
+          }
+          const [part] = hover.contents;
+          if (!(part instanceof vscode.MarkdownString)) {
+            return hover;
+          }
+          const described = await this.hooks.describeHover(part.value, document.uri).catch(() => part.value);
+          if (described === part.value) {
+            return hover;
+          }
+          const markdown = new vscode.MarkdownString(described);
+          markdown.isTrusted = part.isTrusted;
+          return new vscode.Hover([markdown], hover.range);
+        },
         didChange: (event, next) => (readOnly.sent(event.document.uri) ? next(event) : Promise.resolve()),
         didClose: (document, next) => (readOnly.close(document.uri) ? next(document) : Promise.resolve()),
       },
