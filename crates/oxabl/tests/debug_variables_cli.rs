@@ -10,9 +10,9 @@ use std::fs;
 
 use common::dap::{Dap, Project};
 use common::variable_cases::{
-    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_PEEK_LINE,
-    IN_SUB1_LINE, IN_SUB2_LINE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES, named, reference_of,
-    scopes, text, variables,
+    self as cases, AFTER_COUNT_LINE, GETTER, GETTER_LINE, IN_DESCRIBE_LINE, IN_INC_LINE,
+    IN_PEEK_LINE, IN_SUB1_LINE, IN_SUB2_LINE, INCLUDE, RUN_SUB1_LINE, SHARE, SHARE_LINE, VALUES,
+    named, reference_of, scopes, text, variables,
 };
 use serde_json::{Value, json};
 
@@ -418,5 +418,25 @@ fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property() {
         ["watch dsShared:NUM-BUFFERS", "watch dsShared:NUM-RELATIONS"],
         "{sent}"
     );
+    dap.disconnect();
+}
+
+#[test]
+fn a_hover_over_an_array_property_runs_no_getter() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, GETTER);
+    stop_at(&mut dap, &project, "Counted.cls", IN_PEEK_LINE);
+    cases::a_hover_over_an_array_property_runs_no_getter(&mut dap);
+    dap.disconnect();
+}
+
+#[test]
+fn nothing_lists_a_method_that_stopped_in_an_include() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, INCLUDE);
+    stop_at(&mut dap, &project, "Inc.cls", IN_INC_LINE);
+    cases::nothing_lists_a_method_that_stopped_in_an_include(&mut dap);
     dap.disconnect();
 }

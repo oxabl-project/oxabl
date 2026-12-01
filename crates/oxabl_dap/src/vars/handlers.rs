@@ -332,11 +332,21 @@ fn page_of(items: Vec<Item>, window: &Window) -> Children {
     }
 }
 
-// A hover shows the children of a value as a tree and asks for them at once, with no click: for
-// an object that is `GET-CLASS-INFO`, which runs the getter of each property. So the object of
-// a hover has no reference and cannot open (the class is in its value).
+// A hover shows the children of a value as a tree and asks for them at once, with no click. For
+// an object that is `GET-CLASS-INFO`, and for an array property it is `GET-ARRAY`: each runs the
+// getter of a property. So a hover opens only what cannot be a property: the items of an array
+// variable, a buffer and a dataset. Anything else, and every item of kind property, gets no
+// reference (the class or the extent is in its value).
+fn hover_opens(item: &Item) -> bool {
+    match &item.expand {
+        Expand::None | Expand::Buffer(_) | Expand::Dataset(_) => true,
+        Expand::Array { .. } => item.kind == "data",
+        Expand::Object { .. } => false,
+    }
+}
+
 fn evaluate_json(handles: &mut Handles, frame: usize, mut item: Item, hover: bool) -> Value {
-    if hover && matches!(item.expand, Expand::Object { .. }) {
+    if hover && !hover_opens(&item) {
         item.expand = Expand::None;
     }
     let shown = item.to_json(handles, frame);

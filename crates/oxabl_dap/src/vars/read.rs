@@ -54,8 +54,9 @@ enum Bound {
     #[default]
     Unchecked,
     Clear,
-    /// The name of the watched root that is a property in the frame.
-    Property(String),
+    /// The name of a watched root that the frame does not show as a local handle, a parameter or
+    /// a dataset: it can be a property, or a class name that the AVM reads as a static member.
+    Unsafe(String),
 }
 
 impl Watches {
@@ -80,11 +81,8 @@ impl Watches {
             Some(data) => self
                 .roots
                 .iter()
-                .find(|root| {
-                    data.variable(root)
-                        .is_some_and(|row| row.kind != MemberKind::Variable)
-                })
-                .map_or(Bound::Clear, |root| Bound::Property(root.clone())),
+                .find(|root| !data.is_safe_root(root))
+                .map_or(Bound::Clear, |root| Bound::Unsafe(root.clone())),
         };
     }
 
@@ -94,10 +92,11 @@ impl Watches {
         match &self.bound {
             Bound::Clear => None,
             Bound::Unchecked => Some("the frame was not checked for watches".to_string()),
-            Bound::Property(root) => Some(format!(
-                "{root} is watched, and in this frame it is a property: the AVM reads every watch \
-                 again at each read, and the getter would run. Watches cannot be removed, so no \
-                 expression can be read in this frame"
+            Bound::Unsafe(root) => Some(format!(
+                "{root} is watched, and this frame does not show it as a local handle, a \
+                 parameter or a dataset, so it can be a property or a class: the AVM reads every \
+                 watch again at each read, and code would run. Watches cannot be removed, so no \
+                 expression that needs a watch can be read in this frame"
             )),
         }
     }
@@ -234,6 +233,25 @@ impl FrameData {
         self.variables
             .iter()
             .find(|variable| variable.name.eq_ignore_ascii_case(name))
+    }
+
+    // Whether a watched root name is, in this frame, a form that the AVM reads with no code: a
+    // local variable of type `HANDLE`, a parameter of type `HANDLE` or a dataset. The name of a
+    // variable can be a property in another frame, and a name that the frame does not list can
+    // be a class that the AVM loads.
+    fn is_safe_root(&self, name: &str) -> bool {
+        let handle = |type_name: &str| type_name.eq_ignore_ascii_case("HANDLE");
+        match self.variable(name) {
+            Some(_) => self
+                .local(name)
+                .is_some_and(|row| row.kind == MemberKind::Variable && handle(&row.type_name)),
+            None => {
+                self.is_dataset(name)
+                    || self
+                        .parameter(name)
+                        .is_some_and(|parameter| handle(&parameter.type_name))
+            }
+        }
     }
 
     fn is_buffer(&self, name: &str) -> bool {
@@ -814,7 +832,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    use oxabl_debug::{Access, BreakpointRequest, Event, MemberKind, Resume};
+    use oxabl_debug::{Access, BreakpointRequest, Event, MemberKind, ParameterMode, Resume};
 
     use super::super::scripted;
 
@@ -1176,6 +1194,66 @@ mod tests {
         assert_eq!(watches.refusal(), None);
         watches.bind(None);
         assert!(watches.refusal().is_some());
+    }
+
+    // A watched root that the frame does not show as a local handle, a parameter or a dataset can
+    // be a class that the AVM reads as a static member, or a property that it does not list.
+    #[test]
+    fn a_watch_whose_root_the_frame_does_not_show_as_safe_blocks_every_read_there() {
+        let (mut client, script) = scripted::stopped();
+        let mut watches = Watches::default();
+        script.feed(&["MSG_WATCHPOINTS;1;hLocal:NAME;CHARACTER;0;R;\"x\";\n"]);
+        let procedure = frame_with(vec![row("hLocal", "HANDLE", None, MemberKind::Variable)]);
+        watches.bind(Some(&procedure));
+        assert!(matches!(
+            evaluate(&mut client, &mut watches, "hLocal:NAME"),
+            Ok(Ok(_))
+        ));
+        let sent = script.sent().len();
+        let [next, prev] = root_links();
+        let other_frames = [
+            // The frame lists nothing of that name.
+            ("not listed", FrameData::default()),
+            // A variable that is not a handle.
+            (
+                "an integer",
+                frame_with(vec![row("hLocal", "INTEGER", None, MemberKind::Variable)]),
+            ),
+            // A member of the class that is a variable, not a local.
+            (
+                "a member",
+                frame_with(vec![
+                    next.clone(),
+                    prev.clone(),
+                    row("hLocal", "HANDLE", None, MemberKind::Variable),
+                ]),
+            ),
+        ];
+        for (what, data) in &other_frames {
+            watches.bind(Some(data));
+            let blocked = evaluate(&mut client, &mut watches, "ttOrder.ordNum");
+            assert!(matches!(blocked, Ok(Err(_))), "{what}: {blocked:?}");
+            assert_eq!(script.sent().len(), sent, "{what}: the AVM was asked");
+        }
+        // A parameter of type HANDLE, and a dataset, are safe.
+        let mut with_parameter = FrameData::default();
+        with_parameter.parameters.push(Parameter {
+            mode: ParameterMode::Input,
+            name: "hLocal".into(),
+            type_name: "HANDLE".into(),
+            extent: 0,
+            access: Access::ReadWrite,
+            value: Value::Bare("0".into()),
+        });
+        watches.bind(Some(&with_parameter));
+        assert_eq!(watches.refusal(), None);
+        let mut with_dataset = FrameData::default();
+        with_dataset.datasets.push(NamedKind {
+            name: "hLocal".into(),
+            kind: "DATASET".into(),
+        });
+        watches.bind(Some(&with_dataset));
+        assert_eq!(watches.refusal(), None);
     }
 
     // The lists of a stopped session whose reply to a `break` is still due: the next error frame

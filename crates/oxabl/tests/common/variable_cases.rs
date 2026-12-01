@@ -25,7 +25,12 @@ pub const GETTER: &str = "getter.p";
 /// `iAfter = 1.` in `getter.p`, after the object and the persistent procedure exist.
 pub const GETTER_LINE: u32 = 6;
 /// `iSeen = 1.` in `Counted:Peek`.
-pub const IN_PEEK_LINE: u32 = 12;
+pub const IN_PEEK_LINE: u32 = 19;
+/// The program whose method `Inc:Peek` holds the include `incbody.i`.
+pub const INCLUDE: &str = "incl.p";
+/// The line of `{incbody.i}` in `Inc.cls`. The fake AVM stops there and reports the include as
+/// the file of the line (the marker `FAKE-INCLUDE`); the real AVM stops at line 1 of the include.
+pub const IN_INC_LINE: u32 = 10;
 /// The program that has a dataset, and whose method `ShareB:Probe` has a property named like it.
 pub const SHARE: &str = "share.p";
 /// `iSum = 1.` in `share.p`, before the call of `ShareB:Probe`.
@@ -718,4 +723,58 @@ pub fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property(dap: &mut D
     let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
     assert_eq!(text(named(&members, "Runs"), "value"), "1");
     assert_eq!(text(named(&members, "dsShared"), "value"), "2");
+}
+
+/// Stopped in `Counted:Peek`, line 19. `GET-ARRAY` of an array property runs its indexed getter
+/// once for each item (listing the frame does not): `SlotRuns` counts those runs. VS Code opens
+/// the root of a hover at once, so a hover over an array property must give no reference.
+pub fn a_hover_over_an_array_property_runs_no_getter(dap: &mut Dap) {
+    let first = scopes(dap, 1);
+    let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
+    // The list ran each getter once, and each row shows the count from before.
+    assert_eq!(text(named(&members, "SlotRuns"), "value"), "0");
+    let property = named(&members, "Slots");
+    assert_eq!(text(property, "type"), "INTEGER[3]");
+
+    let hover = evaluate(dap, "Slots");
+    assert_eq!(reference(&hover), 0, "{hover}");
+    let children = dap.request(
+        "variables",
+        json!({"variablesReference": reference(&hover), "filter": "indexed"}),
+    );
+    assert_ne!(children["success"], true, "{children}");
+
+    // The next stop lists the frame again. The list runs no getter of `Slots`, so any run that
+    // shows is the hover's.
+    assert_eq!(dap.step("next")["reason"], "step");
+    let next = scopes(dap, 1);
+    let members = variables(dap, reference_of(&next, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "SlotRuns"), "value"), "0");
+}
+
+/// Stopped in `Inc:Peek` at a line that an include holds, with no `scopes` request yet. The file
+/// of the line is the include, so only the program and the unit say that the frame is a method
+/// (`stops::is_procedure`). No evaluate lists it: the AVM runs the getter of each property to list
+/// the frame of a method, and the Watch view sends an evaluate at each stop with no click.
+pub fn nothing_lists_a_method_that_stopped_in_an_include(dap: &mut Dap) {
+    for context in ["watch", "hover", "repl", "clipboard"] {
+        for frame in [None, Some(1)] {
+            let mut arguments = json!({"expression": "iSeen", "context": context});
+            if let Some(frame) = frame {
+                arguments["frameId"] = json!(frame);
+            }
+            let response = dap.request("evaluate", arguments);
+            assert_eq!(response["success"], false, "{context} {frame:?}");
+            assert!(
+                text(&response, "message").contains("open the Variables view"),
+                "{response}"
+            );
+        }
+    }
+    assert_eq!(dap.frames()[0].0, "Inc:Peek");
+    // The first list is the person's, and it finds the count at 0.
+    let first = scopes(dap, 1);
+    let members = variables(dap, reference_of(&first, "THIS-OBJECT"));
+    assert_eq!(text(named(&members, "Runs"), "value"), "0");
+    assert_eq!(text(named(&members, "Hits"), "value"), "1");
 }

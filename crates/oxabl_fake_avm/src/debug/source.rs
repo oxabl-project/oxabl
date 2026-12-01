@@ -168,6 +168,19 @@ impl Source {
         source
     }
 
+    /// The file that a stop on line `number` reports as the file of its line: the include named
+    /// by `FAKE-INCLUDE <name>` in a comment of that line, as a path beside this file. The fake
+    /// expands no include, so a program says where a line would be.
+    pub fn include_of(&self, number: u32) -> Option<String> {
+        let text = self
+            .lines
+            .get(usize::try_from(number).ok()?.checked_sub(1)?)?;
+        let (_, rest) = text.split_once("FAKE-INCLUDE")?;
+        let name = rest.split_whitespace().next()?;
+        let dir = Path::new(&self.path).parent()?;
+        Some(dir.join(name).to_string_lossy().into_owned())
+    }
+
     fn scan_line(&mut self, scan: &mut Scan, number: usize, line: &str) {
         let text = line.trim();
         let unit = scan.open_unit.unwrap_or(0);

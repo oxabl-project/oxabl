@@ -47,6 +47,7 @@ struct Owner {
 
 fn shown_value(machine: &Machine, slot: &Slot, owner: Option<Owner>) -> String {
     if slot.extent > 0 {
+        // Observed: listing an array property runs no getter.
         return format!("[{}]", slot.extent);
     }
     if let Some(owner) = owner
@@ -238,6 +239,17 @@ pub fn get_array(machine: &Machine, ctx: Option<usize>, expression: &str) -> Str
     let Some(slot) = machine.slot(loc).filter(|slot| slot.extent > 0) else {
         return error;
     };
+    // Observed: `GET-ARRAY` of an array property runs its indexed getter once for each item.
+    if let Loc::Member {
+        object,
+        layer,
+        slot: place,
+    } = loc
+    {
+        for _ in 0..slot.extent {
+            machine.read_member(object, layer, place);
+        }
+    }
     let mut rows = String::new();
     for (index, value) in slot.values.iter().enumerate() {
         rows.push_str(&format!(

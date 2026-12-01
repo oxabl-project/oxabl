@@ -653,6 +653,29 @@ fn nothing_lists_the_frame_of_a_method_but_the_view() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_hover_over_an_array_property_runs_no_getter() {
+    program_case(
+        cases::GETTER,
+        "Counted.cls",
+        cases::IN_PEEK_LINE,
+        cases::a_hover_over_an_array_property_runs_no_getter,
+    );
+}
+
+// The breakpoint is in the include, line 1: the stop reports the include as the file of the line.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn nothing_lists_a_method_that_stopped_in_an_include() {
+    program_case(
+        cases::INCLUDE,
+        "incbody.i",
+        1,
+        cases::nothing_lists_a_method_that_stopped_in_an_include,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property() {
     program_case(
         cases::SHARE,

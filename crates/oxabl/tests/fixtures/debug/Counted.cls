@@ -6,6 +6,13 @@ CLASS Counted:
             Runs = Runs + 1.
             RETURN Runs.
         END GET.
+    DEFINE PUBLIC VARIABLE SlotRuns AS INTEGER NO-UNDO.
+    DEFINE PRIVATE VARIABLE aStore AS INTEGER NO-UNDO EXTENT 3.
+    DEFINE PUBLIC PROPERTY Slots AS INTEGER NO-UNDO EXTENT 3
+        GET(INPUT pIndex AS INTEGER):
+            SlotRuns = SlotRuns + 1.
+            RETURN aStore[pIndex].
+        END GET.
 
     METHOD PUBLIC INTEGER Peek():
         DEFINE VARIABLE iSeen AS INTEGER NO-UNDO.

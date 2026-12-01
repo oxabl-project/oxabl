@@ -13,7 +13,8 @@
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
 //! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,` and `:`) is where
-//! it looks for files that the program runs.
+//! it looks for files that the program runs. The fake expands no include: a line with the comment
+//! `FAKE-INCLUDE <name>` makes `STACK-IDE` report that file, beside the source, as the file of the line.
 
 mod data;
 mod declare;

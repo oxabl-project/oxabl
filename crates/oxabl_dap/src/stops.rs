@@ -42,9 +42,24 @@ pub fn is_wrapper(path: &str, wrapper: Option<&str>) -> bool {
     wrapper.is_some_and(|name| file_name(path) == name)
 }
 
-// A member of a class is in a class file: the AVM lists its object with the frame.
+fn has_extension(path: &str, extensions: &[&str]) -> bool {
+    let name = file_name(path).to_ascii_lowercase();
+    extensions.iter().any(|extension| name.ends_with(extension))
+}
+
+// A frame is a procedure only when it is known to be one: the program is a `.p`, `.w` or `.r`
+// file, and neither the compile unit nor the source file is a class. The source file is the
+// include inside an include, so it says nothing about the unit. Every other frame counts as a
+// method: the AVM lists its object with the frame and runs each getter, so a doubt must never
+// make a list.
+fn is_procedure(frame: &StackFrame) -> bool {
+    has_extension(&frame.program, &[".p", ".w", ".r"])
+        && !has_extension(&frame.unit, &[".cls"])
+        && !has_extension(&frame.source_file, &[".cls"])
+}
+
 fn is_member_of_class(frame: &StackFrame) -> bool {
-    frame.source_file.ends_with(".cls")
+    !is_procedure(frame)
 }
 
 // The name of a frame: the procedure or method, with its class for a class, and the program for
@@ -223,6 +238,34 @@ mod tests {
         // The AVM counts from the newest: `sub1` is 0, `Greet` 1 and the main block 2.
         assert_eq!(method_indexes(&rows, None), [1]);
         assert_eq!(visible_indexes(&rows, None), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_frame_is_a_procedure_only_when_it_is_known_to_be_one() {
+        let procedure = |file: &str, program: &str, unit: &str| {
+            let mut frame = row(true, file, program, "sub1", 3);
+            frame.unit = unit.into();
+            frame
+        };
+        // A stop in an include of a method: the file is the include, the program the class.
+        let in_include = vec![
+            row(false, "/w/a.p", "/w/a.p", "*NO_LABEL*", 9),
+            procedure("/w/body.i", "Kid", "/w/Kid.cls"),
+        ];
+        assert_eq!(method_indexes(&in_include, None), [0]);
+        // A unit that is not named, with a program that is no file: still a method.
+        let unknown = vec![procedure("/w/body.i", "Kid", "")];
+        assert_eq!(method_indexes(&unknown, None), [0]);
+        // A procedure in an include of a `.p`, a `.w` and r-code: known procedures.
+        for program in ["/w/a.p", "/w/b.W", "/w/c.r"] {
+            let rows = vec![procedure("/w/body.i", program, program)];
+            assert!(method_indexes(&rows, None).is_empty(), "{program}");
+        }
+        // A class file as the unit or the source of a frame whose program looks like a file.
+        let class_unit = vec![procedure("/w/body.i", "/w/a.p", "/w/Kid.cls")];
+        assert_eq!(method_indexes(&class_unit, None), [0]);
+        let class_source = vec![procedure("/w/Kid.cls", "/w/a.p", "/w/a.p")];
+        assert_eq!(method_indexes(&class_source, None), [0]);
     }
 
     #[test]

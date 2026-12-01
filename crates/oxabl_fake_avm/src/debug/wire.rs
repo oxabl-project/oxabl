@@ -120,15 +120,17 @@ pub fn stack(machine: &Machine, wrapper: &str, selected: usize) -> String {
             _ => ("Y", unit.name.as_str()),
         };
         let program = source.class_name.as_deref().unwrap_or(&source.path);
+        let line_file = source
+            .include_of(frame.line)
+            .unwrap_or_else(|| source.path.clone());
         text.push_str(&format!(
-            "{};{};*LOCAL*;{internal};{};{program};{name};{};{};\n",
+            "{};{};*LOCAL*;{internal};{};{program};{name};{line_file};{};\n",
             if depth - 1 - index == selected {
                 "Y"
             } else {
                 "N"
             },
             frame.line,
-            source.path,
             source.path,
             frame.line
         ));
