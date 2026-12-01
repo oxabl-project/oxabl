@@ -18,6 +18,7 @@ import {
   merge,
   NO_ADAPTER,
   notDebuggable,
+  optionsBeforeAgent,
   parameterFileClosure,
   parameterFilesOf,
   pasoeOf,
@@ -335,6 +336,12 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
         : parameterFilesOf(resolved.command as string[], String(resolved.cwd), String(resolved.root ?? resolved.cwd));
     if (derived.dropped.length > 0) {
       this.deps.log.info(`oxabl debug: left out of the command of oxabl.toml (the agent connects the databases): ${derived.dropped.join("; ")}`);
+    }
+    if (agentPropath) {
+      const options = optionsBeforeAgent(derived.fields.command as string[]);
+      if (options.length > 0) {
+        this.deps.log.info(`oxabl debug: these words of the command stay in front of the agent's words and can apply to the agent's first database: ${options.join(" ")}`);
+      }
     }
     return { resolved, files, propathWordAt: derived.propathWordAt, dropped: derived.dropped };
   }
