@@ -301,6 +301,18 @@ starts, and when there is no `oxabl` binary.
 - `src/config.ts` builds the setting (`semanticTokenSettings`) and
   `src/config.test.ts` checks it and the manifest.
 
+## Diff views
+
+The old side of a Git diff is a `git:` document. The language client takes
+`git` and `gitlens` documents in its selector (with the pattern of the folder of
+the client), and a `didOpen` middleware names the file of each one to the
+server before the document opens (`oxabl/readOnlyDocument`). The server then
+gives it semantic tokens, document links, the outline and the folds, and
+nothing else: no diagnostics, no code action, no edit. A document outside every
+workspace folder is not sent, and the grammar colours it. The rules, the limit
+and the tests are in [read-only-documents.md](read-only-documents.md). The rule
+of `viewedFile` is in `src/readOnly.ts`, which has no `vscode` import.
+
 ## The schema view
 
 The **ABL Schema** view in the Explorer shows the `.df` files of
@@ -319,7 +331,8 @@ of workspace folders. The rules are in `src/folders.ts`, which has no `vscode`
 import. `src/clients.ts` holds the clients.
 
 - **Mode.** A window with zero or one folder is in single mode: one client,
-  the selector `{ scheme: "file", language: "abl" }`, no `workspaceFolder`
+  the selector `{ scheme: "file", language: "abl" }` (and the entries of the
+  read-only schemes, see [Diff views](#diff-views)), no `workspaceFolder`
   option, and a start at activation. A window with two or more folders is in
   multi-folder mode. A change of the folders that switches the mode stops all
   clients and starts again with the rules of the new mode.
