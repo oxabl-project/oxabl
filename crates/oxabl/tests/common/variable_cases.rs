@@ -41,6 +41,13 @@ pub const SET_MAIN_LINE: u32 = 36;
 pub const SET_SUB_LINE: u32 = 19;
 /// `iSeen = 1.` in `Setter:Look`.
 pub const SET_LOOK_LINE: u32 = 12;
+/// `RETURN Prop.` in `Setter:Shadow`, whose local `Prop` has the name of a property.
+pub const SET_SHADOW_LINE: u32 = 20;
+/// The program with an object of `SetDerived`, whose property `Tag` has the name of a private
+/// variable of its base class `SetBase`.
+pub const HIDE: &str = "sethide.p";
+/// `RETURN Tag.` in `SetBase:Show`.
+pub const HIDE_LINE: u32 = 6;
 
 pub fn scopes(dap: &mut Dap, frame_id: u64) -> Vec<Value> {
     let body = dap.ok("scopes", json!({"frameId": frame_id}));
@@ -722,6 +729,10 @@ pub fn a_watch_is_never_read_in_a_frame_where_its_name_is_a_property(dap: &mut D
             "{context}: {message}"
         );
     }
+    // A set sends no watch, but it is a read through the AVM in the frame too: it is refused
+    // for the same reason.
+    let locals = reference_of(&top, "Locals");
+    refused(dap, locals, "iB", "3", "dsshared");
     // The next stop lists the frame again: the getter ran once more for that list and for
     // nothing else, so the refused reads sent no command.
     assert_eq!(dap.step("next")["reason"], "step");
@@ -796,6 +807,11 @@ pub fn set(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
 fn set_ok(dap: &mut Dap, reference: i64, name: &str, value: &str) -> Value {
     let response = set(dap, reference, name, value);
     assert_eq!(response["success"], true, "{name} = {value}: {response}");
+    // The value that the editor shows is the one that the AVM gave back after the set.
+    assert_eq!(
+        response["body"]["readBack"], true,
+        "{name} = {value}: {response}"
+    );
     response["body"].clone()
 }
 
@@ -920,6 +936,16 @@ pub fn set_parameters_and_caller_frames(dap: &mut Dap) {
         text(&set_ok(dap, caller_locals, "iAfter", "77"), "value"),
         "77"
     );
+    // `iAfter` is a variable of the program, so the frame of `sub` lists it as well: what this
+    // stop kept for that frame says the new value, in the lists that `evaluate` reads and in the
+    // scope that the editor opened before the set.
+    let in_sub = dap.ok(
+        "evaluate",
+        json!({"expression": "iAfter", "frameId": 1, "context": "hover"}),
+    );
+    assert_eq!(text(&in_sub, "result"), "77", "{in_sub}");
+    let sub_locals = variables(dap, locals);
+    assert_eq!(text(named(&sub_locals, "iAfter"), "value"), "77");
     assert_eq!(dap.step("stepOut")["reason"], "step");
     let (_, back) = locals_of(dap, 1);
     assert_eq!(text(named(&back, "iAfter"), "value"), "77");
@@ -1001,4 +1027,43 @@ pub fn handles_open_as_their_attributes(dap: &mut Dap) {
     refused(dap, locals_ref, "hQuery", "1", "handle");
     let hover = evaluate(dap, "hQuery");
     assert_eq!(reference(&hover), 0, "{hover}");
+}
+
+/// Stopped in `SetBase:Show`, line 6, of an object of `SetDerived`. The derived class has a
+/// property `Tag`, and the base class a private variable `Tag`. The AVM reads `THIS-OBJECT:Tag`
+/// in the class of the object, so the property: a set through that name runs its setter
+/// (observed on 12.8.9). A plain `Tag` is read in the class of the method. The adapter sets the
+/// member by its plain name, and `Sets`, which the setter of the derived class counts in, stays
+/// at 0.
+pub fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let this = reference_of(&top, "THIS-OBJECT");
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Tag"), "value"), "5");
+    let body = set_ok(dap, this, "Tag", "7");
+    assert_eq!(text(&body, "value"), "7");
+    // The object in the frame of the caller lists the members of its derived class.
+    let (_, locals) = locals_of(dap, 2);
+    let derived = variables(dap, reference(named(&locals, "oDer")));
+    assert_eq!(text(named(&derived, "Sets"), "value"), "0");
+    assert_eq!(text(&evaluate(dap, "Tag"), "result"), "7");
+}
+
+/// Stopped in `Setter:Shadow`, line 20. The local `Prop` has the name of the property `Prop` of
+/// the object: it is not set (the AVM reads a name in the class of the object, and a property
+/// would run its setter), and the member `Plain` has no other row of its name, so it is set.
+pub fn a_local_that_has_the_name_of_a_property_is_not_set(dap: &mut Dap) {
+    let top = scopes(dap, 1);
+    let locals = reference_of(&top, "Locals");
+    let this = reference_of(&top, "THIS-OBJECT");
+    assert_eq!(text(named(&variables(dap, locals), "Prop"), "value"), "3");
+    refused(dap, locals, "Prop", "9", "property");
+    refused(dap, this, "Prop", "9", "property");
+    assert_eq!(
+        text(&set_ok(dap, this, "Plain", "\"later\""), "value"),
+        "\"later\""
+    );
+    let members = variables(dap, this);
+    assert_eq!(text(named(&members, "Plain"), "value"), "\"later\"");
+    assert_eq!(text(named(&members, "Sets"), "value"), "0");
 }

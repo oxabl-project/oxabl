@@ -36,4 +36,5 @@ hQuery:QUERY-OPEN().
 iAfter = iNum + 1.
 RUN sub (INPUT-OUTPUT iNum).
 iAfter = oSet:Look().
+iAfter = oSet:Shadow().
 MESSAGE "set done" iNum iAfter.

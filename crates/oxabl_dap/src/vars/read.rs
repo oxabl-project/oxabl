@@ -6,7 +6,7 @@
 //! the lists of the frame and from what the Variables view showed (`docs/design/debugger.md`,
 //! "`evaluate`").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oxabl_debug::{
     Answers, AssignKind, Client, Link, MemberKind, NamedKind, Parameter, SessionError, State,
@@ -84,6 +84,20 @@ impl Watches {
                 .find(|root| !data.is_safe_root(root))
                 .map_or(Bound::Clear, |root| Bound::Unsafe(root.clone())),
         };
+    }
+
+    /// Binds the watches to the frame and says whether a read in it is allowed (see `refusal`).
+    /// `setVariable`, the read-back of its value and the opening of a handle ask before they send:
+    /// they send no watch, and a test of D6b showed that `assign` and `display` do not read the
+    /// watches again (only `show watch` does), but a frame that this check refuses stays closed
+    /// for every read that goes through the AVM.
+    ///
+    /// # Errors
+    ///
+    /// The reason that the frame is closed.
+    pub fn check(&mut self, frame: Option<&FrameData>) -> Result<(), String> {
+        self.bind(frame);
+        self.refusal().map_or(Ok(()), Err)
     }
 
     // The reason that a read in the bound frame is refused: the AVM would read every watch of the
@@ -181,14 +195,66 @@ impl FrameData {
     /// The scopes of the frame.
     #[must_use]
     pub fn scopes(&self) -> Scopes {
-        let (locals, this_object) = split_variables(&self.variables);
+        let (mut locals, mut this_object) = split_variables(&self.variables);
+        let mut parameters: Vec<Item> = self.parameters.iter().map(Item::from_parameter).collect();
+        self.forbid_shared_names(&mut parameters, &mut locals, &mut this_object);
         Scopes {
-            parameters: self.parameters.iter().map(Item::from_parameter).collect(),
+            parameters,
             locals,
             this_object,
             buffers: named_items(&self.buffers, None, Expand::Buffer),
             temp_tables: named_items(&self.temp_tables, Some("TEMP-TABLE"), Expand::Buffer),
             datasets: named_items(&self.datasets, Some("DATASET"), Expand::Dataset),
+        }
+    }
+
+    // Refuses a name that the AVM could resolve to a property (`setVariable` and the opening of a
+    // handle). The AVM reads a plain name in the class of the frame and `THIS-OBJECT:name` in the
+    // class of the object (observed on 12.8.9: in a method of a base class, `THIS-OBJECT:Tag` ran
+    // the setter and the getter of a property `Tag` of the derived class that the frame does not
+    // list), so a member is named with its plain name, and only when no other row of the frame
+    // has that name (a local would be taken for it). A local or a parameter that has the name of a
+    // property of the frame is refused as well. A local that hides a property was set correctly in
+    // the run, but only with the right word: `assign VARIABLE` for a parameter ran the setter.
+    fn forbid_shared_names(
+        &self,
+        parameters: &mut [Item],
+        locals: &mut [Item],
+        members: &mut [Item],
+    ) {
+        let lower = |name: &str| name.to_ascii_lowercase();
+        let properties: BTreeSet<String> = self
+            .variables
+            .iter()
+            .filter(|row| row.kind == MemberKind::Property)
+            .map(|row| lower(&row.name))
+            .collect();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let names = self
+            .variables
+            .iter()
+            .map(|row| &row.name)
+            .chain(self.parameters.iter().map(|row| &row.name));
+        for name in names {
+            *counts.entry(lower(name)).or_default() += 1;
+        }
+        for item in parameters.iter_mut().chain(locals.iter_mut()) {
+            if properties.contains(&lower(&item.name)) {
+                item.forbid(
+                    "has the name of a property of this object: the AVM could run the setter of \
+                     the property, so it is not set",
+                );
+            }
+        }
+        for item in members.iter_mut() {
+            let shared = counts.get(&lower(&item.name)).copied().unwrap_or(0) > 1;
+            if shared {
+                item.forbid(
+                    "shares its name with a local, a parameter or another member of this frame: \
+                     the plain name would name another one, and THIS-OBJECT:name is read in the \
+                     class of the object, where a property of a derived class can have that name",
+                );
+            }
         }
     }
 
@@ -258,37 +324,45 @@ impl FrameData {
                 .any(|row| same(row) && row.kind.to_ascii_uppercase().contains("TEMP-TABLE"))
     }
 
-    /// Writes the value that was set into the kept lists: a variable or parameter of the frame,
-    /// or a member of `THIS-OBJECT` for a path with that prefix.
-    pub fn note_set(&mut self, target: &str, value: &Value) {
-        const MEMBER: &str = "THIS-OBJECT:";
-        let member = target
-            .get(..MEMBER.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(MEMBER));
-        let name = if member {
-            &target[MEMBER.len()..]
-        } else {
-            target
-        };
-        let end = members_start(&self.variables).unwrap_or(self.variables.len());
-        let rows = if member {
-            &mut self.variables[end..]
-        } else {
-            &mut self.variables[..end]
-        };
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|row| row.name.eq_ignore_ascii_case(name))
-        {
-            row.value = value.clone();
-        } else if !member {
+    /// Writes the value that was set into the kept lists: the row of a variable (a local or a
+    /// member, by its plain name) or of a parameter. An item of an array and a field have no row.
+    pub fn note_set(&mut self, word: Option<AssignKind>, target: &str, value: &Value) {
+        let rows = word != Some(AssignKind::Parameter);
+        if rows {
             if let Some(row) = self
-                .parameters
+                .variables
                 .iter_mut()
-                .find(|row| row.name.eq_ignore_ascii_case(name))
+                .find(|row| row.name.eq_ignore_ascii_case(target))
             {
                 row.value = value.clone();
             }
+        } else if let Some(row) = self
+            .parameters
+            .iter_mut()
+            .find(|row| row.name.eq_ignore_ascii_case(target))
+        {
+            row.value = value.clone();
+        }
+    }
+
+    /// Whether this frame lists the storage that a target names, so that a value set in another
+    /// frame may have changed it: a variable or a parameter of the same name, or a temp-table of
+    /// the field. A name that a property of the frame shares is left out: it is not read.
+    #[must_use]
+    pub fn lists(&self, word: Option<AssignKind>, target: &str) -> bool {
+        let end = target.find(['[', '.']).unwrap_or(target.len());
+        let base = &target[..end];
+        let property = self
+            .variables
+            .iter()
+            .any(|row| row.kind == MemberKind::Property && row.name.eq_ignore_ascii_case(base));
+        if property {
+            return false;
+        }
+        match word {
+            Some(AssignKind::Field) => self.is_temp_table(base),
+            Some(AssignKind::Parameter) => self.parameter(base).is_some(),
+            Some(AssignKind::Variable) | None => self.variable(base).is_some(),
         }
     }
 
@@ -399,7 +473,7 @@ pub fn children<L: Link>(
         Expand::Array {
             expr, element, set, ..
         } => array(client, expr, element, *set, (start, limit)),
-        Expand::Handle(name) => handle(client, name, start, limit),
+        Expand::Handle(name) => handle(client, watches, name, start, limit),
         Expand::Object { expr, depth } => object(client, expr, *depth, start, limit),
         Expand::Dataset(name) => dataset(client, watches, name, start, limit),
     };
@@ -518,6 +592,8 @@ const HANDLE_TABLE: [(&str, &[(&str, &str)]); 9] = [
             ("NAME", "CHARACTER"),
             ("FILE-NAME", "CHARACTER"),
             ("PERSISTENT", "LOGICAL"),
+            ("PROXY", "LOGICAL"),
+            ("REMOTE", "LOGICAL"),
             ("PRIVATE-DATA", "CHARACTER"),
             ("INTERNAL-ENTRIES", "CHARACTER"),
             ("UNIQUE-ID", "INTEGER"),
@@ -564,6 +640,19 @@ const HANDLE_TABLE: [(&str, &[(&str, &str)]); 9] = [
 
 const HANDLE_FALLBACK: &[(&str, &str)] = &[("NAME", "CHARACTER")];
 
+// An attribute that may ask an AppServer when the handle is the proxy of a persistent procedure
+// that runs there (not tried: D6b read only a local procedure). It is read only after `PROXY` and
+// `REMOTE` were read and are both `no`; a handle that does not answer them, or answers `yes`,
+// shows the other attributes only.
+const REMOTE_RISK: [(&str, &str); 1] = [("PROCEDURE", "INTERNAL-ENTRIES")];
+const REMOTE_GATES: [&str; 2] = ["PROXY", "REMOTE"];
+
+fn reaches_a_server(type_name: &str, attribute: &str) -> bool {
+    REMOTE_RISK.iter().any(|(kind, name)| {
+        kind.eq_ignore_ascii_case(type_name) && name.eq_ignore_ascii_case(attribute)
+    })
+}
+
 fn attributes_of(type_name: &str) -> &'static [(&'static str, &'static str)] {
     HANDLE_TABLE
         .iter()
@@ -576,10 +665,14 @@ fn attributes_of(type_name: &str) -> &'static [(&'static str, &'static str)] {
 // property that holds a handle runs its getter when the AVM reads it.
 fn handle<L: Link>(
     client: &mut Client<L>,
+    watches: &Watches,
     name: &str,
     start: usize,
     limit: usize,
 ) -> Result<Children, SessionError> {
+    if let Some(text) = watches.refusal() {
+        return Ok(error_children(text));
+    }
     let type_expression = format!("{name}:TYPE");
     let answers = client.displays(std::slice::from_ref(&type_expression))?;
     let Some(Value::Text(type_name)) = answers.value_of(&type_expression).map(|row| &row.value)
@@ -592,15 +685,44 @@ fn handle<L: Link>(
     };
     let type_name = type_name.clone();
     let listed = attributes_of(&type_name);
-    let expressions: Vec<String> = listed
+    let near: Vec<&(&str, &str)> = listed
         .iter()
-        .map(|(attribute, _)| format!("{name}:{attribute}"))
+        .filter(|(attribute, _)| !reaches_a_server(&type_name, attribute))
+        .collect();
+    let expression_of = |attribute: &str| format!("{name}:{attribute}");
+    let expressions: Vec<String> = near
+        .iter()
+        .map(|(attribute, _)| expression_of(attribute))
         .collect();
     let rest = client.displays(&expressions)?;
+    let local = REMOTE_GATES.iter().all(|gate| {
+        matches!(
+            rest.value_of(&expression_of(gate)).map(|row| &row.value),
+            Some(Value::Bare(text)) if text.eq_ignore_ascii_case("no")
+        )
+    });
+    let far_expressions: Vec<String> = listed
+        .iter()
+        .filter(|(attribute, _)| reaches_a_server(&type_name, attribute))
+        .map(|(attribute, _)| expression_of(attribute))
+        .collect();
+    let far = if local && !far_expressions.is_empty() {
+        Some(client.displays(&far_expressions)?)
+    } else {
+        None
+    };
     let mut items = vec![handle_item("TYPE", "CHARACTER", &type_expression, &answers)];
-    for ((attribute, ty), expression) in listed.iter().zip(&expressions) {
-        if rest.value_of(expression).is_some() {
-            items.push(handle_item(attribute, ty, expression, &rest));
+    for (attribute, ty) in listed {
+        let expression = expression_of(attribute);
+        let from = if reaches_a_server(&type_name, attribute) {
+            far.as_ref()
+        } else {
+            Some(&rest)
+        };
+        if let Some(from) = from
+            && from.value_of(&expression).is_some()
+        {
+            items.push(handle_item(attribute, ty, &expression, from));
         }
     }
     let total = items.len();
@@ -1017,6 +1139,7 @@ mod tests {
     use oxabl_debug::{Access, BreakpointRequest, Event, MemberKind, ParameterMode, Resume};
 
     use super::super::scripted;
+    use super::super::setvar::Setting;
 
     fn row(name: &str, ty: &str, class: Option<&str>, kind: MemberKind) -> Variable {
         Variable {
@@ -1583,6 +1706,14 @@ mod tests {
         );
     }
 
+    fn clear_watches() -> Watches {
+        let mut watches = Watches::default();
+        watches
+            .check(Some(&FrameData::default()))
+            .expect("no watch: nothing to refuse");
+        watches
+    }
+
     const STACK: &str = "STACK-IDE;\nY;5;*LOCAL*;N;/work/a.p;/work/a.p;*NO_LABEL*;/work/a.p;5;\n\n";
 
     fn shown(expression: &str, value: &str) -> String {
@@ -1599,7 +1730,7 @@ mod tests {
             "MSG_ERROR;\nThis expression is not a valid widget reference\n",
             STACK,
         ]);
-        let children = handle(&mut client, "hQ", 0, 100).expect("the attributes");
+        let children = handle(&mut client, &clear_watches(), "hQ", 0, 100).expect("the attributes");
         let names: Vec<&str> = children.items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["TYPE", "NAME", "IS-OPEN"]);
         assert!(children.items.iter().all(|item| item.read_only));
@@ -1621,7 +1752,7 @@ mod tests {
             "MSG_ERROR;\nInvalid handle. Not initialized or points to a deleted object. (3135)\n",
             STACK,
         ]);
-        let children = handle(&mut client, "hGone", 0, 100).expect("an item");
+        let children = handle(&mut client, &clear_watches(), "hGone", 0, 100).expect("an item");
         assert_eq!(children.items.len(), 1);
         assert_eq!(children.items[0].name, "error");
         assert!(children.items[0].value.contains("3135"));
@@ -1684,13 +1815,219 @@ mod tests {
             prev,
             row("Tag", "CHARACTER", None, MemberKind::Variable),
         ]);
-        data.note_set("iNum", &Value::Bare("9".into()));
-        data.note_set("THIS-OBJECT:Tag", &Value::Text("x".into()));
-        data.note_set("nosuch", &Value::Bare("1".into()));
+        data.parameters.push(parameter("ioNum"));
+        data.note_set(Some(AssignKind::Variable), "iNum", &Value::Bare("9".into()));
+        data.note_set(None, "Tag", &Value::Text("x".into()));
+        data.note_set(
+            Some(AssignKind::Variable),
+            "nosuch",
+            &Value::Bare("1".into()),
+        );
+        data.note_set(
+            Some(AssignKind::Parameter),
+            "ioNum",
+            &Value::Bare("4".into()),
+        );
         assert_eq!(data.variables[0].value, Value::Bare("9".into()));
         assert_eq!(data.variables[3].value, Value::Text("x".into()));
-        // A local and a member that share a name are told apart by the prefix.
-        data.note_set("Tag", &Value::Bare("1".into()));
-        assert_eq!(data.variables[3].value, Value::Text("x".into()));
+        assert_eq!(data.parameters[0].value, Value::Bare("4".into()));
+        // An item of an array has no row.
+        data.note_set(
+            Some(AssignKind::Variable),
+            "iNum[2]",
+            &Value::Bare("1".into()),
+        );
+        assert_eq!(data.variables[0].value, Value::Bare("9".into()));
+    }
+
+    fn parameter(name: &str) -> Parameter {
+        Parameter {
+            mode: oxabl_debug::ParameterMode::InputOutput,
+            name: name.into(),
+            type_name: "INTEGER".into(),
+            extent: 0,
+            access: oxabl_debug::Access::ReadWrite,
+            value: Value::Bare("1".into()),
+        }
+    }
+
+    #[test]
+    fn a_frame_lists_the_storage_of_a_target_unless_a_property_has_its_name() {
+        let [next, prev] = root_links();
+        let mut data = frame_with(vec![
+            row("iAfter", "INTEGER", None, MemberKind::Variable),
+            row("aInt", "INTEGER", None, MemberKind::Variable),
+            next,
+            prev,
+            row("Tag", "INTEGER", None, MemberKind::Property),
+            row("Tag", "INTEGER", None, MemberKind::Variable),
+        ]);
+        data.parameters.push(parameter("ioNum"));
+        let variable = Some(AssignKind::Variable);
+        assert!(data.lists(variable, "iAfter"));
+        assert!(data.lists(variable, "aInt[2]"));
+        assert!(!data.lists(variable, "nosuch"));
+        assert!(!data.lists(variable, "ioNum"));
+        assert!(data.lists(Some(AssignKind::Parameter), "ioNum"));
+        assert!(data.lists(Some(AssignKind::Field), "ttOrder.f1"));
+        assert!(!data.lists(Some(AssignKind::Field), "bFile.f1"));
+        // A name that a property shares is not read in this frame.
+        assert!(!data.lists(None, "Tag"));
+    }
+
+    fn named<'a>(items: &'a [Item], name: &str) -> &'a Item {
+        items.iter().find(|item| item.name == name).expect(name)
+    }
+
+    fn is_set(item: &Item) -> bool {
+        matches!(item.setting, Setting::Allowed { .. })
+    }
+
+    // The AVM reads `THIS-OBJECT:name` in the class of the object and a plain name in the class
+    // of the frame; a name that two rows of the frame share is not told apart.
+    #[test]
+    fn a_name_that_the_avm_could_take_for_a_property_is_not_set() {
+        let [next, prev] = root_links();
+        let mut shadow = row("hProp", "HANDLE", None, MemberKind::Variable);
+        shadow.value = Value::Bare("1002".into());
+        let mut data = frame_with(vec![
+            row("Prop", "INTEGER", None, MemberKind::Variable),
+            shadow,
+            row("aLoc", "INTEGER", None, MemberKind::Variable),
+            next,
+            prev,
+            row("Prop", "INTEGER", None, MemberKind::Property),
+            row("hProp", "HANDLE", None, MemberKind::Property),
+            row("Plain", "CHARACTER", None, MemberKind::Variable),
+            row("Both", "CHARACTER", None, MemberKind::Variable),
+            row("both", "CHARACTER", None, MemberKind::Variable),
+        ]);
+        data.variables[2].extent = 3;
+        data.variables[2].value = Value::Bare("[3]".into());
+        data.parameters.push(parameter("Prop"));
+        data.parameters.push(parameter("ioNum"));
+        let scopes = data.scopes();
+        // A local or a parameter that has the name of a property: no set, no items, no handle.
+        assert!(!is_set(named(&scopes.locals, "Prop")));
+        assert!(!is_set(named(&scopes.locals, "hProp")));
+        assert_eq!(named(&scopes.locals, "hProp").expand, Expand::None);
+        assert!(!is_set(named(&scopes.parameters, "Prop")));
+        assert!(is_set(named(&scopes.parameters, "ioNum")));
+        let array = named(&scopes.locals, "aLoc");
+        assert!(matches!(&array.expand, Expand::Array { set: Some(_), .. }));
+        // A member is named with its plain name, and only when no other row has the name.
+        let plain = named(&scopes.this_object, "Plain");
+        assert!(matches!(
+            &plain.setting,
+            Setting::Allowed { word: None, target, .. } if target == "Plain"
+        ));
+        assert!(!is_set(named(&scopes.this_object, "Both")));
+        // The property itself, and a member that a local of that name hides.
+        assert!(!is_set(named(&scopes.this_object, "Prop")));
+    }
+
+    #[test]
+    fn a_local_that_hides_nothing_is_set_and_a_handle_in_a_frame_without_properties_opens() {
+        let mut handle_row = row("hQ", "HANDLE", None, MemberKind::Variable);
+        handle_row.value = Value::Bare("1002".into());
+        let data = frame_with(vec![
+            row("iNum", "INTEGER", None, MemberKind::Variable),
+            handle_row,
+        ]);
+        let scopes = data.scopes();
+        assert!(is_set(named(&scopes.locals, "iNum")));
+        assert_eq!(
+            named(&scopes.locals, "hQ").expand,
+            Expand::Handle("hQ".into())
+        );
+    }
+
+    #[test]
+    fn a_property_that_holds_a_handle_never_opens_even_with_no_links_in_the_list() {
+        // The list has no row of the root class, so every row is a local: a row that the AVM
+        // calls a property is still not opened.
+        let mut property = row("hP", "HANDLE", None, MemberKind::Property);
+        property.value = Value::Bare("1002".into());
+        let scopes = frame_with(vec![property]).scopes();
+        assert_eq!(named(&scopes.locals, "hP").expand, Expand::None);
+    }
+
+    #[test]
+    fn a_handle_is_not_opened_in_a_frame_that_a_watch_closes() {
+        let mut watches = Watches::default();
+        watches.roots.insert("oHolder".into());
+        let data = frame_with(vec![row("oHolder", "Holder", None, MemberKind::Property)]);
+        assert!(watches.check(Some(&data)).is_err());
+        let (mut client, script) = scripted::stopped();
+        let children = handle(&mut client, &watches, "hQ", 0, 100).expect("an item");
+        assert_eq!(children.items[0].name, "error");
+        assert!(children.items[0].value.contains("oHolder is watched"));
+        assert!(
+            script.sent().is_empty(),
+            "nothing was sent: {:?}",
+            script.sent()
+        );
+    }
+
+    // The attributes of a procedure handle that may ask an AppServer are read only after `PROXY`
+    // and `REMOTE` said `no`.
+    fn procedure_handle(proxy: &str, remote: &str) -> (Vec<String>, Vec<String>) {
+        let (mut client, script) = scripted::stopped();
+        script.feed(&[&shown("hP:TYPE", "\u{12}11\"PROCEDURE\""), STACK]);
+        script.feed(&[
+            &shown("hP:NAME", "\u{12}5\"p.p\""),
+            &shown("hP:PROXY", proxy),
+            &shown("hP:REMOTE", remote),
+            STACK,
+        ]);
+        script.feed(&[&shown("hP:INTERNAL-ENTRIES", "\u{12}5\"a,b\""), STACK]);
+        let children = handle(&mut client, &clear_watches(), "hP", 0, 100).expect("the attributes");
+        let names = children
+            .items
+            .iter()
+            .map(|item| item.name.clone())
+            .collect();
+        (names, script.sent())
+    }
+
+    #[test]
+    fn internal_entries_of_a_procedure_are_read_only_when_it_is_neither_proxy_nor_remote() {
+        let (names, sent) = procedure_handle("no", "no");
+        assert!(
+            names.contains(&"INTERNAL-ENTRIES".to_string()),
+            "{names:?} {sent:?}"
+        );
+        assert!(sent.contains(&"display hP:INTERNAL-ENTRIES".to_string()));
+        for (proxy, remote) in [("yes", "no"), ("no", "yes"), ("yes", "yes")] {
+            let (names, sent) = procedure_handle(proxy, remote);
+            assert!(
+                !names.contains(&"INTERNAL-ENTRIES".to_string()),
+                "{names:?}"
+            );
+            assert!(
+                sent.iter()
+                    .all(|command| !command.contains("INTERNAL-ENTRIES")),
+                "{sent:?}"
+            );
+            assert!(names.contains(&"PROXY".to_string()));
+        }
+    }
+
+    #[test]
+    fn internal_entries_are_not_read_when_proxy_or_remote_gave_no_answer() {
+        let (mut client, script) = scripted::stopped();
+        script.feed(&[&shown("hP:TYPE", "\u{12}11\"PROCEDURE\""), STACK]);
+        script.feed(&[
+            "MSG_ERROR;\nThis expression is not a valid widget reference\n",
+            STACK,
+        ]);
+        let children = handle(&mut client, &clear_watches(), "hP", 0, 100).expect("the attributes");
+        assert_eq!(children.items.len(), 1, "only TYPE");
+        assert!(
+            script
+                .sent()
+                .iter()
+                .all(|c| !c.contains("INTERNAL-ENTRIES"))
+        );
     }
 }

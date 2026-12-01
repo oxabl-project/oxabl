@@ -710,6 +710,28 @@ fn a_property_of_this_object_is_never_assigned() {
 
 #[test]
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name() {
+    program_case(
+        cases::HIDE,
+        "SetBase.cls",
+        cases::HIDE_LINE,
+        cases::a_member_that_a_property_of_the_object_hides_is_set_by_its_plain_name,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_local_that_has_the_name_of_a_property_is_not_set() {
+    program_case(
+        cases::SETVALS,
+        "Setter.cls",
+        cases::SET_SHADOW_LINE,
+        cases::a_local_that_has_the_name_of_a_property_is_not_set,
+    );
+}
+
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn a_handle_opens_as_its_attributes() {
     program_case(
         cases::SETVALS,
