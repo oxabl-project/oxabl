@@ -526,7 +526,10 @@ impl Avm {
         if !on_breakpoint && !by_mode {
             return Ok(false);
         }
-        let status = match on_breakpoint {
+        // A step that ends on a line with a breakpoint is a step: the AVM sends no status (seen
+        // with `step` onto a breakpoint). A breakpoint that the program hits while it runs, in
+        // `cont` or inside a call that `next` steps over, has the status.
+        let status = match on_breakpoint && !by_mode {
             true => wire::stopped_status(&self.machine),
             false => String::new(),
         };

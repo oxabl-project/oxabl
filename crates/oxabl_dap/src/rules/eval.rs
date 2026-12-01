@@ -4,10 +4,14 @@
 //! The rules follow ABL where the adapter can rely on it, and refuse where it cannot:
 //!
 //! - `=` and `<>` with the unknown value: `? = ?` is true, and a known value is not equal to
-//!   `?`. Any other comparison with `?` is unknown. An unknown condition does not stop.
-//! - Text compares for equality only, with no regard to case and to trailing blanks, for ASCII
-//!   text. Order depends on the collation of the code page, and case on the code page too, so
-//!   text with another character is compared only when it is equal byte for byte.
+//!   `?`. Two unknown values are equal for every comparison (`? <= ?` is true, `? < ?` is
+//!   false). Any other comparison of `?` with a known value is unknown. An unknown condition does
+//!   not stop.
+//! - Text compares for equality only, with no regard to trailing blanks, for ASCII text. Two
+//!   texts that differ only in case are an error, because the lists do not say whether the
+//!   variable or the field is `CASE-SENSITIVE`. Order depends on the collation of the code page,
+//!   and case on the code page too, so text with another character is compared only when it is
+//!   equal byte for byte.
 //! - `AND`, `OR` and `NOT` follow the three values: `false AND ?` is false, `true OR ?` is true.
 //! - A number and a text, or a logical value and a number, are never compared: that is an error,
 //!   and the caller does not take it as "false".
@@ -117,11 +121,9 @@ fn apply(op: Op, order: Ordering) -> bool {
 
 fn compare(op: Op, left: &Val, right: &Val) -> Result<Option<bool>, String> {
     match (left, right) {
-        (Val::Unknown, Val::Unknown) => Ok(match op {
-            Op::Eq => Some(true),
-            Op::Ne => Some(false),
-            _ => None,
-        }),
+        // Two unknown values are equal, as ABL has it (`? <= ?` and `? >= ?` are true, `? < ?`
+        // and `? > ?` are false: seen on 12.8).
+        (Val::Unknown, Val::Unknown) => Ok(Some(matches!(op, Op::Eq | Op::Le | Op::Ge))),
         (Val::Unknown, _) | (_, Val::Unknown) => Ok(match op {
             Op::Eq => Some(false),
             Op::Ne => Some(true),
@@ -149,8 +151,20 @@ fn compare_text(op: Op, left: &str, right: &str) -> Result<bool, String> {
                         .to_string(),
                 );
             }
-            left.trim_end_matches(' ')
-                .eq_ignore_ascii_case(right.trim_end_matches(' '))
+            let (left, right) = (left.trim_end_matches(' '), right.trim_end_matches(' '));
+            if left == right {
+                true
+            } else if left.eq_ignore_ascii_case(right) {
+                // The lists do not say that a variable or a field is CASE-SENSITIVE, and the
+                // answer of ABL depends on it. A guess of "equal" or "not equal" could hide a stop.
+                return Err(
+                    "the two texts differ only in case, and the result depends on whether the \
+                     variable or field is CASE-SENSITIVE, which the AVM does not say"
+                        .to_string(),
+                );
+            } else {
+                false
+            }
         }
         _ => {
             return Err(
@@ -225,10 +239,10 @@ mod tests {
             ("lFlag = no", false),
             ("NOT lFlag", false),
             ("tt.num = 7", true),
-            ("cTag = \"beta\"", true),
-            ("cTag = \"BETA\"", true),
-            ("cTag <> \"beta\"", false),
+            ("cTag = \"Beta\"", true),
+            ("cTag <> \"Beta\"", false),
             ("cTag = \"gamma\"", false),
+            ("cTag <> \"gamma\"", true),
             ("cUnicode = \"caf\u{e9}\"", true),
             ("(iCount = 1 OR iCount = 3) AND NOT lFlag = no", true),
         ] {
@@ -249,6 +263,13 @@ mod tests {
             ("iUnknown < 5", Ok(false)),
             ("NOT (iUnknown < 5)", Ok(false)),
             ("iUnknown < 5 OR iCount = 3", Ok(true)),
+            // Two unknown values are equal: the five comparisons that hold for equal values.
+            ("iUnknown <= ?", Ok(true)),
+            ("iUnknown >= ?", Ok(true)),
+            ("iUnknown < ?", Ok(false)),
+            ("iUnknown > ?", Ok(false)),
+            ("NOT (iUnknown < ?)", Ok(true)),
+            ("iCount > ?", Ok(false)),
             ("iUnknown < 5 AND iCount = 3", Ok(false)),
             ("iUnknown < 5 AND iCount = 4", Ok(false)),
             ("NOT (iUnknown < 5 AND iCount = 4)", Ok(true)),
@@ -270,6 +291,9 @@ mod tests {
             "cTag < \"gamma\"",
             "lFlag > no",
             "cUnicode = \"cafe\"",
+            // Only the case differs: the answer depends on CASE-SENSITIVE.
+            "cTag = \"beta\"",
+            "cTag <> \"BETA\"",
             "nothing = 1",
         ] {
             assert!(run(text).is_err(), "{text}");

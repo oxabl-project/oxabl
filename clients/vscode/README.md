@@ -741,7 +741,9 @@ process do not reach it. The debugger ends an AVM in a container with `kill
 A breakpoint can have a condition, a hit count and a log message (right-click the
 red circle, **Edit Breakpoint**). A condition compares variables, parameters,
 fields of the current record and array items with literals, with `AND`, `OR` and
-`NOT` (`ipNum > 3 AND ttItem.itemName = "one"`). The hit count is `= n`, `>= n` or
+`NOT` (`ipNum > 3 AND ttItem.itemName = "one"`). Text that differs from its literal
+only in case is not decided, because the debugger cannot see whether a variable is
+`CASE-SENSITIVE`: the program stops and the Debug Console says why. The hit count is `= n`, `>= n` or
 `% n`. A message has `{expression}` parts, and the breakpoint with a message
 writes it to the Debug Console and never stops. The debugger reads these texts
 itself and never runs program code to decide a stop. A text that it does not read

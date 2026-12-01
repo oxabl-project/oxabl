@@ -176,6 +176,7 @@ fn make_directory(directory: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
             "oxabl-dap-ports-{name}-{}-{}",
@@ -250,11 +251,6 @@ mod tests {
         fs::remove_dir(&target).unwrap();
         fs::remove_dir(&open).unwrap();
         fs::remove_dir(&directory).unwrap();
-    }
-
-    #[cfg(not(unix))]
-    fn make_directory(directory: &Path) -> io::Result<()> {
-        fs::create_dir(directory)
     }
 
     #[test]

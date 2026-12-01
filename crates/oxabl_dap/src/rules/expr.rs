@@ -262,12 +262,15 @@ fn lex(text: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(&next) = chars.peek() {
+        if next.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        // The count is checked where a token is made, so a blank after the last one is no token.
         if tokens.len() >= TOKENS_MAX {
             return Err(format!("more than {TOKENS_MAX} tokens"));
         }
-        if next.is_whitespace() {
-            chars.next();
-        } else if next == '"' || next == '\'' {
+        if next == '"' || next == '\'' {
             chars.next();
             tokens.push(Token::Text(lex_string(&mut chars, next)?));
         } else if next.is_ascii_digit() || next == '-' {
@@ -633,6 +636,11 @@ mod tests {
         assert!(parse(&nots).unwrap_err().contains("nested"));
         let wide = vec!["a=1"; 20].join(" OR ");
         assert!(parse(&wide).unwrap_err().contains("tokens"));
+        // Exactly 64 tokens is read, with blanks around them; 65 is not.
+        let edge = format!("  {} \n ", vec!["a"; TOKENS_MAX].join(" "));
+        assert_eq!(lex(&edge).unwrap().len(), TOKENS_MAX);
+        let over = vec!["a"; TOKENS_MAX + 1].join(" ");
+        assert!(lex(&over).unwrap_err().contains("tokens"));
         let at_the_edge = format!("{}iA = 1{}", "(".repeat(7), ")".repeat(7));
         assert!(parse(&at_the_edge).is_ok());
         assert!(parse(&format!("a = \"{}\"", "x".repeat(STRING_CHARS_MAX + 1))).is_err());

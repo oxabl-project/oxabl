@@ -179,6 +179,9 @@ impl<'a, L: Link> FrameScope<'a, L> {
         if extent > 0 && i64::from(index) > i64::from(extent) {
             return Err(format!("{array} has {extent} items, not {index}"));
         }
+        // Before the question: no run showed that `GET-ARRAY` of an array of objects runs no
+        // code, and its items would not be read anyway.
+        value_kind(array, type_name)?;
         let items = self.items(array)?;
         let row = items.iter().find(|row| row.index == index);
         match row {
@@ -272,22 +275,23 @@ fn array_extent(value: &Value) -> Option<i32> {
         .ok()
 }
 
+// 0 for a number, 1 for text, 2 for a logical value. Any other type is not read.
+fn value_kind(name: &str, type_name: &str) -> Result<u8, String> {
+    match type_name.to_ascii_uppercase().as_str() {
+        "INTEGER" | "INT64" | "DECIMAL" => Ok(0),
+        "CHARACTER" => Ok(1),
+        "LOGICAL" => Ok(2),
+        _ => Err(format!(
+            "{name} is of type {type_name}: only INTEGER, INT64, DECIMAL, CHARACTER and LOGICAL \
+             are read"
+        )),
+    }
+}
+
 /// The value of a row as a `Val`, by its type. A type that is not read is an error, and so is a
 /// value that does not read as its type.
 fn to_val(name: &str, type_name: &str, value: &Value) -> Result<Val, String> {
-    let unsupported = || {
-        format!(
-            "{name} is of type {type_name}: only INTEGER, INT64, DECIMAL, CHARACTER and LOGICAL \
-             are read"
-        )
-    };
-    let upper = type_name.to_ascii_uppercase();
-    let kind = match upper.as_str() {
-        "INTEGER" | "INT64" | "DECIMAL" => 0,
-        "CHARACTER" => 1,
-        "LOGICAL" => 2,
-        _ => return Err(unsupported()),
-    };
+    let kind = value_kind(name, type_name)?;
     if matches!(value, Value::Unknown) {
         return Ok(Val::Unknown);
     }
@@ -446,6 +450,34 @@ mod tests {
         drop(scope);
         // Only the stack was asked: no list, so no getter ran.
         assert_eq!(script.sent(), ["show stack-ide"]);
+    }
+
+    #[test]
+    fn an_array_of_a_type_that_is_not_read_is_never_asked_for_its_items() {
+        let (mut client, script) = scripted::stopped();
+        script.feed(&[&scripted::stack(0)]);
+        let mut scope = FrameScope::open(&mut client);
+        script.feed(&[
+            "MSG_PARAMETERS;\n",
+            "MSG_VARIABLES;\noObjs;Progress.Lang.Object;?;V;3;RW;[3];\ndDates;DATE;?;V;2;RW;[2];\n",
+        ]);
+        for name in ["oObjs", "dDates"] {
+            let error = scope
+                .read(&Reference {
+                    name: name.into(),
+                    field: None,
+                    index: Some(1),
+                })
+                .unwrap_err();
+            assert!(error.contains("only INTEGER"), "{error}");
+        }
+        assert!(scope.failure.is_none());
+        drop(scope);
+        // The lists of the frame, and no `GET-ARRAY`.
+        assert_eq!(
+            script.sent(),
+            ["show stack-ide", "list parameters", "list variables"]
+        );
     }
 
     #[test]

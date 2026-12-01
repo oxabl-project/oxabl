@@ -20,6 +20,8 @@ const HIT_CHARS_MAX: usize = 32;
 /// The longest log message text, and the most expressions in it.
 pub const MESSAGE_CHARS_MAX: usize = 512;
 const MESSAGE_EXPRESSIONS_MAX: usize = 8;
+/// The most characters of one value in a log message. A frame can hold much longer text.
+const VALUE_CHARS_MAX: usize = 1000;
 
 /// `= n`, `>= n` or `% n`: when a breakpoint that has been reached `hits` times stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,15 @@ fn parse_message(text: &str) -> Result<Vec<Part>, String> {
                         (None, '}') => break,
                         (None, '"' | '\'') => quote = Some(next),
                         (Some(open), c) if c == open => quote = None,
+                        // `~"` in a string is a quote that is part of it: it ends nothing.
+                        (Some(_), '~') => {
+                            inner.push(next);
+                            let Some(escaped) = chars.next() else {
+                                return Err("a { is not closed with }".to_string());
+                            };
+                            inner.push(escaped);
+                            continue;
+                        }
                         _ => {}
                     }
                     inner.push(next);
@@ -281,7 +292,7 @@ fn render(parts: &[Part], scope: &mut dyn Scope, notes: &mut Vec<String>) -> Str
             Part::Text(plain) => text.push_str(plain),
             Part::Value(source, tree) => match eval::value(tree, scope) {
                 Ok(Val::Num(number)) => write_shown(&mut text, &number),
-                Ok(Val::Text(shown)) => text.push_str(&shown),
+                Ok(Val::Text(shown)) => write_text(&mut text, &shown),
                 Ok(Val::Logical(truth)) => text.push_str(if truth { "yes" } else { "no" }),
                 Ok(Val::Unknown) => text.push('?'),
                 Err(why) => {
@@ -292,6 +303,29 @@ fn render(parts: &[Part], scope: &mut dyn Scope, notes: &mut Vec<String>) -> Str
         }
     }
     text
+}
+
+// A value of the program is data, not a part of the message: it is cut, and a control character
+// (a line feed, an escape sequence of a terminal) is written as an escape that shows it.
+fn write_text(text: &mut String, value: &str) {
+    for (index, character) in value.chars().enumerate() {
+        if index >= VALUE_CHARS_MAX {
+            text.push_str("...(cut)");
+            return;
+        }
+        match character {
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            '\t' => text.push_str("\\t"),
+            control if control.is_control() => {
+                // A write to a `String` cannot fail.
+                if write!(text, "\\u{{{:04x}}}", u32::from(control)).is_err() {
+                    text.push('?');
+                }
+            }
+            other => text.push(other),
+        }
+    }
 }
 
 fn write_shown(text: &mut String, number: &Num) {
@@ -482,6 +516,64 @@ mod tests {
         assert!(Rule::parse(None, None, Some(&"x".repeat(MESSAGE_CHARS_MAX + 1))).is_err());
         let many = "{iA}".repeat(MESSAGE_EXPRESSIONS_MAX + 1);
         assert!(Rule::parse(None, None, Some(&many)).is_err());
+    }
+
+    #[test]
+    fn a_value_in_a_message_is_cut_and_its_control_characters_are_shown_as_escapes() {
+        let rule = rule(None, None, Some("<{cTag}>"));
+        let mut hits = 0;
+        let mut scope = values("1", "a\nb\x1b[31mred\x1b[0m\tc\rd");
+        let shown = decide(&rule, &mut hits, &mut scope).log.unwrap();
+        assert_eq!(shown, "<a\\nb\\u{001b}[31mred\\u{001b}[0m\\tc\\rd>");
+        assert!(!shown.chars().any(char::is_control));
+
+        let long = "x".repeat(VALUE_CHARS_MAX * 40);
+        let shown = decide(&rule, &mut hits, &mut values("1", &long))
+            .log
+            .unwrap();
+        assert!(
+            shown.chars().count() < VALUE_CHARS_MAX + 20,
+            "{}",
+            shown.len()
+        );
+        assert!(shown.ends_with("...(cut)>"), "{shown}");
+        let exact = "y".repeat(VALUE_CHARS_MAX);
+        let shown = decide(&rule, &mut hits, &mut values("1", &exact))
+            .log
+            .unwrap();
+        assert_eq!(shown, format!("<{exact}>"));
+    }
+
+    #[test]
+    fn an_error_stops_whatever_the_hit_count_says() {
+        // The condition cannot be read at the first hit: it is not known to pass, so the program
+        // stops, though `= 5` says that only the fifth hit does.
+        let rule = rule(Some("nothing = 1"), Some("= 5"), None);
+        let mut hits = 0;
+        for _ in 0..3 {
+            assert!(decide(&rule, &mut hits, &mut values("1", "a")).stop);
+        }
+        // A condition that is read and fails counts nothing, and one that holds goes by the
+        // count.
+        let rule = rule_of("iCount = 1", "= 2");
+        let mut hits = 0;
+        assert!(!decide(&rule, &mut hits, &mut values("1", "a")).stop);
+        assert!(decide(&rule, &mut hits, &mut values("1", "a")).stop);
+    }
+
+    fn rule_of(condition: &str, hit: &str) -> Rule {
+        Rule::parse(Some(condition), Some(hit), None)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_quote_that_is_escaped_in_a_string_of_an_expression_does_not_end_it() {
+        let rule = rule(None, None, Some("{cTag = \"a~\"b\"} {cTag = 'it~'s'}"));
+        let mut hits = 0;
+        let verdict = decide(&rule, &mut hits, &mut values("1", "a\"b"));
+        assert_eq!(verdict.log.as_deref(), Some("yes no"));
+        assert!(verdict.notes.is_empty(), "{:?}", verdict.notes);
     }
 
     #[test]

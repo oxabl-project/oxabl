@@ -124,6 +124,14 @@ fn a_step_onto_a_breakpoint_with_a_rule_stops_and_counts_nothing() {
 }
 
 #[test]
+fn a_logpoint_hit_during_a_step_writes_its_message_and_ends_the_step() {
+    run_case(
+        cases::PROGRAM,
+        cases::a_logpoint_hit_during_a_step_writes_its_message_and_ends_the_step,
+    );
+}
+
+#[test]
 fn a_hit_count_goes_on_when_the_set_is_sent_again_and_restarts_when_the_rule_changes() {
     run_case(
         cases::PROGRAM,
@@ -217,4 +225,52 @@ fn a_hit_count_asks_nothing_and_a_method_frame_is_never_listed() {
             "a hit count sent {command:?}"
         );
     }
+}
+
+// The real-AVM case `the_comparisons_that_the_adapter_evaluates_are_those_of_abl` compares the
+// adapter's values with those of ABL for each line `lCnn = (expression).` of `semantics.p`. This
+// test needs no AVM: it shows that the adapter reads each of those expressions as a condition and
+// as a part of a log message (so a case that it refuses cannot pass as "the same"), and that the
+// lists of the case match the program.
+#[test]
+fn every_expression_of_the_semantics_program_is_read_by_the_adapter() {
+    use oxabl_dap::rules::Rule;
+
+    let cases = cases::semantic_cases();
+    assert!(cases.len() >= 30, "{} cases", cases.len());
+    for (name, expression) in &cases {
+        let rule = Rule::parse(Some(expression), None, None)
+            .unwrap_or_else(|error| panic!("{name} {expression}: {error}"));
+        assert!(rule.is_some(), "{expression}");
+    }
+    let groups = cases::semantic_groups(&cases);
+    for (index, group) in groups.iter().enumerate() {
+        let message = cases::semantic_message(group);
+        let rule = Rule::parse(None, None, Some(&message))
+            .unwrap_or_else(|error| panic!("group {index}: {error}"));
+        assert!(rule.is_some_and(|rule| rule.is_logpoint()));
+        assert!(cases::semantic_group_line(index) > 0);
+    }
+    for closed in cases::FAIL_CLOSED {
+        assert!(
+            cases.iter().any(|(_, expression)| expression == closed),
+            "{closed} is not a case of semantics.p"
+        );
+    }
+}
+
+#[test]
+fn a_local_variable_hides_the_variable_of_the_program() {
+    run_case(
+        cases::SHADOW,
+        cases::a_local_variable_hides_the_variable_of_the_program,
+    );
+}
+
+#[test]
+fn a_logpoint_in_an_include_that_one_unit_expands_writes_and_never_stops() {
+    run_case(
+        "inc_args.p",
+        cases::a_logpoint_in_an_include_that_one_unit_expands_writes_and_never_stops,
+    );
 }

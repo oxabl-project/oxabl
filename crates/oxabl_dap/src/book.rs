@@ -169,17 +169,22 @@ impl Book {
     /// Notes that a stop in r-code at `line` of `source` (the file of the editor that the PROPATH
     /// gives for the r-code) was a breakpoint of that file. The breakpoint on that line works,
     /// whatever the AVM lists.
-    pub fn confirm_in_rcode(&mut self, source: &str, line: u32) {
-        let Some(set) = self.files.get(source) else {
-            return;
-        };
-        if set
+    ///
+    /// Returns the breakpoint that the stop belongs to, as a certain one: the stop in the debug
+    /// list is at its line, so the rule of the breakpoint decides it.
+    pub fn confirm_in_rcode(&mut self, source: &str, line: u32) -> Option<StopAt> {
+        let set = self.files.get(source)?;
+        let entry = set
             .lines
             .iter()
-            .any(|entry| entry.number == line && entry.refusal.is_none())
-        {
-            self.confirmed.insert((source.to_string(), line));
-        }
+            .find(|entry| entry.number == line && entry.refusal.is_none())?;
+        let found = StopAt {
+            key: (source.to_string(), line),
+            rule: entry.rule.clone(),
+            certain: true,
+        };
+        self.confirmed.insert((source.to_string(), line));
+        Some(found)
     }
 
     /// The editor paths that hold breakpoints.
@@ -247,16 +252,42 @@ impl Book {
     /// The breakpoints that a stop in `file` at `line` may belong to, from the table that answers
     /// `requests()` (the same order). A breakpoint whose listing cannot be trusted is listed as
     /// not certain: the AVM may have stopped for it.
+    ///
+    /// The table and the book are paired by position. When they do not agree (another number of
+    /// rows, or a row whose requested line is not the line of its entry: the set changed while
+    /// the program ran, and the reply to the `break` that carried the change is not read yet),
+    /// the pairing proves nothing and every breakpoint of the file is listed as not certain.
     #[must_use]
     pub fn at_stop(&self, table: &[Breakpoint], file: &str, line: u32) -> Vec<StopAt> {
-        let placed = self.files.iter().flat_map(|(path, set)| {
-            set.lines
+        let placed: Vec<(&String, &Line, &str)> = self
+            .files
+            .iter()
+            .flat_map(|(path, set)| {
+                set.lines
+                    .iter()
+                    .filter(|entry| entry.refusal.is_none())
+                    .map(move |entry| (path, entry, set.remote.as_str()))
+            })
+            .collect();
+        let paired = placed.len() == table.len()
+            && placed
                 .iter()
-                .filter(|entry| entry.refusal.is_none())
-                .map(move |entry| (path, entry))
-        });
+                .zip(table)
+                .all(|((_, entry, _), listed)| listed.requested_line == entry.number);
         let mut found = Vec::new();
-        for ((path, entry), listed) in placed.zip(table) {
+        if !paired {
+            for (path, entry, remote) in placed {
+                if same_file(remote, file) {
+                    found.push(StopAt {
+                        key: (path.clone(), entry.number),
+                        rule: entry.rule.clone(),
+                        certain: false,
+                    });
+                }
+            }
+            return found;
+        }
+        for ((path, entry, _), listed) in placed.into_iter().zip(table) {
             if !same_file(&listed.path, file) {
                 continue;
             }
@@ -366,6 +397,71 @@ mod tests {
             requested_line: line,
             status,
         }
+    }
+
+    fn ruled(number: u32) -> Line {
+        Line {
+            number,
+            refusal: None,
+            rule: Rule::parse(Some("iA = 1"), None, None).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_stop_belongs_to_the_breakpoint_that_the_table_confirms_at_its_line() {
+        let mut book = Book::default();
+        let lines = vec![ruled(3), ruled(5)];
+        book.set_file("/w/a.p", Ok("/avm/a.p".to_string()), lines, None)
+            .unwrap();
+        let table = [
+            entry("/avm/a.p", 3, BreakpointStatus::Verified { id: 1 }),
+            entry("/avm/a.p", 5, BreakpointStatus::Moved { id: 2, line: 6 }),
+        ];
+        let at = |line| -> Vec<((String, u32), bool)> {
+            book.at_stop(&table, "/avm/a.p", line)
+                .into_iter()
+                .map(|found| (found.key, found.certain))
+                .collect()
+        };
+        assert_eq!(at(3), [(("/w/a.p".to_string(), 3), true)]);
+        assert_eq!(at(6), [(("/w/a.p".to_string(), 5), true)]);
+        assert_eq!(at(4), []);
+    }
+
+    #[test]
+    fn a_table_that_does_not_answer_the_book_is_not_paired_and_no_stop_is_certain() {
+        let mut book = Book::default();
+        book.set_file(
+            "/w/a.p",
+            Ok("/avm/a.p".to_string()),
+            vec![ruled(3), ruled(5)],
+            None,
+        )
+        .unwrap();
+        book.set_file("/w/b.p", Ok("/avm/b.p".to_string()), vec![ruled(9)], None)
+            .unwrap();
+        // The editor moved the breakpoint of line 3 to line 4 while the program ran: the table
+        // still answers the old request.
+        book.set_file(
+            "/w/a.p",
+            Ok("/avm/a.p".to_string()),
+            vec![ruled(4), ruled(5)],
+            None,
+        )
+        .unwrap();
+        let table = [
+            entry("/avm/a.p", 3, BreakpointStatus::Verified { id: 1 }),
+            entry("/avm/a.p", 5, BreakpointStatus::Verified { id: 2 }),
+            entry("/avm/b.p", 9, BreakpointStatus::Verified { id: 3 }),
+        ];
+        let found = book.at_stop(&table, "/avm/a.p", 3);
+        let keys: Vec<(String, u32)> = found.iter().map(|one| one.key.clone()).collect();
+        assert_eq!(keys, [("/w/a.p".to_string(), 4), ("/w/a.p".to_string(), 5)]);
+        assert!(found.iter().all(|one| !one.certain));
+        // A table of another length is not paired either.
+        let found = book.at_stop(&table[..2], "/avm/b.p", 9);
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].certain);
     }
 
     #[test]
