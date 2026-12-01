@@ -1253,20 +1253,21 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     let seen = fs::read_to_string(&probe).expect("the probe file");
     let mut lines = seen.lines();
     let avm_propath = lines.next().expect("the PROPATH");
-    // The directory of the test, then the agent's entries in the agent's order.
-    let mut expected = vec![setup.worker.clone()];
-    expected.extend(propath.iter().cloned());
+    // The directory of the test comes first. The agent's entries follow in the agent's order. The
+    // AVM puts libraries of its own after `$DLC/tty` and appends `$DLC` and `$DLC/bin`, so the
+    // agent's entries are a subsequence of what it reports, not a prefix.
     let seen_entries: Vec<&str> = avm_propath.split(',').collect();
     assert_eq!(
-        seen_entries.get(..expected.len()),
-        Some(
-            expected
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .as_slice()
-        ),
+        seen_entries.first(),
+        Some(&setup.worker.as_str()),
         "{avm_propath}"
     );
+    let mut rest = seen_entries[1..].iter();
+    for entry in &propath {
+        assert!(
+            rest.any(|seen| seen == entry),
+            "{entry} is not in the order of the agent's PROPATH in {avm_propath}"
+        );
+    }
     assert_eq!(lines.next(), Some(databases.to_string().as_str()), "{seen}");
 }
