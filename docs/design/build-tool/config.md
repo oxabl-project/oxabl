@@ -145,6 +145,72 @@ env = { TERM = "dumb" }
 | `cancel_grace` | `30s` | Time for busy workers after a cancel. |
 | `env` | `{}` | Extra environment variables for the command. Never a secret; values are logged. |
 
+### `[run]`
+
+```toml
+[run]
+mode = "batch"
+startup = "main.p"
+parameters = ["-param", "demo"]
+command = []
+```
+
+`oxabl run` starts an OpenEdge session for a person with the settings of the workers, so
+a project sets the command, the databases and the environment once. `[run]` holds only
+what differs.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `batch` | `batch` (`-b`), `character` (the character client, which needs a terminal) or `gui` (`prowin`, only where the platform has it; a Unix system has not, and the command stops with exit code 2 and says so). `--mode` overrides it. |
+| `startup` | none | The procedure that `oxabl run` starts when no program is named: a file below the root or a name on the PROPATH. |
+| `parameters` | `[]` | Startup parameters that follow the program. |
+| `command` | `[]` | The whole command, when the worker command cannot serve (a container exec that needs `-it`, for one). Placeholders: `{root}`, `{propath}` and `{program}`. `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`. |
+
+An overlay may set `[run]`.
+
+**The derived command.** The command is `[build.workers].command` with its worker program
+taken out (`-p {program}`, or a bare `{program}`), `{root}` replaced, `{worker}` set to `1` and
+`{build}` to `run`. Then the kind of session: `-b` is added for `batch` and taken out for
+`character`. Last come `-p <program>` and `[run].parameters`. A `{program}` inside a longer
+argument cannot be taken out, so the command stops with exit code 2 and says to set
+`[run].command`. With no worker command, the command is the `_progres` of `$DLC/bin`, or the
+one on the `PATH`. The databases come from what the command already connects (its `.pf`).
+The command runs in the root, with the oxabl process's environment plus
+`[build.workers].env` and `PROPATH`.
+
+**The runtime PROPATH.** The session gets it in the `PROPATH` variable, in this order, with
+later duplicates removed: the r-code directory (`[build].output`, unless `rcode` is
+`beside-source`), `root_relative_include_paths` joined to the directory of the program,
+each `include_paths` entry (a `$DLC/...` entry under `$DLC`, a `$LIB:<name>` entry as the
+library path of `[build.libraries]`), and then the entries of the `PROPATH` of the
+environment (or of `[build.workers].env`, when it sets one), which hold the installation's own
+libraries. A path below the root becomes a path below `[build.workers].root` for a session
+that runs in a container.
+
+**The program.** A file below the root is named by its path below the first directory
+entry that holds it, as the compile name is, so the session runs the r-code of the output
+directory first. A file that no entry holds is named by its whole path. Any other text is
+the name as written. A class cannot start with `-p`.
+
+**Tools.** `--tool dictionary|editor|appbuilder|proenv` opens an OpenEdge tool in place of a
+program, with the same command, `PROPATH` and parameters. A Unix system has the character
+Data Dictionary (`_dict.p`) and Procedure Editor (`_edit.p`) and the `proenv` script of
+`$DLC/bin`. The AppBuilder is a graphical tool: there the command stops with exit code 2.
+Windows has the graphical tools (`prowin -p _dict.p`, `_edit.p`, `_ab.p`) and `proenv.bat`.
+
+**A missing installation.** When the program of the command is not an executable file (on
+the `PATH`, in `$DLC/bin`, or at the path given), the command stops with exit code 3 and one
+line that names the program and says to install OpenEdge and set `DLC`, or to name the
+command. `oxabl run --print-command` gives the same answer.
+
+`oxabl run [--root DIR] [--config-overlay FILE] [--mode MODE | --tool TOOL]
+[--print-command [--json]] [PROGRAM]` starts the session, and the session replaces the
+`oxabl` process: its terminal, signals and exit code are its own. `--print-command` starts
+nothing and prints the variables that it adds and the command, as one shell line, or with
+`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath"}`. The VS Code
+extension reads that document and starts the command in its own terminal
+([vscode-extension.md](../vscode-extension.md#run-and-the-openedge-tools)).
+
 ### `[build.verify]`
 
 ```toml
@@ -234,7 +300,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 Oxabl merges it over `oxabl.toml`: tables merge key by key, and an array or a scalar in the
 overlay replaces the value. The merged document is then parsed strictly. The overlay may
 set only `[workspace]` `name`, `[workspace.sources]`, `[workspace.preprocessor]`,
-`[workspace.schema]` and the `[build]` tables; any other table (`[workspace.lint]`,
+`[workspace.schema]`, the `[build]` tables and `[run]`; any other table (`[workspace.lint]`,
 `[workspace.style]`, a misspelled table) or unknown key is exit code 2, and the error names
 the file and the key. When the root has no `oxabl.toml`, the overlay is the whole
 configuration, `--root` is required (root discovery looks for `oxabl.toml`), and the overlay

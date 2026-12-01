@@ -1,0 +1,359 @@
+//! `oxabl run`: the command of an OpenEdge session built from `[build.workers]`
+//! and `[run]`, printed as JSON for an editor and started for a terminal. The
+//! runtime is the fake AVM, which takes the PROPATH from its `PROPATH`
+//! variable as the real one does.
+
+mod common;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
+
+use common::{Workspace, fake_avm, run, stderr, stdout};
+use serde_json::Value;
+
+/// A workspace whose worker command is the fake AVM in the form of a worker
+/// (`{program}` and an `--env` file), with `config` after it.
+fn project(config: &str) -> Workspace {
+    let workspace = Workspace::bare();
+    let fake = fake_avm().to_string_lossy().into_owned();
+    workspace.write(
+        "oxabl.toml",
+        &format!(
+            "[workspace]\nname = \"run\"\n\n[workspace.sources]\ndirectories = [\"src\"]\ninclude_paths = [\"src\"]\n\n[build]\noutput = \"build/r\"\n\n[build.workers]\ncommand = [{fake:?}, \"{{program}}\", \"--env\", \"{{root}}/env.json\"]\nenv = {{ TERM = \"dumb\" }}\n\n{config}\n"
+        ),
+    );
+    workspace.write("env.json", "{}");
+    workspace.write("src/a.p", "/* FAKE-SAY hello */\n");
+    workspace.write("src/pkg/Foo.cls", "CLASS pkg.Foo:\nEND CLASS.\n");
+    workspace
+}
+
+/// `oxabl run` with the environment of a machine that has no OpenEdge.
+fn oxabl(workspace: &Workspace, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .env_remove("DLC")
+        .env_remove("PROPATH")
+        .env_remove("OXABL_BUILD_OVERLAY")
+        .arg("run")
+        .args(args);
+    command
+}
+
+fn printed(workspace: &Workspace, args: &[&str]) -> Value {
+    let mut command = oxabl(workspace, &["--print-command", "--json"]);
+    command.args(args);
+    let output = run(command);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    serde_json::from_str(&stdout(&output)).expect("one JSON document")
+}
+
+fn words(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|word| word.as_str().expect("a string"))
+        .collect()
+}
+
+#[test]
+fn the_session_command_is_the_worker_command_with_the_program_in_place_of_the_worker() {
+    let workspace = project("");
+    let launch = printed(&workspace, &["src/a.p"]);
+    let root = workspace.root().to_string_lossy().into_owned();
+    let command = words(&launch["command"]);
+    assert_eq!(command[0], fake_avm().to_string_lossy());
+    assert_eq!(
+        command[1..],
+        ["--env", &format!("{root}/env.json"), "-b", "-p", "a.p"]
+    );
+    assert_eq!(launch["mode"], "batch");
+    assert_eq!(launch["program"], "a.p");
+    assert_eq!(launch["cwd"], root.as_str());
+    assert_eq!(launch["env"]["TERM"], "dumb");
+}
+
+#[test]
+fn the_runtime_path_is_the_output_the_sources_and_the_environment() {
+    let workspace = project("");
+    let root = workspace.root().to_string_lossy().into_owned();
+    let mut command = oxabl(&workspace, &["--print-command", "--json", "src/a.p"]);
+    command.env("PROPATH", "/opt/dlc/OpenEdge.Core.pl:/opt/dlc/tty");
+    let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
+    let expected = [
+        format!("{root}/build/r"),
+        format!("{root}/src"),
+        "/opt/dlc/OpenEdge.Core.pl".to_string(),
+        "/opt/dlc/tty".to_string(),
+    ];
+    assert_eq!(words(&launch["propath"]), expected);
+    assert_eq!(launch["env"]["PROPATH"], expected.join(":"));
+}
+
+#[test]
+fn a_program_is_named_by_its_path_below_the_first_directory_that_holds_it() {
+    let workspace = project("");
+    workspace.write("src/ar/post.p", "/* FAKE-SAY posted */\n");
+    let by_file = printed(&workspace, &["src/ar/post.p"]);
+    assert_eq!(by_file["program"], "ar/post.p");
+    let by_name = printed(&workspace, &["ar/post.p"]);
+    assert_eq!(by_name["program"], "ar/post.p");
+    workspace.write("elsewhere/x.p", "");
+    let outside = printed(&workspace, &["elsewhere/x.p"]);
+    assert_eq!(
+        outside["program"].as_str(),
+        workspace.path("elsewhere/x.p").to_str()
+    );
+}
+
+#[test]
+fn run_settings_choose_the_startup_procedure_the_mode_and_the_parameters() {
+    let workspace = project(
+        "[run]\nstartup = \"a.p\"\nmode = \"character\"\nparameters = [\"-param\", \"demo\"]\n",
+    );
+    let launch = printed(&workspace, &[]);
+    let command = words(&launch["command"]);
+    assert_eq!(launch["mode"], "character");
+    assert!(!command.contains(&"-b"), "{command:?}");
+    assert_eq!(
+        command[command.len() - 4..],
+        ["-p", "a.p", "-param", "demo"]
+    );
+    let batch = printed(&workspace, &["--mode", "batch"]);
+    assert!(words(&batch["command"]).contains(&"-b"));
+}
+
+#[test]
+fn a_run_command_of_its_own_replaces_the_derived_one() {
+    let workspace = project(
+        "[run]\ncommand = [\"docker\", \"exec\", \"-it\", \"-e\", \"PROPATH={propath}\", \"-w\", \"{root}\", \"dev\", \"_progres\", \"-p\", \"{program}\"]\n",
+    );
+    let root = workspace.root().to_string_lossy().into_owned();
+    let launch = printed(&workspace, &["a.p"]);
+    let propath = format!("{root}/build/r:{root}/src");
+    assert_eq!(
+        words(&launch["command"]),
+        [
+            "docker",
+            "exec",
+            "-it",
+            "-e",
+            &format!("PROPATH={propath}"),
+            "-w",
+            &root,
+            "dev",
+            "_progres",
+            "-p",
+            "a.p"
+        ]
+    );
+}
+
+#[test]
+fn the_worker_root_replaces_the_host_root_in_the_session() {
+    let workspace = project("");
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("env = {", "root = \"/work\"\nenv = {"),
+    );
+    let launch = printed(&workspace, &["a.p"]);
+    assert_eq!(words(&launch["propath"]), ["/work/build/r", "/work/src"]);
+    assert!(words(&launch["command"]).contains(&"/work/env.json"));
+}
+
+#[test]
+fn an_overlay_sets_the_run_table_and_an_unknown_run_key_is_refused() {
+    let workspace = project("");
+    workspace.write("overlay.toml", "[run]\nstartup = \"a.p\"\n");
+    let launch = printed(&workspace, &["--config-overlay", "overlay.toml"]);
+    assert_eq!(launch["program"], "a.p");
+    workspace.write(
+        "oxabl.toml",
+        &format!(
+            "{}\n[run]\nstarup = \"a.p\"\n",
+            fs::read_to_string(workspace.path("oxabl.toml")).unwrap()
+        ),
+    );
+    let output = run(oxabl(&workspace, &["--print-command", "a.p"]));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("starup"), "{}", stderr(&output));
+}
+
+#[test]
+fn the_session_runs_the_program_and_ends_with_its_exit_code() {
+    let workspace = project("");
+    let output = run(oxabl(&workspace, &["src/a.p"]));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("SAYS hello"),
+        "{}",
+        stdout(&output)
+    );
+    let missing = run(oxabl(&workspace, &["nowhere.p"]));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).contains("\"nowhere.p\" was not found"));
+}
+
+#[test]
+fn a_run_without_a_program_or_with_a_class_says_what_is_wrong() {
+    let workspace = project("");
+    let none = run(oxabl(&workspace, &["--print-command"]));
+    assert_eq!(none.status.code(), Some(2));
+    assert!(stderr(&none).contains("[run].startup"), "{}", stderr(&none));
+    let class = run(oxabl(&workspace, &["--print-command", "src/pkg/Foo.cls"]));
+    assert_eq!(class.status.code(), Some(2));
+    assert!(stderr(&class).contains("class"), "{}", stderr(&class));
+}
+
+#[test]
+fn the_graphical_client_and_the_appbuilder_are_refused_on_this_platform() {
+    let workspace = project("");
+    let gui = run(oxabl(
+        &workspace,
+        &["--mode", "gui", "--print-command", "a.p"],
+    ));
+    assert_eq!(gui.status.code(), Some(2));
+    assert!(stderr(&gui).contains("prowin"), "{}", stderr(&gui));
+    let builder = run(oxabl(
+        &workspace,
+        &["--tool", "appbuilder", "--print-command"],
+    ));
+    assert_eq!(builder.status.code(), Some(2));
+    assert!(
+        stderr(&builder).contains("AppBuilder"),
+        "{}",
+        stderr(&builder)
+    );
+}
+
+#[test]
+fn the_character_tools_start_with_the_project_settings() {
+    let workspace = project("[run]\nparameters = [\"-param\", \"demo\"]\n");
+    for (tool, program) in [("dictionary", "_dict.p"), ("editor", "_edit.p")] {
+        let launch = printed(&workspace, &["--tool", tool]);
+        let command = words(&launch["command"]);
+        assert_eq!(launch["mode"], "character");
+        assert_eq!(launch["tool"], tool);
+        assert!(!command.contains(&"-b"), "{command:?}");
+        assert_eq!(
+            command[command.len() - 4..],
+            ["-p", program, "-param", "demo"]
+        );
+        assert!(launch["env"]["PROPATH"].as_str().unwrap().contains("/src"));
+    }
+}
+
+/// A fake installation: `bin/_progres` and `bin/proenv`.
+fn installation(workspace: &Workspace) -> String {
+    for script in ["bin/_progres", "bin/proenv"] {
+        let path = workspace.write(&format!("dlc/{script}"), "#!/bin/sh\nexit 0\n");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    workspace.path("dlc").to_string_lossy().into_owned()
+}
+
+#[test]
+fn proenv_is_the_script_of_the_installation() {
+    let workspace = project("");
+    let dlc = installation(&workspace);
+    let mut command = oxabl(
+        &workspace,
+        &["--tool", "proenv", "--print-command", "--json"],
+    );
+    command.env("DLC", &dlc);
+    let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
+    assert_eq!(words(&launch["command"]), [format!("{dlc}/bin/proenv")]);
+    assert_eq!(launch["env"]["DLC"], dlc.as_str());
+}
+
+#[test]
+fn a_project_with_no_worker_command_uses_the_client_of_the_installation() {
+    let workspace = Workspace::bare();
+    workspace.write(
+        "oxabl.toml",
+        "[workspace]\nname = \"bare\"\n\n[run]\nstartup = \"a.p\"\n",
+    );
+    let dlc = installation(&workspace);
+    let mut command = oxabl(&workspace, &["--print-command", "--json"]);
+    command.env("DLC", &dlc);
+    let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
+    assert_eq!(
+        words(&launch["command"]),
+        [
+            format!("{dlc}/bin/_progres"),
+            "-b".to_string(),
+            "-p".to_string(),
+            "a.p".to_string()
+        ]
+    );
+}
+
+/// The one message that a missing installation gives: one line, naming the
+/// program and the two ways to fix it, with exit code 3.
+fn assert_one_message(output: &std::process::Output, program: &str) {
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(output));
+    let text = stderr(output);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("OpenEdge was not found"), "{text}");
+    assert!(text.contains(&format!("`{program}`")), "{text}");
+    assert!(text.contains("DLC"), "{text}");
+}
+
+#[test]
+fn a_missing_installation_gives_one_clear_message() {
+    let workspace = Workspace::bare();
+    workspace.write(
+        "oxabl.toml",
+        "[workspace]\nname = \"bare\"\n\n[run]\nstartup = \"a.p\"\n",
+    );
+    let mut empty_path = oxabl(&workspace, &[]);
+    empty_path.env("PATH", workspace.root());
+    assert_one_message(&run(empty_path), "_progres");
+
+    let mut printing = oxabl(&workspace, &["--print-command"]);
+    printing.env("PATH", workspace.root());
+    assert_one_message(&run(printing), "_progres");
+
+    let configured = project("");
+    let config = fs::read_to_string(configured.path("oxabl.toml")).unwrap();
+    let fake = fake_avm().to_string_lossy().into_owned();
+    configured.write("oxabl.toml", &config.replace(&fake, "gone-client"));
+    assert_one_message(
+        &run(oxabl(&configured, &["--print-command", "a.p"])),
+        "gone-client",
+    );
+
+    let mut proenv = oxabl(&workspace, &["--tool", "proenv"]);
+    proenv.env("PATH", workspace.root());
+    let output = run(proenv);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        stderr(&output).contains("DLC is not set"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn the_installation_directory_is_named_when_it_lacks_the_client() {
+    let workspace = Workspace::bare();
+    workspace.write(
+        "oxabl.toml",
+        "[workspace]\nname = \"bare\"\n\n[run]\nstartup = \"a.p\"\n",
+    );
+    let mut command = oxabl(&workspace, &["--print-command"]);
+    command
+        .env("PATH", workspace.root())
+        .env("DLC", workspace.path("nowhere"));
+    let output = run(command);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(
+        stderr(&output).contains("nowhere/bin"),
+        "{}",
+        stderr(&output)
+    );
+}

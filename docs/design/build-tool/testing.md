@@ -35,6 +35,7 @@ Part of [the oxabl build PRD](../build-tool.md).
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
 | The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
 | R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
+| `oxabl run`: the command of a session from `[build.workers]` and `[run]`, the runtime PROPATH, the tools, a missing installation | `crates/oxabl/tests/build_run_cli.rs` (the fake AVM is the runtime) |
 | Parity | `scripts/plan-parity.sh` |
 
 ## The fake AVM

@@ -1,0 +1,155 @@
+//! `oxabl run`: start an OpenEdge session with the settings of the project, or
+//! print the command that would start it.
+
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use oxabl_build::config::{BuildWorkspace, Overlay, OverlayOrigin};
+use oxabl_build::error::BuildError;
+use oxabl_build::launch::{Environment, Launch, Platform, Request, Target, Tool, resolve};
+use oxabl_workspace::RunMode;
+use serde_json::json;
+
+/// What the command line asked `oxabl run` to do.
+pub struct Options<'a> {
+    pub root: Option<&'a Path>,
+    pub config_overlay: Option<&'a Path>,
+    pub mode: Option<&'a str>,
+    pub tool: Option<&'a str>,
+    pub print_command: bool,
+    pub json: bool,
+    pub program: Option<&'a str>,
+}
+
+fn fail(error: &BuildError) -> ExitCode {
+    eprintln!("error: {error}");
+    ExitCode::from(error.exit_code())
+}
+
+fn overlay(flag: Option<&Path>) -> Option<Overlay> {
+    let named = std::env::var_os("OXABL_BUILD_OVERLAY").filter(|value| !value.is_empty());
+    match (flag, named) {
+        (Some(path), _) => Some(Overlay {
+            path: path.to_path_buf(),
+            origin: OverlayOrigin::Flag,
+        }),
+        (None, Some(path)) => Some(Overlay {
+            path: path.into(),
+            origin: OverlayOrigin::Environment,
+        }),
+        (None, None) => None,
+    }
+}
+
+fn parse_mode(name: Option<&str>) -> Result<Option<RunMode>, BuildError> {
+    match name {
+        None => Ok(None),
+        Some("batch") => Ok(Some(RunMode::Batch)),
+        Some("character") => Ok(Some(RunMode::Character)),
+        Some("gui") => Ok(Some(RunMode::Gui)),
+        Some(other) => Err(BuildError::Usage(format!("unknown mode `{other}`"))),
+    }
+}
+
+/// One word of a shell command line, quoted when it needs it.
+fn shell_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
+    match plain {
+        true => word.to_string(),
+        false => format!("'{}'", word.replace('\'', "'\\''")),
+    }
+}
+
+/// The command as a person copies it into a shell: the variables it adds, then
+/// the program and its arguments.
+fn render_text(launch: &Launch) -> String {
+    let mut words: Vec<String> = launch
+        .env
+        .iter()
+        .map(|(name, value)| format!("{name}={}", shell_word(value)))
+        .collect();
+    words.extend(launch.command.iter().map(|word| shell_word(word)));
+    format!("{}\n", words.join(" "))
+}
+
+fn render_json(launch: &Launch) -> String {
+    let document = json!({
+        "command": launch.command,
+        "env": launch.env,
+        "cwd": launch.cwd,
+        "mode": launch.mode.name(),
+        "program": launch.program,
+        "tool": launch.tool.map(Tool::name),
+        "propath": launch.propath,
+    });
+    format!("{document}\n")
+}
+
+/// Replaces this process with the session, so that the terminal, the signals
+/// and the exit code are the session's own.
+fn start(launch: &Launch) -> ExitCode {
+    let Some((program, args)) = launch.command.split_first() else {
+        return fail(&BuildError::Usage(
+            "the session command is empty".to_string(),
+        ));
+    };
+    let error = Command::new(program)
+        .args(args)
+        .envs(&launch.env)
+        .current_dir(&launch.cwd)
+        .exec();
+    fail(&BuildError::Infrastructure(format!(
+        "cannot start `{program}`: {error}"
+    )))
+}
+
+pub fn run(options: Options<'_>) -> ExitCode {
+    let Options {
+        root,
+        config_overlay,
+        mode,
+        tool,
+        print_command,
+        json,
+        program,
+    } = options;
+    let workspace = match BuildWorkspace::open_with(root, overlay(config_overlay).as_ref()) {
+        Ok(workspace) => workspace,
+        Err(error) => return fail(&error),
+    };
+    let target = match tool {
+        Some(name) => match Tool::parse(name) {
+            Some(tool) => Target::Tool(tool),
+            None => return fail(&BuildError::Usage(format!("unknown tool `{name}`"))),
+        },
+        None => Target::Program(program),
+    };
+    let mode = match parse_mode(mode) {
+        Ok(mode) => mode,
+        Err(error) => return fail(&error),
+    };
+    let environment = Environment::from_process();
+    let request = Request {
+        target,
+        mode,
+        platform: Platform::current(),
+        environment: &environment,
+    };
+    let launch = match resolve(&workspace, &request) {
+        Ok(launch) => launch,
+        Err(error) => return fail(&error),
+    };
+    if !print_command {
+        return start(&launch);
+    }
+    let text = match json {
+        true => render_json(&launch),
+        false => render_text(&launch),
+    };
+    print!("{text}");
+    ExitCode::SUCCESS
+}

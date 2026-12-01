@@ -27,6 +27,8 @@ mod explain;
 mod fix_cmd;
 mod mcp;
 mod paths;
+#[cfg(unix)]
+mod run_cmd;
 mod schema_cache;
 mod self_update;
 mod skill;
@@ -588,6 +590,57 @@ enum Cli {
         #[command(subcommand)]
         command: skill::Command,
     },
+    /// Start an OpenEdge session with the settings of the project.
+    ///
+    /// The session is built from `[build.workers]` (its command, with the
+    /// databases that its `.pf` connects, and its `env`) and `[run]` (`mode`,
+    /// `startup`, `parameters`, or a `command` of its own). The runtime PROPATH
+    /// is the r-code directory, the root-relative paths, `include_paths` and
+    /// the `PROPATH` of the environment, and is set in the `PROPATH` variable.
+    /// A program is a file below the workspace, or a name on the PROPATH; the
+    /// session finds it by its path below the first PROPATH directory that
+    /// holds it. With no program, `[run].startup` starts. `--tool` opens an
+    /// OpenEdge tool in place of a program. `--print-command` prints the
+    /// command and its added environment and starts nothing; with `--json`, as
+    /// one JSON document, for an editor that starts the command in its own
+    /// terminal.
+    /// Without `--print-command`, the session replaces this process, so its
+    /// exit code is the command's own. Exit codes of this command: `2` on a
+    /// usage or configuration error, `3` when OpenEdge is not installed or
+    /// not found.
+    Run {
+        /// The workspace root. Defaults to the nearest ancestor of the current
+        /// directory that holds an `oxabl.toml`.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// A TOML file merged over `oxabl.toml`, as `oxabl build --config-overlay`.
+        #[arg(long, value_name = "FILE")]
+        config_overlay: Option<PathBuf>,
+
+        /// The kind of session; overrides `[run].mode`.
+        #[arg(long, value_name = "MODE", value_parser = ["batch", "character", "gui"], conflicts_with = "tool")]
+        mode: Option<String>,
+
+        /// Open an OpenEdge tool in place of a program: the Data Dictionary,
+        /// the Procedure Editor, the AppBuilder or ProEnv, where the platform
+        /// has it.
+        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "appbuilder", "proenv"], conflicts_with = "program")]
+        tool: Option<String>,
+
+        /// Print the command and the environment it adds, and start nothing.
+        #[arg(long)]
+        print_command: bool,
+
+        /// With `--print-command`, print one JSON document.
+        #[arg(long, requires = "print_command")]
+        json: bool,
+
+        /// The program to run: a file below the workspace or a name on the
+        /// PROPATH. Default: `[run].startup`.
+        #[arg(value_name = "PROGRAM")]
+        program: Option<String>,
+    },
     /// Build the ABL sources: plan, compile in dependency order, install.
     ///
     /// Refreshes the persisted dependency graph from the working tree (reading
@@ -647,7 +700,7 @@ enum Cli {
 
         /// A TOML file with the same schema as `oxabl.toml`, merged over it key
         /// by key (an array replaces). It may set `[workspace]` `name`,
-        /// `sources`, `preprocessor` and `schema`, and `[build]`. Without an
+        /// `sources`, `preprocessor` and `schema`, `[build]` and `[run]`. Without an
         /// `oxabl.toml` it is the whole configuration. `OXABL_BUILD_OVERLAY`
         /// names it too; the flag wins.
         #[arg(long, value_name = "FILE")]
@@ -1119,6 +1172,26 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Skill { command } => skill::run(command),
         #[cfg(not(unix))]
         Cli::Build { .. } => needs_unix("build"),
+        #[cfg(not(unix))]
+        Cli::Run { .. } => needs_unix("run"),
+        #[cfg(unix)]
+        Cli::Run {
+            root,
+            config_overlay,
+            mode,
+            tool,
+            print_command,
+            json,
+            program,
+        } => run_cmd::run(run_cmd::Options {
+            root: root.as_deref(),
+            config_overlay: config_overlay.as_deref(),
+            mode: mode.as_deref(),
+            tool: tool.as_deref(),
+            print_command,
+            json,
+            program: program.as_deref(),
+        }),
         #[cfg(unix)]
         Cli::Build {
             plan,

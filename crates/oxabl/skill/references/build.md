@@ -92,3 +92,27 @@ Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `o
 The graph and state go to `[build].state` (default `.oxabl/build`), also on `--plan`. Keep it out of commits. `.oxabl/cache.toml`, if present, is the project's remote-cache setting and belongs in the repository.
 
 Docs: https://docs.oxabl.org/toolchain/commands/build/
+
+## Run a program
+
+`oxabl run` starts an OpenEdge session with the settings of the project, for a person: the command of `[build.workers]` (its `.pf` connects the databases, its `env` is added), and a PROPATH of the r-code directory and `include_paths`. A `[run]` table holds what differs. It needs OpenEdge; without it the command exits 3 with one line. Do not start a session for a person unless asked, because it may use a license seat and the databases.
+
+```toml
+[workspace]
+name = "acme"
+
+[run]
+mode = "batch"
+startup = "main.p"
+parameters = ["-param", "demo"]
+```
+
+```sh
+oxabl run --print-command --json src/orders/post.p
+oxabl run --print-command --tool dictionary
+oxabl run --mode character src/orders/post.p
+```
+
+- `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool` and `propath`. Use it to see what a run would do.
+- `--tool dictionary|editor|appbuilder|proenv` opens an OpenEdge tool. On Linux the AppBuilder is refused (exit 2): it is a graphical tool.
+- `mode = "gui"` needs `prowin`, which only Windows has. `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).

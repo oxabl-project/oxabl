@@ -657,6 +657,37 @@ count = 16
 Each worker is one OpenEdge batch client with its own database connections,
 so the databases must accept that many more connections.
 
+## Run a program and open the OpenEdge tools
+
+**oxabl: Run Program** (also the play button in the title bar of a `.p` or `.w`
+file) runs the active program in a new OpenEdge session in a terminal. **oxabl:
+Run Startup Procedure** runs the `startup` of the `[run]` table. **oxabl: Open
+Data Dictionary**, **Open Procedure Editor**, **Open AppBuilder** and **Open
+ProEnv** open the OpenEdge tools with the same settings. The terminal keeps the
+output and says the exit code, then waits for Enter.
+
+The session uses the settings of the workers: the command of
+`[build.workers]` (its `.pf` connects the databases), its `env`, and a PROPATH
+made from the r-code directory and `include_paths`. A `[run]` table holds only
+what differs:
+
+```toml
+[run]
+mode = "batch"          # or "character"; "gui" where the platform has prowin
+startup = "main.p"
+parameters = ["-param", "demo"]
+```
+
+The first run of a command from `oxabl.toml` shows the command and asks. A
+second program of the same command starts with no question, and a change of
+the command or its variables asks again. A workspace that is not trusted runs
+nothing. Without OpenEdge (`DLC` is not set and `_progres` is not on the
+`PATH`), one message says what to install or set. On Linux the tools are the
+character Data Dictionary and Procedure Editor, and ProEnv; the AppBuilder is a
+graphical tool and needs Windows. The same session starts from a terminal with
+`oxabl run`. See `docs/design/build-tool/config.md` (the `[run]` table) and
+`docs/design/vscode-extension.md`.
+
 The commands **oxabl: Build**, **oxabl: Cancel Build** and **oxabl: Show Build
 Log** do what their names say. The build log is the output channel `oxabl
 build`.
