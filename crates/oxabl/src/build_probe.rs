@@ -104,7 +104,7 @@ fn json_report(environment: &Environment, workers: (usize, usize)) -> String {
         .iter()
         .map(|library| json!({ "entry": library.entry, "digest": digest_word(&library.digest) }))
         .collect();
-    json!({
+    let mut report = json!({
         "format": 1,
         "environment": {
             "source": "probe",
@@ -116,8 +116,12 @@ fn json_report(environment: &Environment, workers: (usize, usize)) -> String {
             "unknown": environment.unknown,
         },
         "workers": { "started": workers.0, "requested": workers.1 },
-    })
-    .to_string()
+    });
+    if let Some(startup) = &environment.startup {
+        report["environment"]["startup"] =
+            json!({ "path": startup.path, "digest": digest_word(&startup.digest) });
+    }
+    report.to_string()
 }
 
 fn text_report(environment: &Environment, workers: (usize, usize)) -> String {
@@ -148,6 +152,13 @@ fn text_report(environment: &Environment, workers: (usize, usize)) -> String {
             "library {} {}\n",
             library.entry,
             library.digest.word()
+        ));
+    }
+    if let Some(startup) = &environment.startup {
+        out.push_str(&format!(
+            "startup {} {}\n",
+            startup.path,
+            startup.digest.word()
         ));
     }
     for reason in &environment.unknown {

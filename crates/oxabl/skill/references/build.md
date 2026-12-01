@@ -23,6 +23,8 @@ unit_timeout = "10m"
 
 Never put passwords in `oxabl.toml`; use the project's existing `.pf`.
 
+A program that uses a database alias made at run time (`CREATE ALIAS`) compiles only when the alias exists, and a `.pf` cannot make one. Set `[build.workers].startup = "tools/startup.p"`: each worker runs that program once before its first compile. The path is relative to the root. A program that fails, or prints an error message (also one it handles itself), stops the build with exit 2 and its messages; use `NO-ERROR` for an error it must ignore. The worker runs a private copy of the program, made in `<state>/startup` (mode 0700), never a `.r` beside it; the copy has the extension of the file, so a `.r` program runs as r-code. A change of the program, or of a file it includes, rebuilds every unit. A program that the startup program `RUN`s is not in the key and its `.r` may run, so a `.p` startup program with a `RUN` of a program file, or one that oxabl cannot read whole, gives no key (`startup-untracked`). A program that changes after the worker read it gives no key in that build (`startup-changed`).
+
 ## No OpenEdge available
 
 `oxabl build` exits 2 with `oxabl build needs a worker command` when `[build.workers].command` is unset, and 3 when no worker can start. Do not write a worker command you cannot test. Instead:
