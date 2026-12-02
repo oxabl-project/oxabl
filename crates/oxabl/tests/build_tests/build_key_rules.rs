@@ -1287,12 +1287,12 @@ fn a_class_with_a_real_unknown_static_call_stays_unkeyable_k1() {
     assert_unkeyable(
         &plan,
         "src/pkg/Bar.cls",
-        &["degraded: src/pkg/Bar.cls: unmodelled-statement"],
+        &["degraded: src/pkg/Bar.cls: unmodelled-statement (src/pkg/Bar.cls:3:15)"],
     );
     assert_unkeyable(
         &plan,
         "src/a.p",
-        &["degraded: src/pkg/Bar.cls: unmodelled-statement"],
+        &["degraded: src/pkg/Bar.cls: unmodelled-statement (src/pkg/Bar.cls:3:15)"],
     );
 }
 
