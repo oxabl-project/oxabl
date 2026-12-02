@@ -59,6 +59,8 @@ into `.vscode-test/`.
 | `update-installed-reload` | After an automatic install, `oxabl: Check for Updates` says the version is installed and asks for a reload. The VSIX is downloaded once. |
 | `update-two-profiles` | Two VS Code profiles (`--profile`) share one extensions folder. After the default profile updates to the newer version, the other profile still lists the old one. Its own automatic check installs the new version and shows "updated to v99.0.0", not silence. |
 | `update-manual-no-tags` | An empty tag list gives "no extension releases found" and not "up to date". |
+| `update-platform` | A fake GitHub serves a release with chosen VSIX pairs (`lib/fake-github.mjs`, option `vsixes`). A universal install and a release with the platform pair of the host (`linux-x64`, `alpine-x64` or `win32-x64`) and the universal pair installs the platform VSIX: the fake server logged its download and not the universal one, and the installed folder of 99.0.0 holds `server/oxabl` (`oxabl.exe`). With only the universal pair, the universal VSIX is installed and the folder has no `server/`. A platform install takes the platform VSIX of the newer version. A platform install and a release with only the universal pair installs nothing, shows no message and logs that the release is not complete. VS Code puts a VSIX file in `oxabl-project.oxabl-<version>` with no target suffix, so the scenario reads `server/` and not the folder name. Needs `OXABL_E2E_OXABL`. |
+| `bundled` | A platform VSIX around the real `oxabl` (`OXABL_E2E_OXABL`, packaged by `scripts/package-vsix.sh --target` as the release does). With no other oxabl, the output channel logs `oxabl binary: <extension>/server/oxabl (<version>), bundled`, the Outline view lists the symbols, and no install prompt and no notice show. A managed CLI (an install record in the profile's `XDG_DATA_HOME`) of the same version runs (`managed install`), and so does a newer fake one, which logs its `lsp` call, with no notice. An older managed CLI with `oxabl.updates: notify` gives the bundled binary and the notice "is older than the oxabl ... that the extension carries" once: a second launch of the profile shows nothing. An unmanaged `oxabl` on `PATH` with another version gives the bundled binary and the notice "The editor now uses the oxabl ..."; its button opens the Settings editor at `oxabl.server.path` and `settings.json` stays as it was. An unmanaged binary of the same version gives no notice. `oxabl.server.path` runs its file with no notice. In every session the bundled binary, the unmanaged and managed binaries, the install path and the install record of the profile are not written, and the oxabl files of the machine are as they were. A fake `oxabl` is a Node script with a shebang, so the sessions that use one run on Linux only. |
 
 The build scenarios run the extension against a fake `oxabl` (`lib/fake-oxabl.mjs`: a
 Node script that answers `--version`, `build --help`, `build --print-config --json`
@@ -144,6 +146,9 @@ Settings through the environment:
 - `OXABL_E2E_JOBS=<n>` runs `n` workers on this machine, each in its own
   `xvfb-run`, with its own work folder under `.work/worker-<i>` and its own
   runtime folder under `OXABL_E2E_RUNTIME`. Run it without `xvfb-run` in front.
+  The run packages the platform VSIXs of `bundled` and `update-platform` once and
+  gives them to every worker: the packaging script stages the binary in one
+  folder of the tree, so two workers must not run it at the same time.
 
 The run installs the VSIX once into a template folder and copies it into the
 profile of each scenario that installs the same VSIX with no other option.

@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, failures, total } from "./lib/report.mjs";
 import { parseShardSpec, selectShard } from "./lib/shard.mjs";
-import { manifestVersion, newerVsix, packagedVsix } from "./lib/vsix.mjs";
+import { manifestVersion, newerPlatformVsix, newerVsix, packagedVsix, platformVsix } from "./lib/vsix.mjs";
 import { VSCODE_VERSION, downloadVSCode, leakedProcesses, prepareVsixTemplate, takeProfiles } from "./lib/vscode.mjs";
 import {
   buildBesideSource,
@@ -37,6 +37,7 @@ import {
   cliUpdateNotify,
   cliUpdateUnmanaged,
 } from "./scenarios/build.mjs";
+import { bundled } from "./scenarios/bundled.mjs";
 import { highlightCls, highlightP, markdown } from "./scenarios/highlight.mjs";
 import {
   multiRootFailures,
@@ -80,6 +81,7 @@ import {
   updateThrottle,
   updateTwoProfiles,
 } from "./scenarios/update.mjs";
+import { updatePlatform } from "./scenarios/update-platform.mjs";
 
 const SCENARIOS = [
   ["highlight-p", highlightP],
@@ -126,6 +128,8 @@ const SCENARIOS = [
   ["update-installed-reload", updateInstalledReload],
   ["update-manual-no-tags", updateManualNoTags],
   ["update-two-profiles", updateTwoProfiles],
+  ["update-platform", updatePlatform],
+  ["bundled", bundled],
   ["build-open", buildOpen],
   ["build-save-keeps-its-build", buildSaveKeepsItsBuild],
   ["build-burst-save", buildBurstSave],
@@ -186,6 +190,14 @@ if (rawJobs > 1 && !shardSpec) {
   console.log(`VSIX under test: ${vsix} (v${installed})`);
   const templateDir = prepareVsixTemplate(exe, vsix);
   const newer = filtered.some(([n]) => n.startsWith("update")) ? newerVsix("99.0.0") : null;
+  // One build for all workers: `package-vsix.sh --target` stages the binary in one folder of the tree.
+  const needsPlatform = filtered.some(([n]) => n === "bundled" || n === "update-platform");
+  if (needsPlatform && !process.env.OXABL_E2E_OXABL) {
+    console.error("the scenarios bundled and update-platform need OXABL_E2E_OXABL");
+    process.exit(2);
+  }
+  const platform = needsPlatform ? platformVsix(process.env.OXABL_E2E_OXABL) : null;
+  const newerPlatform = filtered.some(([n]) => n === "update-platform") ? newerPlatformVsix("99.0.0") : null;
 
   const workers = Math.min(rawJobs, filtered.length);
   const hasXvfb = cp.spawnSync("which", ["xvfb-run"], { stdio: "ignore" }).status === 0;
@@ -212,6 +224,8 @@ if (rawJobs > 1 && !shardSpec) {
       OXABL_E2E_KEEP_SHOTS: "1",
     };
     if (newer) workerEnv.OXABL_E2E_NEWER_VSIX = newer;
+    if (platform) workerEnv.OXABL_E2E_PLATFORM_VSIX = platform;
+    if (newerPlatform) workerEnv.OXABL_E2E_NEWER_PLATFORM_VSIX = newerPlatform;
     if (baseRuntime) {
       const rt = path.join(baseRuntime, `w${id}`);
       fs.mkdirSync(rt, { recursive: true, mode: 0o700 });
@@ -271,6 +285,16 @@ console.log(`VSIX under test: ${vsix} (v${installed})`);
 prepareVsixTemplate(exe, vsix);
 const ctx = { exe, vsix, installed };
 if (selected.some(([n]) => n.startsWith("update"))) ctx.newerVsix = newerVsix("99.0.0");
+// The scenarios of a platform VSIX package the real binary (OXABL_E2E_OXABL) as the release pipeline does.
+if (selected.some(([n]) => n === "bundled" || n === "update-platform")) {
+  if (!process.env.OXABL_E2E_OXABL) {
+    console.error("the scenarios bundled and update-platform need OXABL_E2E_OXABL");
+    process.exit(2);
+  }
+  ctx.platformVsix = platformVsix(process.env.OXABL_E2E_OXABL);
+  console.log(`platform VSIX: ${ctx.platformVsix}`);
+  if (selected.some(([n]) => n === "update-platform")) ctx.newerPlatformVsix = newerPlatformVsix("99.0.0");
+}
 
 for (const [name, fn] of selected) {
   const t = Date.now();

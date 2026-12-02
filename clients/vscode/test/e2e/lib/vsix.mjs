@@ -68,8 +68,11 @@ export function binaryVersion(binary) {
  * The script stages the binary in `clients/vscode/server` and removes it on exit.
  * On Linux it also runs `--version` of the staged binary and stops when it differs
  * from the binary's own answer (the Windows binary cannot run on the host that packages it).
+ * OXABL_E2E_PLATFORM_VSIX names one that the parent of parallel workers built: the script
+ * stages the binary in one folder of the tree, so two workers must not run it at once.
  */
 export function platformVsix(binary, target = hostTarget()) {
+  if (process.env.OXABL_E2E_PLATFORM_VSIX) return path.resolve(process.env.OXABL_E2E_PLATFORM_VSIX);
   const out = path.join(WORK_DIR, "vsix-platform", target);
   fs.rmSync(out, { recursive: true, force: true });
   // Git Bash on Windows takes `dirname` of a path with `/`, not `\`.
@@ -86,6 +89,7 @@ export function platformVsix(binary, target = hostTarget()) {
  * `clients/vscode/server` must stay empty. `node_modules` is linked, not copied.
  */
 export function newerPlatformVsix(version, target = hostTarget()) {
+  if (process.env.OXABL_E2E_NEWER_PLATFORM_VSIX) return path.resolve(process.env.OXABL_E2E_NEWER_PLATFORM_VSIX);
   const tree = path.join(WORK_DIR, "vsix-newer-platform", `tree-${target}`);
   fs.rmSync(tree, { recursive: true, force: true });
   const skipped = new Set(["node_modules", ".vscode-test", "test", "src", "scripts", "server", "dist"]);

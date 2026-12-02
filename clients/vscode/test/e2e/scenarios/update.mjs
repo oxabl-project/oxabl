@@ -21,9 +21,10 @@ const REFS = API("git/matching-refs/tags/oxabl_vscode-v");
 const RELEASE = (v) => API(`releases/tags/oxabl_vscode-v${v}`);
 const NO_MESSAGE = ["oxabl extension", "could not check for updates"];
 
-async function session(ctx, name, { mode, settings = {}, server: serverOpts }, body) {
+// `vsix` is the VSIX that the profile starts with (default: the universal one under test).
+export async function session(ctx, name, { mode, settings = {}, server: serverOpts, vsix = ctx.vsix }, body) {
   const profile = makeProfile(name, { settings: { "oxabl.updates": mode, ...settings }, files: ["update.p"] });
-  installVsix(ctx.exe, profile, ctx.vsix);
+  installVsix(ctx.exe, profile, vsix);
   check(
     `${name}: starts with ${ID}@${ctx.installed} installed`,
     listExtensions(ctx.exe, profile).includes(`${ID}@${ctx.installed}`),
