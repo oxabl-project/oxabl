@@ -108,6 +108,7 @@ mod outline;
 mod outline_includes;
 #[cfg(test)]
 mod parity;
+mod pf;
 pub mod position;
 mod references;
 mod rename;

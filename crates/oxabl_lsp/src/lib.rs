@@ -2286,10 +2286,11 @@ impl<'c> Server<'c> {
     }
 
     /// Best-effort dynamic registration of file watchers for `*.i`, `*.df`,
-    /// `oxabl.toml`, and **every root source extension**, so a real editor forwards
-    /// their changes as `workspace/didChangeWatchedFiles` (R16/R17, and R10 for the
-    /// last group). Clients without dynamic registration simply ignore it; the
-    /// server needs no response.
+    /// `oxabl.toml`, `assemblies.xml`, `*.pf`, and **every root source
+    /// extension**, so a real editor forwards their changes as
+    /// `workspace/didChangeWatchedFiles` (R16/R17, and R10 for the last group).
+    /// Clients without dynamic registration simply ignore it; the server needs
+    /// no response.
     ///
     /// The root extensions are the reason a dependency edit on disk reaches the
     /// buffers that resolved against it: a `.cls` saved in another editor, or
@@ -2311,6 +2312,7 @@ impl<'c> Server<'c> {
             serde_json::json!({ "globPattern": "**/*.df" }),
             serde_json::json!({ "globPattern": "**/oxabl.toml" }),
             serde_json::json!({ "globPattern": "**/assemblies.xml" }),
+            serde_json::json!({ "globPattern": "**/*.pf" }),
         ];
         watchers.extend(
             oxabl_workspace::ROOT_EXTENSIONS
@@ -2526,10 +2528,9 @@ impl<'c> Server<'c> {
                 continue;
             };
             let ext = path.extension().and_then(|e| e.to_str());
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if ext == Some("df") {
                 schema_changed = true;
-            } else if name == "oxabl.toml" || name == "assemblies.xml" {
+            } else if is_config_file(&path) {
                 config_changed = true;
             } else if ext == Some("i") {
                 changed_includes.push(path);
@@ -3030,6 +3031,18 @@ impl Drop for Server<'_> {
     fn drop(&mut self) {
         self.detach();
     }
+}
+
+/// Whether a watched file is configuration: `oxabl.toml`, `assemblies.xml`,
+/// or a startup parameter file that the configuration reads.
+fn is_config_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "oxabl.toml"
+        || name == "assemblies.xml"
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pf"))
 }
 
 /// Whether `params` reports r-code created or deleted. The server registers no

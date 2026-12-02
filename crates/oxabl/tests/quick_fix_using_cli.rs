@@ -610,6 +610,33 @@ fn a_workspace_that_may_hold_unseen_classes_gets_no_finding() {
     }
 }
 
+// A `-pf` file is read: a clean one leaves the finding, one that names
+// `-assemblies` hides it, and one that is missing fails closed.
+#[test]
+fn a_parameter_file_is_read_before_it_hides_the_finding() {
+    let config =
+        format!("{CONF_USING}\n[build.workers]\ncommand = [\"prowin\", \"-pf\", \"connect.pf\"]\n");
+    let project = Project::new(&config);
+    project.write("connect.pf", "-db mydb -S 50000\n");
+    project.write("src/main.p", J1);
+    let report = project.report(&["src/main.p"]);
+    let found = rows_for(&report, "JsonObject");
+    assert_eq!(lines_of(&found), [1, 2], "{report}");
+    let title = format!("Add `USING {JSON}.`");
+    for row in &found {
+        assert_eq!(project::fix_titles(row), [(title.as_str(), true)], "{row}");
+    }
+
+    project.write("connect.pf", "-db mydb -S 50000\n-assemblies asm\n");
+    let report = project.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+
+    let missing = Project::new(&config);
+    missing.write("src/main.p", J1);
+    let report = missing.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
 // R-code that its own source sits beside is the compile of that source.
 #[test]
 fn r_code_with_its_source_beside_it_does_not_hide_the_finding() {
@@ -768,6 +795,34 @@ fn the_language_server_reads_an_assemblies_file_that_appears() {
         m["method"] == "textDocument/publishDiagnostics"
             && m["params"]["uri"] == json!(uri)
             && !has_finding(m)
+    });
+}
+
+// A parameter file is watched like `oxabl.toml`: a change that starts to name
+// assemblies removes the finding.
+#[test]
+fn the_language_server_reads_a_parameter_file_that_changes() {
+    let config =
+        format!("{CONF_USING}\n[build.workers]\ncommand = [\"prowin\", \"-pf\", \"connect.pf\"]\n");
+    let project = Project::new(&config);
+    project.write("connect.pf", "-db mydb -S 50000\n");
+    project.write("src/main.p", J1);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, J1);
+    session.wait_for(|m| published_finding(m, &uri));
+
+    let parameter_file = project.root().join("connect.pf");
+    project.write("connect.pf", "-db mydb -S 50000\n-assemblies asm\n");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&parameter_file), "type": 2}]}
+    }));
+    session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && !published_finding(m, &uri)
     });
 }
 
