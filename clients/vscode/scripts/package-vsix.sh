@@ -5,17 +5,25 @@
 #
 #   bash clients/vscode/scripts/package-vsix.sh <out-dir>
 #   bash clients/vscode/scripts/package-vsix.sh <out-dir> \
-#     --target <linux-x64|win32-x64> --binary <file> [--sha256 <file>]
+#     --target <linux-x64|alpine-x64|win32-x64> --binary <file> \
+#     [--sha256 <file>] [--expect-version <X.Y.Z>]
 #
 # With no option it writes the universal VSIX, which has no binary:
 #   <out-dir>/oxabl-vscode-<version>.vsix
 # With --target it writes a platform-specific VSIX that carries the binary as
-# server/oxabl (linux-x64) or server/oxabl.exe (win32-x64):
+# server/oxabl (linux-x64, alpine-x64) or server/oxabl.exe (win32-x64):
 #   <out-dir>/oxabl-vscode-<version>-<target>.vsix
 # --binary is the binary itself, or for win32-x64 also the release zip
 # (oxabl-x86_64-pc-windows-msvc.zip), from which oxabl.exe is taken.
 # --sha256 is a sha256sum file for --binary; the script stops when the digest
 # or the file name in it differs.
+# --expect-version is for linux-x64 and alpine-x64. The script runs the staged
+# server/oxabl with --version and stops unless it prints exactly
+# "oxabl <X.Y.Z>". It runs before the extension is built. The win32-x64 binary
+# cannot run on this host, so --expect-version is refused for it: the proof
+# there is --sha256, the checksum of the released zip, which the script checks
+# before it takes oxabl.exe out of the zip. The same goes for a universal VSIX,
+# which has no binary.
 #
 # Each VSIX gets <vsix>.sha256 (sha256sum format). The committed
 # schemas/oxabl.schema.json is packaged as is: CI's schema-drift job keeps it
@@ -26,7 +34,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <out-dir> [--target <linux-x64|win32-x64> --binary <file> [--sha256 <file>]]" >&2
+  echo "usage: $0 <out-dir> [--target <linux-x64|alpine-x64|win32-x64> --binary <file> [--sha256 <file>] [--expect-version <X.Y.Z>]]" >&2
   exit 2
 }
 
@@ -37,12 +45,14 @@ shift
 TARGET=""
 BINARY=""
 SHA_FILE=""
+EXPECT_VERSION=""
 while [[ $# -gt 0 ]]; do
   [[ $# -ge 2 ]] || usage
   case "$1" in
     --target) TARGET="$2" ;;
     --binary) BINARY="$2" ;;
     --sha256) SHA_FILE="$2" ;;
+    --expect-version) EXPECT_VERSION="$2" ;;
     *) usage ;;
   esac
   shift 2
@@ -51,12 +61,20 @@ done
 SERVER_NAME=""
 case "$TARGET" in
   "") ;;
-  linux-x64) SERVER_NAME="oxabl" ;;
+  linux-x64 | alpine-x64) SERVER_NAME="oxabl" ;;
   win32-x64) SERVER_NAME="oxabl.exe" ;;
-  *) echo "unknown --target $TARGET (linux-x64 or win32-x64)" >&2; exit 2 ;;
+  *) echo "unknown --target $TARGET (linux-x64, alpine-x64 or win32-x64)" >&2; exit 2 ;;
 esac
-if [[ -z "$TARGET" && ( -n "$BINARY" || -n "$SHA_FILE" ) ]]; then
-  echo "--binary and --sha256 need --target" >&2
+if [[ -z "$TARGET" && ( -n "$BINARY" || -n "$SHA_FILE" || -n "$EXPECT_VERSION" ) ]]; then
+  echo "--binary, --sha256 and --expect-version need --target" >&2
+  exit 2
+fi
+if [[ "$TARGET" == "win32-x64" && -n "$EXPECT_VERSION" ]]; then
+  echo "--expect-version cannot be checked for win32-x64: the binary does not run on this host; use --sha256 of the release zip" >&2
+  exit 2
+fi
+if [[ -n "$EXPECT_VERSION" && ! "$EXPECT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "--expect-version must look like 5.2.0, not $EXPECT_VERSION" >&2
   exit 2
 fi
 if [[ -n "$TARGET" && -z "$BINARY" ]]; then
@@ -123,16 +141,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-pnpm install --frozen-lockfile
-pnpm run build
-
-# VS Code's proxy support intercepts the modules `http` and `https` by those
-# names; a `node:` import of them bypasses the proxy in some versions.
-if grep -oE 'require\("node:https?"\)' out/extension.js >&2; then
-  echo "!! out/extension.js imports node:http or node:https (listed above); import http and https" >&2
-  exit 1
-fi
-
+# Stage the binary and check it before the (slow) build, so a wrong binary
+# stops the script at once.
 if [[ -n "$TARGET" ]]; then
   mkdir -p server
   if [[ "$BINARY" == *.zip && "$SERVER_NAME" == "oxabl.exe" ]]; then
@@ -144,9 +154,36 @@ if [[ -n "$TARGET" ]]; then
     echo "!! the staged server/$SERVER_NAME is empty" >&2
     exit 1
   fi
-  if [[ "$TARGET" == "linux-x64" ]]; then
+  if [[ "$SERVER_NAME" == "oxabl" ]]; then
     chmod +x "server/$SERVER_NAME"
   fi
+fi
+
+# The staged binary must run and name exactly the version that was meant.
+if [[ -n "$EXPECT_VERSION" ]]; then
+  limit=()
+  if command -v timeout >/dev/null 2>&1; then
+    limit=(timeout 15)
+  fi
+  said="$(${limit[@]+"${limit[@]}"} "server/$SERVER_NAME" --version 2>/dev/null)" || {
+    echo "!! the staged server/$SERVER_NAME failed on --version" >&2
+    exit 1
+  }
+  if [[ "$said" != "oxabl $EXPECT_VERSION" ]]; then
+    echo "!! the staged server/$SERVER_NAME says \"$said\", not \"oxabl $EXPECT_VERSION\"" >&2
+    exit 1
+  fi
+  echo "==> server/$SERVER_NAME is oxabl $EXPECT_VERSION"
+fi
+
+pnpm install --frozen-lockfile
+pnpm run build
+
+# VS Code's proxy support intercepts the modules `http` and `https` by those
+# names; a `node:` import of them bypasses the proxy in some versions.
+if grep -oE 'require\("node:https?"\)' out/extension.js >&2; then
+  echo "!! out/extension.js imports node:http or node:https (listed above); import http and https" >&2
+  exit 1
 fi
 
 version="$(node -p "require('./package.json').version")"
