@@ -468,6 +468,21 @@
       ],
       "type": "string"
     },
+    "LibraryConfig": {
+      "additionalProperties": false,
+      "description": "The packages a `$LIB:<name>` procedure library supplies (`[workspace.libraries]`).\n\nDeclaring a library here states that every class in the library lives under one of `packages`, with no root-level classes. A procedure-only library declares `packages = []`.",
+      "properties": {
+        "packages": {
+          "default": [],
+          "description": "Class package prefixes held by this library (for example `[\"acme\"]` or `[\"OpenEdge.Net\"]`). A trailing `.` is optional. An empty or blank entry keeps the library unlisted (fail closed).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "LintConfig": {
       "additionalProperties": {
         "$ref": "#/definitions/LintSeverity"
@@ -804,7 +819,7 @@
         },
         "include_paths": {
           "default": [],
-          "description": "Include search paths, searched in order (PROPATH equivalent).\n\nAn entry that starts with `$DLC/` (or is `$DLC`) names a directory under [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of `[build.libraries]`; it holds r-code, so the analysis does not search it.",
+          "description": "Include search paths, searched in order (PROPATH equivalent).\n\nAn entry that starts with `$DLC/` (or is `$DLC`) names a directory under [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of `[build.libraries]`; it holds r-code, so the analysis does not search it. `[workspace.libraries]` declares the class packages such a library holds.",
           "items": {
             "type": "string"
           },
@@ -1191,6 +1206,14 @@
             }
           ],
           "description": "Which oxabl features the project uses (`[workspace.features]`)."
+        },
+        "libraries": {
+          "additionalProperties": {
+            "$ref": "#/definitions/LibraryConfig"
+          },
+          "default": {},
+          "description": "Package declarations for `$LIB:<name>` procedure libraries (`[workspace.libraries]`).",
+          "type": "object"
         },
         "lint": {
           "allOf": [
