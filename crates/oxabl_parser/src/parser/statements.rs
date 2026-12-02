@@ -7657,21 +7657,8 @@ impl Parser<'_> {
 
         // Optional USING or EXCEPT clause (field list to include/exclude)
         // Appears BEFORE the TO keyword: BUFFER-COPY src [USING|EXCEPT] f1 f2 TO target
-        // Field names may be qualified: USING table.field or buf.field
         if self.check(Kind::Using) || self.check(Kind::Except) {
-            let lo = self.current;
-            self.advance(); // consume USING/EXCEPT
-            while Self::can_be_identifier(self.peek().kind) {
-                self.advance(); // consume field name (or table/buffer qualifier)
-                // Consume optional .field qualifier on same line
-                if self.check(Kind::Period) && self.is_field_access_ahead() {
-                    self.advance(); // consume '.'
-                    if Self::can_be_identifier(self.peek().kind) {
-                        self.advance(); // consume field name
-                    }
-                }
-            }
-            self.note_dropped(lo);
+            self.skip_buffer_field_list()?;
         }
 
         self.expect_kind(Kind::To, "Expected TO after source buffer in BUFFER-COPY")?;
@@ -7706,7 +7693,7 @@ impl Parser<'_> {
 
         // Optional USING or EXCEPT field-list clause (field1 field2[n] ...) before TO.
         if self.check(Kind::Using) || self.check(Kind::Except) {
-            self.skip_buffer_compare_field_list()?;
+            self.skip_buffer_field_list()?;
         }
 
         self.expect_kind(
@@ -7745,13 +7732,14 @@ impl Parser<'_> {
         }))
     }
 
-    /// Skip the field list of `BUFFER-COMPARE ... USING|EXCEPT field ...`.
+    /// Skip the field list of `BUFFER-COMPARE` or `BUFFER-COPY` `... USING|EXCEPT field ...`.
     ///
     /// Each entry is a field name, optionally qualified (`buf.field`) and
     /// optionally subscripted (`field[expr]`). The compiler accepts array
-    /// subscripts here with warning 5377 and ignores them; the tokens stay
-    /// recorded in `SkippedTail::dropped`.
-    fn skip_buffer_compare_field_list(&mut self) -> ParseResult<()> {
+    /// subscripts here and ignores them, with warning 5377 for `BUFFER-COMPARE`
+    /// and 5376 for `BUFFER-COPY`; the tokens stay recorded in
+    /// `SkippedTail::dropped`.
+    fn skip_buffer_field_list(&mut self) -> ParseResult<()> {
         assert!(self.check(Kind::Using) || self.check(Kind::Except));
         let lo = self.current;
         self.advance(); // consume USING/EXCEPT
@@ -7768,7 +7756,7 @@ impl Parser<'_> {
                 self.parse_expression()?;
                 self.expect_kind(
                     Kind::RightBracket,
-                    "Expected ']' after field subscript in BUFFER-COMPARE",
+                    "Expected ']' after field subscript in USING or EXCEPT list",
                 )?;
             }
         }
