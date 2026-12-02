@@ -113,6 +113,10 @@ pub struct ReferenceAnswer {
     /// Workspace files that can hide a dependency edge of this search, in full,
     /// formatted as `<path>: <reason>` for logging.
     pub blocking_files: Vec<String>,
+    /// Workspace files that oxabl knows it cannot read and that can hide a
+    /// dependency edge of this search, in full, formatted as `<path>:
+    /// <reason>`. A rename skips them and names them.
+    pub skipped_files: Vec<String>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -291,6 +295,7 @@ pub fn answer_batch(
                     pass: None,
                     count_reasons: Vec::new(),
                     blocking_files: Vec::new(),
+                    skipped_files: Vec::new(),
                 });
             }
         }
@@ -338,6 +343,7 @@ pub fn answer_batch(
                     search.count_reasons = found.counts;
                     search.hidden = found.hidden;
                     search.blocking_files = found.blocking_files;
+                    search.skipped_files = found.skipped;
                     if let Some(rename) = &search.rename {
                         search
                             .hidden
@@ -567,6 +573,7 @@ struct Pending {
     pass: Option<Pass>,
     count_reasons: Vec<String>,
     blocking_files: Vec<String>,
+    skipped_files: Vec<String>,
 }
 
 impl Pending {
@@ -664,6 +671,7 @@ impl Pending {
         answer.rename_kind = self.rename.as_ref().map(|rename| rename.subject.kind);
         answer.declarations = referent.declarations();
         answer.blocking_files = std::mem::take(&mut self.blocking_files);
+        answer.skipped_files = std::mem::take(&mut self.skipped_files);
         answer
     }
 }

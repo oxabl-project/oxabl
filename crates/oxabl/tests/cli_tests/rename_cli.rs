@@ -289,6 +289,8 @@ fn a_rename_refusal_names_the_blocking_files_and_prints_the_full_list_when_more_
         ("d-loss.p", b"&IF TRUE &THEN\nMESSAGE \"d\".\n"),
         ("e-unreadable.p", b"{enc.i}\nMESSAGE \"e\".\n"),
         ("enc.i", &enc_i),
+        ("f-dyn.p", b"{{&other}.i}\nMESSAGE \"f\".\n"),
+        ("g-loss.p", b"&IF TRUE &THEN\nMESSAGE \"g\".\n"),
     ]);
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("sub/test.i"), include).unwrap();
@@ -296,12 +298,51 @@ fn a_rename_refusal_names_the_blocking_files_and_prints_the_full_list_when_more_
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     for expected in [
-        "a-enc.p: could not be analysed (encrypted)",
         "b-dyn.p: include `{&name}.i` did not resolve",
-        "c-bare.p: include `test.i` did not resolve",
-        "and 2 more",
-        "blocking workspace files (5):",
         "d-loss.p: preprocessing was incomplete",
+        "f-dyn.p: include `{&other}.i` did not resolve",
+        "and 1 more",
+        "blocking workspace files (4):",
+        "g-loss.p: preprocessing was incomplete",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+    // The files that oxabl cannot read are no reason.
+    for skipped in ["a-enc.p", "c-bare.p", "e-unreadable.p"] {
+        assert!(!stderr.contains(skipped), "{stderr}");
+    }
+    assert_eq!(fs::read_to_string(root.join("test.p")).unwrap(), program);
+    assert_eq!(
+        fs::read_to_string(root.join("sub/test.i")).unwrap(),
+        include
+    );
+}
+
+#[test]
+fn a_rename_skips_the_files_that_oxabl_cannot_read_and_prints_them() {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
+    let enc_a = synthetic_encrypted_bytes(0x2545_f491_4f6c_dd1d);
+    let enc_i = synthetic_encrypted_bytes(0x9e37_79b9_7f4a_7c15);
+    let (_dir, root) = project(&[
+        ("test.p", program.as_bytes()),
+        ("a-enc.p", &enc_a),
+        ("c-bare.p", b"{test.i}\nMESSAGE \"c\".\n"),
+        ("e-unreadable.p", b"{enc.i}\nMESSAGE \"e\".\n"),
+        ("enc.i", &enc_i),
+    ]);
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/test.i"), include).unwrap();
+    let out = rename(&root, "test.p:1:17", "cNameZ", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    for expected in [
+        "skipped 3 file(s) that oxabl cannot read in full",
+        "a-enc.p: could not be analysed (encrypted)",
+        "c-bare.p: include `test.i` did not resolve",
         "e-unreadable.p: include `enc.i` could not be read",
     ] {
         assert!(
@@ -309,10 +350,15 @@ fn a_rename_refusal_names_the_blocking_files_and_prints_the_full_list_when_more_
             "missing `{expected}` in {stderr}"
         );
     }
-    assert_eq!(fs::read_to_string(root.join("test.p")).unwrap(), program);
+    assert!(
+        fs::read_to_string(root.join("sub/test.i"))
+            .unwrap()
+            .contains("cNameZ = \"ok\".")
+    );
     assert_eq!(
-        fs::read_to_string(root.join("sub/test.i")).unwrap(),
-        include
+        fs::read(root.join("a-enc.p")).unwrap(),
+        enc_a,
+        "a skipped file is not written"
     );
 }
 
@@ -349,19 +395,24 @@ fn hidden_includer(unresolved_name: &str) -> (TempDir, PathBuf) {
 }
 
 #[test]
-fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_an_include() {
-    // `sub/mid.i` is not on the include paths, and oxabl cannot see that it
-    // includes `test.i`: the name of an unresolved include never narrows.
+fn an_include_that_no_include_path_holds_is_skipped_by_a_rename_with_a_place_in_an_include() {
+    // `sub/mid.i` is not on the include paths, so `y.p` does not compile with
+    // them: oxabl cannot read it in full, skips it and names it.
     let (_dir, root) = hidden_includer("sub/mid.i");
     let before = fs::read_to_string(root.join("src/test.i")).unwrap();
     let out = rename(&root, "src/test.p:1:17", "cNameZ", &["--check"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(
         stderr.contains("src/y.p: include `sub/mid.i` did not resolve"),
         "{stderr}"
     );
-    let out = rename(&root, "src/test.p:1:17", "cNameZ", &[]);
-    assert_eq!(out.status.code(), Some(1));
     assert_eq!(fs::read_to_string(root.join("src/test.i")).unwrap(), before);
+    let out = rename(&root, "src/test.p:1:17", "cNameZ", &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        fs::read_to_string(root.join("src/test.i"))
+            .unwrap()
+            .contains("cNameZ")
+    );
 }

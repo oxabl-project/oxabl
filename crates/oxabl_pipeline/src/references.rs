@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
 
+use oxabl_analyze::ExpandedFile;
 use oxabl_ast::Span;
 use oxabl_common::VirtualSpan;
 use oxabl_index::EdgeKind;
@@ -28,8 +29,8 @@ use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
 use crate::{
-    GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject, Target,
-    format_blocking_files,
+    BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
+    Target, format_blocking_files,
 };
 
 /// What a references or call hierarchy request is about: every declaration,
@@ -56,6 +57,10 @@ pub struct Gap {
     /// True for a gap that every request in the workspace has (the state of
     /// the index, a limit of the analysis), false for one of this referent.
     pub standing: bool,
+    /// True for a gap that is only about files that oxabl knows it cannot
+    /// read ([`crate::BlockingFile::unreadable`]). Find references shows it as
+    /// any other gap; a rename skips those files and names them.
+    pub unreadable: bool,
     /// Set for a gap that one unit gives, so [`fold_gaps`] can join the gaps
     /// of many units into one.
     fold: Option<Fold>,
@@ -88,6 +93,7 @@ impl Gap {
         Gap {
             reason,
             standing: false,
+            unreadable: false,
             fold: None,
         }
     }
@@ -97,6 +103,18 @@ impl Gap {
         Gap {
             reason,
             standing: true,
+            unreadable: false,
+            fold: None,
+        }
+    }
+
+    /// A gap that every request in the workspace has, about files that oxabl
+    /// knows it cannot read ([`Gap::unreadable`]).
+    pub fn unreadable(reason: String) -> Gap {
+        Gap {
+            reason,
+            standing: true,
+            unreadable: true,
             fold: None,
         }
     }
@@ -118,6 +136,7 @@ impl Gap {
         Gap {
             reason: fold.reason(std::slice::from_ref(&fold.path)),
             standing: false,
+            unreadable: false,
             fold: Some(fold),
         }
     }
@@ -182,9 +201,10 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
             out.push(gap);
             continue;
         };
+        let unreadable = gap.unreadable;
         match folded
             .iter_mut()
-            .find(|(_, held, _)| held.kind == fold.kind)
+            .find(|(at, held, _)| held.kind == fold.kind && out[*at].unreadable == unreadable)
         {
             Some((_, held, files)) => {
                 if !files.contains(&fold.path) {
@@ -202,6 +222,7 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
         out[at] = Gap {
             reason: fold.reason(&files),
             standing: false,
+            unreadable: out[at].unreadable,
             fold: None,
         };
     }
@@ -386,8 +407,13 @@ pub struct Search {
     pub hidden: Vec<String>,
     /// Workspace files that can hide a dependency edge of this search, in full,
     /// formatted as `<path>: <reason>` for logging when the concise summary is
-    /// truncated.
+    /// truncated. Files that oxabl knows it cannot read are in
+    /// [`skipped`](Self::skipped) instead.
     pub blocking_files: Vec<String>,
+    /// Workspace files that oxabl knows it cannot read and that can hide a
+    /// dependency edge of this search, in full, formatted as `<path>:
+    /// <reason>`. A rename skips them and names them.
+    pub skipped: Vec<String>,
 }
 
 impl Referent {
@@ -454,6 +480,9 @@ impl Referent {
         let mut handles = false;
         let dynamic = graph.dynamic_calls();
         let unknown_calls = graph.dynamic_calls_unknown();
+        // A rename names a file that oxabl cannot read as skipped, and refuses
+        // only on a file that it read and could not follow.
+        let unsure_calls = graph.dynamic_calls_unsure();
         // What can reach the referent and that no search follows, once for each
         // text a count shows.
         let mut counts: Vec<String> = Vec::new();
@@ -536,7 +565,7 @@ impl Referent {
                             self.name
                         ));
                     }
-                    if unknown_calls {
+                    if unsure_calls {
                         hide(UNKNOWN_FILE_SHORT);
                     }
                     add(
@@ -577,7 +606,7 @@ impl Referent {
                     if dynamic.dynamic_property {
                         note(DYNAMIC_PROPERTY_SHORT);
                     }
-                    if dynamic.reflection {
+                    if dynamic.member_reflection {
                         note(REFLECTION_SHORT);
                     }
                     if unknown_calls {
@@ -664,13 +693,13 @@ impl Referent {
         if handles {
             gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
-        let (workspace_gaps, blocking_files) =
+        let (workspace_gaps, blocking_files, skipped) =
             self.workspace_search_gaps(graph, &done, unresolved, workspace_root);
         gaps.extend(workspace_gaps);
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
-                if short != HANDLE_SHORT {
+                if short != HANDLE_SHORT && (short != UNKNOWN_FILE_SHORT || unsure_calls) {
                     hide(short);
                 }
             }
@@ -681,24 +710,28 @@ impl Referent {
             counts,
             hidden,
             blocking_files,
+            skipped,
         }
     }
 
-    /// Workspace-level graph gaps for `done` and the full formatted list of
-    /// blocking workspace files for logging.
+    /// Workspace-level graph gaps for `done`, the full formatted list of the
+    /// blocking workspace files for logging, and the full list of the files
+    /// among them that oxabl knows it cannot read.
     ///
     /// When the search asked only which units include include files (no
     /// program, routine, class, member or table edges), only files that can
     /// hide an include edge count (`ReverseGraph::include_blockers`). Other
-    /// queries keep the whole-workspace counts.
+    /// queries keep the whole-workspace counts. The files that oxabl cannot
+    /// read are one gap of their own ([`Gap::unreadable`]).
     fn workspace_search_gaps(
         &self,
         graph: &ReverseGraph,
         done: &[Reach],
         unresolved: usize,
         workspace_root: Option<&Path>,
-    ) -> (Vec<Gap>, Vec<String>) {
+    ) -> (Vec<Gap>, Vec<String>, Vec<String>) {
         let mut gaps = Vec::new();
+        let mut blocking_files = Vec::new();
         // A derived reach (a routine of a program, a member of a class) is in
         // `done` too, so this holds only when every edge the search read is an
         // include edge.
@@ -706,28 +739,31 @@ impl Referent {
             && done
                 .iter()
                 .all(|reach| matches!(reach, Reach::Included { .. }));
-        if include_only {
-            let blockers = graph.include_blockers();
-            if blockers.is_empty() {
-                return (gaps, Vec::new());
+        let (unreadable, unanalysed, degraded) = if include_only {
+            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
+            if !unsure.is_empty() {
+                let header = format!(
+                    "{} file(s) of the workspace can hide an includer",
+                    unsure.len()
+                );
+                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
+                gaps.push(Gap::standing(summary));
+                blocking_files.extend(full);
             }
-            let header = format!(
-                "{} file(s) of the workspace can hide an includer",
-                blockers.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &blockers, workspace_root);
-            gaps.push(Gap::standing(summary));
-            return (gaps, full);
-        }
-
-        if unresolved > 0 {
-            gaps.push(Gap::of_referent(format!(
-                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
-                self.name
-            )));
-        }
-        let mut blocking_files = Vec::new();
-        let unanalysed = graph.unanalysed_blockers();
+            (unreadable, Vec::new(), Vec::new())
+        } else {
+            if unresolved > 0 {
+                gaps.push(Gap::of_referent(format!(
+                    "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                    self.name
+                )));
+            }
+            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
+            let (more, degraded) = split_unreadable(graph.degraded_blockers());
+            unreadable.extend(more);
+            unreadable.sort();
+            (unreadable, unanalysed, degraded)
+        };
         if !unanalysed.is_empty() {
             let header = format!(
                 "{} file(s) of the workspace could not be analysed",
@@ -737,7 +773,6 @@ impl Referent {
             gaps.push(Gap::standing(summary));
             blocking_files.extend(full);
         }
-        let degraded = graph.degraded_blockers();
         if !degraded.is_empty() {
             let header = format!(
                 "{} file(s) of the workspace have an incomplete dependency set",
@@ -747,8 +782,83 @@ impl Referent {
             gaps.push(Gap::standing(summary));
             blocking_files.extend(full);
         }
-        (gaps, blocking_files)
+        let mut skipped = Vec::new();
+        if !unreadable.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace cannot be read in full",
+                unreadable.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
+            gaps.push(Gap::unreadable(summary));
+            skipped = full;
+        }
+        (gaps, blocking_files, skipped)
     }
+}
+
+/// Whether oxabl knows that it cannot read a part of the unit: the rule of
+/// [`BlockingFile::unreadable`] for a degraded file, on its expansion. An
+/// include that it found and could not read, or an include written as a plain
+/// name that no include path holds; never a name that a preprocessor value
+/// computes or that does not close.
+fn cannot_read_in_part(expanded: &ExpandedFile) -> bool {
+    if !expanded.unreadable_includes().is_empty() {
+        return true;
+    }
+    let unresolved = || {
+        expanded
+            .unresolved_includes()
+            .iter()
+            .chain(expanded.nested_unresolved_includes())
+    };
+    unresolved().next().is_some()
+        && unresolved().all(|include| !include.unterminated && !include.computed)
+}
+
+/// In a unit that oxabl cannot read in full ([`cannot_read_in_part`]), mark
+/// the gaps that can come from the text it could not read: a parse error, a
+/// name that does not resolve, and `calls`, the calls through an object whose
+/// class is not known, which become a gap of their own. The workspace pass
+/// names the unit as such a file, and a rename skips it. A place that the
+/// preprocessor writes and a statement that oxabl does not model are doubts
+/// about text that it read. Gives the calls that are left for the answer to
+/// count: `calls` for a unit that oxabl reads in full, else none.
+fn mark_lost_text(
+    expanded: &ExpandedFile,
+    gaps: &mut Vec<Gap>,
+    calls: usize,
+    referent: &Referent,
+    root: &Path,
+) -> usize {
+    if !cannot_read_in_part(expanded) {
+        return calls;
+    }
+    let name = &referent.name;
+    for gap in gaps.iter_mut() {
+        let from_lost_text = gap.fold.as_ref().is_some_and(|fold| {
+            matches!(fold.kind, FoldKind::ParseErrors | FoldKind::Unresolved(_))
+        });
+        gap.unreadable |= from_lost_text;
+    }
+    if calls > 0 {
+        gaps.push(Gap {
+            reason: format!(
+                "{calls} call(s) of a routine named `{name}` in {} go through a handle, a \
+                 super procedure or an object whose class oxabl does not know, and can call it",
+                file_name(root)
+            ),
+            standing: false,
+            unreadable: true,
+            fold: None,
+        });
+    }
+    0
+}
+
+/// The blocking files that oxabl knows it cannot read, and the others, each
+/// in its order.
+fn split_unreadable(blockers: Vec<BlockingFile>) -> (Vec<BlockingFile>, Vec<BlockingFile>) {
+    blockers.into_iter().partition(|blocker| blocker.unreadable)
 }
 
 /// The root files that include `include`, at any depth, by the graph of the
@@ -1159,6 +1269,8 @@ impl Navigation<'_, '_> {
                 1,
             ));
         }
+        let unresolved_calls =
+            mark_lost_text(self.expanded, &mut gaps, unresolved_calls, referent, &root);
         if referent.reach.iter().any(through_handles) && self.calls().truncated {
             gaps.push(Gap::of_referent(format!(
                 "{} has more than {} calls: a call through a handle after that is not \

@@ -517,10 +517,12 @@ enum Cli {
     /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
     /// the language server's rename: they cover a variable, a parameter, a
     /// buffer, a temp-table and its fields, a procedure, a function, a method or
-    /// a property with its overrides, and a name declared in an include. The
-    /// command fails closed: when a use may hide where oxabl cannot see it, the
-    /// new name is not a name or is a keyword, or it clashes with a declared name,
-    /// nothing is written and each reason is printed. The command writes every
+    /// a property with its overrides, and a name declared in an include. A
+    /// file that oxabl cannot read in full (encrypted source, or an include that
+    /// is encrypted or that no include path holds) is skipped and named on
+    /// stderr. When a use may hide in a file that oxabl reads, the new name is
+    /// not a name or is a keyword, or it clashes with a declared name, nothing is
+    /// written and each reason is printed. The command writes every
     /// new file next to its old one first and then renames them one after
     /// another. A write that fails puts the files already renamed back. A crash
     /// during the renames can leave some files renamed, and a crash before them
