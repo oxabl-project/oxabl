@@ -15,6 +15,9 @@ const TAG = (v) => `oxabl_vscode-v${v}`;
  * opts.digest      "good" | "bad": the digest in the .sha256 file
  * opts.refsStatus  when set, matching-refs answers with this HTTP status
  * opts.noTags      matching-refs answers with an empty list
+ * opts.vsixes     [{ target?, vsix }]: the VSIX pairs (VSIX and .sha256) the newest release holds, named
+ *                   oxabl-vscode-<newest>[-<target>].vsix, each with the bytes of its own file. Without it
+ *                   the release holds the one pair of `opts.vsix`. An empty list gives a release with no VSIX.
  * opts.cli          { version, binary, digest } the oxabl CLI release: `binary` is the asset (a
  *                   Buffer), `digest` "good" | "bad" the digest in its .sha256 file
  *
@@ -28,6 +31,15 @@ export async function startFakeGitHub(opts) {
   const vsixName = `oxabl-vscode-${opts.newest}.vsix`;
   let base = "";
   const cli = opts.cli;
+  // The pairs of `opts.vsixes`, by asset name.
+  const pairs = new Map(
+    (opts.vsixes ?? []).map(({ target, vsix }) => {
+      const bytes = fs.readFileSync(vsix);
+      const name = `oxabl-vscode-${opts.newest}${target ? `-${target}` : ""}.vsix`;
+      return [name, { bytes, digest: opts.digest === "bad" ? "0".repeat(64) : crypto.createHash("sha256").update(bytes).digest("hex") }];
+    }),
+  );
+  const downloads = new Map();
   const CLI_ASSET = "oxabl-x86_64-unknown-linux-musl";
   const cliDigest = cli
     ? cli.digest === "bad"
@@ -72,8 +84,29 @@ export async function startFakeGitHub(opts) {
       refs.push({ ref: "refs/tags/oxabl_vscode-vnext", object: { type: "commit" } });
       return json(res, 200, refs);
     }
+    if (opts.vsixes && url.pathname.startsWith("/download/")) {
+      const file = url.pathname.slice("/download/".length);
+      const sum = file.endsWith(".sha256");
+      const pair = pairs.get(sum ? file.slice(0, -".sha256".length) : file);
+      if (!pair) return json(res, 404, { message: "Not Found" });
+      downloads.set(file, (downloads.get(file) ?? 0) + 1);
+      if (sum) {
+        res.writeHead(200, { "content-type": "text/plain" });
+        return res.end(`${pair.digest}  ${file.slice(0, -".sha256".length)}\n`);
+      }
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": pair.bytes.length });
+      return res.end(pair.bytes);
+    }
     if (url.pathname === `${REPO}/releases/tags/${TAG(opts.newest)}`) {
       const asset = (name, urlPath) => ({ name, browser_download_url: `${base}${urlPath}` });
+      if (opts.vsixes) {
+        return json(res, 200, {
+          tag_name: TAG(opts.newest),
+          draft: false,
+          prerelease: false,
+          assets: [...pairs.keys()].flatMap((name) => [asset(name, `/download/${name}`), asset(`${name}.sha256`, `/download/${name}.sha256`)]),
+        });
+      }
       return json(res, 200, {
         tag_name: TAG(opts.newest),
         draft: false,
@@ -110,6 +143,8 @@ export async function startFakeGitHub(opts) {
     servedVsix: () => requests.some((r) => r.path === `/download/${vsixName}`),
     vsixDownloads: () => requests.filter((r) => r.path === `/download/${vsixName}`).length,
     vsixName,
+    /** How often the asset `name` (a VSIX or its .sha256) of `opts.vsixes` was downloaded. */
+    downloads: (name) => downloads.get(name) ?? 0,
     close: () => new Promise((r) => (server.closeAllConnections?.(), server.close(r))),
   };
 }
