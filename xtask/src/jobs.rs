@@ -36,6 +36,10 @@ pub struct Command {
     pub stdout_to: Option<PathBuf>,
     /// Directories to create before the run.
     pub make_directories: Vec<PathBuf>,
+    /// Directories to create before the run that only the current user can use, as the user's own
+    /// temporary directory is. On Windows a directory below the checkout inherits an access list
+    /// that lets other users in, and the tools refuse such a directory for their private files.
+    pub private_directories: Vec<PathBuf>,
 }
 
 impl Command {
@@ -48,6 +52,7 @@ impl Command {
             env: Vec::new(),
             stdout_to: None,
             make_directories: Vec::new(),
+            private_directories: Vec::new(),
         }
     }
 
@@ -754,12 +759,14 @@ fn windows_binary(context: &Context) -> Job {
 
 /// A directory for the temporary files of a Windows test run. The runner's own `%TEMP%` has
 /// an 8.3 name (`RUNNER~1`) that the daemon never reads back, so two spellings of one root
-/// would give two daemons. The checkout path is the long form.
+/// would give two daemons. The checkout path is the long form. The directory is private to the
+/// current user, as the runner's own `%TEMP%` is: the daemon, the build cache and the debug adapter
+/// refuse a private directory that other users can use.
 fn windows_temp(context: &Context, command: Command) -> Command {
     let directory = context.root.join("target").join("xtask-ci").join("tmp");
     let text = directory.display().to_string();
     let mut command = command.with_env("TEMP", text.clone()).with_env("TMP", text);
-    command.make_directories.push(directory);
+    command.private_directories.push(directory);
     command
 }
 
