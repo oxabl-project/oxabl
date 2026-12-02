@@ -2,10 +2,10 @@
 //! once, whichever filesystem holds them, and the edge set says it is
 //! incomplete. The text is synthetic.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oxabl_pipeline::{Completeness, DegradedReason, LintPipeline, PipelineConfig};
-use oxabl_workspace::InMemoryFileSystem;
+use oxabl_workspace::{EncodedFileSystem, InMemoryFileSystem, SourceDecoding, SourceEncoding};
 
 /// Header bytes of encrypted files, then bytes no ABL holds.
 fn encrypted() -> String {
@@ -69,4 +69,64 @@ fn an_encrypted_include_gives_one_finding_and_an_incomplete_edge_set() {
             reasons: vec![DegradedReason::UnreadableInclude]
         }
     );
+}
+
+#[test]
+fn real_xcode_fixture_include_gives_source001_and_unreadable_include_edge() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxabl_workspace/tests/fixtures/xcode");
+    let cases = [
+        ("enc-default", "short.i", false),
+        ("enc-alpha", "short.i", false),
+        ("enc-k2-longer-key-123", "long.i", false),
+        ("enc-Z", "main.p", false),
+        ("enc-default", "short.i", true),
+    ];
+
+    for (key, file, as_v11) in cases {
+        let mut bytes = std::fs::read(fixtures.join(key).join(file)).unwrap();
+        if as_v11 {
+            bytes[0] = 0x11;
+        }
+        for decoding in [
+            SourceDecoding::new(SourceEncoding::Utf8, None),
+            SourceDecoding::new(SourceEncoding::Windows1252, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::write(tmp.path().join("enc.i"), &bytes).unwrap();
+            let fs = EncodedFileSystem::new(decoding);
+            let config = PipelineConfig {
+                include_paths: vec![tmp.path().to_path_buf()],
+                ..PipelineConfig::default()
+            };
+            let base = LintPipeline::new(&config, &fs);
+            let pipeline = base.with_file(tmp.path().join("main.p"));
+            let source = "{enc.i}\nMESSAGE \"x\".\n";
+
+            let result = pipeline.run(source);
+            assert_eq!(
+                codes(&result),
+                ["SOURCE001"],
+                "{key}/{file} v11={as_v11} {decoding:?}"
+            );
+            let diag = &result.all().next().unwrap().diagnostic;
+            assert!(
+                diag.message
+                    .contains("include 'enc.i' is encrypted, not checked"),
+                "{}",
+                diag.message
+            );
+            assert_eq!(diag.span.span.start, 0);
+            assert_eq!(diag.span.span.end, u32::try_from("{enc.i}".len()).unwrap());
+
+            let edges = pipeline.edge_set(source).expect("edge set");
+            assert_eq!(
+                edges.completeness(),
+                &Completeness::Degraded {
+                    reasons: vec![DegradedReason::UnreadableInclude]
+                },
+                "{key}/{file} v11={as_v11} {decoding:?}"
+            );
+        }
+    }
 }
