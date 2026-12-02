@@ -535,3 +535,67 @@ fn an_enum_block_ends_at_end_enum() {
         StatementKind::VariableDeclaration { .. }
     ));
 }
+
+// ---- BUFFER-COMPARE USING / EXCEPT with array elements ---------------------
+
+#[test]
+fn buffer_compare_using_and_except_accept_array_elements() {
+    // OpenEdge 12.8 compiles and runs this program (with warning 5377: the
+    // USING phrase does not honor extent references, so it ignores `a`).
+    let source = concat!(
+        "DEFINE TEMP-TABLE tt NO-UNDO FIELD a AS CHARACTER EXTENT 2 FIELD b AS CHARACTER.\n",
+        "DEFINE TEMP-TABLE t2 NO-UNDO LIKE tt.\n",
+        "DEFINE VARIABLE l AS LOGICAL NO-UNDO.\n",
+        "CREATE tt. CREATE t2.\n",
+        "BUFFER-COMPARE tt USING b a[1] TO t2 SAVE RESULT IN l.\n",
+    );
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    assert_eq!(top.len(), 6);
+    let compare = top[5];
+    let StatementKind::BufferCompare {
+        source: source_buffer,
+        target: target_buffer,
+        result_var,
+        no_error,
+    } = &compare.kind
+    else {
+        panic!("expected BufferCompare, got {:?}", compare.kind);
+    };
+    assert_eq!(program.ident(*source_buffer), "tt");
+    assert_eq!(program.ident(*target_buffer), "t2");
+    assert_eq!(result_var.map(|id| program.ident(id)), Some("l"));
+    assert!(!no_error);
+    let dropped = &compare
+        .skipped_tail
+        .as_ref()
+        .expect("USING field list is recorded as dropped")
+        .dropped;
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(
+        &source[dropped[0].start as usize..dropped[0].end as usize],
+        "USING b a[1]"
+    );
+
+    for variant in [
+        "BUFFER-COMPARE tt EXCEPT b a[1] TO t2 SAVE RESULT IN l.",
+        "BUFFER-COMPARE tt USING a[1] b[2] TO t2.",
+        "BUFFER-COMPARE tt USING a[i + 1] TO t2.",
+        "BUFFER-COMPARE tt USING tt.b tt.a[1] TO t2.",
+    ] {
+        parse_clean(variant);
+    }
+}
+
+#[test]
+fn buffer_compare_using_rejects_malformed_subscripts() {
+    for bad in [
+        "BUFFER-COMPARE tt USING a[] TO t2.",
+        "BUFFER-COMPARE tt USING a[1 TO t2.",
+        "BUFFER-COMPARE tt USING [1] TO t2.",
+        "BUFFER-COMPARE tt USING a[1][2] TO t2.",
+        "BUFFER-COMPARE tt EXCEPT a[] TO t2.",
+    ] {
+        assert_errors(bad);
+    }
+}
