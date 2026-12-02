@@ -278,6 +278,14 @@ its use.
   the expanded text before the include ends a statement; if not, the answer is
   `null`. In fragment mode the answer is `null`. An empty window at the start
   of an include is a statement start in both modes.
+- **A window that starts after an include reference.** The reference is a
+  possible statement boundary. With whitespace and comments skipped, the
+  window starts after it only when the expanded text before the window has no
+  code, or its last code byte is `.` or `:`. An include that expands to a
+  statement fragment (`FIND `, `ASSIGN x = `) gives `null`, and so does an
+  inline include in a statement (`FIND {partial.i} `) whose expansion does not
+  end one. The check reads the expanded text of the base, so a request after
+  an include always needs a base.
 
 ### What is cached
 
@@ -343,9 +351,13 @@ their context.
   - `THEN`, `ELSE` and `OTHERWISE`, which start a nested statement,
   - a preprocessor directive line (`&IF ... &THEN`, `&ELSE`, `&ENDIF`,
     `&GLOBAL-DEFINE`, ...),
+  - an include reference (`{file.i}`) when its expansion ends a statement
+    (see "Includes"),
   - the start of the text.
-- A window that holds an include or macro reference (`{...}`, `{&name}`) gives
-  `null`: oxabl cannot read the statement as the compiler sees it.
+- A window that holds a macro or argument reference (`{&name}`, `{1}`) gives
+  `null`: oxabl cannot read the statement as the compiler sees it. An include
+  reference (`{file.i}`) ends the window: it is a statement boundary only when
+  the expanded text before the window ends a statement (see "Includes").
 
 A `:` joined to a name on its left (`FOR EACH Customer:`) can be a block colon
 or a member access. The finder does not decide from the text. The collector
@@ -1072,8 +1084,9 @@ The daemon finds the context before it reads a base. A position with no
 context, or one whose collector does not exist yet, answers `null` and makes
 no base and starts no refresh. A context that reads no analysis (the tables
 of a database right after a record keyword, the files after `{` in a file
-that is not an include) answers with no base too. An operator that needs a left operand and has
-none (`/` or `*` at a statement start, the first character of a comment) is
+that is not an include) answers with no base too, except a window after an
+include reference: it needs the expanded text. An operator that needs a left
+operand and has none (`/` or `*` at a statement start, the first character of a comment) is
 no context.
 
 **Request.** `textDocument/completion` runs on a worker thread. The requests
