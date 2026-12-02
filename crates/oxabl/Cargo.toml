@@ -175,7 +175,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.6.0" }
 # The test harness finds, ends and counts processes by pid on every system
 # (`tests/lsp/session.rs`, `tests/common/mod.rs`). A path with no version: `cargo
-# publish` drops such a dev-dependency, and `oxabl_sys` is not published on its own.
+# publish` drops such a dev-dependency.
 oxabl_sys = { path = "../oxabl_sys" }
 oxabl_analyze = { path = "../oxabl_analyze", version = "7.0.0" }
 oxabl_common = { path = "../oxabl_common", version = "3.0.0", features = [

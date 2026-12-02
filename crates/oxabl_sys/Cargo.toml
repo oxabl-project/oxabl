@@ -6,7 +6,9 @@ license = "MIT"
 description = "The one place in oxabl that talks to the operating system: safe wrappers over rustix on Unix and windows-sys on Windows"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_sys"
 
-# Absent from `release-please-config.json`, like the other client-layer crates.
+# Published: `oxabl_build`, `oxabl_daemon` and `oxabl_dap` depend on it with a
+# version. So it is in `release-please-config.json`, which bumps its version
+# when it changes.
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
