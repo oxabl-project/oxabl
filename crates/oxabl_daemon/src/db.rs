@@ -1549,6 +1549,13 @@ pub fn class_listing_entries(
     salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
         let config = snapshot.config();
         let text = buffer.text(snapshot);
+        oxabl_common::hold_if_injected_with(
+            oxabl_common::panic_sites::LISTING_GATE,
+            text.as_str(),
+            || crate::stderr::log("oxabl-test: class listing gate held"),
+        );
+        // A write that waits for this snapshot cancels the read here.
+        salsa::Database::unwind_if_revision_cancelled(snapshot);
         let entries = config.pipeline.include_paths_for(path, text.as_str());
         (Arc::clone(&config.fs), entries.into_owned())
     }))

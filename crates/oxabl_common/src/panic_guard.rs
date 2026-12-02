@@ -213,6 +213,11 @@ pub mod panic_sites {
     /// The language server's semantic tokens while the analysis holds its
     /// snapshot, for [`hold_if_injected`](super::hold_if_injected).
     pub const SEMANTIC_SNAPSHOT: &str = "lsp.semantic-snapshot";
+    /// The class listing gate of an analysis, while it holds its snapshot and
+    /// before it reads the include path entries, for
+    /// [`hold_if_injected_with`](super::hold_if_injected_with). A write that waits
+    /// meanwhile cancels the read.
+    pub const LISTING_GATE: &str = "lsp.listing-gate";
     /// The language server's handling of `didOpen`, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the opened
     /// text. The server reads nothing from its client meanwhile.

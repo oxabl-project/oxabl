@@ -17,7 +17,7 @@
 
 mod listing;
 mod prewarm;
-pub use self::listing::WalkedCatalog;
+pub use self::listing::{MAX_ENTRIES as MAX_CLASS_LISTING_ENTRIES, WalkedCatalog};
 pub use self::prewarm::{MAX_PREWARM_BYTES, PREWARM_SITE, PrewarmJob};
 
 use std::collections::HashMap;

@@ -840,8 +840,12 @@ listed, so every type list gets `isIncomplete: true`.
   walk makes it walk again when it ends, so a drop never starts a second walk
   of the same entry. The session keeps at most 64 entries (with
   `root_relative_include_paths` each directory of an open file adds some), and an
-  entry whose walk runs is never dropped; a request that finds no room lists
-  nothing and says so.
+  entry whose walk runs is never dropped, and neither is an entry that the
+  same request asked for; a request that finds no room lists nothing and says
+  so. A request that names more than 64 distinct entries lists the first 64
+  and no other, and its answer is incomplete with nothing awaiting (it met its
+  bounds): it makes no walk for the rest, so it never removes its own entries
+  and never waits for a list that cannot be kept.
 - A `.cls` file that a client reports as changed makes the listings under which
   it is stale: they are served as incomplete, with the old classes, until a
   new walk ends. A created or deleted path that has a `.cls` or `.r` extension,

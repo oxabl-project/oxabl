@@ -11,7 +11,10 @@
 //! that it changed; one under them after [`WATCHED_RELIST`], as a backstop for
 //! an event that never came, and after [`RELIST`] when its walk was not whole.
 //! At most one walk runs for an entry, and at most [`MAX_ENTRIES`] entries are
-//! kept.
+//! kept. A question that names more distinct entries than that lists the first
+//! [`MAX_ENTRIES`] of them and says that its answer is incomplete with nothing
+//! awaiting: no walk is made for the rest, and a question never removes an
+//! entry that it asked for itself.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -145,7 +148,8 @@ impl ClassListings {
     /// the list of ([`Awaiting`]). Such an answer is incomplete because it is
     /// not ready, and a later one may be whole. An answer that is incomplete
     /// with nothing awaiting met its bounds, and the same walk gives the same
-    /// answer.
+    /// answer. A question with more than [`MAX_ENTRIES`] distinct entries is
+    /// such an answer: only its first [`MAX_ENTRIES`] are listed.
     pub fn ask(
         &self,
         fs: &Arc<dyn FileSystem>,
@@ -164,9 +168,21 @@ impl ClassListings {
             entries: slots,
             ..
         } = &mut *guard;
+        let first = *tick + 1;
+        let mut distinct = 0;
         for entry in entries {
+            // An entry that this question touched has `used >= first`.
+            let repeated = slots.get(entry).is_some_and(|slot| slot.used >= first);
+            if !repeated {
+                if distinct == MAX_ENTRIES {
+                    // More entries than the table keeps: a wait could never end.
+                    answer.complete = false;
+                    continue;
+                }
+                distinct += 1;
+            }
             *tick += 1;
-            if !slots.contains_key(entry) && !make_room(slots) {
+            if !slots.contains_key(entry) && !make_room(slots, first) {
                 // Every kept entry has a walk running: nothing is listed for
                 // this one yet.
                 answer.complete = false;
@@ -349,14 +365,15 @@ impl ClassListings {
 }
 
 /// Make room for one more entry: drop the entry used longest ago that has no
-/// walk. `false` when every entry has one.
-fn make_room(slots: &mut HashMap<PathBuf, Slot>) -> bool {
+/// walk and that the question since `first` did not touch. `false` when every
+/// entry has a walk or was touched.
+fn make_room(slots: &mut HashMap<PathBuf, Slot>, first: u64) -> bool {
     if slots.len() < MAX_ENTRIES {
         return true;
     }
     let oldest = slots
         .iter()
-        .filter(|(_, slot)| !slot.walking)
+        .filter(|(_, slot)| !slot.walking && slot.used < first)
         .min_by_key(|(_, slot)| slot.used)
         .map(|(entry, _)| entry.clone());
     oldest.is_some_and(|entry| slots.remove(&entry).is_some())
@@ -1086,6 +1103,72 @@ mod tests {
             "the newest entry is kept"
         );
         assert!(!state.entries.contains_key(Path::new("/d0")));
+    }
+
+    /// A file system that counts the directory listings of the walks.
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl FileSystem for Counting {
+        fn read(&self, _: &Path) -> Result<Arc<str>, std::io::Error> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn exists(&self, _: &Path) -> bool {
+            false
+        }
+        fn list_dir(&self, _: &Path) -> Option<Vec<oxabl_workspace::DirEntry>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Vec::new())
+        }
+    }
+
+    fn many_entries(count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|k| PathBuf::from(format!("/d{k}")))
+            .collect()
+    }
+
+    // A question that names more entries than the table keeps used to remove its
+    // own entries and walk them again, for ever.
+    #[test]
+    fn a_question_of_more_entries_than_the_table_keeps_walks_a_bounded_number() {
+        let counting = Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let fs: Arc<dyn FileSystem> = counting.clone();
+        let listings = ClassListings::default();
+        let entries = many_entries(MAX_ENTRIES + 6);
+        for round in 0..4 {
+            let (answer, awaiting) = listings.ask(&fs, &entries, None);
+            assert!(!answer.complete, "round {round}");
+            assert!(answer.lists.len() <= MAX_ENTRIES, "round {round}");
+            // The first answer awaits its walks. Later ones await nothing.
+            assert_eq!(awaiting.no_list, round == 0, "round {round}");
+            settle(&listings);
+        }
+        let walks = counting.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(walks, MAX_ENTRIES, "one walk for each kept entry, no more");
+        assert!(lock(&listings.state).entries.len() <= MAX_ENTRIES);
+    }
+
+    // A question of exactly the number of entries the table keeps, on a full
+    // table, is never undone by its own room making.
+    #[test]
+    fn a_question_of_as_many_entries_as_the_table_keeps_ends_whole() {
+        let counting = Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+        let fs: Arc<dyn FileSystem> = counting.clone();
+        let listings = ClassListings::default();
+        let old: Vec<PathBuf> = (0..MAX_ENTRIES)
+            .map(|k| PathBuf::from(format!("/old{k}")))
+            .collect();
+        listings.ask(&fs, &old, None);
+        settle(&listings);
+        // Each entry appears twice: a repeat is no new entry.
+        let mut entries = many_entries(MAX_ENTRIES);
+        entries.extend(many_entries(MAX_ENTRIES));
+        listings.ask(&fs, &entries, None);
+        settle(&listings);
+        let (answer, awaiting) = listings.ask(&fs, &entries, None);
+        assert!(answer.complete && !awaiting.any());
+        let walks = counting.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(walks, 2 * MAX_ENTRIES, "no entry was walked twice");
     }
 
     #[test]

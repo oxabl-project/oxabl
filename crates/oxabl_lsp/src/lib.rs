@@ -3207,6 +3207,11 @@ fn spawn_analysis(
             ),
             None => listing_gate::Listing::Whole,
         };
+        // A write cancelled the read of the entries: the result is not final,
+        // and no diagnostics gives the `Retry` that analyses the buffer again.
+        if gate == listing_gate::Listing::Cancelled {
+            analysis.diagnostics = None;
+        }
         // A send to a server that has gone fails, and nothing is left to do.
         tx.send(ComputeResult {
             uri,
