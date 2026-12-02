@@ -481,11 +481,17 @@ report diagnostics, and it shows no message about it. Add an `oxabl.toml` to
 turn them on.
 
 It looks for the `oxabl` binary in this order: the `oxabl.server.path` setting,
-the binary bundled in a platform-specific VSIX (`server/oxabl` in the extension
-folder, `server/oxabl.exe` on Windows), `~/.local/bin/oxabl` (on Windows
+then the CLI that the extension installed (the install record names it), when
+its version is the same as the bundled binary or newer, then the binary bundled
+in a platform-specific VSIX (`server/oxabl` in the extension folder,
+`server/oxabl.exe` on Windows), then `~/.local/bin/oxabl` (on Windows
 `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`; the directory in `OXABL_INSTALL_DIR`
-when that is set), then your `PATH`. The universal VSIX has no bundled binary.
-To get the binary, see
+when that is set), then your `PATH`. The last two apply only when the bundled
+binary cannot run. The bundled binary is a minimum: the editor never runs an
+older oxabl than the one in its extension, unless you set `oxabl.server.path`.
+The universal VSIX has no bundled binary and starts at `~/.local/bin/oxabl`.
+The `oxabl` output channel names the binary that the editor runs, its version
+and the reason. To get the binary, see
 [Install the oxabl CLI](#install-the-oxabl-cli). The `oxabl` output channel
 (**Output** panel) says when the binary was not found. Install the binary later,
 then run **oxabl: Restart Server**.
@@ -530,7 +536,30 @@ never changes a binary that it did not install. A binary that is too old for
 the build (it has no `oxabl build --yield`) is updated the same way when it is
 managed. Otherwise one message says that it needs a newer oxabl.
 
-Only Linux x86_64 binaries are released.
+A platform-specific VSIX already carries a binary for the editor, so it needs
+no install for the language server. The command still installs the CLI for
+your terminal and for agents, and keeps it up to date. When that CLI is not
+older than the bundled binary, the editor runs it, so the editor, the terminal
+and agents run one version. If a file that the installer did not write is at
+the install path, the command does not replace it.
+
+With a bundled binary the extension shows these notices. Each shows once for
+each extensions folder and has **Don't Show Again**:
+
+- Your CLI is older than the bundled binary, and `oxabl.updates` is `notify`
+  or `off`. The editor runs the bundled binary. **Update** updates the CLI.
+- An `oxabl` that the installer did not write (for example from
+  `cargo install`, or on `PATH`) has another version than the bundled binary.
+  The editor does not run it. **Use <path> in the Editor** opens the
+  `oxabl.server.path` setting; the extension never writes this setting itself.
+  Two oxabl versions that work on one folder stop each other's daemon, so run
+  one version.
+- You declined the install earlier. The extension now carries the CLI, and
+  language features are on. `oxabl.enable` and `oxabl.build.enable` turn them
+  off.
+
+Released binaries: Linux x86_64 (a static binary, also for Alpine) and Windows
+x86_64. A platform-specific VSIX carries one of them.
 
 ## Documentation view
 
@@ -929,8 +958,9 @@ With `notify` it asks first, with the same three buttons. A manual check also
 says when the CLI is up to date. A binary from somewhere else (`cargo install`,
 a path in `oxabl.server.path` that the installer did not write) is never
 touched; the output channel says so. The binary bundled in a platform-specific
-VSIX is never updated on its own either: it updates with the extension, and
-**oxabl: Install or Update the CLI** says so. `OXABL_NO_SELF_UPDATE` stops the
+VSIX is never updated on its own: it updates with the extension. The check
+still updates a managed CLI beside it, and the editor runs that CLI when it is
+not older than the bundled binary. `OXABL_NO_SELF_UPDATE` stops the
 automatic CLI check too. Outside VS Code, a managed binary still checks by
 itself once a day when you run it.
 
@@ -939,7 +969,7 @@ itself once a day when you run it.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `oxabl.enable` | `true` | Enable the language server. A change applies at once. |
-| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means the binary bundled in the extension, then `~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`), then `PATH`. |
+| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means: the CLI that the extension installed, when it is not older than the bundled binary; the binary bundled in the extension; then `~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`), then `PATH`. |
 | `oxabl.build.enable` | `true` | Build when the folder opens and when files change. The commands work in either case. A change applies at once. |
 | `oxabl.build.debounce` | `500` | Milliseconds of quiet before a build starts. |
 | `oxabl.build.args` | `[]` | Arguments added to `oxabl build`, for example `["--config-overlay", "/path/overlay.toml"]`. They also go to the call that reads the build setup. |

@@ -303,7 +303,7 @@
         "oxabl.server.path": {
           "type": "string",
           "default": "",
-          "description": "Absolute path to the `oxabl` executable. When empty, the extension uses `~/.local/bin/oxabl` (or `$OXABL_INSTALL_DIR/oxabl`), then `oxabl` from your PATH."
+          "description": "Absolute path to the `oxabl` executable. It comes first. When empty, a platform-specific VSIX runs the CLI that the extension installed when it is not older than the binary bundled in the extension, else the bundled binary. Then (and in the universal VSIX) the extension uses `~/.local/bin/oxabl` (or `$OXABL_INSTALL_DIR/oxabl`), then `oxabl` from your PATH."
         },
         "oxabl.updates": {
           "type": "string",

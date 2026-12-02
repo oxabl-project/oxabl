@@ -1054,37 +1054,97 @@ The order (`resolveServerBinary`, `server.ts`) is:
 
 1. The `oxabl.server.path` setting, verbatim. A bad path fails when the
    process starts.
-2. The binary bundled in the extension, `<extension>/server/oxabl` (`oxabl.exe`
+2. With a bundled binary: the *managed* binary (`source: "managed"`), the file
+   that the install record `install.json` names, when its version is at or
+   above the version of the bundled binary.
+3. The binary bundled in the extension, `<extension>/server/oxabl` (`oxabl.exe`
    on Windows): the binary of a platform-specific VSIX (`source: "bundled"`).
-3. The default install path (`source: "install"`): on Unix
+4. The default install path (`source: "install"`): on Unix
    `${OXABL_INSTALL_DIR:-~/.local/bin}/oxabl`, on Windows
    `${OXABL_INSTALL_DIR:-%LOCALAPPDATA%\oxabl\bin}\oxabl.exe`.
-4. `oxabl` on `PATH` (`oxabl.exe`, `.cmd`, `.bat` or `oxabl` on Windows).
+5. `oxabl` on `PATH` (`oxabl.exe`, `.cmd`, `.bat` or `oxabl` on Windows).
 
-The bundled binary comes before the install path, so the extension and its
-binary are always one version, and a binary that `install.sh` put in
-`~/.local/bin` cannot make an older or newer one run instead. The install path
-comes before `PATH` because it is where the installer and `oxabl self-update`
-write. The universal VSIX has no bundled binary and starts at step 3.
+Steps 4 and 5 are reached with a bundled binary only when it cannot run. The
+universal VSIX has no bundled binary and no step 2 or 3: its order is steps 1, 4
+and 5, as it was.
+
+**The bundled binary is a minimum, not a pin.** The oxabl daemon of a root
+accepts one version at a time. When the editor ran the bundled binary and a
+terminal or an agent ran a newer CLI (`oxabl mcp`, `oxabl build`), the two
+stopped each other's daemon, and each build analysed the project again. So the
+editor runs the managed CLI when it is not older, and the extension keeps that
+CLI up to date. A version is `X.Y.Z`, compared as numbers (`binaryModel.ts`).
+A managed version that cannot be read or parsed does not count: the editor runs
+the bundled binary. A bundled version that cannot be read does not stop the
+bundled binary: it is what the extension shipped, and the output channel says so.
+
+`resolveBinary` is synchronous and has many callers. It reads a choice that
+`CliManager.measure` stores: the bundled path and version, the managed path and
+version, and the first unmanaged `oxabl` of the install path or `PATH`. The
+`--version` of each is read once at activation, before the first language
+client and before anything else can start a binary (until then `resolveBinary`
+finds nothing), and again after an install or an update of the CLI, and at each
+restart of the server (the setting, the record or the file may have changed).
+Each measurement writes one line to the output channel: the path, the version
+and the reason (`setting`, `managed install`, `bundled`, `install path`,
+`PATH`).
 
 A VSIX unpack can lose the executable bit of the bundled binary. On Unix,
 `binary.ts` calls `prepareBundledBinary` before it uses the file: it checks
 `X_OK`, runs `chmod 0755` when the bit is missing and checks again. When the
 `chmod` fails, or the file is still not executable, the extension does not start
 it. It logs the reason and shows one error that says to reinstall the extension
-or set `oxabl.server.path`, and the lookup goes on with steps 3 and 4. On
+or set `oxabl.server.path`, and the lookup goes on with steps 4 and 5. On
 Windows nothing is needed.
 
-**The update contract.** The bundled binary has the version of the extension.
-The extension never updates it and never offers to (`updatesWithExtension`):
-**oxabl: Install or Update the CLI** says that oxabl is bundled with the
-extension and updates with it, and the background and manual CLI update checks
-skip it (the manual one says so). Nothing writes inside the extension folder.
-A new extension version (the self-update above, with the VSIX of the same target)
-replaces the extension and its binary together. A CLI from `install.sh` or
-`install.ps1` (`source: "install"`, or `"path"` with an install record) keeps
-its own self-update as before. A person who wants a different CLI sets
-`oxabl.server.path`, which comes first.
+**The update contract.** The extension and its binary are not always one
+version. The bundled binary has the version of the extension. A new extension
+version replaces it (the self-update above, with the VSIX of the same target).
+Nothing else updates it: the extension never writes inside its own folder
+after the install. A managed CLI is a separate file with its own updates:
+
+- The background and manual CLI checks (`CliManager.checkForUpdate`) check the
+  binary that the record names, also when the editor runs the bundled binary,
+  under the same `oxabl.updates` modes as before. After an update the
+  versions are measured again, and the editor restarts its server on the new
+  choice (the editor goes back to the CLI when it is not older any more).
+- **oxabl: Install or Update the CLI** works with a bundled binary. It
+  updates the managed CLI, or installs it into the default install path when
+  nothing is there, for the terminal and for agents. It refuses when a file is
+  at the install path that the record does not name (`cliAction`).
+- A CLI that stays behind is what makes two versions. With `auto` the next
+  check updates it. With `notify` or `off` the extension shows a notice.
+
+**Notices.** With a bundled binary that the editor runs, `decideNotices`
+(`binaryModel.ts`, a pure function with unit tests) picks the notices;
+`CliManager.showNotices` shows them. Each kind shows at most once for each
+extensions folder (the key is `dirname(extensionUri.fsPath)`, as
+`PENDING_KEY` of `updates.ts`), and never after **Don't Show Again**. Both
+are kept in `globalState`.
+
+| Kind | When | Buttons |
+| --- | --- | --- |
+| `older-managed` | The managed CLI is older than the bundled binary and `oxabl.updates` is `notify` or `off` (with `auto` the update runs). | **Update**, **Don't Show Again** |
+| `unmanaged` | The first `oxabl` at the install path or on `PATH` is not named by the record, and its version is not the bundled version or cannot be read. | **Use <path> in the Editor** (opens the `oxabl.server.path` setting), **Keep**, **Don't Show Again** |
+| `declined` | The person chose **Don't Ask Again** to the install prompt earlier. One note: the extension now carries the CLI, and `oxabl.enable` and `oxabl.build.enable` turn the features off. | none |
+
+**What the extension never touches.** The choice code, the update code and the
+notices never write, replace or update:
+
+- A binary that the install record does not name (`cargo install`, a file on
+  `PATH`, a Nix store path, a local build, the target of `oxabl.server.path`).
+  The extension runs `--version` on it and nothing else. `cliUpdateTarget`
+  returns only the record's binary, or the resolved binary when the record names
+  it (an install with no bundled binary).
+- The install record. Only `installCli` and `oxabl self-update` write it.
+- Anything in the extension folder after the install, the bundled binary
+  included. The `chmod` of `prepareBundledBinary` is the one exception.
+- The person's settings. A button may open `oxabl.server.path`; the person
+  writes it.
+- A running daemon, or the agent skill and its links.
+
+The extension never removes a binary it installed. A person who wants another
+CLI in the editor sets `oxabl.server.path`, which comes first.
 
 With no binary, one prompt offers the install when the extension starts, that
 is when an ABL file opens or the workspace has an `oxabl.toml` (`Don't Ask
