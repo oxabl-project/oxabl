@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_daemon_protocol::ToolResult;
+use oxabl_pipeline::completion::ClassCatalog;
 
 use super::text::{Lines, Report};
 use super::unit::Unit;
@@ -146,9 +147,11 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     Ok(report.finish("Check one file at a time."))
 }
 
-/// One file analysed as its own root, over the open buffers.
+/// One file analysed as its own root, over the open buffers. A finding that
+/// needs a whole class listing stays only when the listing of the include paths
+/// is whole.
 pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
-    unit.settle(|snapshot| {
+    let mut inspected = unit.settle(|snapshot| {
         compute_expansion_inspection(
             &snapshot.db,
             snapshot.schema,
@@ -158,7 +161,18 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
         .map(|answer| {
             answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
         })
-    })
+    })?;
+    if inspected.diagnostics.needs_class_listing() {
+        let text = inspected.sources.get(&inspected.root).cloned();
+        let entries = unit
+            .config
+            .pipeline
+            .include_paths_for(Some(file), text.as_deref().unwrap_or(""));
+        if !ClassCatalog::classes(&unit.classes, &entries).complete {
+            inspected.diagnostics.drop_class_listing_findings();
+        }
+    }
+    Ok(inspected)
 }
 
 /// The findings of one analysis, one line each (a second line for its help), in

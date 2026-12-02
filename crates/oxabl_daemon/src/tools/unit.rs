@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::completion::WalkedCatalog;
 use crate::db::{
     AnalysisConfig, AnalysisDatabase, Buffer, IndexHandle, SchemaHandle, changed_on_disk,
 };
@@ -35,6 +36,10 @@ pub(super) struct Unit<'h> {
     pub warnings: Arc<Vec<String>>,
     /// Set when the client no longer wants the answer.
     pub cancel: &'h AtomicBool,
+    /// The classes under the include paths, each entry walked once for the call:
+    /// a tool has no session listing, and a finding that needs a whole listing
+    /// is dropped when this one is not.
+    pub classes: WalkedCatalog<'static>,
 }
 
 /// One snapshot of the session's database, for one read.
@@ -73,6 +78,7 @@ impl<'h> Unit<'h> {
         Ok(Unit {
             host,
             root: root.to_path_buf(),
+            classes: WalkedCatalog::shared(Arc::clone(&config.fs)),
             config,
             overlay,
             warnings,

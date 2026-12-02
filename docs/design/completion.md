@@ -774,7 +774,7 @@ path under the entry (`lib/app/Circle.cls` seen from the entry `.` declares
 the compiler cannot load it by that name. A package is a directory that holds
 a listed class at some depth. A file with an include reference or a directive
 before the header has no known kind: it is offered in each position, with the
-detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the first 64 KiB of a file; a file that is cut and holds no header there makes the list incomplete. While it is
+detail `kind not known`. The listing stops after 50,000 class files read (a file that is read and not listed counts) and is then incomplete. A walk reads the first 64 KiB of a file; a file that is cut and holds no header there makes the list incomplete. A directory that holds r-code (`Name.r`) with no source of the same name beside it (`.cls`, `.p`, `.w` or `.v`) makes the list incomplete too, because the compiler loads a class from r-code alone. While it is
 being made, and when it is incomplete, type lists get `isIncomplete: true`.
 The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).

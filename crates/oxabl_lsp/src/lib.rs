@@ -56,6 +56,7 @@ mod hierarchy;
 mod inactive_regions;
 mod includer_context;
 mod inlay_hint;
+mod listing_gate;
 mod navigation;
 mod outline_includes;
 pub mod position;
@@ -1547,6 +1548,8 @@ struct Server<'c> {
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
     debouncer: crate::debounce::Debouncer,
+    /// The analyses in a row that waited for a class listing, for each buffer.
+    listing_retries: HashMap<Uri, u8>,
     /// The selected compilation context of each open include.
     contexts: includer_context::Contexts,
     /// The highlight requests of each open document, so one runs at a time.
@@ -1604,7 +1607,15 @@ struct ComputeResult {
     /// replaced, and publishing it would show one round of diagnostics under the
     /// old severities.
     config_generation: u64,
+    /// The class listing was not made in time and the findings that need it
+    /// were dropped: the buffer is analysed again (see [`listing_gate`]).
+    listing_pending: bool,
 }
+
+/// How many times in a row a buffer is analysed again for a class listing that
+/// was not ready. A listing that never comes (every kept entry is walking)
+/// must not make a loop.
+pub(crate) const LISTING_RETRIES: u8 = 5;
 
 /// The id of the registration of the file watchers.
 const FILE_WATCH_ID: &str = "oxabl-file-watchers";
@@ -1669,6 +1680,7 @@ impl<'c> Server<'c> {
             tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
+            listing_retries: HashMap::new(),
             contexts: includer_context::Contexts::default(),
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
@@ -1994,6 +2006,7 @@ impl<'c> Server<'c> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
+                self.retry_for_listing(&res.uri, res.listing_pending);
                 self.record_dependencies(&res.uri, res.dependencies);
                 let Some(collected) = res.diagnostics else {
                     // Unreachable: `Publish` is only returned for a result that has
@@ -2021,6 +2034,21 @@ impl<'c> Server<'c> {
                 self.publish_inactive_regions(&res.uri, res.version, regions);
                 self.publish(res.uri.clone(), lsp_diags, Some(res.version));
             }
+        }
+    }
+
+    /// Analyse `uri` again when its findings were dropped for a class listing
+    /// that was not ready, at most [`LISTING_RETRIES`] times in a row.
+    fn retry_for_listing(&mut self, uri: &Uri, pending: bool) {
+        if !pending {
+            self.listing_retries.remove(uri);
+            return;
+        }
+        let tries = self.listing_retries.entry(uri.clone()).or_insert(0);
+        if *tries < LISTING_RETRIES {
+            *tries += 1;
+            self.debouncer
+                .schedule(uri.clone(), std::time::Instant::now());
         }
     }
 
@@ -3130,18 +3158,25 @@ fn spawn_analysis(
                 watched,
                 path,
             } = inputs;
-            // The guard is inside `analyze_guarded`, so the send below is
-            // reached on every path — a panic must not leave this buffer
-            // waiting forever on a result that never arrives (R8).
+            // The guard is inside `analyze_guarded` and the gate, so the send
+            // below is reached on every path — a panic must not leave this
+            // buffer waiting forever on a result that never arrives (R8).
             let mut analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
-            if let Some(collected) = &mut analysis.diagnostics {
-                gate_class_listing_diagnostics(
+            let gate = match &mut analysis.diagnostics {
+                Some(collected) => listing_gate::gate_diagnostics(
                     collected,
-                    &snapshot,
+                    snapshot,
                     buffer,
-                    (path.as_deref(), &bases, watched.as_deref()),
-                );
-            }
+                    (
+                        path.as_deref(),
+                        &listing_gate::Session {
+                            bases: &bases,
+                            watched: watched.as_deref(),
+                        },
+                    ),
+                ),
+                None => listing_gate::Listing::Whole,
+            };
             let _ = tx.send(ComputeResult {
                 uri,
                 version,
@@ -3152,39 +3187,10 @@ fn spawn_analysis(
                     .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
                 panicked: analysis.panicked,
                 config_generation,
+                listing_pending: gate == listing_gate::Listing::Pending,
             });
         })
         .expect("failed to spawn an analysis thread");
-}
-
-/// Drop diagnostics that require a complete class listing when the session's
-/// listing of the file's include paths is not complete.
-fn gate_class_listing_diagnostics(
-    collected: &mut oxabl_analyze::CollectedDiagnostics,
-    snapshot: &oxabl_daemon::db::AnalysisDatabase,
-    buffer: oxabl_daemon::db::Buffer,
-    listing: (
-        Option<&Path>,
-        &oxabl_daemon::completion::Bases,
-        Option<&Path>,
-    ),
-) {
-    if !collected.needs_class_listing() {
-        return;
-    }
-    let (path, bases, watched) = listing;
-    let config = snapshot.config();
-    let text = buffer.text(snapshot);
-    let entries = config.pipeline.include_paths_for(path, text.as_str());
-    let catalog = oxabl_daemon::completion::WaitingCatalog {
-        bases,
-        fs: &config.fs,
-        watched,
-        limit: code_action::USING_WAIT,
-    };
-    if !oxabl_pipeline::completion::ClassCatalog::classes(&catalog, &entries).complete {
-        collected.drop_class_listing_findings();
-    }
 }
 
 #[cfg(test)]
@@ -3251,6 +3257,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing_pending: false,
         });
 
         assert_eq!(
@@ -3308,6 +3315,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing_pending: false,
         });
 
         assert!(
@@ -3335,6 +3343,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: 0, // no configuration is resolved in this test
+            listing_pending: false,
         });
 
         assert!(
@@ -3371,6 +3380,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: stale,
+            listing_pending: false,
         });
 
         assert!(
@@ -3407,6 +3417,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: stale,
+            listing_pending: false,
         });
 
         assert!(
@@ -3436,6 +3447,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: server.config_generation(),
+            listing_pending: false,
         });
 
         let message = client.receiver.try_recv().expect("a publish was sent");
@@ -3503,6 +3515,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing_pending: false,
         });
 
         assert!(server.debouncer.next_deadline().is_none());

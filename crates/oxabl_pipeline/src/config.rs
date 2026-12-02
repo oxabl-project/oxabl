@@ -213,9 +213,9 @@ pub struct PipelineConfig {
     /// daemon.
     pub features: FeaturesConfig,
 
-    /// Whether the workspace names .NET assemblies (`-assemblies` in
-    /// `[build.workers].command`, `[run].parameters` or `[run].command`, or an
-    /// `assemblies.xml` file in the workspace root).
+    /// Whether the workspace may name .NET assemblies (`-assemblies` or a `-pf`
+    /// parameter file in `[build.workers].command`, `[run].parameters` or
+    /// `[run].command`, or an `assemblies.xml` file in the workspace root).
     pub has_assemblies: bool,
 
     /// Whether `[workspace.sources].include_paths` names an entry that oxabl
@@ -617,7 +617,7 @@ fn derive(
             }
         }
     }
-    let has_assemblies = workspace_names_assemblies(config, root);
+    let has_assemblies = workspace_names_assemblies(config, root, &oxabl_workspace::RealFileSystem);
     let external_packages: Vec<String> = config
         .build
         .external_packages
@@ -743,21 +743,32 @@ fn is_assemblies_flag(arg: &str) -> bool {
     })
 }
 
-/// Whether the workspace configuration or root directory names .NET assemblies.
-fn workspace_names_assemblies(config: &WorkspaceConfig, root: &Path) -> bool {
-    config
-        .build
-        .workers
-        .command
+/// Whether `arg` has the AVM `-pf` startup parameter: a parameter file that
+/// can name `-assemblies`, `-pf` itself or more files.
+fn is_parameter_file_flag(arg: &str) -> bool {
+    arg.split_ascii_whitespace()
+        .any(|word| word.eq_ignore_ascii_case("-pf"))
+}
+
+/// Whether the workspace configuration or root directory may name .NET
+/// assemblies: `-assemblies`, or a `-pf` parameter file that can hold it, in a
+/// command of the configuration, or an `assemblies.xml` file in the root. A
+/// parameter file is not read, so any `-pf` counts.
+fn workspace_names_assemblies(
+    config: &WorkspaceConfig,
+    root: &Path,
+    fs: &dyn oxabl_workspace::FileSystem,
+) -> bool {
+    let commands = [
+        &config.build.workers.command,
+        &config.run.parameters,
+        &config.run.command,
+    ];
+    commands
         .iter()
-        .any(|arg| is_assemblies_flag(arg))
-        || config
-            .run
-            .parameters
-            .iter()
-            .any(|arg| is_assemblies_flag(arg))
-        || config.run.command.iter().any(|arg| is_assemblies_flag(arg))
-        || root.join("assemblies.xml").is_file()
+        .flat_map(|command| command.iter())
+        .any(|arg| is_assemblies_flag(arg) || is_parameter_file_flag(arg))
+        || fs.exists(&root.join("assemblies.xml"))
 }
 
 static SCHEMA_CACHE: OnceLock<Box<dyn SchemaCache>> = OnceLock::new();
@@ -1026,6 +1037,8 @@ impl PipelineConfig {
             "workspace root must not be empty"
         );
         let mut warnings = Vec::new();
+        // `assemblies.xml` is read through the same file system as the schema.
+        self.has_assemblies = workspace_names_assemblies(config, root, fs);
         let files = schema_files_from_fs(config, root, fs, &mut warnings);
         if files.is_empty() {
             self.schema = Schema::empty();
@@ -2222,6 +2235,41 @@ mod tests {
         };
         assert!(none.searches_any_path());
         assert!(!PipelineConfig::default().searches_any_path());
+    }
+
+    #[test]
+    fn assemblies_xml_is_read_through_the_file_system() {
+        let ws = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        let load = |fs: &oxabl_workspace::InMemoryFileSystem| {
+            let (mut config, _) =
+                resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+            config.load_schema_from_fs(&ws, Path::new("/ws"), fs);
+            config.has_assemblies
+        };
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        assert!(!load(&fs));
+        fs.insert(PathBuf::from("/ws/assemblies.xml"), "<assemblies/>");
+        assert!(load(&fs));
+    }
+
+    #[test]
+    fn a_parameter_file_in_a_command_may_name_assemblies() {
+        let has = |toml: &str| {
+            let ws = WorkspaceConfig::from_toml(toml).unwrap();
+            let (config, _) =
+                resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+            config.has_assemblies
+        };
+        assert!(!has(
+            "[workspace]\nname = \"p\"\n[run]\nparameters = [\"-b\"]\n"
+        ));
+        for toml in [
+            "[workspace]\nname = \"p\"\n[build.workers]\ncommand = [\"prowin\", \"-pf\", \"env.pf\"]\n",
+            "[workspace]\nname = \"p\"\n[run]\nparameters = [\"-PF env.pf\"]\n",
+            "[workspace]\nname = \"p\"\n[run]\ncommand = [\"x\", \"-pf\", \"a.pf\"]\n",
+        ] {
+            assert!(has(toml), "{toml}");
+        }
     }
 
     #[test]

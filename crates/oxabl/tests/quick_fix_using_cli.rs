@@ -437,6 +437,20 @@ MESSAGE STRING(a) b c d e.
     }
 }
 
+// The type of a `VAR` list sits before the first name. Text of a string that
+// looks like `VAR Name` must not stand for it.
+#[test]
+fn the_type_of_a_var_list_is_found_from_its_statement_and_not_from_nearby_text() {
+    let project = project();
+    let filler = "x ".repeat(400);
+    let text = format!("VAR Nope a = \"{filler} var Nope \", b.\nMESSAGE STRING(a) STRING(b).\n");
+    project.write("src/main.p", &text);
+    let report = project.report(&["src/main.p"]);
+    let found = rows_for(&report, "Nope");
+    assert_eq!(found.len(), 1, "{report}");
+    assert_eq!(found[0]["span"]["start"], 4, "{}", found[0]);
+}
+
 #[test]
 fn a_member_of_a_class_file_with_an_unknown_type_is_checked() {
     let project = project();
@@ -556,6 +570,14 @@ fn a_workspace_that_may_hold_unseen_classes_gets_no_finding() {
     let cases: Vec<(&str, String)> = vec![
         ("assemblies in the worker command", with_workers("\"-assemblies\", \"asm\"")),
         (
+            "a parameter file in the worker command",
+            with_workers("\"-pf\", \"env.pf\""),
+        ),
+        (
+            "a parameter file in the run parameters",
+            format!("{CONF_USING}\n[run]\nparameters = [\"-pf\", \"env.pf\"]\n"),
+        ),
+        (
             "assemblies in the run parameters",
             format!("{CONF_USING}\n[run]\nparameters = [\"-assemblies\", \"asm\"]\n"),
         ),
@@ -572,6 +594,33 @@ fn a_workspace_that_may_hold_unseen_classes_gets_no_finding() {
     let project = Project::new(CONF_USING);
     project.write("assemblies.xml", "<assemblies/>\n");
     silent_with(&project, "an assemblies.xml file");
+    // The compiler loads a class from r-code alone: r-code with no source
+    // beside it can be a class that no class file declares.
+    let config = "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"src\", \"rcode\"]\n";
+    for (name, file) in [
+        (
+            "r-code in a package folder of an include path",
+            "src/lib/Foo.r",
+        ),
+        ("r-code in a folder with no source", "rcode/acme/Bar.r"),
+    ] {
+        let project = Project::new(config);
+        project.write(file, "r-code bytes\n");
+        silent_with(&project, name);
+    }
+}
+
+// R-code that its own source sits beside is the compile of that source.
+#[test]
+fn r_code_with_its_source_beside_it_does_not_hide_the_finding() {
+    let project = project();
+    project.write("src/util.p", "MESSAGE STRING(TODAY).\n");
+    project.write("src/util.r", "r-code bytes\n");
+    project.write("src/main.p", J1);
+    assert_eq!(
+        rows_for(&project.report(&["src/main.p"]), "JsonObject").len(),
+        2
+    );
 }
 
 // A package that `[build.external_packages]` names is supplied by a library.
@@ -720,4 +769,76 @@ fn the_language_server_reads_an_assemblies_file_that_appears() {
             && m["params"]["uri"] == json!(uri)
             && !has_finding(m)
     });
+}
+
+/// A project whose only include path entry is a directory with one class and a
+/// walk that waits 2.5 s before it reads the directory, and a `main.p` with a
+/// class type that no class declares.
+fn project_with_a_slow_listing() -> Project {
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@2500";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    project.write(&format!("{dir}/A.cls"), "CLASS A:\nEND CLASS.\n");
+    project.write("main.p", NOPE);
+    project
+}
+
+const NOPE: &str = "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n";
+
+fn published_finding(m: &Value, uri: &str) -> bool {
+    m["method"] == "textDocument/publishDiagnostics"
+        && m["params"]["uri"] == json!(uri)
+        && m["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "LINT0001")
+}
+
+// An analysis that waits for the class listing holds no database snapshot: a
+// write waits for every snapshot, so an edit would wait for the walk.
+#[test]
+fn an_edit_does_not_wait_for_a_class_listing_walk() {
+    let project = project_with_a_slow_listing();
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, NOPE);
+    // The analysis ran and now waits for the listing, which the walk holds.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+                "text": "\n"
+            }]
+        }
+    }));
+    let started = std::time::Instant::now();
+    let answer = session.request(
+        "textDocument/foldingRange",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let took = started.elapsed();
+    assert!(answer.get("result").is_some(), "{answer}");
+    assert!(
+        took < std::time::Duration::from_millis(700),
+        "the request after the edit took {took:?}"
+    );
+}
+
+// The findings that the gate dropped for a listing that was not ready come
+// back when it is: the buffer is analysed again.
+#[test]
+fn a_finding_that_waited_for_the_class_listing_is_shown_when_it_is_ready() {
+    let project = project_with_a_slow_listing();
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, NOPE);
+    session.wait_for(|m| published_finding(m, &uri));
 }

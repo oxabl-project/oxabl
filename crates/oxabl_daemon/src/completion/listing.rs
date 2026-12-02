@@ -170,6 +170,10 @@ impl ClassListings {
             .spawn(move || {
                 loop {
                     let max_files = max_files_for(&entry);
+                    oxabl_common::hold_if_injected(
+                        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
+                        &entry.to_string_lossy(),
+                    );
                     let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files));
                     let mut state = lock(&state);
                     let Some(slot) = state.entries.get_mut(&entry) else {
@@ -274,8 +278,24 @@ impl ClassCatalog for Catalog<'_> {
 /// is ever incomplete because a walk is still running, only because it met its
 /// bounds.
 pub struct WalkedCatalog<'f> {
-    fs: &'f dyn FileSystem,
+    fs: WalkedFs<'f>,
     walked: Mutex<HashMap<PathBuf, WalkedEntry>>,
+}
+
+/// The file system of a [`WalkedCatalog`]: borrowed for one command, shared for
+/// a catalog that a call of a tool keeps.
+enum WalkedFs<'f> {
+    Borrowed(&'f dyn FileSystem),
+    Shared(Arc<dyn FileSystem>),
+}
+
+impl WalkedFs<'_> {
+    fn get(&self) -> &dyn FileSystem {
+        match self {
+            WalkedFs::Borrowed(fs) => *fs,
+            WalkedFs::Shared(fs) => &**fs,
+        }
+    }
 }
 
 /// The classes of one walked entry, and whether the walk was whole.
@@ -284,7 +304,16 @@ type WalkedEntry = (Arc<[ClassListing]>, bool);
 impl<'f> WalkedCatalog<'f> {
     pub fn new(fs: &'f dyn FileSystem) -> Self {
         WalkedCatalog {
-            fs,
+            fs: WalkedFs::Borrowed(fs),
+            walked: Mutex::default(),
+        }
+    }
+
+    /// A catalog that owns a share of `fs`, for a caller that keeps it with
+    /// other state.
+    pub fn shared(fs: Arc<dyn FileSystem>) -> WalkedCatalog<'static> {
+        WalkedCatalog {
+            fs: WalkedFs::Shared(fs),
             walked: Mutex::default(),
         }
     }
@@ -299,7 +328,7 @@ impl ClassCatalog for WalkedCatalog<'_> {
         let mut walked = self.walked.lock().unwrap_or_else(|e| e.into_inner());
         for entry in entries {
             let (classes, complete) = walked.entry(entry.clone()).or_insert_with(|| {
-                let found = walk(self.fs, entry, max_files_for(entry));
+                let found = walk(self.fs.get(), entry, max_files_for(entry));
                 (found.classes.into(), found.complete)
             });
             answer.lists.push(Arc::clone(classes));
@@ -344,6 +373,9 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
             continue;
         };
         listing.sort_by(|a, b| a.name.cmp(&b.name));
+        if has_orphan_rcode(&listing) {
+            walked.complete = false;
+        }
         for found in listing {
             if found.name.starts_with('.') || found.name.contains(['.', ' ']) && found.is_dir {
                 continue;
@@ -374,6 +406,32 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
         }
     }
     walked
+}
+
+/// Whether the directory holds r-code with no source of the same name beside
+/// it. The compiler loads a class from r-code alone, and oxabl reads class
+/// files only, so such a file can be a class that the listing does not show.
+/// An r-code file whose source is beside it is that source's compile.
+fn has_orphan_rcode(listing: &[oxabl_workspace::DirEntry]) -> bool {
+    listing.iter().any(|found| {
+        let Some((stem, ext)) = found.name.rsplit_once('.') else {
+            return false;
+        };
+        !found.is_dir
+            && ext.eq_ignore_ascii_case("r")
+            && !listing.iter().any(|other| {
+                !other.is_dir
+                    && other
+                        .name
+                        .rsplit_once('.')
+                        .is_some_and(|(other_stem, other_ext)| {
+                            other_stem.eq_ignore_ascii_case(stem)
+                                && oxabl_workspace::ROOT_EXTENSIONS
+                                    .iter()
+                                    .any(|source| other_ext.eq_ignore_ascii_case(source))
+                        })
+            })
+    })
 }
 
 /// The name of a class file without `.cls`, when it can be a class name.
