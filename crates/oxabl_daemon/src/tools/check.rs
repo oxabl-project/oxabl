@@ -169,7 +169,7 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
             let entries = unit
                 .config
                 .pipeline
-                .include_paths_for(Some(file), text.as_ref());
+                .class_listing_paths_for(Some(file), text.as_ref());
             ClassCatalog::classes(&unit.classes, &entries).complete
         });
         if !whole {

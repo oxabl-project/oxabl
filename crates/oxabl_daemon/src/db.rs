@@ -1556,7 +1556,7 @@ pub fn class_listing_entries(
         );
         // A write that waits for this snapshot cancels the read here.
         salsa::Database::unwind_if_revision_cancelled(snapshot);
-        let entries = config.pipeline.include_paths_for(path, text.as_str());
+        let entries = config.pipeline.class_listing_paths_for(path, text.as_str());
         (Arc::clone(&config.fs), entries.into_owned())
     }))
     .ok()

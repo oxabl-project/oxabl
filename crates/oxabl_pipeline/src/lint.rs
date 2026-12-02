@@ -1973,7 +1973,7 @@ impl<'a> LintPipeline<'a> {
     fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
         let entries = self.class_catalog.map(|_| {
             self.config
-                .include_paths_for(self.file(), expansion.source())
+                .class_listing_paths_for(self.file(), expansion.source())
         });
         if diagnostics.needs_class_listing() {
             let keep = match (self.class_catalog, entries.as_deref()) {

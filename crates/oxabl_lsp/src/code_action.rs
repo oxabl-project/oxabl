@@ -363,7 +363,7 @@ fn fill_using(
         deadline: *deadline,
         wait_for_stale: false,
     };
-    let entries = config.pipeline.include_paths_for(Some(path), text);
+    let entries = config.pipeline.class_listing_paths_for(Some(path), text);
     let lookup = oxabl_pipeline::fix::UsingLookup {
         catalog: &catalog,
         entries: &entries,

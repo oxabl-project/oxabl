@@ -155,6 +155,12 @@ pub struct PipelineConfig {
     /// Absolute include search directories, first-match-wins, duplicate-free.
     pub include_paths: Vec<PathBuf>,
 
+    /// Directories under [`include_paths`](Self::include_paths) that came from a
+    /// `$DLC` entry (`$DLC` or `$DLC/...`). Class-listing walks skip them because
+    /// `$DLC` holds OpenEdge's shipped `.r` files and its classes are already
+    /// covered by the built-in catalog and shipped-namespace rules.
+    pub dlc_include_paths: Vec<PathBuf>,
+
     /// Search directories resolved against each root file's directory and
     /// searched before [`include_paths`](Self::include_paths)
     /// (`[workspace.sources].root_relative_include_paths`), as written. Default
@@ -241,6 +247,7 @@ impl Default for PipelineConfig {
     fn default() -> Self {
         PipelineConfig {
             include_paths: Vec::new(),
+            dlc_include_paths: Vec::new(),
             root_relative_include_paths: Vec::new(),
             lint_severities: LintConfig::default().to_severity_map(),
             style: StyleGuide::default_base(),
@@ -273,6 +280,23 @@ impl PipelineConfig {
     /// alone with no file or no root-relative path.
     pub fn include_paths_for(&self, file: Option<&Path>, source: &str) -> Cow<'_, [PathBuf]> {
         self.include_paths_from(self.search_base(file, source).as_deref())
+    }
+
+    /// The search paths of `file` to walk when listing workspace `.cls` files:
+    /// [`include_paths_for`](Self::include_paths_for) without directories that
+    /// came from `$DLC`.
+    pub fn class_listing_paths_for(&self, file: Option<&Path>, source: &str) -> Cow<'_, [PathBuf]> {
+        if self.dlc_include_paths.is_empty() {
+            return self.include_paths_for(file, source);
+        }
+        let entries = self.include_paths_for(file, source);
+        let kept: Vec<PathBuf> = entries
+            .iter()
+            .filter(|path| !self.dlc_include_paths.contains(*path))
+            .cloned()
+            .collect();
+        assert!(kept.len() <= entries.len());
+        Cow::Owned(kept)
     }
 
     /// The directory the root-relative paths of the file at `file` with the
@@ -609,12 +633,29 @@ fn derive(
     let mut include_paths: Vec<PathBuf> = overrides.include_paths.iter().map(absolutize).collect();
     let dlc = dlc_sources(config.workspace.sources.dlc.as_deref(), root);
     let mut has_unlisted_include_paths = false;
+    let mut non_dlc: std::collections::HashSet<PathBuf> =
+        overrides.include_paths.iter().map(absolutize).collect();
+    let mut dlc_candidates: Vec<PathBuf> = Vec::new();
     for entry in &config.workspace.sources.include_paths {
         match include_entry(root, dlc.as_deref(), entry) {
-            IncludeEntry::Directory(directory) => include_paths.push(directory),
+            IncludeEntry::Directory(directory) => {
+                include_paths.push(directory.clone());
+                if is_dlc_include_entry(entry) {
+                    dlc_candidates.push(directory);
+                } else {
+                    non_dlc.insert(directory);
+                }
+            }
             IncludeEntry::UnresolvedDlc | IncludeEntry::Library(_) => {
                 has_unlisted_include_paths = true;
             }
+        }
+    }
+    // A path named both as `$DLC/...` and as a workspace directory stays listed.
+    let mut dlc_include_paths: Vec<PathBuf> = Vec::new();
+    for directory in dlc_candidates {
+        if !non_dlc.contains(&directory) && !dlc_include_paths.contains(&directory) {
+            dlc_include_paths.push(directory);
         }
     }
     let has_assemblies = workspace_names_assemblies(config, root, &oxabl_workspace::RealFileSystem);
@@ -671,6 +712,7 @@ fn derive(
             return (
                 PipelineConfig {
                     include_paths,
+                    dlc_include_paths,
                     root_relative_include_paths: config
                         .workspace
                         .sources
@@ -707,6 +749,7 @@ fn derive(
     (
         PipelineConfig {
             include_paths,
+            dlc_include_paths,
             root_relative_include_paths: config
                 .workspace
                 .sources
@@ -728,6 +771,14 @@ fn derive(
         },
         warnings,
     )
+}
+
+/// Whether an entry of `[workspace.sources].include_paths` names `$DLC` or a
+/// directory below it.
+fn is_dlc_include_entry(entry: &Path) -> bool {
+    entry
+        .to_str()
+        .is_some_and(|text| text == "$DLC" || text.starts_with("$DLC/"))
 }
 
 /// Whether `arg` contains the AVM `-assemblies` startup parameter, alone or
@@ -2217,6 +2268,80 @@ mod tests {
             config.include_paths
         );
         assert!(config.searches_any_path());
+    }
+
+    #[test]
+    fn class_listing_paths_leave_out_directories_that_came_from_dlc() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\n\
+             include_paths = [\".\", \"$DLC/tty\", \"$DLC/src\", \"$DLC\"]\n\
+             dlc = \"/fake/dlc\"\n",
+        );
+        let (config, _) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        let dlc = PathBuf::from("/fake/dlc");
+        assert_eq!(
+            config.include_paths,
+            [
+                root.join("."),
+                dlc.join("tty"),
+                dlc.join("src"),
+                dlc.clone()
+            ]
+        );
+        assert_eq!(
+            config.dlc_include_paths,
+            [dlc.join("tty"), dlc.join("src"), dlc]
+        );
+        assert_eq!(
+            config.class_listing_paths_for(None, "").into_owned(),
+            [root.join(".")]
+        );
+    }
+
+    #[test]
+    fn class_listing_paths_match_the_include_paths_without_dlc_entries() {
+        let config = PipelineConfig {
+            include_paths: vec![PathBuf::from("/inc")],
+            ..PipelineConfig::default()
+        };
+        assert!(matches!(
+            config.class_listing_paths_for(Some(Path::new("/app/main.p")), ""),
+            Cow::Borrowed(paths) if paths == [PathBuf::from("/inc")]
+        ));
+        assert_eq!(
+            config.class_listing_paths_for(Some(Path::new("/app/main.p")), ""),
+            config.include_paths_for(Some(Path::new("/app/main.p")), "")
+        );
+    }
+
+    #[test]
+    fn an_explicit_workspace_path_that_matches_a_dlc_directory_stays_listed() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\ninclude_paths = [\"$DLC/tty\", \"dlc/tty\"]\n\
+             dlc = \"dlc\"\n",
+        );
+        let (config, _) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        let directory = root.join("dlc/tty");
+        assert_eq!(config.include_paths, std::slice::from_ref(&directory));
+        assert!(
+            config.dlc_include_paths.is_empty(),
+            "{:?}",
+            config.dlc_include_paths
+        );
+        assert_eq!(
+            config.class_listing_paths_for(None, "").into_owned(),
+            [directory]
+        );
     }
 
     #[test]
