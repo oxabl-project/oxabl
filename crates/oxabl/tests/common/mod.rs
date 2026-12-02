@@ -137,6 +137,31 @@ impl Workspace {
 }
 
 /// Runs a command and returns its output.
+/// A process of another program that runs for a minute and that the caller ends: the stand-in
+/// for a holder of a lock that the test does not own.
+pub fn bystander() -> std::process::Child {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 60",
+        ]);
+        command
+    } else {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        command
+    };
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("a process that sleeps")
+}
+
 pub fn run(mut command: Command) -> Output {
     command.output().expect("the command runs")
 }

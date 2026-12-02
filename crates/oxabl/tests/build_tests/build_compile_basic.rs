@@ -182,7 +182,7 @@ fn walk(root: &std::path::Path) -> Vec<String> {
                     path.strip_prefix(base)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned(),
+                        .replace('\\', "/"),
                 );
             }
         }

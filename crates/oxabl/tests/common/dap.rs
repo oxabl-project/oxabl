@@ -375,6 +375,15 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+/// The path as the system writes it: a `/` in `name` is a `\` on Windows, as in the paths that the
+/// adapter answers with.
+pub fn native(path: &Path) -> String {
+    path.components()
+        .collect::<std::path::PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// The programs of `tests/fixtures/debug`, copied into a directory of their own.
 pub struct Project {
     pub dir: TempDir,
@@ -389,7 +398,7 @@ impl Project {
     }
 
     pub fn path(&self, name: &str) -> String {
-        self.dir.path().join(name).to_string_lossy().into_owned()
+        native(&self.dir.path().join(name))
     }
 
     pub fn launch_arguments(&self, program: &str) -> Value {

@@ -122,6 +122,10 @@ fn acme(with_class: bool) -> Built {
     workspace
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows) finds the workspace class for that name, so the library never
+// supplies it and there is no conflict to find.
+#[cfg(unix)]
 #[test]
 fn a_class_conflict_with_a_library_gives_no_key_and_one_warning_but_compiles() {
     let workspace = acme(true);
@@ -150,6 +154,10 @@ fn without_the_workspace_class_the_library_class_is_keyable() {
     assert!(workspace.plan()["units"][0]["key"].is_string());
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows) finds the workspace class for that name, so the library never
+// supplies it and there is no conflict to find.
+#[cfg(unix)]
 #[test]
 fn a_class_conflict_stays_when_only_the_user_changes() {
     let workspace = acme(true);

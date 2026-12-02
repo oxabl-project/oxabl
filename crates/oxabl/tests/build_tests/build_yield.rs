@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 use common::built::Built;
@@ -148,19 +148,17 @@ fn a_waiting_yielding_build_sees_the_errors_of_the_first() {
 fn a_lock_naming_another_process_is_not_signalled() {
     let workspace = Built::new();
     workspace.write("src/a.p", "MESSAGE \"a\".\n");
-    let mut bystander = Command::new("sleep")
-        .arg("60")
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut bystander = common::bystander();
     std::fs::create_dir_all(workspace.path(".oxabl/build")).unwrap();
     let lock = std::fs::File::create(workspace.path(".oxabl/build/build.lock")).unwrap();
     lock.lock().unwrap();
-    std::fs::write(
-        workspace.path(".oxabl/build/build.lock"),
-        format!("{} yield", bystander.id()),
-    )
-    .unwrap();
+    // A locked region of a file cannot be read on Windows, so a holder there names itself in the
+    // file beside the lock (`docs/design/windows.md`, "The workspace lock and `--yield`").
+    let named = match cfg!(windows) {
+        true => ".oxabl/build/build.lock.holder",
+        false => ".oxabl/build/build.lock",
+    };
+    std::fs::write(workspace.path(named), format!("{} yield", bystander.id())).unwrap();
 
     let refused = workspace.build();
 

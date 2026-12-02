@@ -338,6 +338,10 @@ fn with_root_relative_include_paths_a_derived_class_name_keeps_the_reason() {
     );
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows) finds the workspace class for that name, so the library never
+// supplies it and there is no conflict to find.
+#[cfg(unix)]
 #[test]
 fn a_derived_class_name_that_collides_with_an_external_class_is_a_class_conflict_k8() {
     let workspace = acme_workspace(false);
@@ -442,7 +446,10 @@ fn a_closure_file_outside_the_workspace_gives_no_key_k5() {
     assert_unkeyable(
         &plan,
         "src/a.p",
-        &[&format!("outside-workspace: {}", external.display())],
+        &[&format!(
+            "outside-workspace: {}",
+            external.display().to_string().replace('\\', "/")
+        )],
     );
 }
 
@@ -968,6 +975,10 @@ fn acme_workspace(with_class: bool) -> Keyed {
     workspace
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows) finds the workspace class for that name, so the library never
+// supplies it and there is no conflict to find.
+#[cfg(unix)]
 #[test]
 fn an_external_name_that_a_workspace_class_also_has_is_a_class_conflict_k8() {
     let workspace = acme_workspace(true);
@@ -993,6 +1004,10 @@ fn without_the_workspace_class_the_external_name_is_keyable() {
     assert!(!plan.stderr.contains("warning"), "{}", plan.stderr);
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows) finds the workspace class for that name, so the library never
+// supplies it and there is no conflict to find.
+#[cfg(unix)]
 #[test]
 fn a_class_conflict_stays_when_only_the_user_changes() {
     let workspace = acme_workspace(true);

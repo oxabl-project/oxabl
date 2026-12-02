@@ -212,9 +212,16 @@ fn a_second_build_compiles_and_analyses_nothing() {
     }
     let analysed = analysed_generations(&workspace);
     assert!(!analysed.is_empty());
+    // A case-sensitive file system answers `pkg.greet` only after it lists both directories. A
+    // case-insensitive one (Windows) finds `src/pkg/Greet.cls` by its name, so nothing is listed.
+    let expected: &[&str] = if cfg!(windows) {
+        &[]
+    } else {
+        &["src", "src/pkg"]
+    };
     assert_eq!(
         listed(&workspace),
-        ["src", "src/pkg"],
+        expected,
         "the case-blind class lookup lists both"
     );
     workspace.clear_log();

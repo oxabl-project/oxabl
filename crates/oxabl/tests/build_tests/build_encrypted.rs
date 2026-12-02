@@ -276,13 +276,7 @@ fn the_same_workspace_at_another_path_gets_the_same_key() {
     let first = workspace();
     let before = key_of(&first.plan(), "src/enc.p");
     let copy = TempDir::new().unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(format!("{}/.", first.root().display()))
-        .arg(copy.path())
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    common::dap::copy_tree(first.root(), copy.path());
     let mut command = first.command(&["--plan", "--probe", "--json", "--all"]);
     command.current_dir(copy.path());
     let output = command.output().unwrap();
@@ -435,13 +429,7 @@ fn a_hash_of_a_settled_dlc_file_is_kept_by_its_size_and_time() {
 /// was never built in has, and the plan that `built` makes for it.
 fn plan_in_copy(built: &Built) -> Value {
     let copy = TempDir::new().unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(format!("{}/.", built.root().display()))
-        .arg(copy.path())
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    common::dap::copy_tree(built.root(), copy.path());
     std::fs::remove_dir_all(copy.path().join(".oxabl")).ok();
     let mut command = built.command(&["--plan", "--probe", "--json", "--all"]);
     command.current_dir(copy.path());

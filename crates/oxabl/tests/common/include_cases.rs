@@ -284,7 +284,10 @@ pub fn a_file_with_the_same_name_stops_and_the_adapter_says_so(dap: &mut Dap, pa
     assert_eq!(first[0].2.as_deref(), Some(path("dup/b/util.i").as_str()));
     let console = dap.output("console");
     assert!(console.contains("where you set no breakpoint"), "{console}");
-    assert!(console.contains("dup/b/util.i"), "{console}");
+    assert!(
+        console.replace('\\', "/").contains("dup/b/util.i"),
+        "{console}"
+    );
 
     dap.step("continue");
     let second = frames_with_paths(dap);
@@ -569,5 +572,8 @@ pub fn a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoi
     assert_eq!(frames_with_paths(dap)[0].2, Some(path("dup/b/util.inc")));
     let console = dap.output("console");
     assert!(console.contains("where you set no breakpoint"), "{console}");
-    assert!(console.contains("dup/b/util.inc"), "{console}");
+    assert!(
+        console.replace('\\', "/").contains("dup/b/util.inc"),
+        "{console}"
+    );
 }
