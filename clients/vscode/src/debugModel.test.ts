@@ -7,6 +7,7 @@ import {
   checkConfig,
   debugApprovalKey,
   debugApprovalText,
+  derivedContainerProblem,
   derivedFields,
   expandPlaceholders,
   attachApprovalKey,
@@ -260,6 +261,34 @@ describe("merge", () => {
 
   it("lets the person's variable replace one of the project", () => {
     expect(merge({ env: { TERM: "xterm" } }, derived).env).toEqual({ TERM: "xterm" });
+  });
+});
+
+describe("derivedContainerProblem", () => {
+  const command = ["docker", "exec", "-i", "dev", "_progres", "-b", "-p", "{wrapper}"];
+
+  it("refuses a derived container command with no wrapperPath, and names the fields and the container configuration", () => {
+    for (const words of [command, ["/usr/bin/podman", "exec", "dev", "_progres", "-p", "{wrapper}"]]) {
+      const problem = derivedContainerProblem({ command: words });
+      expect(problem, words[0]).toBeDefined();
+      for (const text of ["wrapperPath", "wrapperAvmPath", "host", "port", "Debug in a container", "oxabl.toml", "launch.json"]) {
+        expect(problem, text).toContain(text);
+      }
+    }
+  });
+
+  it("accepts a container command when the person gave a wrapperPath, and any command that is not a container exec", () => {
+    expect(derivedContainerProblem({ command, wrapperPath: "/w/wrapper.p" })).toBeUndefined();
+    expect(derivedContainerProblem({ command: ["_progres", "-b", "-p", "{wrapper}"] })).toBeUndefined();
+    // `docker exec` is only a container command when it starts the command.
+    expect(derivedContainerProblem({ command: ["ssh", "host", "docker", "exec", "dev", "_progres", "-p", "{wrapper}"] })).toBeUndefined();
+    expect(derivedContainerProblem({})).toBeUndefined();
+  });
+
+  it("reads the merged configuration, so a wrapperPath of launch.json beside a derived command is enough", () => {
+    const derived = fieldsOf(derivedFields({ ...launch, command: ["docker", "exec", "-i", "dev", "_progres", "-b", "-p", "a.p"], programAt: [7] }, { program: "a.p" }));
+    expect(derivedContainerProblem(merge({}, derived))).toBeDefined();
+    expect(derivedContainerProblem(merge({ wrapperPath: "/w/wrapper.p" }, derived))).toBeUndefined();
   });
 });
 
@@ -620,6 +649,15 @@ describe("the launch schema of package.json", () => {
     expect(oxabl.languages).toEqual(["abl"]);
     expect(Object.keys(oxabl.configurationAttributes.launch.properties).sort()).toEqual(fieldsOfStruct("LaunchArguments").sort());
     expect(Object.keys(oxabl.configurationAttributes.attach.properties).sort()).toEqual(fieldsOfStruct("AttachArguments").sort());
+  });
+
+  it("points a derived container launch at the container snippet it has", () => {
+    const [oxabl] = debuggers as unknown as { configurationSnippets: { label: string }[] }[];
+    const problem = derivedContainerProblem({ command: ["docker", "exec", "dev", "_progres", "-p", "{wrapper}"] }) ?? "";
+    expect(problem).toContain('"Debug in a container"');
+    const label = "oxabl: Launch in a container";
+    expect(oxabl.configurationSnippets.map((snippet) => snippet.label)).toContain(label);
+    expect(problem).toContain(label);
   });
 
   it("allows breakpoints in ABL files and puts a debug button next to the run button", () => {

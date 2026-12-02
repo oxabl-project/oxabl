@@ -156,6 +156,22 @@ impl EdgeTarget {
     }
 }
 
+/// How many unmodelled-statement places an edge set keeps.
+///
+/// A file with more than this is degraded either way; the first few places are
+/// enough for a person to find the statements, and the cap keeps a generated
+/// file with thousands of them from filling the store.
+pub const MAX_UNMODELLED_SITES: usize = 8;
+
+/// One place an unmodelled statement may name a class the analysis could not
+/// attribute: the file that wrote the name and its 1-based line and column.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnmodelledSite {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+}
+
 /// One reason the dependent file depends on one other thing.
 ///
 /// `PartialEq`/`Eq` for the reason [`FileFacts`](crate::FileFacts) has them: they
@@ -483,6 +499,7 @@ pub struct DependencyEdges {
     conditional_references: Vec<ConditionalReference>,
     conditional_include_closure: Vec<ConditionalIncludeClosure>,
     include_names: Vec<IncludeName>,
+    unmodelled_sites: Vec<UnmodelledSite>,
     completeness: Completeness,
 }
 
@@ -574,6 +591,13 @@ impl DependencyEdges {
     /// [`Self::with_include_names`].
     pub fn include_names(&self) -> &[IncludeName] {
         &self.include_names
+    }
+
+    /// Every place an unmodelled statement may name a class the analysis could
+    /// not attribute, ordered by file, line and column, at most
+    /// [`MAX_UNMODELLED_SITES`].
+    pub fn unmodelled_sites(&self) -> &[UnmodelledSite] {
+        &self.unmodelled_sites
     }
 
     /// Attach the names of the resolved includes. The paths are normalised
@@ -711,6 +735,10 @@ pub struct EdgeInputs<'a> {
     /// dependent file's own bytes, of the include it originates in — or `None`
     /// when it is written in the dependent file itself.
     pub include_site: &'a dyn Fn(VirtualSpan) -> Option<Span>,
+    /// Maps a span in the expanded buffer to the file that wrote it and its
+    /// 1-based line and column. Used for the places an unmodelled statement may
+    /// name a class. `None` when the text has no file on disk.
+    pub resolve_unmodelled_site: &'a dyn Fn(VirtualSpan) -> Option<(PathBuf, u32, u32)>,
 }
 
 /// Build the typed edge set for one file.
@@ -771,8 +799,31 @@ pub fn build_edge_set(inputs: &EdgeInputs<'_>) -> DependencyEdges {
         conditional_references: Vec::new(),
         conditional_include_closure: Vec::new(),
         include_names: Vec::new(),
+        unmodelled_sites: unmodelled_sites(inputs),
         completeness: completeness(inputs),
     }
+}
+
+/// The places the unattributed unmodelled uses resolve to, sorted, without
+/// repeats, and capped. A use whose text no file on disk wrote is left out: the
+/// reason still says the set is degraded.
+fn unmodelled_sites(inputs: &EdgeInputs<'_>) -> Vec<UnmodelledSite> {
+    let mut sites: Vec<UnmodelledSite> = inputs
+        .semantic
+        .symbols
+        .unattributed_unmodelled_uses()
+        .iter()
+        .filter_map(|span| (inputs.resolve_unmodelled_site)(*span))
+        .map(|(path, line, column)| UnmodelledSite {
+            path: normalize_lexically(&path),
+            line,
+            column,
+        })
+        .collect();
+    sites.sort();
+    sites.dedup();
+    sites.truncate(MAX_UNMODELLED_SITES);
+    sites
 }
 
 fn completeness(inputs: &EdgeInputs<'_>) -> Completeness {

@@ -46,8 +46,8 @@ use oxabl_pipeline::{
 use oxabl_preprocessor::Preprocessor;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path, discover_path_in,
-    walk_include_fragments,
+    EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path,
+    discover_path_in_excluding, walk_include_fragments_excluding,
 };
 use serde::Serialize;
 
@@ -517,10 +517,12 @@ enum Cli {
     /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
     /// the language server's rename: they cover a variable, a parameter, a
     /// buffer, a temp-table and its fields, a procedure, a function, a method or
-    /// a property with its overrides, and a name declared in an include. The
-    /// command fails closed: when a use may hide where oxabl cannot see it, the
-    /// new name is not a name or is a keyword, or it clashes with a declared name,
-    /// nothing is written and each reason is printed. The command writes every
+    /// a property with its overrides, and a name declared in an include. A
+    /// file that oxabl cannot read in full (encrypted source, or an include that
+    /// is encrypted or that no include path holds) is skipped and named on
+    /// stderr. When a use may hide in a file that oxabl reads, the new name is
+    /// not a name or is a keyword, or it clashes with a declared name, nothing is
+    /// written and each reason is printed. The command writes every
     /// new file next to its old one first and then renames them one after
     /// another. A write that fails puts the files already renamed back. A crash
     /// during the renames can leave some files renamed, and a crash before them
@@ -810,10 +812,11 @@ enum Cli {
         #[arg(long, value_name = "SECONDS", conflicts_with_all = ["plan", "probe"])]
         wait_lock: Option<u64>,
 
-        /// Step aside for any newer build: mark the workspace lock so another
-        /// `oxabl build` stops this one (exit 130) instead of failing on the
-        /// lock. For an editor or a wrapper; a terminal or agent build
-        /// preempts it.
+        /// Step aside for a newer build that does not yield: mark the workspace
+        /// lock so another `oxabl build` without `--yield` stops this one
+        /// (exit 130) instead of failing on the lock. A newer `--yield` build
+        /// waits for the lock. For an editor or a wrapper; a terminal or
+        /// agent build preempts it.
         #[arg(long = "yield", conflicts_with_all = ["plan", "probe"])]
         yield_to_newer: bool,
 
@@ -1690,7 +1693,12 @@ fn style_run_inputs(
 
     // Discovery through the shared walker (exit 2 on path-not-found / no ABL
     // files, matching `check`).
-    let files = match discover_path_in(path, &config.root_extensions) {
+    let files = match discover_path_in_excluding(
+        path,
+        &config.root_extensions,
+        config.exclude_root(path),
+        &config.source_excludes,
+    ) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2382,7 +2390,12 @@ fn run_check(
     // extension, a directory is walked under the configured root extensions
     // (`[workspace.sources].root_extensions`). A missing path and an empty tree
     // are distinct facts but the same usage error (exit 2).
-    let files = match discover_path_in(path, &config.root_extensions) {
+    let files = match discover_path_in_excluding(
+        path,
+        &config.root_extensions,
+        config.exclude_root(path),
+        &config.source_excludes,
+    ) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2429,7 +2442,8 @@ fn run_check(
     let track_branches = json_output || fixing.is_some();
     // The classes of the include paths, walked once and only when a finding
     // asks for them (a missing class check or a `USING` fix).
-    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let lint = LintPipeline::new(&config, &fs)
         .with_preprocess(preprocess)
         .with_branch_tracking(track_branches)
@@ -2443,7 +2457,7 @@ fn run_check(
     // Include files in a walked directory. They count as ABL files here: a
     // directory of nothing else is checked, not a usage error.
     let fragments: Vec<(PathBuf, PathBuf)> = if channels.diagnostics && !no_lint && path.is_dir() {
-        walk_include_fragments(path)
+        walk_include_fragments_excluding(path, config.exclude_root(path), &config.source_excludes)
             .into_iter()
             .map(|file| {
                 let indexed_path = std::path::absolute(&file).unwrap_or_else(|_| file.clone());
@@ -4165,7 +4179,8 @@ fn run_analyze(
     // continue-the-walk rule (R24) is `check`'s alone.
     // The classes of the include paths, walked when a finding asks for them,
     // so that `analyze` reports what `check` reports.
-    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let run = LintPipeline::new(&config, &fs)
         .with_preprocess(preprocess)
         .with_class_catalog(&classes);

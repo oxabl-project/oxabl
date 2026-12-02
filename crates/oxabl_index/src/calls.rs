@@ -164,10 +164,17 @@ pub struct DynamicCalls {
     pub dynamic_invoke: bool,
     /// `DYNAMIC-PROPERTY`: any property.
     pub dynamic_property: bool,
-    /// A `Progress.Lang.Class` reflection call (`GetClass`, `GetMethod`,
-    /// `GetProperty`, `GetConstructor`, `GetEvent`): a class and its members
+    /// A `Progress.Lang.Class` reflection call (`GetClass`, `GetConstructor`,
+    /// or any call of [`member_reflection`](Self::member_reflection)): a class
     /// by a name that the call computes.
     pub reflection: bool,
+    /// A reflection call that reaches a member by a name that the call
+    /// computes, or every member of a class (`GetMethod`, `GetMethods`,
+    /// `GetProperty`, `GetProperties`, `GetEvent`, `GetEvents`, `GetVariable`,
+    /// `GetVariables`, `Invoke`, `GetPropertyValue`, `SetPropertyValue`).
+    /// `GetClass` alone reaches no member: a member of the class it gives is
+    /// reached through one of these, or through `DYNAMIC-INVOKE`.
+    pub member_reflection: bool,
     /// The folded method names that the string form of a class event's
     /// `Subscribe` or `Unsubscribe` names (`Subscribe(THIS-OBJECT, "Name")`).
     pub subscribed: std::collections::BTreeSet<String>,
@@ -219,6 +226,7 @@ impl DynamicCalls {
         self.dynamic_invoke |= other.dynamic_invoke;
         self.dynamic_property |= other.dynamic_property;
         self.reflection |= other.reflection;
+        self.member_reflection |= other.member_reflection;
         self.subscribed.extend(other.subscribed.iter().cloned());
         self.subscribed_computed |= other.subscribed_computed;
         self.dynamic_function |= other.dynamic_function;
@@ -989,6 +997,9 @@ fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) 
 /// The string form of `Subscribe`: its second argument, from the token at
 /// `from` (after the parenthesis), is the name of a method of the subscriber.
 /// The form with one argument names the method by symbol and is not read here.
+/// A class event's `Subscribe` and `Unsubscribe` take one or two arguments, so
+/// a call with three or more is a method of another class that has the name,
+/// and names no subscriber.
 fn note_subscribe(source: &str, toks: &[&Token], from: usize, dynamic: &mut DynamicCalls) {
     let mut depth = 0i32;
     let mut arg = 0;
@@ -1001,7 +1012,7 @@ fn note_subscribe(source: &str, toks: &[&Token], from: usize, dynamic: &mut Dyna
             Kind::Comma if depth == 0 => {
                 arg += 1;
                 if arg > 1 {
-                    break;
+                    return;
                 }
                 continue;
             }
@@ -1021,15 +1032,29 @@ fn note_subscribe(source: &str, toks: &[&Token], from: usize, dynamic: &mut Dyna
     }
 }
 
-/// Whether `word` is a method of `Progress.Lang.Class` that gives a class or
-/// a member by a name that the caller computes.
-fn is_reflection(word: &str) -> bool {
+/// Whether `word` is a method of `Progress.Lang.Class` that gives a class by
+/// a name that the caller computes.
+fn is_class_reflection(word: &str) -> bool {
+    ["GetClass", "GetConstructor", "GetConstructors"]
+        .iter()
+        .any(|name| word.eq_ignore_ascii_case(name))
+}
+
+/// Whether `word` is a reflection method that reaches a member by a name that
+/// the caller computes, or lists every member of a class.
+fn is_member_reflection(word: &str) -> bool {
     [
-        "GetClass",
         "GetMethod",
+        "GetMethods",
         "GetProperty",
-        "GetConstructor",
+        "GetProperties",
         "GetEvent",
+        "GetEvents",
+        "GetVariable",
+        "GetVariables",
+        "Invoke",
+        "GetPropertyValue",
+        "SetPropertyValue",
     ]
     .iter()
     .any(|name| word.eq_ignore_ascii_case(name))
@@ -1087,7 +1112,11 @@ fn expression_calls(
         }
         if t.kind != Kind::StringLiteral {
             let word = text(source, t);
-            if next == Some(Kind::LeftParen) && attr && is_reflection(word) {
+            if next == Some(Kind::LeftParen) && attr && is_member_reflection(word) {
+                dynamic.reflection = true;
+                dynamic.member_reflection = true;
+            }
+            if next == Some(Kind::LeftParen) && attr && is_class_reflection(word) {
                 dynamic.reflection = true;
             }
             if next == Some(Kind::LeftParen)

@@ -193,6 +193,50 @@ fn the_include_depth_limit_degrades_the_set() {
 }
 
 #[test]
+fn an_unmodelled_statement_site_names_its_file_line_and_column() {
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(
+        PathBuf::from("/proj/inc/bad.i"),
+        "MESSAGE \"x\".
+UNDERLINE orders.nothere:two().
+",
+    );
+    let config = config("/proj");
+    let run = LintPipeline::new(&config, &fs);
+    let pipeline = run.with_file("/proj/main.p");
+
+    let own = pipeline
+        .edge_set(
+            "UNDERLINE orders.nothere:two().
+",
+        )
+        .expect("edge set");
+    assert_eq!(
+        own.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
+    let sites = own.unmodelled_sites();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(sites[0].path, PathBuf::from("/proj/main.p"));
+    assert_eq!((sites[0].line, sites[0].column), (1, 11));
+
+    let included = pipeline
+        .edge_set(
+            "{inc/bad.i}
+",
+        )
+        .expect("edge set");
+    assert_eq!(
+        included.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
+    let sites = included.unmodelled_sites();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(sites[0].path, PathBuf::from("/proj/inc/bad.i"));
+    assert_eq!((sites[0].line, sites[0].column), (2, 11));
+}
+
+#[test]
 fn an_unmodelled_statement_naming_a_class_is_an_edge_or_degrades_the_set() {
     let mut fs = InMemoryFileSystem::new();
     fs.insert(
@@ -1315,6 +1359,47 @@ fn an_include_reached_from_two_sites_lists_its_not_taken_reference_per_site() {
         .collect();
     assert_eq!(sites.len(), 2);
     assert_ne!(sites[0], sites[1]);
+}
+
+#[test]
+fn block_header_colons_in_skipped_tails_are_not_class_receivers() {
+    let fs = InMemoryFileSystem::new();
+    let config = config("/proj");
+    let run = LintPipeline::new(&config, &fs);
+    let pipeline = run.with_file("/proj/main.p");
+
+    let temp_table = "DEFINE TEMP-TABLE tt NO-UNDO\n\
+                      FIELD item_code AS CHARACTER\n\
+                      FIELD sort_a AS CHARACTER\n\
+                      FIELD sort_b AS CHARACTER\n\
+                      INDEX by_code item_code\n\
+                      INDEX by_sort sort_a sort_b.\n";
+    for tail in [
+        "FOR EACH tt NO-LOCK BREAK BY item_code:\nEND.\n",
+        "FOR EACH tt NO-LOCK USE-INDEX by_code:\nEND.\n",
+        "FOR EACH tt NO-LOCK BY sort_a USE-INDEX by_code:\nEND.\n",
+        "FOR EACH tt NO-LOCK BY sort_a BY sort_b: /* comment */\nEND.\n",
+        "FOR EACH tt NO-LOCK ON ERROR UNDO loop_lbl, NEXT loop_lbl:\nEND.\n",
+    ] {
+        let source = format!("{temp_table}{tail}");
+        let edges = pipeline.edge_set(source.as_str()).expect("edge set");
+        assert_eq!(edges.of_kind(EdgeKind::ClassReference).count(), 0, "{tail}");
+        assert!(
+            edges.completeness().is_complete(),
+            "{tail}: {:?}",
+            edges.completeness()
+        );
+    }
+
+    // A real static call in an unmodelled statement still degrades the set.
+    let lost = pipeline
+        .edge_set("UNDERLINE UnknownType:StaticCall().\n")
+        .expect("edge set");
+    assert_eq!(lost.of_kind(EdgeKind::ClassReference).count(), 0);
+    assert_eq!(
+        lost.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
 }
 
 #[test]

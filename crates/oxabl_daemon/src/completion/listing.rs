@@ -24,11 +24,30 @@ use std::time::{Duration, Instant};
 
 use oxabl_pipeline::completion::{ClassCatalog, ClassHeader, ListedClasses, class_header};
 use oxabl_semantic::ClassListing;
-use oxabl_workspace::FileSystem;
+use oxabl_workspace::{Excludes, FileSystem};
 
 /// The most class files one walk reads. A walk that meets more stops and says
 /// that its list is incomplete. A file that is read and not listed counts.
 pub const MAX_FILES: usize = 50_000;
+
+/// The `[workspace.sources].exclude` patterns of a session, and the directory
+/// they are relative to. A listing walks the include paths of its entries, and
+/// an entry can be above the workspace root, so the root travels with the
+/// patterns.
+#[derive(Debug, Clone, Default)]
+struct ExcludedPaths {
+    root: Option<PathBuf>,
+    excludes: Excludes,
+}
+
+impl ExcludedPaths {
+    /// Whether the walk must not read `path`.
+    fn excludes(&self, path: &Path) -> bool {
+        self.root
+            .as_deref()
+            .is_some_and(|root| self.excludes.excludes_path(root, path))
+    }
+}
 
 /// The most directories one walk reads.
 const MAX_DIRECTORIES: usize = 50_000;
@@ -58,6 +77,9 @@ pub struct ClassListings {
     /// Wakes the callers of [`wait_change`](ClassListings::wait_change) when a
     /// walk ends.
     changed: Arc<Condvar>,
+    /// The `[workspace.sources].exclude` patterns of the session's
+    /// configuration, replaced when a configuration is installed.
+    exclusions: Mutex<Arc<ExcludedPaths>>,
     /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
     relist: Option<(Duration, Duration)>,
 }
@@ -130,6 +152,26 @@ impl ClassListings {
             relist: Some((relist, watched)),
             ..ClassListings::default()
         }
+    }
+
+    /// Set the `[workspace.sources].exclude` patterns that every walk started
+    /// from now on applies. The walks of an installed configuration that is
+    /// replaced are discarded by their generation, as for any other change.
+    pub fn set_excludes(&self, root: Option<PathBuf>, excludes: Excludes) {
+        let mut held = self
+            .exclusions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *held = Arc::new(ExcludedPaths { root, excludes });
+    }
+
+    fn exclusions(&self) -> Arc<ExcludedPaths> {
+        Arc::clone(
+            &self
+                .exclusions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
     }
 
     /// The classes of `entries`. An entry with no listing starts its walk, and
@@ -266,6 +308,7 @@ impl ClassListings {
     fn start(&self, fs: Arc<dyn FileSystem>, entry: PathBuf, mut generation: u64) -> bool {
         let state = Arc::clone(&self.state);
         let changed = Arc::clone(&self.changed);
+        let exclusions = self.exclusions();
         oxabl_common::stack::builder()
             .name("oxabl-class-listing".to_string())
             .spawn(move || {
@@ -281,7 +324,8 @@ impl ClassListings {
                             ))
                         },
                     );
-                    let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files));
+                    let walked =
+                        oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files, &exclusions));
                     let mut state = lock(&state);
                     let State {
                         walks_ended,
@@ -401,6 +445,9 @@ pub struct WalkedCatalog<'f> {
     walked: Mutex<HashMap<PathBuf, WalkedEntry>>,
     /// Ends a walk early, with an incomplete list, when it is set.
     cancel: Option<&'f AtomicBool>,
+    /// `[workspace.sources].exclude`, empty when the caller has no
+    /// configuration.
+    exclusions: Arc<ExcludedPaths>,
 }
 
 /// The file system of a [`WalkedCatalog`]: borrowed for one command, shared for
@@ -428,6 +475,7 @@ impl<'f> WalkedCatalog<'f> {
             fs: WalkedFs::Borrowed(fs),
             walked: Mutex::default(),
             cancel: None,
+            exclusions: Arc::new(ExcludedPaths::default()),
         }
     }
 
@@ -438,6 +486,7 @@ impl<'f> WalkedCatalog<'f> {
             fs: WalkedFs::Shared(fs),
             walked: Mutex::default(),
             cancel: None,
+            exclusions: Arc::new(ExcludedPaths::default()),
         }
     }
 
@@ -451,7 +500,15 @@ impl<'f> WalkedCatalog<'f> {
             fs: self.fs,
             walked: self.walked,
             cancel: Some(flag),
+            exclusions: self.exclusions,
         }
+    }
+
+    /// Apply the `[workspace.sources].exclude` patterns of a configuration,
+    /// relative to `root`, to every walk of this catalog.
+    pub fn with_excludes(mut self, root: Option<PathBuf>, excludes: Excludes) -> Self {
+        self.exclusions = Arc::new(ExcludedPaths { root, excludes });
+        self
     }
 }
 
@@ -465,7 +522,13 @@ impl ClassCatalog for WalkedCatalog<'_> {
         for entry in entries {
             let (classes, complete) = walked.entry(entry.clone()).or_insert_with(|| {
                 let cancelled = || self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
-                let found = walk_until(self.fs.get(), entry, max_files_for(entry), &cancelled);
+                let found = walk_until(
+                    self.fs.get(),
+                    entry,
+                    max_files_for(entry),
+                    &cancelled,
+                    &self.exclusions,
+                );
                 (found.classes.into(), found.complete)
             });
             answer.lists.push(Arc::clone(classes));
@@ -487,8 +550,8 @@ fn max_files_for(entry: &Path) -> usize {
 
 /// The classes under `entry`. The walk is bounded: by the files it reads
 /// (`max_files`), the directories and the depth.
-fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
-    walk_until(fs, entry, max_files, &|| false)
+fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize, exclusions: &ExcludedPaths) -> Walked {
+    walk_until(fs, entry, max_files, &|| false, exclusions)
 }
 
 /// How many class files a walk reads between two looks at its cancel flag.
@@ -502,6 +565,7 @@ fn walk_until(
     entry: &Path,
     max_files: usize,
     cancelled: &dyn Fn() -> bool,
+    exclusions: &ExcludedPaths,
 ) -> Walked {
     let mut walked = Walked {
         classes: Vec::new(),
@@ -530,6 +594,11 @@ fn walk_until(
             continue;
         };
         listing.sort_by(|a, b| a.name.cmp(&b.name));
+        // An excluded file is not listed and not read, so it cannot make the
+        // walk incomplete: a `.cls` template that does not parse, or an
+        // r-code file with no source beside it, says nothing about the classes
+        // the compiler loads.
+        listing.retain(|found| !exclusions.excludes(&dir.join(&found.name)));
         if has_orphan_rcode(&listing) {
             walked.complete = false;
         }
@@ -705,7 +774,7 @@ mod tests {
             ("/w/app/Color.cls", "ENUM app.Color:\n"),
             ("/w/Root.cls", "CLASS Root:\n"),
         ]);
-        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES, &ExcludedPaths::default());
         assert!(walked.complete);
         assert_eq!(
             names(&walked),
@@ -730,14 +799,14 @@ mod tests {
             ("/w/app/Square.cls", "CLASS other.Square:\n"),
             ("/w/app/Plain.cls", "x = 1.\n"),
         ]);
-        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES, &ExcludedPaths::default());
         assert!(names(&walked).is_empty(), "{:?}", names(&walked));
     }
 
     #[test]
     fn a_file_with_an_include_before_its_header_has_no_known_kind() {
         let fs = fs(&[("/w/app/Odd.cls", "{inc.i}\nCLASS app.Odd:\n")]);
-        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES, &ExcludedPaths::default());
         assert_eq!(names(&walked), vec![("app.Odd".to_string(), None, false)]);
     }
 
@@ -1181,9 +1250,9 @@ mod tests {
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
         let fs = fs(&files);
-        let walked = walk(&fs, Path::new("/w"), 4);
+        let walked = walk(&fs, Path::new("/w"), 4, &ExcludedPaths::default());
         assert!(!walked.complete, "10 files were read against a limit of 4");
-        assert!(walk(&fs, Path::new("/w"), 10).complete);
+        assert!(walk(&fs, Path::new("/w"), 10, &ExcludedPaths::default()).complete);
     }
 
     #[test]
@@ -1194,7 +1263,7 @@ mod tests {
             ("/w/app/Late.cls", &long),
             ("/w/app/Util.cls", "CLASS app.Util:\n"),
         ]);
-        let walked = walk(&fs, Path::new("/w"), MAX_FILES);
+        let walked = walk(&fs, Path::new("/w"), MAX_FILES, &ExcludedPaths::default());
         assert!(!walked.complete, "the header is after the head");
         assert_eq!(names(&walked).len(), 1);
     }
@@ -1210,24 +1279,57 @@ mod tests {
             .collect();
         let fs = fs(&files);
         let cancel = AtomicBool::new(true);
-        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
-            cancel.load(Ordering::Relaxed)
-        });
+        let walked = walk_until(
+            &fs,
+            Path::new("/w"),
+            MAX_FILES,
+            &|| cancel.load(Ordering::Relaxed),
+            &ExcludedPaths::default(),
+        );
         assert!(!walked.complete);
         assert!(walked.classes.is_empty(), "a cancelled walk reads on");
         cancel.store(false, Ordering::Relaxed);
-        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
-            cancel.load(Ordering::Relaxed)
-        });
+        let walked = walk_until(
+            &fs,
+            Path::new("/w"),
+            MAX_FILES,
+            &|| cancel.load(Ordering::Relaxed),
+            &ExcludedPaths::default(),
+        );
         assert!(walked.complete);
         assert_eq!(walked.classes.len(), 200);
         // A flag that is set while it reads stops it after 64 files at most.
         let reads = std::sync::atomic::AtomicUsize::new(0);
-        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
-            reads.fetch_add(1, Ordering::Relaxed) >= 2
-        });
+        let walked = walk_until(
+            &fs,
+            Path::new("/w"),
+            MAX_FILES,
+            &|| reads.fetch_add(1, Ordering::Relaxed) >= 2,
+            &ExcludedPaths::default(),
+        );
         assert!(!walked.complete);
         assert!(walked.classes.len() <= 2 * CANCEL_EVERY);
+    }
+
+    #[test]
+    fn an_excluded_directory_is_not_read_and_does_not_make_the_walk_incomplete() {
+        let probe = Probe::with(&[("/w/templates/Broken.cls", "CLASS templates.Broken:\n")]);
+        probe
+            .fail_reads
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let fs: Arc<dyn FileSystem> = probe;
+        let exclusions = ExcludedPaths {
+            root: Some(PathBuf::from("/w")),
+            excludes: Excludes::new(&["**/templates".to_string()]).unwrap(),
+        };
+        let walked = walk(&*fs, Path::new("/w"), MAX_FILES, &exclusions);
+        assert!(walked.complete, "the excluded file was read");
+        assert!(walked.classes.is_empty(), "{:?}", names(&walked));
+
+        // Without the patterns the same file is read, and its failure makes the
+        // listing incomplete: the control that makes the check meaningful.
+        let walked = walk(&*fs, Path::new("/w"), MAX_FILES, &ExcludedPaths::default());
+        assert!(!walked.complete);
     }
 
     #[test]
@@ -1282,7 +1384,12 @@ mod tests {
 
     #[test]
     fn a_missing_entry_lists_nothing_and_is_complete() {
-        let walked = walk(&fs(&[]), Path::new("/nowhere"), MAX_FILES);
+        let walked = walk(
+            &fs(&[]),
+            Path::new("/nowhere"),
+            MAX_FILES,
+            &ExcludedPaths::default(),
+        );
         assert!(walked.classes.is_empty());
         assert!(walked.complete);
     }

@@ -24,7 +24,8 @@ pub struct BuildRequest<'a> {
     /// How long to wait for the workspace lock; none stops at once when
     /// another build holds it.
     pub wait_lock: Option<Duration>,
-    /// Mark the workspace lock so a newer build may stop this one.
+    /// Mark the workspace lock so a newer build that does not yield may stop
+    /// this one; a newer build that yields waits for the lock.
     pub yield_to_newer: bool,
     /// Files to treat as changed, as `--plan --files` does: each unit that
     /// reaches one rebuilds, on top of what the refresh found different.

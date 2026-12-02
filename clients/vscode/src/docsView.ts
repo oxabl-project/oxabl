@@ -27,7 +27,6 @@ import {
   flattenToc,
   isBundleName,
   isPageName,
-  messageNumberOf,
   kindOfBundle,
   versionOfBundle,
   websiteUrl,
@@ -39,7 +38,6 @@ import { DEFAULT_MAX_AGE_DAYS, DocsService, type PageResult, docsBaseFrom } from
 export const COMMANDS = {
   openAtCursor: "oxabl.docs.openAtCursor",
   search: "oxabl.docs.search",
-  openMessage: "oxabl.docs.openMessage",
   switchVersion: "oxabl.docs.switchVersion",
   loadContents: "oxabl.docs.loadContents",
   clearCache: "oxabl.docs.clearCache",
@@ -47,7 +45,6 @@ export const COMMANDS = {
 } as const;
 
 const VIEW_TYPE = "oxabl.docs";
-const COMPILER_SOURCE = "oxabl-compiler";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What the webview posts. Every field is checked before use: the page cannot post, but the webview is a separate process. */
@@ -95,13 +92,13 @@ type TreeNode = TocItem | GroupItem;
 
 /**
  * The documentation view: a tree of the table of contents, a panel that shows
- * a page, and the commands that open a page for the name at the cursor, for a
- * message number, and from a search.
+ * a page, and the commands that open a page for the name at the cursor and
+ * from a search.
  *
  * A request goes out only when a person opens a page, a table of contents or
  * a search. The tree reads the cache and sends nothing.
  */
-export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<TreeNode>, vscode.CodeActionProvider {
+export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<TreeNode> {
   private readonly service: DocsService;
   private readonly subscriptions: vscode.Disposable[] = [];
   private readonly changed = new vscode.EventEmitter<void>();
@@ -138,12 +135,10 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       this.changed,
       vscode.commands.registerCommand(COMMANDS.openAtCursor, () => this.openAtCursor()),
       vscode.commands.registerCommand(COMMANDS.search, (query?: unknown) => this.search(typeof query === "string" ? query : undefined)),
-      vscode.commands.registerCommand(COMMANDS.openMessage, (value?: unknown) => this.openMessage(value)),
       vscode.commands.registerCommand(COMMANDS.switchVersion, () => this.switchVersion()),
       vscode.commands.registerCommand(COMMANDS.loadContents, () => this.loadContents()),
       vscode.commands.registerCommand(COMMANDS.clearCache, () => this.clearCache()),
       vscode.commands.registerCommand(COMMANDS.openPage, (bundle: unknown, page: unknown) => this.openFromTree(bundle, page)),
-      vscode.languages.registerCodeActionsProvider({ language: "abl" }, this, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
       projectFiles,
       projectFiles.onDidChange(() => this.proversions.clear()),
       projectFiles.onDidCreate(() => this.proversions.clear()),
@@ -383,7 +378,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
     return new Promise((resolve) => {
       const box = vscode.window.createQuickPick<vscode.QuickPickItem & { entry: TocEntry }>();
       box.title = title;
-      box.placeholder = "A keyword, a class, a member or a message number";
+      box.placeholder = "A keyword, a class or a member";
       box.matchOnDescription = false;
       const fill = (text: string): void => {
         box.items = index.search(text).map(({ entry }) => ({
@@ -475,61 +470,6 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       () => this.service.page(ref.bundle, ref.page),
     );
     this.display(ref, { ref, title: titleOf(result, ref.page), result, note: undefined }, version, push);
-  }
-
-  /** Command `oxabl.docs.openMessage`: the page of a compiler message, or the search for its number. */
-  private async openMessage(value?: unknown): Promise<void> {
-    let number = typeof value === "number" ? value : typeof value === "string" ? messageNumberOf(value) : undefined;
-    if (number === undefined) {
-      const typed = await vscode.window.showInputBox({ title: "oxabl: message number", prompt: "The number of a compiler message, such as 12886" });
-      number = typed === undefined ? undefined : messageNumberOf(typed);
-    }
-    if (number === undefined) {
-      return;
-    }
-    const version = await this.version();
-    const index = await this.indexFor(version);
-    if (!index) {
-      return;
-    }
-    const hits = index.search(String(number)).map((hit) => hit.entry);
-    if (hits.length === 1) {
-      await this.openRef({ bundle: hits[0].bundle, page: hits[0].page, anchor: undefined }, true);
-    } else if (hits.length > 1) {
-      const picked = await this.pick(index, String(number), `Message ${number}`);
-      if (picked) {
-        await this.openRef({ bundle: picked.bundle, page: picked.page, anchor: undefined }, true);
-      }
-    } else {
-      this.displayStatus(
-        `Message ${number}`,
-        `Message ${number}`,
-        `The ${version.label} table of contents has no page for message ${number}. The Progress documentation does not list compiler messages by number.`,
-        [{ label: "Search the documentation", action: "search", query: String(number) }],
-        version,
-      );
-    }
-  }
-
-  // The quick fix of a compiler message
-
-  provideCodeActions(document: vscode.TextDocument, range: vscode.Range): vscode.CodeAction[] {
-    const actions: vscode.CodeAction[] = [];
-    for (const diagnostic of vscode.languages.getDiagnostics(document.uri)) {
-      if (diagnostic.source !== COMPILER_SOURCE || !diagnostic.range.intersection(range)) {
-        continue;
-      }
-      const code = typeof diagnostic.code === "object" ? diagnostic.code.value : diagnostic.code;
-      const number = typeof code === "number" ? code : messageNumberOf(String(code ?? ""));
-      if (number === undefined) {
-        continue;
-      }
-      const action = new vscode.CodeAction(`Open the documentation for message ${number}`, vscode.CodeActionKind.QuickFix);
-      action.command = { command: COMMANDS.openMessage, title: "Open the documentation", arguments: [number] };
-      action.diagnostics = [diagnostic];
-      actions.push(action);
-    }
-    return actions;
   }
 
   // The panel

@@ -1485,6 +1485,9 @@ struct Server<'c> {
     code_action_literals: bool,
     /// Whether the client takes `documentChanges` in a workspace edit.
     document_changes: bool,
+    /// Whether this client was shown that a rename skips the files that
+    /// oxabl cannot read. It is shown once for each connection.
+    rename_skips_shown: rename::SkipsShown,
     /// The fixes of the findings that the server published, by document.
     quick_fixes: quick_fix::Store,
     /// The most folding ranges the client takes, if it says.
@@ -1648,6 +1651,7 @@ impl<'c> Server<'c> {
             related_information,
             code_action_literals,
             document_changes,
+            rename_skips_shown: rename::SkipsShown::default(),
             quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
             documents: DocumentStore::new(),

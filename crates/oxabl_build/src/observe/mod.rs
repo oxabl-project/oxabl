@@ -44,6 +44,8 @@ pub struct Observer<'a> {
     pub classes: &'a FxHashMap<usize, ClassPart>,
     /// The class units of the workspace.
     pub class_units: Vec<&'a str>,
+    /// `[workspace.sources].exclude`: sources that no listing holds.
+    pub excluded: &'a crate::config::Excludes,
     /// The id of each path the refresh knows.
     pub ids: FxHashMap<&'a str, u32>,
     /// The wall clock when the build started, in nanoseconds.
@@ -129,6 +131,7 @@ impl Observer<'_> {
             self.places.paths,
             &entries,
             self.class_units.iter().copied(),
+            self.excluded,
         );
         if !part.reasons.is_empty()
             || closure.classes != part.listing

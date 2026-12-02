@@ -250,6 +250,35 @@ describe("a launch from oxabl.toml", () => {
     expect(state.messages.join("\n")).toContain("no oxabl.toml");
     expect(calls().filter((call) => call.startsWith("run"))).toEqual([]);
   });
+
+  it("refuses a derived container command with no wrapperPath before it asks, and names the fields and the container configuration", async () => {
+    for (const command of [
+      ["docker", "exec", "-i", "dev", "_progres", "-b", "-p", "a.p"],
+      ["/usr/bin/podman", "exec", "dev", "_progres", "-b", "-p", "a.p"],
+    ]) {
+      writeBinary({ command });
+      state.messages.length = 0;
+      state.questions.length = 0;
+      const config = await make().resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...base, program: path.join(project, "src", "a.p") });
+      expect(config, command[0]).toBeNull();
+      expect(state.questions, command[0]).toHaveLength(0);
+      const message = state.messages.join("\n");
+      for (const text of ["wrapperPath", "wrapperAvmPath", "host", "port", "Debug in a container"]) {
+        expect(message, text).toContain(text);
+      }
+    }
+  });
+
+  it("starts a derived container command when launch.json gives wrapperPath, and asks once", async () => {
+    writeBinary({ command: ["docker", "exec", "-i", "dev", "_progres", "-b", "-p", "a.p"] });
+    const wrapperPath = path.join(dir, "wrapper.p");
+    const config = await make().resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...base, program: path.join(project, "src", "a.p"), wrapperPath });
+    expect(config).toMatchObject({
+      wrapperPath,
+      command: ["docker", "exec", "-e", "PROPATH={propath}", "-i", "dev", "_progres", "-b", "-p", "{wrapper}"],
+    });
+    expect(state.questions).toHaveLength(1);
+  });
 });
 
 describe("a launch with a command in launch.json", () => {

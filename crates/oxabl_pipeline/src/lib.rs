@@ -145,6 +145,7 @@ pub use outline_includes::{
     IncludeFile, IncludeOutline, MAX_INCLUDED_SYMBOLS, OutlineNode, marker as outline_marker,
     outline_with_includes, outline_with_includes_of,
 };
+pub use oxabl_workspace::Excludes;
 // Re-exported so a client of navigation and the call hierarchy can name the
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
@@ -180,7 +181,7 @@ pub use oxabl_index::{
     BranchKind, ClosureReference, Completeness, ConditionalBranch, ConditionalInclude,
     ConditionalIncludeClosure, ConditionalReference, DeferredProducers, DegradedReason,
     DependencyEdge, DependencyEdges, EdgeKind, EdgeTarget, IncludeContext, ReferenceSyntax,
-    SharedFacts, SharedProducers, UnresolvedReference, definitions_in,
+    SharedFacts, SharedProducers, UnmodelledSite, UnresolvedReference, definitions_in,
 };
 
 use oxabl_common::FileId;

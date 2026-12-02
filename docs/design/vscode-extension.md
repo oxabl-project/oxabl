@@ -610,7 +610,7 @@ nothing, and a new push does not create the release again.
 
 ## Documentation view
 
-The view of the Progress documentation (tree, search, page at the cursor, message numbers, cache, offline) has its own document: `docs/design/documentation-view.md`.
+The view of the Progress documentation (tree, search, page at the cursor, cache, offline) has its own document: `docs/design/documentation-view.md`.
 
 ## Compile views
 
@@ -757,6 +757,15 @@ configuration adds no map, so a project whose AVM runs in a container (the paths
 `pathMappings` in `launch.json`: the snippet **oxabl: Launch in a container** has
 `[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
 root that `oxabl run` reports, is not done.
+
+**A derived container command.** A command from `oxabl.toml` that is `docker exec` or `podman exec`
+has no `wrapperPath`: the adapter would write the wrapper in a temporary directory of this machine,
+which the AVM in the container cannot read, and it would connect to `127.0.0.1`, which a container on
+a bridge network does not serve. `derivedContainerProblem` refuses such a launch in `derive()`, after
+the fields of `launch.json` are merged and before the approval question. The message names
+`wrapperPath`, `wrapperAvmPath`, `host` and `port`, and the "Debug in a container" configuration
+(the snippet **oxabl: Launch in a container**). A `wrapperPath` in `launch.json` beside the derived
+command is the answer, and a `command` of `launch.json` is not refused.
 
 **Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
 configuration provider and the adapter factory refuse, so a session that came by another way (a
@@ -1024,17 +1033,20 @@ workers finish their unit and stops them (`docs/build-wrapper.md`).
 #### Yield
 
 The extension runs `oxabl build --events --yield --wait-lock 3600`. `--yield`
-marks the lock so that any newer `oxabl build` (a terminal, an agent, another
-VS Code window) may stop this build with one `SIGINT` instead of waiting for
-it or failing with exit code 3. The editor's build is always the one to give
-way: it is a background job and the person or the agent that started another
-build wants that result. The build never stops a build that did not ask for
-it. The preempted build exits 130, and nothing tells it from a cancel, so the
-extension knows whether it sent the signal. An exit 130 that it did not cause
-means another process took over: the status bar says so and one more build is
-scheduled. That build waits for the lock (`--wait-lock`) and finds little to
-do. When two windows keep stopping each other, the pause before the next
-attempt doubles from 1 s to 30 s.
+marks the lock so that a newer `oxabl build` without `--yield` (a terminal or
+an agent) may stop this build with one `SIGINT` instead of waiting for it or
+failing with exit code 3. The editor's build is always the one to give way: it
+is a background job and the person or the agent that started another build
+wants that result. The build never stops a build that did not ask for it, and
+a `--yield` build never stops another `--yield` build. Two windows on one root
+therefore do not stop each other in turn: the second build waits for the lock
+(`--wait-lock 3600`) and then finds the work of the first up to date. The
+preempted build exits 130, and nothing tells it from a cancel, so the extension
+knows whether it sent the signal. An exit 130 that it did not cause means
+another process took over: the status bar says so and one more build is
+scheduled. That build waits for the lock and finds little to do. When builds
+keep being preempted, the pause before the next attempt doubles from 1 s to
+30 s.
 
 #### What it shows
 

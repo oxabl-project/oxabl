@@ -1087,11 +1087,13 @@ fn a_dynamic_call_makes_a_class_or_member_count_incomplete() {
             Some(DYNAMIC_PROPERTY),
         ),
         (
+            // `GetClass` gives a class: a member of it is reached through a
+            // call that names the member, which a case below has.
             "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\n\
              o = Progress.Lang.Class:GetClass(\"app.Calc\"):New().\n"
                 .to_string(),
             Some(REFLECTION),
-            Some(REFLECTION),
+            None,
         ),
         (
             with_object(

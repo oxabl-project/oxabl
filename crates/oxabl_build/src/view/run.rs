@@ -283,7 +283,7 @@ fn ask_worker(
             options: 1,
             pairs: &pairs,
         },
-        kind: job.kind.name(),
+        kind: job.kind.worker_name(),
         unit: job.name,
     };
     worker.view(&view, limits).map_err(worker_failure)

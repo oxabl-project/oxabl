@@ -11,6 +11,7 @@ import {
   attachHost,
   debugApprovalKey,
   debugApprovalText,
+  derivedContainerProblem,
   derivedFields,
   effectiveEnv,
   hasHiddenParameterFile,
@@ -328,6 +329,11 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
       void vscode.window.showWarningMessage(`oxabl: ${warning}`);
     }
     const resolved = merge(config, derived.fields);
+    const containerProblem = derivedContainerProblem(resolved);
+    if (containerProblem !== undefined) {
+      this.refuse(containerProblem);
+      return undefined;
+    }
     // `oxabl run` maps a worker path to its host file, which holds for the directory it chose.
     // Another `cwd` changes where a relative `-pf` is read, so the files come from the merged command.
     const files =

@@ -1,11 +1,14 @@
 //! Rename the name at a cursor across a workspace. See `docs/design/rename.md`.
 //!
 //! A rename edits each place that the references search finds, so it is safe
-//! only when that list is complete. It fails closed: any reason the list can be
-//! short, any use that writes the name another way, and any clash of the new
-//! name is a refusal that names the reason, and no edit is made. The search is
-//! the one of find references ([`crate::references`]), asked with the new name
-//! so that each unit checks the clashes in its own scopes.
+//! only when that list is complete. It is best effort for the files that oxabl
+//! knows it cannot read (encrypted source, an include that is encrypted or
+//! that no include path holds): it skips them and names them. Any other reason
+//! the list can be short, any use that writes the name another way, and any
+//! clash of the new name is a refusal that names the reason, and no edit is
+//! made. The search is the one of find references ([`crate::references`]),
+//! asked with the new name so that each unit checks the clashes in its own
+//! scopes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -31,6 +34,10 @@ pub struct RenameEdits {
     pub texts: HashMap<PathBuf, Arc<str>>,
     /// The name as declared.
     pub old_name: String,
+    /// The workspace files that oxabl knows it cannot read and that the
+    /// search skipped, each as `path: reason`. A use of the name there is not
+    /// changed.
+    pub skipped: Vec<String>,
 }
 
 /// What a rename asks: the name at byte `offset` of `file`, and the new name.
@@ -174,6 +181,7 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
     into.elsewhere.extend(other.elsewhere);
     into.bound_here.extend(other.bound_here);
     into.blocking_files.extend(other.blocking_files);
+    into.skipped_files.extend(other.skipped_files);
     for (path, text) in other.texts {
         into.texts.entry(path).or_insert(text);
     }
@@ -196,10 +204,13 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         );
     }
     reasons.extend(answer.hidden.iter().cloned());
+    // A gap about files that oxabl cannot read is no doubt: the files are
+    // skipped and named.
     reasons.extend(
         answer
             .gaps
             .iter()
+            .filter(|gap| !gap.unreadable)
             .filter(|gap| !(gap.standing && gap.reason == HANDLE_GAP))
             .map(|gap| gap.reason.clone()),
     );
@@ -243,6 +254,7 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         files,
         texts,
         old_name: answer.name.clone(),
+        skipped: unique(&answer.skipped_files),
     })
 }
 
@@ -254,17 +266,20 @@ fn refusal_of(answer: &ReferenceAnswer, mut reasons: Vec<String>) -> RenameRefus
         reasons.truncate(MAX_REASONS);
         reasons.push(format!("and {more} more reason(s)"));
     }
+    RenameRefusal {
+        reasons,
+        blocking_files: unique(&answer.blocking_files),
+    }
+}
+
+/// Each entry once, in its first place.
+fn unique(entries: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
-    let blocking_files = answer
-        .blocking_files
+    entries
         .iter()
         .filter(|entry| seen.insert(*entry))
         .cloned()
-        .collect();
-    RenameRefusal {
-        reasons,
-        blocking_files,
-    }
+        .collect()
 }
 
 /// A place that the edit changes and that a unit binds to another declaration,

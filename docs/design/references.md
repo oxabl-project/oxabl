@@ -224,6 +224,14 @@ says that only a part of the search can be short:
   and find references report the same files for the same workspace. Searches that read
   program, routine, class, member or table edges still count every unanalysed
   and every degraded file of the workspace.
+- The files among them that oxabl knows it cannot read in full are one line
+  of their own, `N file(s) of the workspace cannot be read in full`: an
+  encrypted or unreadable file, a file with an include that is encrypted or
+  unreadable, and a file with an include written as a plain name that no
+  include path holds (`BlockingFile::unreadable`). An include whose name a
+  preprocessor value computes, or that does not close, is a doubt and stays
+  on the other lines. A rename skips these files and names them
+  (`docs/design/rename.md`).
 - For an internal procedure or function: a `RUN ... IN h` where a file gets
   `h` from somewhere else (a parameter, a shared variable, `SESSION`) is not
   followed.

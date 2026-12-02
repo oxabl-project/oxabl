@@ -526,8 +526,7 @@ The extension reads the Progress documentation for you, in the editor. It sends 
 - **At the cursor.** Put the cursor on a keyword, a built-in function, a system handle, an attribute or method of a handle, a built-in class, or a member of a built-in class, and press `Shift+F1` (or use **oxabl: Open Documentation at Cursor**, also in the editor context menu). The language server says what the name is, so the page is the one for that name, not for the word. A name of your own code has no page.
 - **The right version.** The page comes from the documentation of the OpenEdge version of the project: `proversion` of `[workspace.preprocessor]` in `oxabl.toml`. **oxabl: Switch Documentation Version** or `oxabl.docs.version` picks another one. A page that the version does not have says so and offers the nearest versions.
 - **The tree.** The **ABL Documentation** view in the Explorer shows the table of contents of the version, once you load it. It reads the saved copy and sends nothing.
-- **Search.** **oxabl: Search the Documentation** finds a keyword, a class, a member or a message number as you type, with one typo allowed, from the saved table of contents. It works offline once the table is saved.
-- **Compiler messages.** For a problem from **oxabl: Check Syntax with the Compiler** that has a message number, the quick fix **Open the documentation for message N** looks for the number in the table of contents of the version. Progress documents the messages in a manual that its API does not serve, so there is usually no page: the view then says so and offers the search.
+- **Search.** **oxabl: Search the Documentation** finds a keyword, a class or a member as you type, with one typo allowed, from the saved table of contents. It works offline once the table is saved.
 - **Hover.** Hover on a built-in shows its title and the link. Once you have opened its page in the view, hover also shows the first sentence of the saved page. Hover never fetches a page. `oxabl.docs.hover` turns the line off.
 - **Offline.** A saved page shows with a note when the site cannot be reached. A page that is not saved says that the view is offline and keeps a link to the website.
 - **The cache.** A saved page is requested again after `oxabl.docs.cacheDays` days. The cache holds at most 64 MiB. **oxabl: Clear the Documentation Cache** empties it.
@@ -604,7 +603,9 @@ few compiles.
 - The extension starts `oxabl build` with `--yield`. If you start `oxabl
   build` in a terminal while the extension builds, your build stops the
   extension's build and the extension builds again after yours. A build that
-  you start without `--yield` is never stopped.
+  you start without `--yield` is never stopped. Two windows on one folder do
+  not stop each other: the build of the second window waits for the first, then
+  finds its work up to date.
 - A folder builds only when `oxabl build --print-config --json` shows
   `build.workers.command` and a place for the r-code: `build.output`, or
   `build.rcode = "beside-source"`. The extension reads this again when
@@ -737,6 +738,13 @@ adapter the result. Behind `docker exec` or `podman exec`, it also gives the
 container the PROPATH (`-e PROPATH={propath}`), because the variables of the
 process do not reach it. The debugger ends an AVM in a container with `kill
 -KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
+
+When `[build.workers].command` is `docker exec` or `podman exec`, a launch without `launch.json`
+cannot work: the AVM in the container cannot read the wrapper that the debugger writes in the
+temporary directory of this machine. The debugger refuses it before it starts, and asks for a
+`launch.json` configuration with `wrapperPath`, `wrapperAvmPath`, `host` and `port`, starting from
+the "Debug in a container" example below (Add Configuration gives the "oxabl: Launch in a container"
+snippet).
 
 A breakpoint can have a condition, a hit count and a log message (right-click the
 red circle, **Edit Breakpoint**). A condition compares variables, parameters,

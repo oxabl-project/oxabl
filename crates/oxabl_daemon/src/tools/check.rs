@@ -92,7 +92,12 @@ fn check_file(unit: &Unit<'_>, path: &str) -> Result<ToolResult, String> {
 
 fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     let extensions = &unit.config.pipeline.root_extensions;
-    let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
+    let files = oxabl_workspace::discover_path_in_excluding(
+        &unit.root,
+        extensions,
+        unit.config.pipeline.exclude_root(&unit.root),
+        &unit.config.pipeline.source_excludes,
+    )?;
     let started = Instant::now();
     let budget = workspace_budget(&unit.root);
     let mut report = Report::new();

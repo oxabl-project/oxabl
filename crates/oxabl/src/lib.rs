@@ -492,11 +492,14 @@ pub mod pipeline {
 /// policy.
 pub mod workspace {
     pub use oxabl_workspace::{
-        DecodedSource, EncodedFileSystem, FeaturesConfig, FileSystem, InMemoryFileSystem,
+        DecodedSource, EncodedFileSystem, Excludes, FeaturesConfig, FileSystem, InMemoryFileSystem,
         LintConfig, LintOverride, LintRuleSettings, LintSeverity, PreprocessorConfig,
         ROOT_EXTENSIONS, RealFileSystem, RejectedLintPattern, SourceDecoding, SourceEncoding,
-        Workspace, WorkspaceConfig, discover_path, discover_path_in, find_workspace_root,
-        is_root_file, is_root_file_in, walk_directory, walk_directory_in,
+        Workspace, WorkspaceConfig, discover_path, discover_path_in,
+        discover_path_in_detailed_excluding, discover_path_in_excluding, find_workspace_root,
+        is_root_file, is_root_file_in, relative_glob_path, walk_directory,
+        walk_directory_excluding, walk_directory_in, walk_directory_in_excluding,
+        walk_include_fragments_excluding,
     };
 }
 

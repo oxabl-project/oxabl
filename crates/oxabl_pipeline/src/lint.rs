@@ -124,7 +124,7 @@ enum Units<'u, 't> {
     Expanded(&'u ExpandedUnit),
 }
 use oxabl_common::{
-    Diagnostic, FileId, InternalPanic, catch_panic, panic_if_injected, panic_sites,
+    Diagnostic, FileId, InternalPanic, SourceMap, catch_panic, panic_if_injected, panic_sites,
 };
 use oxabl_index::calls::{DynamicCalls, FileCalls};
 use oxabl_index::{
@@ -1533,6 +1533,9 @@ impl<'a> LintPipeline<'a> {
                 end: span.end,
             })
         };
+        let root_path = self.file();
+        let root_text = expansion.source();
+        let resolve_unmodelled_site = unmodelled_site_resolver(expanded, root_path, root_text);
 
         // A skipped include written in the root has a site in the root's bytes; one
         // in an include is placed by the chain that reached it.
@@ -1590,6 +1593,7 @@ impl<'a> LintPipeline<'a> {
             preprocessor_loss: !expanded.text_losses().is_empty(),
             resolve_span: &resolve_span,
             include_site: &include_site,
+            resolve_unmodelled_site: &resolve_unmodelled_site,
         });
         let edges = edges
             .with_conditional_includes(conditional)
@@ -1733,6 +1737,7 @@ impl<'a> LintPipeline<'a> {
             SourceContext::IncludeFragment,
         );
         let no_site = |_: oxabl_common::VirtualSpan| None;
+        let no_unmodelled_site = |_: oxabl_common::VirtualSpan| None;
         let edges = build_edge_set(&EdgeInputs {
             semantic: &semantic,
             schema: &self.config.schema,
@@ -1746,6 +1751,7 @@ impl<'a> LintPipeline<'a> {
             preprocessor_loss: false,
             resolve_span: &no_site,
             include_site: &no_site,
+            resolve_unmodelled_site: &no_unmodelled_site,
         });
         let names =
             |kind: EdgeKind| matches!(kind, EdgeKind::ClassReference | EdgeKind::ProgramReference);
@@ -2162,6 +2168,42 @@ struct DeclaredValue {
     root_site: Option<oxabl_ast::Span>,
     /// Its offset in the root, or the start of `root_site`.
     root_at: u32,
+}
+
+/// A resolver of the places of unmodelled statements, with one line table for
+/// each file that holds one: a file with several is read once.
+///
+/// A place is the path of the root or of the include that wrote it and its
+/// 1-based line and column. A span past the end of the expansion, a root with no
+/// path, and an include with no path or text give `None`; the site is then left
+/// out, and the edge set is still degraded.
+fn unmodelled_site_resolver<'a>(
+    expanded: &'a ExpandedFile,
+    root_path: Option<&'a Path>,
+    root_text: &'a str,
+) -> impl Fn(oxabl_common::VirtualSpan) -> Option<(PathBuf, u32, u32)> + 'a {
+    let maps = std::cell::RefCell::new(Vec::<(FileId, SourceMap)>::new());
+    move |span| {
+        let (file, offset) = expanded.resolve_offset(span.start)?;
+        let (path, text) = if file == ROOT_FILE_ID {
+            (root_path?.to_path_buf(), root_text)
+        } else {
+            (
+                expanded.file_path(file)?.to_path_buf(),
+                expanded.file_text(file)?.as_ref(),
+            )
+        };
+        let mut maps = maps.borrow_mut();
+        let at = match maps.iter().position(|(known, _)| *known == file) {
+            Some(at) => at,
+            None => {
+                maps.push((file, SourceMap::new(text)));
+                maps.len() - 1
+            }
+        };
+        let (line, column) = maps[at].1.lookup(offset as usize);
+        Some((path, u32::try_from(line).ok()?, u32::try_from(column).ok()?))
+    }
 }
 
 fn declared_values(expanded: &ExpandedFile, semantic: &Semantic) -> Vec<DeclaredValue> {

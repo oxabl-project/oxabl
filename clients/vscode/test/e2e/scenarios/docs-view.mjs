@@ -1,7 +1,6 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { bodyText, runCommand, screenshot, waitForLanguage } from "../lib/editor.mjs";
+import { runCommand, screenshot, waitForLanguage } from "../lib/editor.mjs";
 import { stopDaemons } from "../lib/daemon.mjs";
 import { startFakeDocs } from "../lib/fake-docs.mjs";
 import { startFakeGitHub } from "../lib/fake-github.mjs";
@@ -11,9 +10,8 @@ import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 // A real `oxabl` (OXABL_E2E_OXABL) in a real VS Code, with a fake documentation API
 // (`lib/fake-docs.mjs`, synthetic pages): the command "oxabl: Open Documentation at Cursor" asks the
 // server what the name at the cursor is and fetches that page of the bundle of the project's
-// version (`proversion = "12.8"`). A second open of a page sends no request. A compiler message in
-// the Problems panel opens its page through its quick fix. OXABL_E2E_RUNTIME names a short
-// directory: VS Code's own socket must fit in 107 characters.
+// version (`proversion = "12.8"`). A second open of a page sends no request.
+// OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
 
 const MAIN = [
   "DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.",
@@ -45,13 +43,9 @@ const PAGES = {
   },
   "abl-reference/Compare-class.html": "Compare class",
   [`${REF}/ToString-method.html`]: "ToString method",
-  [`${REF}/Message-1234.html`]: "Message 1234",
 };
 const TOCS = {
-  [REF]: [
-    ["SUBSTRING function", "SUBSTRING-function.html"],
-    ["Message 1234 (1234)", "Message-1234.html"],
-  ],
+  [REF]: [["SUBSTRING function", "SUBSTRING-function.html"]],
   "openedge-abl-api-reference-128": [["OpenEdge.Core.String class", "OpenEdge.Core.String.html"]],
 };
 
@@ -76,15 +70,6 @@ const until = (what, fn, timeout = 30_000) =>
   waitFor(what, fn, { timeout, interval: 300 })
     .then(() => true)
     .catch(() => false);
-
-/** The fake AVM, built next to the `oxabl` binary under test. */
-function fakeAvm(oxabl) {
-  const profileDir = path.dirname(path.resolve(oxabl));
-  const target = path.dirname(profileDir);
-  const built = spawnSync("cargo", ["build", "--quiet", "-p", "oxabl_fake_avm", "--target-dir", target], { stdio: "inherit" });
-  if (built.status !== 0) throw new Error("cargo build -p oxabl_fake_avm failed");
-  return path.join(profileDir, "oxabl_fake_avm");
-}
 
 /** Make main.p the active editor and wait until it is: a panel that is still loading may take the focus. */
 async function focusMain(page) {
@@ -134,7 +119,6 @@ export async function docsView(ctx) {
   if (!process.env.OXABL_E2E_RUNTIME) throw new Error("OXABL_E2E_RUNTIME must name a short directory");
   const runtimeDir = path.resolve(process.env.OXABL_E2E_RUNTIME);
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
-  const fake = fakeAvm(oxabl);
   const profile = makeProfile(name, {
     settings: {
       "oxabl.updates": "off",
@@ -145,10 +129,8 @@ export async function docsView(ctx) {
   const config = [
     '[workspace]\nname = "docs-view"\n[workspace.preprocessor]\nproversion = "12.8"\n',
     '[workspace.sources]\ndirectories = ["src"]\ninclude_paths = ["src"]\n',
-    '[build]\noutput = "build/r"\n',
-    `[build.workers]\ncommand = [${JSON.stringify(fake)}, "{program}", "--env", "{root}/env.json"]\ncount = 1\n`,
   ].join("\n");
-  const files = { "oxabl.toml": config, "env.json": "{}", "src/main.p": MAIN };
+  const files = { "oxabl.toml": config, "src/main.p": MAIN };
   for (const [file, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(profile.workspace, file)), { recursive: true });
     fs.writeFileSync(path.join(profile.workspace, file), text);
@@ -260,24 +242,6 @@ export async function docsView(ctx) {
     await until("the page again", async () => (await tabs(page)).some((t) => t.includes("SUBSTRING function")), 15_000);
     await sleep(1500);
     check(`${name}: a second open of a page makes no request`, docs.requests.length === count, docs.requests.slice(count).join(" | "));
-
-    // A compiler message in the Problems panel: its quick fix opens the description or the search.
-    await focusMain(page);
-    await page.keyboard.press("Control+Home");
-    await page.keyboard.type("/* FAKE-FAIL */\n");
-    await runCommand(page, "oxabl: Check Syntax with the Compiler");
-    await page.keyboard.press("Control+Shift+M");
-    const problem = await until("the message of the compiler", async () => (await bodyText(page)).includes("FAKE-FAIL (1234)"), 60_000);
-    check(`${name}: the message of the compiler shows in the Problems panel`, problem);
-    await focusMain(page);
-    await page.keyboard.press("Control+Home");
-    await page.keyboard.press("Control+.");
-    await page.locator(".action-widget .action", { hasText: "documentation for message 1234" }).first().click({ timeout: 30_000 });
-    const tocRequested = await until("the table of contents", async () => docs.requests.some((u) => u.startsWith(`/api/bundle/${REF}/toc`)), 30_000);
-    check(`${name}: the quick fix of the message asks for the table of contents of the version`, tocRequested, docs.requests.join(" | "));
-    const message = await until("the message page", async () => pageRequests().includes(`/bundle/${REF}/page/Message-1234.html`), 30_000);
-    check(`${name}: the page of message 1234 is opened`, message, docs.requests.join(" | "));
-    await screenshot(page, `${name}-message`);
   } finally {
     await vs.close();
     await sleep(1500);

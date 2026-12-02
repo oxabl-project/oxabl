@@ -124,12 +124,23 @@ pub struct ListingRow {
     pub changed_gen: u64,
 }
 
+/// One place an unmodelled statement may name a class the analysis could not
+/// attribute: the canonical path of the file that wrote the name and its 1-based
+/// line and column.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnmodelledPlace {
+    pub path: String,
+    pub line: u32,
+    pub column: u32,
+}
+
 /// What one analysis found, and what it depended on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
     pub analysed_gen: u64,
     pub content_hash: [u8; 32],
     pub completeness: Vec<u8>,
+    pub unmodelled_sites: Vec<UnmodelledPlace>,
     pub edges: Vec<Edge>,
     pub unresolved: Vec<Unresolved>,
     pub observations: Vec<Observation>,
@@ -141,6 +152,7 @@ pub struct StoredAnalysis {
     pub analysed_gen: u64,
     pub content_hash: [u8; 32],
     pub completeness: Vec<u8>,
+    pub unmodelled_sites: Vec<u8>,
     pub edges: Vec<u8>,
     pub unresolved: Vec<u8>,
     pub observations: Vec<u8>,

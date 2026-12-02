@@ -50,7 +50,9 @@ include name as written to the include edges: a store of format 2 is replaced th
 way, and the next refresh analyses every file again. Format 4 adds `ctime_ns` and
 `observed_ns` to the `outputs` table, for the check of intact outputs. The manifest of the
 r-code beside the sources (`<state>/installed`) is not in the store, so a new store does
-not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)).
+not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format 5 adds the
+`unmodelled` blob to `analyses`, which holds the `file:line:column` of each unmodelled
+statement a degraded reason names.
 
 On open:
 
@@ -121,6 +123,7 @@ CREATE TABLE analyses (
     analysed_gen INTEGER NOT NULL,
     content_hash BLOB NOT NULL,
     completeness BLOB NOT NULL,
+    unmodelled   BLOB NOT NULL,
     edges        BLOB NOT NULL,
     unresolved   BLOB NOT NULL,
     observations BLOB NOT NULL
@@ -239,6 +242,10 @@ format.
   and the UTF-8 name, sorted by `(kind, name)`.
 - `completeness`: `varint count`, then one `u8` per degraded reason, sorted. Count 0 means
   complete.
+- `unmodelled`: `varint count`, then each entry as `varint length` and the UTF-8 canonical
+  path, `varint line` and `varint column`, sorted by `(path, line, column)`. These are the
+  places of the unmodelled statements that made `completeness` hold the `unmodelled-statement`
+  reason. The count is 0 for every other analysis.
 
 Edge kinds: `1` direct include, `2` transitive include, `3` class, `4` program, `5` shared
 producer, `6` conditional include (resolved), `7` conditional class (resolved), `8`
@@ -294,7 +301,7 @@ The analysis identity is BLAKE3 in derive-key mode with the context
    release;
 3. `[workspace.sources]`: `directories`, `include_paths`, `root_relative_include_paths`,
    `run_extensions`, `case_insensitive_lookup`, `encoding`, `fallback_encoding`,
-   `root_extensions`, and `[build].exclude`, each in its canonical form;
+   `root_extensions`, `exclude`, and `[build].exclude`, each in its canonical form;
 4. `[workspace.preprocessor]`: every field, in declaration order;
 5. the content hash of each `[workspace.schema]` file, in order.
 
@@ -322,7 +329,8 @@ nothing.
 
 1. **Load.** Read `paths`, `files`, `listings` and `analyses` in one read transaction.
 2. **Walk.** Walk `[workspace.sources].directories` with the shared walk primitive and
-   `root_extensions`, minus `[build].exclude`. Each file found is a unit.
+   `root_extensions`, minus `[workspace.sources].exclude` and `[build].exclude`. Each
+   file found is a unit.
 3. **Stat.** Stat every unit and every tracked path, in parallel with scoped threads. The
    files and absent paths of each stored observed closure are tracked paths too. For a
    present file, the stored hash is reused when `size`, `mtime_ns`, `ctime_ns`, `ino` and
@@ -385,7 +393,10 @@ holds for a deleted include, a new class file and a renamed directory.
   possible. A build that ends unlocks the file before it closes it: a child that another
   thread forked meanwhile holds a copy of the descriptor until it execs, and a close alone
   would leave the lock taken for that long. A second `oxabl build` stops at once with exit code 3: `another oxabl build
-  (pid 4711) holds .oxabl/build/build.lock`. `--wait-lock <seconds>` waits instead.
+  (pid 4711) holds .oxabl/build/build.lock`. `--wait-lock <seconds>` waits instead. A first build that runs
+  with `--yield` is the exception: a second build without `--yield` stops it, and a second build with
+  `--yield` waits for it with `--wait-lock`, or stops with exit code 3 without it
+  ([The lock and `--yield`](../../build-output.md#the-lock-and---yield)).
 - **Readers.** `oxabl build --plan` tries the lock without waiting. With the lock, it runs the
   refresh and commits it, and the next build starts from there. Without the lock, it runs
   the refresh in memory on a read snapshot and commits nothing. Its output is correct for
