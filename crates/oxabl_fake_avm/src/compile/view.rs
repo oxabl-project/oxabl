@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::outcome::Outcome;
+use super::outcome::{Message, Outcome};
 use super::render::{self, Walk};
 use super::resolve;
 use super::visit::Context;
@@ -33,6 +33,44 @@ fn render(kind: &str, name: &str, out: &Outcome, ctx: &Context<'_>) -> Option<Ve
             .collect(),
         false => text.into_bytes(),
     })
+}
+
+/// The r-code file that a bare `COMPILE` without `SAVE` would leave beside
+/// the source, when it exists.
+fn rcode_beside(found: &resolve::Found) -> Option<PathBuf> {
+    let rcode = found.real.with_extension("r");
+    rcode.is_file().then_some(rcode)
+}
+
+/// The r-code path as OpenEdge names it in error 468: relative to the working
+/// directory, with a leading `./`.
+fn rcode_name(found: &resolve::Found) -> String {
+    let rcode = Path::new(&found.shown).with_extension("r");
+    match rcode.is_absolute() {
+        true => rcode.to_string_lossy().into_owned(),
+        false => format!("./{}", rcode.display()),
+    }
+}
+
+/// Error 468 of a compile with no `SAVE` and no output phrase: OpenEdge
+/// aborts when the r-code of the source exists, because the compile must not
+/// leave a stale file that a `RUN` would use. It writes no r-code.
+fn bare_compile(name: &str, found: &resolve::Found) -> Option<Outcome> {
+    rcode_beside(found)?;
+    let mut result = Outcome::new();
+    result.ok = false;
+    result.messages.push(Message {
+        kind: "error",
+        number: 468,
+        file: name.to_string(),
+        row: 0,
+        column: 0,
+        text: format!(
+            "Compile aborted. SAVE not specified and r-code file exists: {}. (468)",
+            rcode_name(found)
+        ),
+    });
+    Some(result)
 }
 
 impl Compiler {
@@ -80,7 +118,11 @@ impl Compiler {
             latin1: self.latin1,
         };
         let result = match resolve::find(&propath, &name, dlc) {
-            Some(found) => self.compile_found(&context, &name, &found),
+            Some(found) => match kind.as_str() {
+                "syntax" => bare_compile(&name, &found)
+                    .unwrap_or_else(|| self.compile_found(&context, &name, &found)),
+                _ => self.compile_found(&context, &name, &found),
+            },
             None => {
                 let mut result = Outcome::new();
                 result.fail(&name, 0, 293, &format!("Cannot find or open file {name}"));

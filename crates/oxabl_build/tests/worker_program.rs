@@ -236,6 +236,30 @@ fn the_view_part_makes_no_rcode() {
     );
 }
 
+/// A bare `COMPILE` without `SAVE` is not a syntax check: OpenEdge aborts it
+/// with error 468 when the r-code of the source exists, as it does after a
+/// build with `[build].rcode = "beside-source"`. The syntax shape must
+/// compile with an output phrase that writes no r-code, and `LISTING` runs
+/// the full compiler.
+#[test]
+fn the_syntax_shape_compiles_with_a_listing_and_no_save() {
+    let upper = VIEW_PART.to_ascii_uppercase();
+    let syntax = upper
+        .find("WHEN \"SYNTAX\"")
+        .expect("the view part has a syntax shape");
+    let branch = &upper[syntax..];
+    let end = branch.find("END CASE").expect("the CASE ends");
+    let branch = &branch[..end];
+    assert!(
+        branch.contains("LISTING VALUE(PCOUT)"),
+        "the syntax shape compiles with LISTING: {branch}"
+    );
+    assert!(
+        !branch.contains("SAVE"),
+        "the syntax shape names no SAVE: {branch}"
+    );
+}
+
 /// The one `RUN VALUE` of the view part: it runs the procedure that the view
 /// writes. Every build worker loads the view part, so no other statement
 /// that can change a compile may sit in it.
