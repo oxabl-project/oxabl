@@ -225,6 +225,7 @@ pub fn build(
             worker_dlc: environment.facts.get("dlc"),
             worker_root: &spec.worker_root,
             started_ns,
+            excluded: &settings.source_excludes,
         },
     );
     // A key made from declared reads leaves out every undeclared file, so a set
@@ -544,6 +545,8 @@ struct Facts<'a> {
     worker_dlc: &'a str,
     worker_root: &'a str,
     started_ns: i64,
+    /// `[workspace.sources].exclude`: sources that no listing holds.
+    excluded: &'a crate::config::Excludes,
 }
 
 /// What observes the closure of the units that oxabl cannot read, when the
@@ -575,6 +578,7 @@ fn observer<'a>(
         outcome,
         base: keyed.base.as_ref()?,
         classes: &keyed.classes,
+        excluded: facts.excluded,
         class_units: outcome
             .units
             .iter()

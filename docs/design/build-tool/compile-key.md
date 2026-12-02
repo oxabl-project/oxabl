@@ -640,8 +640,25 @@ a failed compile records nothing. Any other read of the file is covered by its b
 key. Otherwise no unit on that
 PROPATH gets a key from an observed closure: `observed-class: <class>: <reason>`. A listed
 class that oxabl did not analyse (a `.cls` outside `[workspace.sources].directories` that no
-analysis reaches) gives `observed-class-unanalysed: <class>`, and a directory that cannot be
-listed gives `observed-classes-unlisted: <why>`.
+analysis reaches, or one that `[build].exclude` matches) gives
+`observed-class-unanalysed: <class>`, and a directory that cannot be listed gives
+`observed-classes-unlisted: <why>`.
+
+The listing leaves out each class source that `[workspace.sources].exclude` matches. That
+list says that a file is no source of the workspace (a code-generator template, for example),
+so no compile of a unit can read it. `[build].exclude` says less: a file is no unit, and a
+compile may still read it. The build does not trust the exclude list alone:
+
+- an observed closure must name only the unit, its includes and listed classes ([What a
+  compile records](#what-a-compile-records), step 2), so a compile that reads an excluded class
+  records nothing and the unit has no key;
+- the tree of a unit that reaches encrypted source holds the bytes of an excluded class and
+  of its r-code, as of every file below the root
+  ([Encrypted source](#encrypted-source-the-propath-tree)), so a change of the class changes
+  the key;
+- the V3 check stops a cache write when the compiler opens a file that is in no tree and in
+  no closure, such as an excluded class under a declared key, or a file outside the root that
+  an excluded class includes.
 
 Classes under `$DLC` entries and in `$LIB:` libraries are not listed. They have the trust
 that a parsed closure gives them, and no more: the digests of the PROPATH entries, the
@@ -845,7 +862,8 @@ start the worker with a PROPATH that has no `$DLC` and `$DLC/bin` entry.
 The key also holds what a parsed closure's key holds: the PROPATH with its digests, the
 environment (schema included), the compile options and the worker program, and the **class part**
 of the PROPATH as for an observed closure: every class source below the entries and every class
-unit, each judged by the rules of the key. A class that only has an include oxabl cannot read,
+unit, each judged by the rules of the key, except the sources that `[workspace.sources].exclude`
+matches (their bytes stay in the tree). A class that only has an include oxabl cannot read,
 or an unresolved include that stays below the root (what encrypted source causes), does not take
 the key away: the tree holds its bytes and every file it could include. An unresolved include
 by an absolute name, a name with `..` or a name that starts at `$` or `~` does, because the
@@ -933,7 +951,9 @@ is computed, a name that leaves the root, an include that no workspace directory
 holds (it may be under `$DLC`), or a `$DLC` or library entry before the directory that holds it.
 
 The key also holds the class part of the PROPATH, as the tree does: a list cannot name the
-classes that encrypted source binds, and each class source below the entries is in the key, and
+classes that encrypted source binds, and each class source below the entries is in the key
+(except those that `[workspace.sources].exclude` matches: the V3 check stops a cache write when
+a compile reads one), and
 so is each `.r` file below the workspace directories of the PROPATH that the build does not
 write (r-code with no source). An entry inside a skipped directory gives no key, as for the tree.
 

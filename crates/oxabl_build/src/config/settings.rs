@@ -20,6 +20,9 @@ pub struct BuildSettings {
     /// The directories walked for compile units, absolute.
     pub unit_directories: Vec<PathBuf>,
     pub excludes: Excludes,
+    /// `[workspace.sources].exclude` alone: the files that are no source of
+    /// the workspace, which no class listing of a key holds.
+    pub source_excludes: Excludes,
     /// The `[build.workers].command`, empty when unset.
     pub worker_command: Vec<String>,
     /// `[build].encrypted_reads` with every path in its canonical form.
@@ -77,6 +80,7 @@ impl BuildSettings {
             dlc: dlc_sources(sources.dlc.as_deref(), root),
             unit_directories,
             excludes,
+            source_excludes,
             worker_command: build.workers.command.clone(),
             encrypted_reads: declared_reads(&build.encrypted_reads)?,
         })
