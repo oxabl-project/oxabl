@@ -517,6 +517,33 @@ fn excluded_files_and_hidden_directories_are_not_units() {
 }
 
 #[test]
+fn workspace_source_excludes_are_build_excludes_too() {
+    let workspace = Workspace::with_config(
+        "[workspace]\nname = \"t\"\n\n[workspace.sources]\ndirectories = [\"src\"]\n\
+         include_paths = [\"src\"]\nexclude = [\"**/templates\", \"src/generated\"]\n\n\
+         [build]\nexclude = [\"src/skip.p\"]\n",
+    );
+    for path in [
+        "src/kept.p",
+        "src/skip.p",
+        "src/generated/G.cls",
+        "src/templates/T.cls",
+        "src/deep/templates/U.cls",
+        "src/deep/kept2.p",
+    ] {
+        workspace.write(path, "MESSAGE \"x\".\n");
+    }
+    let run = workspace.plan();
+    run.succeeded();
+    assert_eq!(
+        run.rebuild(),
+        ["rebuild src/deep/kept2.p new", "rebuild src/kept.p new"],
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn the_root_extensions_decide_which_files_are_units() {
     let workspace =
         Workspace::with_sources("include_paths = [\"src\"]\nroot_extensions = [\"p\", \".pp\"]");

@@ -643,7 +643,8 @@ fn an_answer_that_can_be_short_says_so() {
     assert_eq!(inner, Vec::<Call>::new());
     drop(session);
 
-    // A file whose dependency set is incomplete can hide a caller.
+    // A file whose dependency set is incomplete can hide a caller. An include
+    // that no include path holds is text that oxabl cannot read.
     let ws = Workspace::new(&[
         ("oxabl.toml", CONFIG),
         ("main.p", MAIN),
@@ -664,7 +665,8 @@ fn an_answer_that_can_be_short_says_so() {
     assert_eq!(warnings, Vec::<String>::new());
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(
-        logged[0].contains("1 file(s) of the workspace have an incomplete dependency set"),
+        logged[0].contains("1 file(s) of the workspace cannot be read in full")
+            && logged[0].contains("lost.p: include `missing.i` did not resolve"),
         "{logged:?}"
     );
     let (_, warnings, logged) = ask_logged(&mut session, "textDocument/references", params);
@@ -1187,7 +1189,7 @@ fn a_workspace_index_that_is_out_of_date_is_rebuilt_or_said_to_be() {
     );
 
     // A file that can no longer be read changes the index: the pass runs
-    // again, and the answer says the file could not be analysed.
+    // again, and the answer says the file cannot be read.
     let third = ws.path("third.p");
     std::fs::set_permissions(&third, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
     let (_, _, logged) = references_logged(&mut session, &main, MAIN, "lib/util.p", 0);
@@ -1195,7 +1197,7 @@ fn a_workspace_index_that_is_out_of_date_is_rebuilt_or_said_to_be() {
     assert!(
         logged
             .iter()
-            .any(|line| line.contains("1 file(s) of the workspace could not be analysed")),
+            .any(|line| line.contains("1 file(s) of the workspace cannot be read in full")),
         "{logged:?}"
     );
 }
@@ -2224,7 +2226,7 @@ fn an_unresolved_include_of_any_name_is_a_gap_of_a_search_that_asks_only_for_inc
     assert_eq!(shown, Vec::<String>::new());
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(
-        logged[0].contains("1 file(s) of the workspace can hide an includer")
+        logged[0].contains("1 file(s) of the workspace cannot be read in full")
             && logged[0].contains("other.p: include `nowhere.i` did not resolve"),
         "{logged:?}"
     );

@@ -277,6 +277,29 @@ fn a_new_class_source_on_the_propath_takes_the_observed_key_away() {
 }
 
 #[test]
+fn a_compile_that_reads_a_class_that_the_sources_exclude_gives_no_observed_key() {
+    // The class part leaves out what `[workspace.sources].exclude` matches, so
+    // a compile that still reads such a class read a file that no observed
+    // key would hold: the compile records nothing.
+    let workspace = Built::new();
+    workspace.reconfigure("include_paths = [\"src\"]\nexclude = [\"src/gen\"]", "");
+    workspace.write("src/gen/Tpl.cls", "CLASS gen.Tpl:\nEND CLASS.\n");
+    workspace.write("src/enc.p", &format!("{UNREADABLE}/* NEW gen.Tpl() */\n"));
+
+    let run = workspace.build();
+
+    run.succeeded();
+    assert!(
+        run.stderr
+            .contains("src/enc.p: no key from what the compiler read"),
+        "{}",
+        run.stderr
+    );
+    let plan = workspace.plan();
+    assert_eq!(unit(&plan, "src/enc.p")["key"], Value::Null, "{plan}");
+}
+
+#[test]
 fn a_workspace_class_that_has_no_key_gives_no_observed_key() {
     let workspace = class_user();
     workspace.write(

@@ -71,7 +71,8 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
     let (mut would_change, mut io_error) = (false, false);
     let (mut unparsed, mut defect) = (false, false);
     let fs = config.file_system();
-    let classes = WalkedCatalog::new(&fs);
+    let classes = WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let inputs = Inputs {
         pipeline: &pipeline,
         config: &config,

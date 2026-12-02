@@ -18,7 +18,7 @@ use super::options::CompileSettings;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
 use super::startup;
 use super::tree::{self, ReadSet, ReadsKind, Verifier};
-use crate::config::BuildWorkspace;
+use crate::config::{BuildWorkspace, Excludes};
 use crate::graph::Scratch;
 use crate::observe::class_listing;
 use crate::output::in_place::rcode_path;
@@ -475,7 +475,14 @@ pub fn compute(
         .filter(|k| candidates[*k])
         .filter_map(|k| layout.units[active[k]].propath)
         .collect();
-    let mut class_parts = class_parts(outcome, &paths, &layout, &rules, &classes, &wanted);
+    let mut class_parts = class_parts(
+        outcome,
+        (&paths, &settings.source_excludes),
+        &layout,
+        &rules,
+        &classes,
+        &wanted,
+    );
     if search.has_root_relative() {
         misread_listed(outcome, &mut class_parts, &mut resolver);
     }
@@ -1040,7 +1047,7 @@ fn summarise(units: &[UnitKey]) -> ResolutionSummary {
 /// The class part of each unit PROPATH of `wanted`.
 fn class_parts(
     outcome: &Outcome,
-    paths: &PathMap,
+    (paths, excluded): (&PathMap, &Excludes),
     layout: &Layout,
     rules: &Rules<'_>,
     classes: &FxHashMap<String, (String, String)>,
@@ -1064,6 +1071,7 @@ fn class_parts(
     let context = PartContext {
         outcome,
         paths,
+        excluded,
         rules,
         classes,
         ids: &ids,
@@ -1083,6 +1091,8 @@ struct PartContext<'a> {
     classes: &'a FxHashMap<String, (String, String)>,
     ids: &'a FxHashMap<&'a str, u32>,
     class_units: &'a [&'a str],
+    /// `[workspace.sources].exclude`: sources that no listing holds.
+    excluded: &'a Excludes,
 }
 
 impl PartContext<'_> {
@@ -1090,7 +1100,8 @@ impl PartContext<'_> {
     /// key as if it were the unit: what it reads must be in the key too.
     fn part(&self, propath: &[String]) -> ClassPart {
         let outcome = self.outcome;
-        let listing = match class_listing(self.paths, propath, self.class_units.iter().copied()) {
+        let units = self.class_units.iter().copied();
+        let listing = match class_listing(self.paths, propath, units, self.excluded) {
             Ok(listing) => listing,
             Err(why) => {
                 return ClassPart {

@@ -125,9 +125,42 @@ pub(crate) fn map(
         }
         // The end of the text, and a reference, are the place after the byte
         // before.
-        ids.iter()
+        let after = ids
+            .iter()
             .flat_map(|id| base.navigation.expanded.expanded_offsets(*id, at - 1))
             .map(|place| place + 1)
+            .collect::<Vec<u32>>();
+        if !after.is_empty() || reference {
+            return after;
+        }
+        // An include reference that ends the text has no byte in a chunk of
+        // its own: the reference is replaced, and no root byte follows it.
+        // Its place is the end of the expansion.
+        let Some(token) = tokens
+            .iter_to(tokens.len())
+            .rev()
+            .find(|token| token.kind != Kind::Eof)
+        else {
+            return after;
+        };
+        if token.kind != Kind::IncludeReference || to_base(token.end) != at {
+            return after;
+        }
+        let expanded = &base.navigation.expanded;
+        let expansions = expanded.include_expansions();
+        expansions
+            .iter()
+            .filter_map(|expansion| {
+                let site = expansion.site?;
+                let parent = match expansion.parent {
+                    None => expanded.root_file(),
+                    Some(parent) => expansions.get(parent)?.file?,
+                };
+                (ids.contains(&parent)
+                    && to_base(token.start) == site.start
+                    && to_base(token.end) == site.end)
+                    .then_some(expansion.expanded.end)
+            })
             .collect()
     };
     // Text in a branch the preprocessor did not take is not analysed.

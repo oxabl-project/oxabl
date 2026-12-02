@@ -150,6 +150,21 @@ fn print_refusal(new_name: &str, refused: oxabl_daemon::rename::RenameRefusal) {
     }
 }
 
+/// Print the files that a rename skipped because oxabl cannot read them.
+fn print_skipped(skipped: &[String]) {
+    if skipped.is_empty() {
+        return;
+    }
+    eprintln!(
+        "skipped {} file(s) that oxabl cannot read in full; a use of the name there is not \
+         changed:",
+        skipped.len()
+    );
+    for entry in skipped {
+        eprintln!("  {entry}");
+    }
+}
+
 /// Exit codes: 0 renamed (or, with `--check`, renamable), 1 refused, 2 usage
 /// or an I/O or analysis failure.
 pub(crate) fn run(options: &Options<'_>) -> ExitCode {
@@ -219,5 +234,6 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         options.new_name,
         planned.len()
     );
+    print_skipped(&edits.skipped);
     ExitCode::SUCCESS
 }

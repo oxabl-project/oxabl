@@ -125,6 +125,10 @@ pub(crate) struct Found {
     pub window_start: u32,
     /// The window holds tokens and reaches the start of the text.
     pub reaches_start: bool,
+    /// The window starts after an include reference. The reference is a
+    /// boundary only when its expanded text ends a statement, which the
+    /// engine checks.
+    pub after_include: bool,
     /// The window starts after `THEN`, `ELSE` or `OTHERWISE`: the statement is
     /// the branch of another one.
     pub after_branch: bool,
@@ -168,6 +172,7 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
         word_end: end as u32,
         window_start,
         reaches_start,
+        after_include: false,
         after_branch: false,
         before,
         context,
@@ -236,10 +241,12 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
                 };
             }
             b'.' => {
-                let (context, window_start, reaches, word_from) = qualified(text, tokens, start)?;
+                let (context, window_start, reaches, after_include, word_from) =
+                    qualified(text, tokens, start)?;
                 let found = found(context, window_start, reaches);
                 return Some(Found {
                     word_start: word_from.unwrap_or(found.word_start),
+                    after_include,
                     ..found
                 });
             }
@@ -267,11 +274,13 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
         return Some(Found {
             word_start: path_from as u32,
             word_end: end as u32,
+            after_include: window.after_include,
             ..found(context, window_start, reaches_start)
         });
     }
     Some(Found {
         after_branch: window.after_branch && window.tokens.is_empty(),
+        after_include: window.after_include,
         ..found(context, window_start, reaches_start)
     })
 }
@@ -297,6 +306,9 @@ struct Window {
     boundary: bool,
     /// The window starts after `THEN`, `ELSE` or `OTHERWISE`.
     after_branch: bool,
+    /// An include reference closes the window on the left. The engine reads
+    /// the expanded text to decide whether it is a statement end.
+    after_include: bool,
 }
 
 /// Whether the token `at` is in the header of a `DO`, `REPEAT` or `FOR`
@@ -306,20 +318,27 @@ struct Window {
 pub(super) fn in_block_header(text: &str, tokens: &TokenStream<'_>, at: usize) -> bool {
     match statement_window(text, tokens, at) {
         None => true,
-        Some(window) => window.tokens.first().is_some_and(|first| {
-            matches!(tokens[*first].kind, Kind::Do | Kind::Repeat | Kind::KwFor)
-        }),
+        // An include in the header makes the header unreadable, as before.
+        Some(window) => {
+            window.after_include
+                || window.tokens.first().is_some_and(|first| {
+                    matches!(tokens[*first].kind, Kind::Do | Kind::Repeat | Kind::KwFor)
+                })
+        }
     }
 }
 
 /// The statement window that ends before token `before`. `None` when it
-/// holds an include or macro reference: oxabl cannot read the statement as
-/// the compiler sees it.
+/// holds a macro or argument reference: oxabl cannot read the statement as
+/// the compiler sees it. An include reference ends the window on the left and
+/// sets `after_include`: the engine reads the expanded text to decide whether
+/// it is a statement boundary.
 fn statement_window(text: &str, tokens: &TokenStream<'_>, before: usize) -> Option<Window> {
     let bytes = text.as_bytes();
     let mut window: Vec<usize> = Vec::new();
     let mut boundary = false;
     let mut after_branch = false;
+    let mut after_include = false;
     let mut i = before;
     while i > 0 {
         i -= 1;
@@ -337,6 +356,11 @@ fn statement_window(text: &str, tokens: &TokenStream<'_>, before: usize) -> Opti
             Kind::Then | Kind::KwElse | Kind::Otherwise if !in_expression(tokens, i) => {
                 boundary = true;
                 after_branch = true;
+                break;
+            }
+            Kind::IncludeReference => {
+                boundary = true;
+                after_include = true;
                 break;
             }
             kind if is_directive(kind) => {
@@ -369,19 +393,21 @@ fn statement_window(text: &str, tokens: &TokenStream<'_>, before: usize) -> Opti
         tokens: window,
         boundary,
         after_branch,
+        after_include,
     })
 }
 
 /// The context of a word after `name.`, whose word starts at `start`, the
 /// start of its statement window, whether the window reaches the start of
-/// the text, and where the word starts when it is not after the `.`: a type
-/// name is the whole dotted name, a qualified name only what follows its last
-/// `.`. `None` when the text before the `.` is not a name.
+/// the text, whether it starts after an include reference, and where the word
+/// starts when it is not after the `.`: a type name is the whole dotted name,
+/// a qualified name only what follows its last `.`. `None` when the text
+/// before the `.` is not a name.
 fn qualified(
     text: &str,
     tokens: &TokenStream<'_>,
     start: usize,
-) -> Option<(Context, u32, bool, Option<u32>)> {
+) -> Option<(Context, u32, bool, bool, Option<u32>)> {
     let bytes = text.as_bytes();
     let dot = start - 1;
     let mut from = dot;
@@ -403,6 +429,7 @@ fn qualified(
         .first()
         .map_or(from as u32, |at| tokens[*at].start);
     let reaches_start = !window.boundary && !window.tokens.is_empty();
+    let after_include = window.after_include;
     let classified = classify(text, tokens, &window.tokens, from);
     let from = from as u32;
     if let Some(Context::Types(slot)) = classified {
@@ -410,6 +437,7 @@ fn qualified(
             Context::Types(slot),
             window_start,
             reaches_start,
+            after_include,
             Some(from),
         ));
     }
@@ -424,6 +452,7 @@ fn qualified(
         },
         window_start,
         reaches_start,
+        after_include,
         None,
     ))
 }
@@ -944,6 +973,13 @@ mod tests {
         }
     }
 
+    fn found(source: &str) -> Option<Found> {
+        let at = source.find('|').expect("a cursor");
+        let text = source.replacen('|', "", 1);
+        let tokens = oxabl_lexer::tokenize(&text);
+        find(&text, &TokenStream::from_slice(&tokens), at as u32)
+    }
+
     #[test]
     fn a_complete_where_condition_asks_for_the_phrase_options() {
         let find = phrase("FIND FIRST c WHERE c.x = 1 |");
@@ -1210,6 +1246,44 @@ mod tests {
     }
 
     #[test]
+    fn an_include_reference_is_a_possible_statement_boundary() {
+        let f = found("{inc.i}\nfo|").expect("a context");
+        assert_eq!(f.context, Context::StatementStart);
+        assert!(f.after_include);
+        assert!(!f.reaches_start);
+        assert_eq!(f.window_start, 8);
+
+        let f = found("{inc.i}\nDEFINE |").expect("a context");
+        assert_eq!(f.context, Context::DefineKeywords { modifiers: vec![] });
+        assert!(f.after_include);
+
+        let f = found("{inc.i}\nFIND FIRST |").expect("a context");
+        assert_eq!(f.context, Context::Records(RecordsAfter::Record));
+        assert!(f.after_include);
+
+        let f = found("{inc.i}\nFIND FIRST shop.|").expect("a context");
+        assert_eq!(
+            f.context,
+            Context::Qualified {
+                qualifier: (19, 23),
+                after_record: true
+            }
+        );
+        assert!(f.after_include);
+    }
+
+    #[test]
+    fn an_include_in_a_block_header_keeps_it_unreadable() {
+        let text = "DO {inc.i} WITH FRAME f:";
+        let tokens = oxabl_lexer::tokenize(text);
+        let at = tokens
+            .iter()
+            .position(|token| token.kind == Kind::Identifier && token.slice(text) == "f")
+            .expect("the frame name");
+        assert!(in_block_header(text, &TokenStream::from_slice(&tokens), at));
+    }
+
+    #[test]
     fn a_branch_of_then_else_or_otherwise_is_marked() {
         let after = |source: &str| {
             let at = source.find('|').expect("a cursor");
@@ -1247,7 +1321,6 @@ mod tests {
         assert_eq!(context("x = x |"), None);
         assert_eq!(context("MESSAGE \"a\".|"), None);
         assert_eq!(context("DO:|\nEND."), None);
-        assert_eq!(context("{inc.i} |"), None);
         assert_eq!(context("x = {&y} + |"), None);
         assert_eq!(context("x = 1.\n/|"), None, "the start of a comment");
         assert_eq!(context("x = 1.|"), None, "a number is no qualifier");

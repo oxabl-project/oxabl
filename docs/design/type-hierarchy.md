@@ -363,7 +363,7 @@ fact of the workspace.
 | A header names a supertype that did not resolve, spelled like a class of the answer (the last segment of the name is the same): it can extend that class | This answer |
 | A subtype declares the method with parameters oxabl cannot compare, or has members that an `{include}` or `&IF` hides | This answer |
 | A class file cannot be read, or the header of the item cannot be read | This answer or a standing gap |
-| Files of the workspace that the pass could not analyse | Standing |
+| Class files of the workspace that the pass could not analyse | Standing |
 | Any other header names a supertype that did not resolve: a class that extends it can be missed | Standing |
 | The supertypes of a built-in type are what the table gives | This answer |
 | A parent on the walk of an interface implementation does not resolve, or a built-in or .NET parent may declare the method | This answer |

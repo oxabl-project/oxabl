@@ -4,8 +4,10 @@
 
 use crate::common;
 
+use std::fs;
 use std::io::Write;
 use std::process::Stdio;
+use std::time::{Duration, SystemTime};
 
 use common::built::{Built, Run};
 use serde_json::Value;
@@ -22,6 +24,29 @@ fn workspace() -> Built {
 
 fn json(run: &Run) -> Value {
     serde_json::from_str(&run.stdout).unwrap_or_else(|e| panic!("{e}: {}", run.stdout))
+}
+
+/// The bytes and the modification time of `relative`.
+fn stamp(workspace: &Built, relative: &str) -> (Vec<u8>, SystemTime) {
+    let path = workspace.path(relative);
+    let bytes = fs::read(&path).unwrap_or_else(|e| panic!("{relative}: {e}"));
+    let modified = fs::metadata(&path)
+        .unwrap_or_else(|e| panic!("{relative}: {e}"))
+        .modified()
+        .unwrap();
+    (bytes, modified)
+}
+
+/// Sets the modification time of `relative` to a fixed past time, so that a
+/// rewrite is visible even on a file system with coarse timestamps.
+fn age(workspace: &Built, relative: &str) {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(workspace.path(relative))
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
 }
 
 /// Runs the command with `text` on standard input.
@@ -178,6 +203,90 @@ fn check_syntax_prints_a_message_as_the_build_report_does() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn check_syntax_with_rcode_beside_the_source_is_a_full_compile() {
+    let workspace = workspace();
+    workspace.beside_source();
+    workspace.build().succeeded();
+    assert!(
+        workspace.exists("src/a.r"),
+        "the build wrote the r-code beside the source"
+    );
+    age(&workspace, "src/a.r");
+    let before = stamp(&workspace, "src/a.r");
+    workspace.clear_log();
+
+    let run = workspace.build_with(&["--check-syntax", "--json", "src/a.p"]);
+
+    run.succeeded();
+    let view = json(&run);
+    assert_eq!(view["ok"], true, "{view}");
+    assert_eq!(view["messages"], serde_json::json!([]), "{view}");
+    assert_eq!(view["output"], Value::Null, "{view}");
+    assert_eq!(
+        stamp(&workspace, "src/a.r"),
+        before,
+        "the r-code beside the source is not touched"
+    );
+    assert_eq!(
+        workspace.compiled(),
+        ["view listing a.p"],
+        "check syntax compiles with LISTING, which has no error 468"
+    );
+}
+
+#[test]
+fn check_syntax_with_rcode_beside_the_source_reports_the_real_error() {
+    let workspace = workspace();
+    workspace.beside_source();
+    workspace.build().succeeded();
+    age(&workspace, "src/a.r");
+    let before = stamp(&workspace, "src/a.r");
+    workspace.write("src/a.p", "/* FAKE-FAIL */\nMESSAGE \"broken\".\n");
+    workspace.clear_log();
+
+    let run = workspace.build_with(&["--check-syntax", "--json", "src/a.p"]);
+
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let view = json(&run);
+    assert_eq!(view["ok"], false, "{view}");
+    let messages = view["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "{view}");
+    assert_eq!(messages[0]["number"], 1234, "{view}");
+    assert_eq!(messages[0]["file"], "src/a.p", "{view}");
+    assert_eq!(
+        stamp(&workspace, "src/a.r"),
+        before,
+        "the r-code beside the source is not touched"
+    );
+}
+
+/// `[build].output` keeps the r-code in `build/r`, but a stray r-code beside
+/// the source makes a bare compile abort with 468 too. The check must work in
+/// this mode and leave that file alone.
+#[test]
+fn check_syntax_with_rcode_beside_the_source_in_output_mode() {
+    let workspace = workspace();
+    workspace.build().succeeded();
+    fs::copy(workspace.path("build/r/a.r"), workspace.path("src/a.r")).unwrap();
+    age(&workspace, "src/a.r");
+    let before = stamp(&workspace, "src/a.r");
+    workspace.clear_log();
+
+    let run = workspace.build_with(&["--check-syntax", "--json", "src/a.p"]);
+
+    run.succeeded();
+    let view = json(&run);
+    assert_eq!(view["ok"], true, "{view}");
+    assert_eq!(view["messages"], serde_json::json!([]), "{view}");
+    assert_eq!(
+        stamp(&workspace, "src/a.r"),
+        before,
+        "the r-code beside the source is not touched"
+    );
+    assert_eq!(workspace.compiled(), ["view listing a.p"]);
 }
 
 #[test]

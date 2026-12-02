@@ -458,6 +458,27 @@ export function merge(config: DebugConfig, derived: DebugConfig): DebugConfig {
   return { ...derived, ...set, env: { ...(derived.env as Record<string, string> | undefined), ...(isStringMap(env) ? env : {}) } };
 }
 
+/**
+ * Why a launch whose command comes from `oxabl.toml` cannot start as it is, or `undefined`. A
+ * `docker exec` or `podman exec` command gives the AVM no way to read the wrapper program that the
+ * adapter writes in the temporary directory of this machine, and a container on a bridge network
+ * does not serve the debug port on `127.0.0.1`. A `wrapperPath` of `launch.json` (the command still
+ * comes from `oxabl.toml`) is the person's answer, and a command of `launch.json` never comes here.
+ */
+export function derivedContainerProblem(config: DebugConfig): string | undefined {
+  const command = isStrings(config.command) ? config.command : [];
+  if (!isContainerExec(command) || isString(config.wrapperPath)) {
+    return undefined;
+  }
+  return (
+    "the command of oxabl.toml starts the AVM in a container, and the launch configuration has no " +
+    '"wrapperPath": the AVM in the container cannot read the wrapper program that the debugger writes in the temporary directory of this machine, ' +
+    'and the debugger connects to 127.0.0.1. Add a launch.json configuration with "wrapperPath" (the wrapper on this machine), ' +
+    '"wrapperAvmPath" (the same file as the AVM in the container sees it), "host" and "port" (the address of the container and the debug port it publishes), ' +
+    'for example the "Debug in a container" configuration (the "oxabl: Launch in a container" snippet of Add Configuration).'
+  );
+}
+
 /** The `-pf` files of a command, as paths on this machine: a relative path is read from `cwd`. */
 export function parameterFilesOf(command: string[], cwd: string, root: string): string[] {
   const files: string[] = [];

@@ -1,6 +1,6 @@
 # Compile views and check syntax
 
-A compile view is the output of one compile of one file: the listing (`LISTING`), the debug list (`DEBUG-LIST`), the XREF (`XREF` or `XREF-XML`) or the preprocessed text (`PREPROCESS`). Check syntax is a compile that makes none of these and no r-code: only the messages of the compiler. The compile runs on an AVM worker that `[build.workers]` starts, the same worker program as `oxabl build`.
+A compile view is the output of one compile of one file: the listing (`LISTING`), the debug list (`DEBUG-LIST`), the XREF (`XREF` or `XREF-XML`) or the preprocessed text (`PREPROCESS`). Check syntax is a compile that shows none of these and no r-code: only the messages of the compiler. The compile runs on an AVM worker that `[build.workers]` starts, the same worker program as `oxabl build`.
 
 Three clients use it: `oxabl build --view` and `oxabl build --check-syntax` on the command line, the requests `oxabl/compileView` and `oxabl/checkSyntax` of the language server, and the commands of the VS Code extension. The tools of coding agents reach it too: the VS Code language model tools `oxabl_compile`, `oxabl_xref`, `oxabl_listing` and `oxabl_debug_listing` send the language server's requests, and `oxabl mcp --allow-build` runs `oxabl build --view` for `xref`, `listing` and `debug_listing`. They ask the person first (VS Code) or need the option of the person (MCP), because a compile starts the worker command of `oxabl.toml` (`vscode-extension.md`, `mcp-server.md`).
 
@@ -15,7 +15,7 @@ One request means "compile this file with this output". It has a file, an option
 | `xref` | `XREF` | The text XREF. |
 | `xref-xml` | `XREF-XML` | The XML XREF. |
 | `preprocess` | `PREPROCESS` | The source after the preprocessor. |
-| `syntax` | none | None. Only the messages. |
+| `syntax` | `LISTING` | None. Only the messages. |
 
 The answer holds `ok` (no message of type error), the text of the view (none for `syntax`, and none when the compiler wrote no output file), the messages, the links of an XREF, and notes. A note is something the person must know and that is not an error: for example that the file is not where a build compiles it.
 
@@ -40,6 +40,8 @@ The answer is the answer of `COMPILE`: `MSG` lines, one `DONE` and `END`. The sh
 
 The view part writes one procedure for each shape (the options id and the kind) into the stage, as the compile part does, because the phrases of `COMPILE` are keywords. The statement is `COMPILE VALUE(pcName) [LISTING|DEBUG-LIST|XREF|XREF-XML|PREPROCESS VALUE(pcOut)] NO-ERROR`. It has no `SAVE`, so the compiler makes no r-code. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in the view part.
 
+The `syntax` shape uses `LISTING` too. A `COMPILE` with no `SAVE` and no output phrase is a bare compile, and OpenEdge aborts it with error 468 when the r-code of the source exists, as it does beside a source that a build compiled with `[build].rcode = "beside-source"`. `LISTING` runs the full compiler and writes no r-code, so the check gets the real messages and leaves the existing r-code untouched. `oxabl_build` therefore asks the worker for `listing` when the kind is `syntax`, and reads no output file for it.
+
 The options of a view are the options of `[build.compile]` that change what a view shows: `stream-io`, `v6frame` and `options`. The others (`languages`, `min-size`, `generate-md5`, `attr-space`) change r-code only, and the worker does not get them. A view sends them as options set 1 of its own worker session.
 
 ### The id of a view
@@ -48,7 +50,7 @@ Each view is a build for the worker command. Its random id is the `{build}` of t
 
 ### The stage
 
-The output files are in `<state>/view/<id>/out/<kind>/<compile name>.out`, below the state directory (`.oxabl/build` by default). A build removes `<state>/stage` when it starts, so a view keeps its files elsewhere. The directory is removed when the view ends, also when the compile failed. The stage as the worker sees it starts with `./`, as the stage of a build does: OpenEdge removes a leading `.` from a relative XREF file name.
+The output files are in `<state>/view/<id>/out/<kind>/<compile name>.out`, below the state directory (`.oxabl/build` by default). A syntax check asks for a listing and reads none, so it leaves only the listing of the `listing` kind in the stage, and the stage is removed when the view ends. A build removes `<state>/stage` when it starts, so a view keeps its files elsewhere. The directory is removed when the view ends, also when the compile failed. The stage as the worker sees it starts with `./`, as the stage of a build does: OpenEdge removes a leading `.` from a relative XREF file name.
 
 The worker writes the output files in its `-cpstream`, the stream code page of the worker environment (`ENV cpstream` of the handshake). The view reads them in that code page. A code page that oxabl does not know is read as UTF-8. The names that OpenEdge gives are known: `1250` to `1258` (windows-125x), `ISO8859-n`, `UTF-8` and `IBM850` (a table in oxabl, since the WHATWG encodings lack it). A byte that the code page cannot read becomes a replacement character, and the answer has a note that says so. `ISO8859-1` is read as windows-1252 (bytes `0x80` to `0x9F` differ from the control characters of ISO 8859-1).
 
@@ -131,10 +133,10 @@ The extension has six commands: `oxabl.compile.listing`, `oxabl.compile.debugLis
 
 ## Tests
 
-- `crates/oxabl/tests/build_tests/build_view_cli.rs` runs each view and check syntax through the command line with the fake AVM: the content of each view, the links, a message in an include, an unsaved buffer, no r-code and no stage left behind, the compile name, and the usage errors. The fake writes the output files in the shape of a real OpenEdge 12.8.9 compile (the listing with its page headers and block table, the debug list, the text XREF rows and the namespaced XML XREF), and the messages a source asks for (`FAKE-FAIL`, `FAKE-FAIL-NAMED`, whose text quotes the file name, `FAKE-WARN`; `FAKE-HANG` keeps the worker busy). With `cpstream` `ISO8859-1` in its `env.json` it reads a source byte by byte and writes each view with one byte for each character, and with `FAKE_AVM_XREF_LOG` it logs the first PROPATH entry of each view. Its tests hold the real text.
+- `crates/oxabl/tests/build_tests/build_view_cli.rs` runs each view and check syntax through the command line with the fake AVM: the content of each view, the links, a message in an include, an unsaved buffer, no r-code and no stage left behind, the compile name, and the usage errors. Check syntax of a unit with r-code beside its source is tested in `beside-source` mode and in `[build].output` mode: the messages are those of the compiler, the fake returns error 468 for a bare compile when that r-code exists, and the r-code keeps its bytes and its modification time. The fake writes the output files in the shape of a real OpenEdge 12.8.9 compile (the listing with its page headers and block table, the debug list, the text XREF rows and the namespaced XML XREF), and the messages a source asks for (`FAKE-FAIL`, `FAKE-FAIL-NAMED`, whose text quotes the file name, `FAKE-WARN`; `FAKE-HANG` keeps the worker busy). With `cpstream` `ISO8859-1` in its `env.json` it reads a source byte by byte and writes each view with one byte for each character, and with `FAKE_AVM_XREF_LOG` it logs the first PROPATH entry of each view. Its tests hold the real text.
 - `crates/oxabl/tests/lsp_tests/compile_view_lsp.rs` does the same through `oxabl lsp`, for an open buffer, an include message, the XREF links and the error responses.
-- `crates/oxabl_build/tests/worker_program.rs` keeps the compile part pinned. It runs the deny rules of the driver part over the view part too (every build worker loads the view part, and the key does not hash it), allows one `RUN VALUE`, refuses a statement outside a procedure, and keeps the view part free of r-code.
-- `crates/oxabl/tests/build_openedge/view.rs` is the opt-in case against a real AVM (`#[ignore]`, see [Testing against a real AVM](../overview.md#testing-against-a-real-avm)). It prints `EVIDENCE` lines for each fact that the fake models.
+- `crates/oxabl_build/tests/worker_program.rs` keeps the compile part pinned. It runs the deny rules of the driver part over the view part too (every build worker loads the view part, and the key does not hash it), allows one `RUN VALUE`, refuses a statement outside a procedure, keeps the view part free of r-code, and makes the `syntax` shape compile with `LISTING`.
+- `crates/oxabl/tests/build_openedge/view.rs` is the opt-in case against a real AVM (`#[ignore]`, see [Testing against a real AVM](../overview.md#testing-against-a-real-avm)). It prints `EVIDENCE` lines for each fact that the fake models. Its check-syntax cases put r-code beside the source in `beside-source` mode and in `[build].output` mode, and check the bytes and the modification time after the check.
 - `clients/vscode/src/compileViewModel.test.ts` tests what the extension does with an answer.
 - The `compile-views` scenario of `clients/vscode/test/e2e` runs a real VS Code with the real language server and the fake AVM: the listing, the preprocessed text and the XREF, a control-click on an XREF line, and the message of the compiler for unsaved text in the Problems panel.
 

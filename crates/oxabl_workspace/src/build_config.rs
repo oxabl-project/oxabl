@@ -33,7 +33,8 @@ pub struct BuildConfig {
 
     /// Glob patterns, relative to the root, of files that are not compile
     /// units. `**` crosses directories; a pattern that matches a directory
-    /// excludes every file under it.
+    /// excludes every file under it. `[workspace.sources].exclude` applies to
+    /// the build as well.
     pub exclude: Vec<String>,
 
     /// Procedure libraries outside the root and outside `$DLC`: a logical name

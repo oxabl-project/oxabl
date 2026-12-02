@@ -32,7 +32,7 @@ use oxabl_pipeline::completion::{
     symbol_documentation, table_documentation, wants_base,
 };
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
-use oxabl_workspace::FileSystem;
+use oxabl_workspace::{Excludes, FileSystem};
 
 use self::listing::{Catalog, ClassListings};
 use self::prewarm::Prewarm;
@@ -177,6 +177,13 @@ impl Bases {
         let canonical: Vec<PathBuf> = paths.iter().map(|path| canonical_path(path)).collect();
         self.classes.refresh(paths);
         self.classes.refresh(&canonical);
+    }
+
+    /// Set the `[workspace.sources].exclude` patterns that the class listing
+    /// walks apply. A configuration install calls this before
+    /// [`clear`](Self::clear).
+    pub fn set_excludes(&self, root: Option<PathBuf>, excludes: Excludes) {
+        self.classes.set_excludes(root, excludes);
     }
 
     /// Drop every base and listing: the configuration or the schema changed.

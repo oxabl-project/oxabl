@@ -16,7 +16,7 @@ use oxabl_semantic::{IndexName, MemberDescriptor, SymbolKind};
 
 use super::{
     HierarchyUnit, Progress, ReferenceError, SessionHost, check_cancel, class_files, index_gaps,
-    place_class, sort_locations, unreadable, with_index,
+    place_class, sort_locations, unreadable, unreadable_in, with_index,
 };
 
 /// The member to rename.
@@ -188,17 +188,24 @@ pub fn member_family(
     progress: &dyn Progress,
 ) -> Result<MemberFamily, ReferenceError> {
     let found = class_files(host, session_root, cancel, progress)?;
+    let graph = found.graph.clone();
+    let cannot_be_read = unreadable_in(graph.as_deref());
     let (mut family, pass_gaps) = with_index(
         host,
         session_root,
         found,
         cancel,
         progress,
-        |unit, index| family_in(unit, index, member, cancel),
+        |unit, index| family_in(unit, index, member, &cannot_be_read, cancel),
     )?;
-    family
-        .reasons
-        .extend(pass_gaps.into_iter().map(|gap| gap.reason));
+    // A class file that oxabl cannot read is named by the references search of
+    // the rename, which skips it.
+    family.reasons.extend(
+        pass_gaps
+            .into_iter()
+            .filter(|gap| !gap.unreadable)
+            .map(|gap| gap.reason),
+    );
     sort_locations(&mut family.declarations);
     Ok(family)
 }
@@ -207,6 +214,7 @@ fn family_in(
     unit: &HierarchyUnit<'_>,
     index: &SubtypeIndex,
     member: &Member<'_>,
+    cannot_be_read: &dyn Fn(&Path) -> bool,
     cancel: &AtomicBool,
 ) -> Result<MemberFamily, ReferenceError> {
     let mut family = MemberFamily::default();
@@ -242,9 +250,12 @@ fn family_in(
     }
     walk.clashes(index, &mut family.reasons);
     declarations(unit, &walk, &mut family);
+    // A class file that oxabl cannot read is named by the references search of
+    // the rename, which skips it.
     family.reasons.extend(
-        index_gaps(index, &walk.visited)
+        index_gaps(index, &walk.visited, cannot_be_read)
             .into_iter()
+            .filter(|gap| !gap.unreadable)
             .map(|gap| gap.reason),
     );
     Ok(family)

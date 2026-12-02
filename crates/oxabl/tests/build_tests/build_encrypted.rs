@@ -1193,6 +1193,52 @@ fn a_class_the_compile_could_read_that_has_no_key_takes_the_tree_key_away() {
     );
 }
 
+/// A code-generator template: its include name is computed, so the rules of
+/// the key take the tree key away from every unit when the template is a class
+/// the compile could read.
+const TEMPLATE: &str = "CLASS gen.Tpl:\n{{&computed}.i}\nEND CLASS.\n";
+
+#[test]
+fn a_class_that_the_sources_exclude_is_no_class_of_the_tree_key_and_its_bytes_stay_in_the_tree() {
+    let workspace = workspace();
+    workspace.write("src/gen/Tpl.cls", TEMPLATE);
+    workspace.reconfigure("include_paths = [\"src\"]\nexclude = [\"src/gen\"]", "");
+
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["closure"], "propath-tree", "{plan}");
+    assert!(strings(&enc["unkeyable"]).is_empty(), "{plan}");
+    let before = key_of(&plan, "src/enc.p");
+    workspace.build().succeeded();
+
+    workspace.write("src/gen/Tpl.cls", &format!("/* edited */\n{TEMPLATE}"));
+    let plan = workspace.plan();
+    assert_ne!(
+        key_of(&plan, "src/enc.p"),
+        before,
+        "the tree holds every file below the root, an excluded one too: {plan}"
+    );
+    assert_eq!(unit(&plan, "src/enc.p")["action"], "rebuild", "{plan}");
+}
+
+#[test]
+fn a_class_that_only_the_build_excludes_is_still_a_class_the_compile_could_read() {
+    // `[build].exclude` says that a file is no unit, not that no compile
+    // reads it: the build does not analyse it, so the tree key cannot judge it.
+    let workspace = workspace();
+    workspace.write("src/gen/Tpl.cls", TEMPLATE);
+    workspace.build_keys("exclude = [\"src/gen\"]");
+
+    let plan = workspace.plan();
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["key"], Value::Null, "{plan}");
+    assert!(
+        strings(&enc["unkeyable"])
+            .contains(&"observed-class-unanalysed: src/gen/Tpl.cls".to_string()),
+        "{plan}"
+    );
+}
+
 /// Waits until the fake logged the start of `name`.
 fn wait_for_compile(workspace: &Built, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);

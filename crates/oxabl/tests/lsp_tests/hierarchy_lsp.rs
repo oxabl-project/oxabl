@@ -1086,7 +1086,7 @@ fn a_file_that_can_no_longer_be_read_is_a_standing_gap() {
         answer
             .logged
             .iter()
-            .any(|line| line.contains("1 file(s) of the workspace could not be analysed")),
+            .any(|line| line.contains("1 class file(s) of the workspace could not be analysed")),
         "{:?}",
         answer.logged
     );

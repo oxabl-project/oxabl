@@ -977,12 +977,15 @@ impl Session {
             .fs
             .with_decoding(pipeline.decoding)
             .unwrap_or_else(|| Arc::clone(&previous.fs));
+        let config_root = pipeline.config_root.clone();
+        let source_excludes = pipeline.source_excludes.clone();
         self.db.set_config(AnalysisConfig {
             fs,
             pipeline: Arc::new(pipeline),
             preprocess: previous.preprocess,
             index: Arc::clone(&previous.index),
         });
+        self.completion.set_excludes(config_root, source_excludes);
         self.sync_index_preprocessor();
         self.config_generation += 1;
         self.workspace = None;
@@ -992,6 +995,10 @@ impl Session {
     /// Replace the whole analysis configuration, for a caller that owns the
     /// filesystem too — the tests, and a client that supplies its own.
     pub fn install_analysis_config(&mut self, config: AnalysisConfig) {
+        self.completion.set_excludes(
+            config.pipeline.config_root.clone(),
+            config.pipeline.source_excludes.clone(),
+        );
         self.db.set_config(config);
         self.sync_index_preprocessor();
         self.config_generation += 1;

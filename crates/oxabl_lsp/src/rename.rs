@@ -6,9 +6,13 @@
 //! is an error response that names every reason, and makes no edit. The edit
 //! carries the version of each open document it changes when the client takes
 //! `documentChanges`, so an edit made in between makes the client refuse it.
+//! A rename that skipped files that oxabl cannot read logs them each time, and
+//! shows a warning once for each connection.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lsp_server::{Message, Notification, Request};
 use lsp_types::notification::Notification as _;
@@ -30,6 +34,18 @@ pub(crate) fn capability() -> OneOf<bool, RenameOptions> {
         prepare_provider: Some(true),
         work_done_progress_options: Default::default(),
     })
+}
+
+/// Whether a connection was shown the warning about skipped files. Each
+/// rename logs them; a warning that every rename showed would be noise.
+#[derive(Clone, Default)]
+pub(crate) struct SkipsShown(Arc<AtomicBool>);
+
+impl SkipsShown {
+    /// True the first time only.
+    fn first(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
 }
 
 /// The reasons of a refusal as one message.
@@ -191,6 +207,7 @@ impl Server<'_> {
         let versioned = self.document_changes;
         let sender = self.connection.sender.clone();
         let log_sender = self.connection.sender.clone();
+        let skips_shown = self.rename_skips_shown.clone();
         self.spawn_answer(
             req.id,
             root,
@@ -218,6 +235,9 @@ impl Server<'_> {
                     .map_err(serde::ser::Error::custom)?;
                 if !planned.includes.is_empty() {
                     notify_includes(&sender, &planned.includes);
+                }
+                if !edits.skipped.is_empty() {
+                    notify_skipped(&sender, &edits.skipped, skips_shown.first());
                 }
                 let edit = workspace_edit(planned.files, versioned);
                 Ok((serde_json::to_value(edit)?, 0))
@@ -248,6 +268,46 @@ fn notify_includes(sender: &crossbeam_channel::Sender<Message>, includes: &[Stri
     drop(sender.send(Message::Notification(Notification {
         method: lsp_types::notification::ShowMessage::METHOD.to_string(),
         params: serde_json::json!({"type": MessageType::INFO, "message": message}),
+    })));
+}
+
+/// Tell the user which files a rename skipped because oxabl cannot read them:
+/// the full list in the log at each rename, and a warning that names the first
+/// few when `warn` is set.
+fn notify_skipped(sender: &crossbeam_channel::Sender<Message>, skipped: &[String], warn: bool) {
+    let log = format!(
+        "oxabl: the rename skipped {} file(s) that oxabl cannot read in full; a use of the \
+         name there is not changed:\n  {}",
+        skipped.len(),
+        skipped.join("\n  ")
+    );
+    drop(sender.send(Message::Notification(Notification {
+        method: lsp_types::notification::LogMessage::METHOD.to_string(),
+        params: serde_json::json!({"type": MessageType::WARNING, "message": log}),
+    })));
+    if !warn {
+        return;
+    }
+    let shown = oxabl_pipeline::MAX_SHOWN_BLOCKERS;
+    let mut named = skipped
+        .iter()
+        .take(shown)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if skipped.len() > shown {
+        named.push_str(&format!(", and {} more", skipped.len() - shown));
+    }
+    let message = format!(
+        "oxabl: a rename skips the files that oxabl cannot read in full (encrypted source, or \
+         an include that is encrypted or that no include path holds), and does not change a \
+         use of the name there. This rename skipped {} file(s): {named}. The output log lists \
+         them at each rename; this message shows once.",
+        skipped.len()
+    );
+    drop(sender.send(Message::Notification(Notification {
+        method: lsp_types::notification::ShowMessage::METHOD.to_string(),
+        params: serde_json::json!({"type": MessageType::WARNING, "message": message}),
     })));
 }
 

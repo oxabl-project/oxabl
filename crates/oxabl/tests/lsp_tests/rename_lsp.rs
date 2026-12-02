@@ -589,7 +589,7 @@ fn a_program_and_a_class_are_not_renamed() {
 }
 
 #[test]
-fn a_shared_variable_and_a_file_that_cannot_be_read_make_the_rename_refuse() {
+fn a_shared_variable_makes_the_rename_refuse() {
     let shared_main = "DEFINE NEW SHARED VARIABLE gsTotal AS INTEGER NO-UNDO.\n\
         RUN shared-sub.p.\n\
         gsTotal = 1.\n";
@@ -605,22 +605,63 @@ fn a_shared_variable_and_a_file_that_cannot_be_read_make_the_rename_refuse() {
     session.open(&file, shared_main);
     let message = refused(&mut session, &file, shared_main, "gsTotal =", 0, "gsSum");
     assert!(message.contains("is shared"), "{message}");
+}
 
-    // An encrypted program cannot be read, and can run anything.
-    let mut encrypted = vec![0x13, 0x59, 0x2f, 0x25, 0x07, 0x09, 0x31, 0x49, 0x3b, 0x25];
-    let mut state = 0x2545_f491_4f6c_dd1d_u64;
-    for _ in 0..400 {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        encrypted.push((state >> 24) as u8);
-    }
-    std::fs::write(ws.path("enc.p"), encrypted).unwrap();
+/// The text of each `window/showMessage` of a rename that is about skipped
+/// files.
+fn skip_warnings(shown: &[String]) -> Vec<&String> {
+    shown
+        .iter()
+        .filter(|text| text.contains("skips the files"))
+        .collect()
+}
+
+#[test]
+fn a_routine_rename_skips_an_encrypted_program_names_it_and_warns_once() {
+    let ws = Workspace::new(&[("lib.p", LIB), ("main.p", MAIN)]);
+    std::fs::write(
+        ws.path("enc.p"),
+        synthetic_encrypted_bytes(0x2545_f491_4f6c_dd1d),
+    )
+    .unwrap();
     let main = ws.path("main.p");
     let mut session = Session::start(&ws.root);
     session.open(&main, MAIN);
-    let message = refused(&mut session, &main, MAIN, "doWork IN", 0, "doTask");
-    assert!(message.contains("could not be analysed"), "{message}");
+    let (answer, logged, shown) =
+        rename_with_messages(&mut session, &main, MAIN, "doWork IN", 0, "doTask");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(files[&ws.path("lib.p")].contains("PROCEDURE doTask:"));
+    assert!(files[&ws.path("main.p")].contains("RUN doTask IN hLib."));
+    assert!(!files.contains_key(&ws.path("enc.p")), "{files:?}");
+    let skipped = "enc.p: could not be analysed (encrypted)";
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("skipped 1 file(s)") && line.contains(skipped)),
+        "{logged:?}"
+    );
+    let warnings = skip_warnings(&shown);
+    assert_eq!(warnings.len(), 1, "{shown:?}");
+    assert!(warnings[0].contains(skipped), "{warnings:?}");
+
+    // The next rename of the connection logs the files again and shows no
+    // warning.
+    let (answer, logged, shown) =
+        rename_with_messages(&mut session, &main, MAIN, "doWork IN", 0, "doTask");
+    apply(&answer, &mut BTreeMap::new());
+    assert!(
+        logged.iter().any(|line| line.contains(skipped)),
+        "{logged:?}"
+    );
+    assert_eq!(skip_warnings(&shown), Vec::<&String>::new());
+
+    // A new connection is warned again.
+    drop(session);
+    let mut session = Session::start(&ws.root);
+    session.open(&main, MAIN);
+    let (_, _, shown) = rename_with_messages(&mut session, &main, MAIN, "doWork IN", 0, "doTask");
+    assert_eq!(skip_warnings(&shown).len(), 1, "{shown:?}");
 }
 
 const DEFS: &str = "DEFINE VARIABLE gcShared AS CHARACTER NO-UNDO.\n\
@@ -811,6 +852,205 @@ fn a_method_is_renamed_with_its_overrides_in_every_class_and_each_call() {
             .all(|text| !text.contains(" Run(") && !text.contains(":Run(")),
         "{files:?}"
     );
+}
+
+#[test]
+fn a_member_rename_skips_an_encrypted_procedure_and_names_it() {
+    let ws = classes();
+    std::fs::write(
+        ws.path("broken.p"),
+        synthetic_encrypted_bytes(0x1234_5678_9abc_def0),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let (answer, logged, _) = rename_with_messages(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(files[&ws.path("app/Base.cls")].contains("METHOD PUBLIC VOID Go():"));
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("broken.p: could not be analysed (encrypted)")),
+        "{logged:?}"
+    );
+}
+
+#[test]
+fn a_hierarchy_subtypes_query_ignores_an_unanalysed_procedure() {
+    let ws = classes();
+    std::fs::write(
+        ws.path("broken.p"),
+        synthetic_encrypted_bytes(0x1234_5678_9abc_def0),
+    )
+    .unwrap();
+    let base = ws.path("app/Base.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&base, BASE);
+    let prepared = session.request(
+        "textDocument/prepareTypeHierarchy",
+        position(&base, BASE, "Base:", 0),
+    );
+    let item = prepared["result"][0].clone();
+    assert!(
+        item["name"]
+            .as_str()
+            .is_some_and(|name| name.contains("Base")),
+        "{prepared}"
+    );
+    let answer = session.request("typeHierarchy/subtypes", json!({ "item": item }));
+    let items = answer["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["name"] == json!("app.Derived")),
+        "{answer}"
+    );
+    assert!(
+        !answer.to_string().contains("each can hold a subtype"),
+        "{answer}"
+    );
+}
+
+const EXCLUDED_TEMPLATES: &str = "[workspace]\nname = \"rename\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\nexclude = [\"**/templates\"]\n";
+
+fn workspace_with_templates(config: &str) -> Workspace {
+    Workspace::configured(
+        config,
+        &[
+            ("app/Base.cls", BASE),
+            ("app/Derived.cls", DERIVED),
+            ("app/IRunner.cls", RUNNER),
+            ("app/Impl.cls", IMPL),
+            ("app/OtherImpl.cls", OTHER_IMPL),
+            ("caller.p", CALLER),
+        ],
+    )
+}
+
+#[test]
+fn an_excluded_unreadable_class_file_does_not_block_a_public_method_rename() {
+    let ws = workspace_with_templates(EXCLUDED_TEMPLATES);
+    std::fs::create_dir_all(ws.path("templates")).unwrap();
+    std::fs::write(
+        ws.path("templates/Broken.cls"),
+        synthetic_encrypted_bytes(0x0fed_cba9_8765_4321),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let files = renamed(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    assert!(files[&ws.path("app/Base.cls")].contains("METHOD PUBLIC VOID Go():"));
+}
+
+#[test]
+fn an_unreadable_class_file_is_skipped_by_a_public_method_rename_and_is_named() {
+    let ws = workspace_with_templates(CONFIG);
+    std::fs::create_dir_all(ws.path("templates")).unwrap();
+    std::fs::write(
+        ws.path("templates/Broken.cls"),
+        synthetic_encrypted_bytes(0x0fed_cba9_8765_4321),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let (answer, logged, _) = rename_with_messages(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(files[&ws.path("app/Base.cls")].contains("METHOD PUBLIC VOID Go():"));
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("templates/Broken.cls: could not be analysed (encrypted)")),
+        "{logged:?}"
+    );
+}
+
+/// A member rename in a workspace that calls `unsubscribe` and reflects on
+/// classes, with the last line of `dyn.p` as given: the answer and the
+/// workspace, which the edit reads.
+fn member_rename_beside(last: &str) -> (Value, Workspace) {
+    let dynamic = format!(
+        "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE oCls AS Progress.Lang.Class NO-UNDO.\n\
+         DEFINE VARIABLE oDot AS app.Base NO-UNDO.\n\
+         oCls = Progress.Lang.Class:GetClass(cName).\n\
+         {last}\n"
+    );
+    let ws = classes();
+    std::fs::write(ws.path("dyn.p"), dynamic).unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    (rename(&mut session, &caller, CALLER, "Run()", 0, "Go"), ws)
+}
+
+#[test]
+fn a_method_of_another_class_named_unsubscribe_and_a_get_class_do_not_stop_a_member_rename() {
+    // A class event's Unsubscribe takes one or two arguments, and GetClass
+    // gives a class, not a member.
+    let (answer, _ws) = member_rename_beside("oDot:Unsubscribe(cName, cName, cName).");
+    apply(&answer, &mut BTreeMap::new());
+    // The same call with two arguments can be a class event's.
+    let message = refusal(&member_rename_beside("oDot:Unsubscribe(cName, cName).").0);
+    assert!(
+        message.contains("a class event Subscribe can call it"),
+        "{message}"
+    );
+    // A reflection call that reaches a member by a name.
+    let message = refusal(&member_rename_beside("oCls:GetMethod(cName).").0);
+    assert!(
+        message.contains("a class reflection call can reach it"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_unit_that_reads_an_encrypted_include_is_skipped_with_its_names_that_do_not_resolve() {
+    // `oOther` is declared in the encrypted include, so its call of `Run`
+    // does not resolve. oxabl cannot read that text: the unit is skipped.
+    let user = "DEFINE VARIABLE oBase AS CLASS app.Base NO-UNDO.\n\
+        {secret.i}\n\
+        oBase = NEW app.Base().\n\
+        oBase:Run().\n\
+        oOther:Run().\n";
+    let ws = classes();
+    std::fs::write(ws.path("user.p"), user).unwrap();
+    std::fs::write(
+        ws.path("secret.i"),
+        synthetic_encrypted_bytes(0x0bad_cafe_dead_beef),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let (answer, logged, _) = rename_with_messages(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(
+        files[&ws.path("user.p")].contains("oBase:Go()."),
+        "{files:?}"
+    );
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("user.p: include `secret.i` could not be read")),
+        "{logged:?}"
+    );
+
+    // With an include that oxabl reads, the name that does not resolve is a
+    // doubt about text that it read.
+    std::fs::write(ws.path("secret.i"), "MESSAGE \"plain\".\n").unwrap();
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let message = refused(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    assert!(message.contains("did not resolve"), "{message}");
 }
 
 #[test]
@@ -2298,6 +2538,41 @@ fn rename_with_logs(
     }
 }
 
+/// The answer to `textDocument/rename`, the `window/logMessage` texts and the
+/// `window/showMessage` texts that arrived before it.
+fn rename_with_messages(
+    session: &mut Session,
+    file: &Path,
+    text: &str,
+    needle: &str,
+    occurrence: usize,
+    new_name: &str,
+) -> (Value, Vec<String>, Vec<String>) {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(90_000);
+    let mut params = position(file, text, needle, occurrence);
+    params["newName"] = json!(new_name);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    session.send(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "textDocument/rename",
+        "params": params
+    }));
+    let (mut logged, mut shown) = (Vec::new(), Vec::new());
+    loop {
+        let message = session.wait_for(|_| true);
+        let text = message["params"]["message"].as_str().map(str::to_string);
+        match (message["method"].as_str(), text) {
+            (Some("window/logMessage"), Some(text)) => logged.push(text),
+            (Some("window/showMessage"), Some(text)) => shown.push(text),
+            _ => {}
+        }
+        if message["id"] == json!(id) && message.get("method").is_none() {
+            return (message, logged, shown);
+        }
+    }
+}
+
 #[test]
 fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_and_unmodelled_files() {
     let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
@@ -2320,35 +2595,57 @@ fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_and_unmodelled_fi
 }
 
 #[test]
-fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_and_logs_the_full_list()
- {
+fn a_rename_with_a_place_in_an_include_skips_the_files_that_oxabl_cannot_read_and_names_them() {
     let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
     let include = "cName = \"ok\".\n";
-
-    // Encrypted file: refuses and names the file with its plain-words reason.
-    let ws = Workspace::new(&[("test.p", program), ("sub/test.i", include)]);
+    let ws = Workspace::new(&[
+        ("test.p", program),
+        ("sub/test.i", include),
+        ("c-bare.p", "{test.i}\nMESSAGE \"c\".\n"),
+        ("e-unreadable.p", "{enc.i}\nMESSAGE \"e\".\n"),
+    ]);
     std::fs::create_dir_all(ws.path("ms")).unwrap();
     std::fs::write(
-        ws.path("ms/encrypted.p"),
+        ws.path("ms/a-enc.p"),
         synthetic_encrypted_bytes(0x2545_f491_4f6c_dd1d),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path("enc.i"),
+        synthetic_encrypted_bytes(0x7f4a_7c15_9e37_79b9),
     )
     .unwrap();
     let file = ws.path("test.p");
     let mut session = Session::start(&ws.root);
     session.open(&file, program);
-    let (answer, logged) = rename_with_logs(&mut session, &file, program, "cName AS", 0, "cNameZ");
-    let message = refusal(&answer);
-    assert!(
-        message.contains("ms/encrypted.p: could not be analysed (encrypted)"),
-        "{message}"
-    );
-    assert!(
-        logged
-            .iter()
-            .any(|line| line.contains("ms/encrypted.p: could not be analysed (encrypted)")),
-        "{logged:?}"
-    );
-    drop(session);
+    let (answer, logged, shown) =
+        rename_with_messages(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(files[&file].contains("cNameZ AS"), "{files:?}");
+    assert!(files[&ws.path("sub/test.i")].contains("cNameZ = \"ok\"."));
+    let full_log = logged.join("\n");
+    for expected in [
+        "skipped 3 file(s)",
+        "ms/a-enc.p: could not be analysed (encrypted)",
+        "c-bare.p: include `test.i` did not resolve",
+        "e-unreadable.p: include `enc.i` could not be read",
+    ] {
+        assert!(
+            full_log.contains(expected),
+            "missing `{expected}` in {full_log}"
+        );
+    }
+    let warnings = skip_warnings(&shown);
+    assert_eq!(warnings.len(), 1, "{shown:?}");
+    assert!(warnings[0].contains("skipped 3 file(s)"), "{warnings:?}");
+}
+
+#[test]
+fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_and_logs_the_full_list()
+ {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
 
     // Computed unresolved include: refuses and names the file and written name.
     let ws = Workspace::new(&[
@@ -2366,24 +2663,9 @@ fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_a
     );
     drop(session);
 
-    // Matching literal unresolved include: refuses and names the file and include.
-    let ws = Workspace::new(&[
-        ("test.p", program),
-        ("sub/test.i", include),
-        ("bare.p", "{test.i}\nMESSAGE \"b\".\n"),
-    ]);
-    let file = ws.path("test.p");
-    let mut session = Session::start(&ws.root);
-    session.open(&file, program);
-    let message = refused(&mut session, &file, program, "cName AS", 0, "cNameZ");
-    assert!(
-        message.contains("bare.p: include `test.i` did not resolve"),
-        "{message}"
-    );
-    drop(session);
-
-    // Five blocking files: error message names the first three and "and 2 more",
-    // while window/logMessage records all five.
+    // Four blocking files: error message names the first three and "and 1 more",
+    // while window/logMessage records all four. The files that oxabl cannot
+    // read are no reason and are not named.
     let ws = Workspace::new(&[
         ("test.p", program),
         ("sub/test.i", include),
@@ -2391,6 +2673,8 @@ fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_a
         ("c-bare.p", "{test.i}\nMESSAGE \"c\".\n"),
         ("d-loss.p", "&IF TRUE &THEN\nMESSAGE \"d\".\n"),
         ("e-unreadable.p", "{enc.i}\nMESSAGE \"e\".\n"),
+        ("f-dyn.p", "{{&other}.i}\nMESSAGE \"f\".\n"),
+        ("g-loss.p", "&IF TRUE &THEN\nMESSAGE \"g\".\n"),
     ]);
     std::fs::write(
         ws.path("a-enc.p"),
@@ -2408,33 +2692,29 @@ fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_a
     let (answer, logged) = rename_with_logs(&mut session, &file, program, "cName AS", 0, "cNameZ");
     let message = refusal(&answer);
     assert!(
-        message.contains("a-enc.p: could not be analysed (encrypted)")
-            && message.contains("b-dyn.p: include `{&name}.i` did not resolve")
-            && message.contains("c-bare.p: include `test.i` did not resolve")
-            && message.contains("and 2 more"),
+        message.contains("b-dyn.p: include `{&name}.i` did not resolve")
+            && message.contains("d-loss.p: preprocessing was incomplete")
+            && message.contains("f-dyn.p: include `{&other}.i` did not resolve")
+            && message.contains("and 1 more"),
         "{message}"
     );
-    assert!(!message.contains("d-loss.p"), "{message}");
-    assert!(!message.contains("e-unreadable.p"), "{message}");
+    for skipped in ["a-enc.p", "c-bare.p", "e-unreadable.p"] {
+        assert!(!message.contains(skipped), "{message}");
+    }
     let full_log = logged.join("\n");
-    for expected in [
-        "a-enc.p: could not be analysed (encrypted)",
-        "b-dyn.p: include `{&name}.i` did not resolve",
-        "c-bare.p: include `test.i` did not resolve",
-        "d-loss.p: preprocessing was incomplete",
-        "e-unreadable.p: include `enc.i` could not be read",
-    ] {
-        assert!(
-            full_log.contains(expected),
-            "missing `{expected}` in {full_log}"
-        );
+    assert!(
+        full_log.contains("g-loss.p: preprocessing was incomplete"),
+        "{full_log}"
+    );
+    for skipped in ["a-enc.p", "c-bare.p", "e-unreadable.p"] {
+        assert!(!full_log.contains(skipped), "{full_log}");
     }
 }
 
 #[test]
-fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_an_include() {
-    // `sub/mid.i` is not on the include paths, and oxabl cannot see that it
-    // includes `test.i`: the name of an unresolved include never narrows.
+fn an_include_that_no_include_path_holds_is_skipped_by_a_rename_with_a_place_in_an_include() {
+    // `sub/mid.i` is not on the include paths, so `y.p` does not compile with
+    // them: oxabl cannot read it in full, skips it and names it.
     let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\nMESSAGE cName.\n";
     let ws = Workspace::configured(
         "[workspace]\nname = \"rename\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n",
@@ -2451,9 +2731,15 @@ fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_
     let file = ws.path("src/test.p");
     let mut session = Session::start(&ws.root);
     session.open(&file, program);
-    let message = refused(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    let (answer, logged, _) =
+        rename_with_messages(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    let mut files = BTreeMap::new();
+    apply(&answer, &mut files);
+    assert!(files[&ws.path("src/test.i")].contains("cNameZ = \"x\"."));
     assert!(
-        message.contains("src/y.p: include `sub/mid.i` did not resolve"),
-        "{message}"
+        logged
+            .iter()
+            .any(|line| line.contains("src/y.p: include `sub/mid.i` did not resolve")),
+        "{logged:?}"
     );
 }

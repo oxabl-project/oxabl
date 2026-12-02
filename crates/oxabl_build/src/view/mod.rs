@@ -38,6 +38,17 @@ impl ViewKind {
         }
     }
 
+    /// The kind the worker compiles. Check syntax asks for a listing and
+    /// reads no output: a compile with no output phrase is a bare `COMPILE`,
+    /// which OpenEdge aborts with error 468 when the r-code of the source
+    /// exists. `LISTING` runs the full compiler and writes no r-code.
+    pub fn worker_name(self) -> &'static str {
+        match self {
+            ViewKind::CheckSyntax => ViewKind::Listing.name(),
+            other => other.name(),
+        }
+    }
+
     /// The kind that `name` stands for.
     pub fn parse(name: &str) -> Option<ViewKind> {
         [

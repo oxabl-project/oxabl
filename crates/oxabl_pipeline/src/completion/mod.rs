@@ -466,7 +466,9 @@ fn collector(context: &Context) -> Option<Collector> {
 /// the trigger character does not start the context (the answer is `null`
 /// whatever the base), and when the context reads no analysis (the tables of a
 /// database after `FIND FIRST shop.`, the include files of a procedure file):
-/// then the caller makes no base and asks with none.
+/// then the caller makes no base and asks with none. A window after an include
+/// always reads a base: the expanded text says whether the reference ended a
+/// statement.
 ///
 /// `prior` is an older analysis' text and tokens, when the caller has one: the
 /// request then lexes only what the edit changed.
@@ -479,13 +481,16 @@ pub fn wants_base(request: &CompletionRequest<'_>, prior: Option<Prior<'_>>) -> 
             .trigger
             .is_none_or(|trigger| found.context.takes_trigger(trigger))
             && collector(&found.context).is_some()
-            && match found.context {
-                Context::Qualified { after_record, .. } => !after_record,
-                Context::IncludeFiles => is_include(request.path),
-                // The types come from the text and the class listing.
-                Context::Types(_) => false,
-                _ => true,
-            }
+            // A window after an include needs the expanded text to say
+            // whether the reference ends a statement, whatever the context.
+            && (found.after_include
+                || match found.context {
+                    Context::Qualified { after_record, .. } => !after_record,
+                    Context::IncludeFiles => is_include(request.path),
+                    // The types come from the text and the class listing.
+                    Context::Types(_) => false,
+                    _ => true,
+                })
     })
 }
 
@@ -503,7 +508,7 @@ impl Engine<'_, '_, '_, '_> {
     /// The candidates of the context, and whether the list is incomplete.
     /// `None` when the context has no answer.
     fn collect(&self) -> Option<(Vec<Candidate>, bool)> {
-        if self.found.reaches_start && !self.window_may_start_here() {
+        if (self.found.reaches_start || self.found.after_include) && !self.window_may_start_here() {
             return None;
         }
         collector(&self.found.context)?(self, &self.found.context)
@@ -514,7 +519,14 @@ impl Engine<'_, '_, '_, '_> {
     /// the statement can have begun in the includer: in a selected root, the
     /// window starts here only when the expanded text before the include ends
     /// a statement; an include analysed alone cannot tell.
+    ///
+    /// A window that starts after an include reference needs the same
+    /// evidence at that reference: the reference is a boundary only when its
+    /// expanded text ends a statement.
     fn window_may_start_here(&self) -> bool {
+        if self.found.after_include {
+            return self.include_ends_statement();
+        }
         let Some((base, mapped)) = self.based() else {
             return !is_include(self.request.path);
         };
@@ -537,6 +549,28 @@ impl Engine<'_, '_, '_, '_> {
                     .map(|at| before[at]);
                 matches!(end, None | Some(b'.' | b':'))
             })
+    }
+
+    /// Whether the include reference before the window ended a statement in
+    /// the expanded text. The last code byte before the window is a `.` or a
+    /// `:`, or the window starts the expansion. Comments and whitespace are
+    /// skipped, and a string is one code token, so a period or colon inside
+    /// one is not read as a statement end. Without a base the expansion is
+    /// not known.
+    fn include_ends_statement(&self) -> bool {
+        let Some((base, mapped)) = self.based() else {
+            return false;
+        };
+        if mapped.window_places.is_empty() {
+            return false;
+        }
+        let text = base.navigation.expanded.text.as_bytes();
+        mapped.window_places.iter().all(|start| {
+            matches!(
+                last_code_byte(text, *start as usize),
+                None | Some(b'.' | b':')
+            )
+        })
     }
 
     /// The base and the cursor in it: both are needed by every collector
@@ -765,6 +799,130 @@ impl Engine<'_, '_, '_, '_> {
     }
 }
 
+/// The last code byte before `end`: whitespace and comments are skipped. A
+/// string is one code token, so a `.` or `:` inside it is not read as a
+/// statement end.
+fn last_code_byte(bytes: &[u8], end: usize) -> Option<u8> {
+    let end = end.min(bytes.len());
+    let mut last = None;
+    let mut i = 0;
+    while i < end {
+        match bytes[i] {
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i = skip_block_comment(bytes, i, end);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                i += 2;
+                while i < end && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' | b'\'' => {
+                i = skip_string(bytes, i, end);
+                last = Some(b'"');
+            }
+            b'~' => i += 1,
+            byte if byte.is_ascii_whitespace() => i += 1,
+            byte => {
+                last = Some(byte);
+                i += 1;
+            }
+        }
+    }
+    last
+}
+
+/// The end of the block comment that starts at `start`, nested comments
+/// included. An unclosed comment ends at `end`.
+fn skip_block_comment(bytes: &[u8], start: usize, end: usize) -> usize {
+    let mut depth = 1usize;
+    let mut i = start + 2;
+    while i < end {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            depth += 1;
+            i += 2;
+        } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+/// The end of the string that starts at `start`, with its translation or
+/// width suffix. The escape rules are the lexer's: `~` escapes the next
+/// character, a doubled quote is one quote, and a backslash escapes a quote
+/// in the legacy cases the lexer accepts.
+fn skip_string(bytes: &[u8], start: usize, end: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    let mut prev_was_backslash = false;
+    while i < end {
+        match bytes[i] {
+            b'~' => {
+                i = (i + 2).min(end);
+                prev_was_backslash = false;
+            }
+            b'\\' => {
+                let next = bytes.get(i + 1).copied();
+                let is_quote = matches!(next, Some(b'"' | b'\''));
+                if !prev_was_backslash && is_quote && quote_is_escape_lookalike(bytes, i + 1) {
+                    i += 2;
+                    prev_was_backslash = false;
+                } else {
+                    prev_was_backslash = true;
+                    i += 1;
+                }
+            }
+            byte if byte == quote => {
+                if bytes.get(i + 1) == Some(&quote) {
+                    i += 2;
+                    prev_was_backslash = false;
+                    continue;
+                }
+                if bytes.get(i + 1) == Some(&b'~') && bytes.get(i + 2) == Some(&quote) {
+                    i += 3;
+                    prev_was_backslash = false;
+                    continue;
+                }
+                i += 1;
+                if bytes.get(i) == Some(&b':') {
+                    match bytes.get(i + 1).copied() {
+                        Some(b) if b.is_ascii_alphabetic() || b.is_ascii_digit() => {
+                            i += 2;
+                            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                                i += 1;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return i;
+            }
+            _ => {
+                prev_was_backslash = false;
+                i += 1;
+            }
+        }
+    }
+    i
+}
+
+/// Whether the quote at `at` is a legacy backslash-escaped quote and not the
+/// end of the string: the lexer treats it as escaped unless a terminator
+/// follows it.
+fn quote_is_escape_lookalike(bytes: &[u8], at: usize) -> bool {
+    !matches!(
+        bytes.get(at + 1),
+        None | Some(b')' | b',' | b'.' | b'+' | b';' | b':' | b'=' | b' ' | b'\t' | b'\r' | b'\n')
+    )
+}
+
 /// The last part of a path: after its last `/` or `\`, without a `/` at its
 /// end.
 fn last_part(path: &str) -> &str {
@@ -779,4 +937,84 @@ fn is_include(path: &Path) -> bool {
 fn is_class_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cls"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_code_byte;
+    use oxabl_lexer::Kind;
+
+    /// Whether the lexer sees the text before the end as a statement end:
+    /// the last token that is not a comment is a `.` or `:`, or there is none.
+    fn lexes_to_boundary(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let mut last = None;
+        for token in oxabl_lexer::Lexer::new(text) {
+            match token.kind {
+                Kind::Eof | Kind::Comment => {}
+                Kind::StringLiteral => last = Some(b'"'),
+                Kind::Invalid => {
+                    let raw = &bytes[token.start as usize..token.end as usize];
+                    if !raw.starts_with(b"/*") {
+                        last = Some(b'"');
+                    }
+                }
+                _ => last = Some(bytes[token.end as usize - 1]),
+            }
+        }
+        matches!(last, None | Some(b'.' | b':'))
+    }
+
+    #[test]
+    fn the_last_code_byte_agrees_with_the_lexer() {
+        let alphabet = b"a .:/-*\"'\n";
+        let mut text = Vec::new();
+        for len in 0..=4usize {
+            let count = alphabet.len().pow(len as u32);
+            for mut n in 0..count {
+                text.clear();
+                for _ in 0..len {
+                    text.push(alphabet[n % alphabet.len()]);
+                    n /= alphabet.len();
+                }
+                let text = std::str::from_utf8(&text).expect("ASCII");
+                let scanned = matches!(
+                    last_code_byte(text.as_bytes(), text.len()),
+                    None | Some(b'.' | b':')
+                );
+                assert_eq!(scanned, lexes_to_boundary(text), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_code_byte_skips_whitespace_comments_and_strings() {
+        let cases: &[(&str, Option<u8>)] = &[
+            ("", None),
+            (" \n\t", None),
+            (".", Some(b'.')),
+            ("~", None),
+            ("~.", Some(b'.')),
+            ("~/*", None),
+            ("/* comment */ .", Some(b'.')),
+            ("// comment\n:", Some(b':')),
+            ("/* outer /* inner */ still outer */ .", Some(b'.')),
+            ("/* unclosed .", None),
+            ("\"a.b\" .", Some(b'.')),
+            ("\"a.b\"", Some(b'"')),
+            ("\"a.b.", Some(b'"')),
+            ("\"a\":U", Some(b'"')),
+            ("\"a\":10 .", Some(b'.')),
+            ("'a''b'.", Some(b'.')),
+            ("x = \"a~\"b\".", Some(b'.')),
+            ("x = \"a~\"b.\"", Some(b'"')),
+        ];
+        for (text, want) in cases {
+            assert_eq!(
+                last_code_byte(text.as_bytes(), text.len()),
+                *want,
+                "{text:?}"
+            );
+        }
+    }
 }

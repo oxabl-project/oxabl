@@ -73,8 +73,9 @@ fn acquire_by(
     }
 }
 
-/// Stops the holder of the workspace lock once, when it marked itself as a
-/// build that yields and its process is one: a reused pid is left alone.
+/// Stops the holder of the workspace lock once, when the caller does not
+/// yield, the holder marked itself as a build that yields and its process is
+/// one: a reused pid is left alone.
 /// Returns the longest the caller waits for the lock to go free.
 fn stop_yielding_holder(
     state_dir: &std::path::Path,
@@ -136,12 +137,23 @@ pub fn prepare(
     let layout = OutputLayout::lower(&workspace.config, &settings.root)?;
     let grace = workspace.config.build.workers.cancel_grace.0;
     let mut stopped = false;
+    let yield_to_newer = request.yield_to_newer;
+    // A build that yields does not stop another build that yields: two editors
+    // on one root would stop each other in turn. It waits for the lock when
+    // `--wait-lock` is set, and exits with 3 without it.
+    let mut stop_holder = |_: &LockOutcome| {
+        if yield_to_newer {
+            None
+        } else {
+            stop_yielding_holder(&settings.state_dir, grace, &mut stopped)
+        }
+    };
     let workspace_lock = acquire_by(
-        || try_acquire_marked(&settings.state_dir, request.yield_to_newer),
+        || try_acquire_marked(&settings.state_dir, yield_to_newer),
         &format!("{}/build.lock", settings.state_dir.display()),
         request.wait_lock,
         &request.cancel,
-        &mut |_| stop_yielding_holder(&settings.state_dir, grace, &mut stopped),
+        &mut stop_holder,
     )?;
     ownership::claim(&settings.root, &layout.directories())?;
     // The stopped build frees its locks one after the other: the output lock

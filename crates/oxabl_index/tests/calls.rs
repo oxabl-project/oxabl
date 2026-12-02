@@ -255,6 +255,7 @@ fn dynamic_calls_are_read_by_kind() {
     // A reflection call, by any method that gives a class or a member.
     for call in [
         "o = Progress.Lang.Class:GetClass(\"a.B\"):New().\n",
+        "c = Progress.Lang.Class:GetClass(cName).\n",
         "o:GetClass():Invoke(o, \"Go\").\n",
         "m = c:GetMethod(\"Go\").\n",
         "m = c:GETPROPERTY(\"Total\").\n",
@@ -262,6 +263,26 @@ fn dynamic_calls_are_read_by_kind() {
         let found = dynamic(call);
         assert!(found.reflection, "{call}");
         assert!(!found.dynamic_new && !found.run_value, "{call}");
+    }
+    // `GetClass` gives a class and reaches no member by name.
+    let class_only = dynamic("c = Progress.Lang.Class:GetClass(cName).\n");
+    assert!(!class_only.member_reflection, "{class_only:?}");
+    // Each call that reaches a member by a computed name, or lists them.
+    for call in [
+        "o:GetClass():Invoke(o, cName).\n",
+        "m = c:GetMethod(cName).\n",
+        "a = c:GetMethods().\n",
+        "p = c:GetProperty(cName).\n",
+        "a = c:GetProperties().\n",
+        "e = c:GetEvent(cName).\n",
+        "a = c:GetEvents().\n",
+        "v = c:GetVariable(cName).\n",
+        "a = c:GetVariables().\n",
+        "x = c:GetPropertyValue(o, cName).\n",
+        "c:SetPropertyValue(o, cName, 1).\n",
+    ] {
+        let found = dynamic(call);
+        assert!(found.member_reflection && found.reflection, "{call}");
     }
     // The string form of a class event's Subscribe names a method.
     let named = dynamic(
@@ -277,6 +298,15 @@ fn dynamic_calls_are_read_by_kind() {
         sym.subscribed.is_empty() && !sym.subscribed_computed,
         "{sym:?}"
     );
+    // A class event's Subscribe takes at most two arguments: a call with
+    // three is a method of another class that has the name.
+    let method = dynamic("o:Unsubscribe(cCompany, cUser, ROWID(prospect)).\n");
+    assert!(
+        method.subscribed.is_empty() && !method.subscribed_computed,
+        "{method:?}"
+    );
+    let two = dynamic("o:Unsubscribe(cCompany, ROWID(prospect)).\n");
+    assert!(two.subscribed_computed, "{two:?}");
 
     // A method of another name is no reflection.
     let other = dynamic("x = o:GetName().\nGetClass = 1.\n");

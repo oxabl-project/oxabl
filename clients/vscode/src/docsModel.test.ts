@@ -6,7 +6,6 @@ import {
   chooseVersion,
   flattenToc,
   isPageName,
-  messageNumberOf,
   nearestVersions,
   pageRefOf,
   parseProversion,
@@ -108,15 +107,5 @@ describe("a table of contents", () => {
       deep = [{ title: "t", childEntries: deep }];
     }
     expect(() => parseToc(deep)).toThrow(DocsError);
-  });
-});
-
-describe("a message number", () => {
-  it("is read from a number, a parenthesised number and the end of a line", () => {
-    expect(messageNumberOf("12886")).toBe(12886);
-    expect(messageNumberOf("(12886)")).toBe(12886);
-    expect(messageNumberOf("Cannot find it (293)")).toBe(293);
-    expect(messageNumberOf("no number")).toBeUndefined();
-    expect(messageNumberOf("1234567")).toBeUndefined();
   });
 });

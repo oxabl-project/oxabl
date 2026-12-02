@@ -79,6 +79,11 @@ fn no_include(_span: VirtualSpan) -> Option<Span> {
     None
 }
 
+/// The unmodelled-site mapping for an unpreprocessed buffer: no file is named.
+fn no_unmodelled_site(_span: VirtualSpan) -> Option<(PathBuf, u32, u32)> {
+    None
+}
+
 fn inputs<'a>(
     semantic: &'a Semantic,
     schema: &'a Schema,
@@ -99,6 +104,7 @@ fn inputs<'a>(
         preprocessor_loss: false,
         resolve_span: &identity,
         include_site: &no_include,
+        resolve_unmodelled_site: &no_unmodelled_site,
     }
 }
 
@@ -507,6 +513,39 @@ fn an_edge_set_built_from_nothing_is_complete() {
     let semantic = analyse("MESSAGE \"hi\".", &schema, &NullIndex);
     let edges = build_edge_set(&inputs(&semantic, &schema, &[], &[], &[]));
     assert!(edges.completeness().is_complete());
+}
+
+#[test]
+fn unmodelled_sites_are_sorted_deduplicated_and_capped() {
+    let schema = Schema::empty();
+    let source = "UNDERLINE orders.nothere:two().\n".repeat(12);
+    let fs = InMemoryFileSystem::new();
+    let paths = dirs(&["/proj"]);
+    let index = BatchIndex::new(&fs, &paths);
+    let semantic = analyse(&source, &schema, &index);
+    let resolve = |span: VirtualSpan| Some((PathBuf::from("/proj/main.p"), span.start + 1, 1u32));
+    let edges = build_edge_set(&EdgeInputs {
+        resolve_unmodelled_site: &resolve,
+        ..inputs(&semantic, &schema, &[], &[], &[])
+    });
+
+    assert_eq!(
+        edges.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
+    let sites = edges.unmodelled_sites();
+    assert_eq!(sites.len(), oxabl_index::MAX_UNMODELLED_SITES, "{sites:?}");
+    let lines: Vec<u32> = sites.iter().map(|site| site.line).collect();
+    let mut sorted = lines.clone();
+    sorted.sort_unstable();
+    assert_eq!(lines, sorted);
+
+    let same = |_: VirtualSpan| Some((PathBuf::from("/proj/main.p"), 1, 1));
+    let deduplicated = build_edge_set(&EdgeInputs {
+        resolve_unmodelled_site: &same,
+        ..inputs(&semantic, &schema, &[], &[], &[])
+    });
+    assert_eq!(deduplicated.unmodelled_sites().len(), 1);
 }
 
 #[test]

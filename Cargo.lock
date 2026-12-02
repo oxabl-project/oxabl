@@ -2644,7 +2644,6 @@ version = "0.10.0"
 dependencies = [
  "blake3",
  "encoding_rs",
- "glob",
  "oxabl_common",
  "oxabl_effects",
  "oxabl_index",
@@ -3016,6 +3015,7 @@ name = "oxabl_workspace"
 version = "4.0.0"
 dependencies = [
  "encoding_rs",
+ "glob",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_style",
