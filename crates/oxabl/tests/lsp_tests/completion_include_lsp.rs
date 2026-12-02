@@ -11,7 +11,7 @@ use crate::completion;
 
 use std::path::Path;
 
-use completion::{Case, Files, VARIABLE, Ws};
+use completion::{Case, Files, KEYWORD, SNIPPET, STRUCT, VARIABLE, Ws};
 use serde_json::json;
 use session::file_uri;
 
@@ -129,4 +129,124 @@ fn an_include_that_starts_inside_a_statement_gives_no_list() {
     let root = ws.canonical("mid.p");
     select(&mut ws, "inc/where.i", Some(&root));
     ws.complete_at("inc/where.i", cursor, None).assert_null();
+}
+
+/// I6.
+#[test]
+fn a_statement_start_below_a_comment_include_offers_keywords_and_snippets() {
+    for comment in ["/* a comment */\n", "// a comment\n"] {
+        let mut ws = Files::config_a(Case::Upper).file("test.i", comment).start();
+        let answer = ws.complete(
+            "main.p",
+            "DEFINE VARIABLE i AS INTEGER NO-UNDO.\n{test.i}\nfo|\nMESSAGE i.",
+        );
+        let list = answer.list();
+        list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+        list.contains(SNIPPET, &["foreach"]);
+    }
+}
+
+/// I7.
+#[test]
+fn a_comment_include_at_the_start_of_the_file_is_a_statement_start() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "/* a comment */")
+        .start();
+    let answer = ws.complete("main.p", "{test.i}\nfo|");
+    let list = answer.list();
+    list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+    list.contains(SNIPPET, &["foreach"]);
+}
+
+/// I8.
+#[test]
+fn a_statement_start_below_a_statement_include_offers_keywords_and_snippets() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "MESSAGE \"hi\".\n")
+        .start();
+    let answer = ws.complete(
+        "main.p",
+        "DEFINE VARIABLE i AS INTEGER NO-UNDO.\n{test.i}\nfo|\nMESSAGE i.",
+    );
+    let list = answer.list();
+    list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+    list.contains(SNIPPET, &["foreach"]);
+}
+
+/// I9.
+#[test]
+fn a_declaration_of_the_include_is_offered_at_the_statement_start_below_it() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "DEFINE VARIABLE from_inc AS INTEGER NO-UNDO.\n")
+        .start();
+    let answer = ws.complete("main.p", "{test.i}\nfo|");
+    let list = answer.list();
+    list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+    list.contains(SNIPPET, &["foreach"]);
+    list.contains(VARIABLE, &["from_inc"]);
+}
+
+/// I10.
+#[test]
+fn an_include_with_arguments_is_a_statement_boundary_when_it_ends_one() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "MESSAGE \"hi\".\n")
+        .start();
+    let answer = ws.complete("main.p", "{test.i \"-inc\"}\nfo|");
+    let list = answer.list();
+    list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+    list.contains(SNIPPET, &["foreach"]);
+}
+
+/// I11.
+#[test]
+fn a_cursor_right_after_the_include_at_the_end_of_the_file_is_a_statement_start() {
+    for include in ["/* a comment */", ""] {
+        let mut ws = Files::config_a(Case::Upper).file("test.i", include).start();
+        let answer = ws.complete("main.p", "DEFINE VARIABLE i AS INTEGER NO-UNDO.\n{test.i}|");
+        let list = answer.list();
+        list.contains(KEYWORD, &["FOR", "FUNCTION"]);
+        list.contains(SNIPPET, &["foreach"]);
+        list.contains(VARIABLE, &["i"]);
+    }
+}
+
+/// I12.
+#[test]
+fn an_include_that_does_not_end_a_statement_gives_no_statement_start() {
+    for fragment in ["FIND ", "ASSIGN x = "] {
+        let mut ws = Files::config_a(Case::Upper)
+            .file("test.i", fragment)
+            .start();
+        ws.complete("main.p", "{test.i}\nfo|").assert_null();
+    }
+}
+
+/// I13.
+#[test]
+fn an_inline_include_is_no_statement_start() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "Customer")
+        .start();
+    ws.complete("main.p", "FIND {test.i} |").assert_null();
+}
+
+/// I14.
+#[test]
+fn a_type_position_below_an_include_reads_the_window_after_it() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "/* a comment */\n")
+        .start();
+    let answer = ws.complete("main.p", "{test.i}\nDEFINE VARIABLE x AS |");
+    answer.list().contains(KEYWORD, &["INTEGER", "CHARACTER"]);
+}
+
+/// I15.
+#[test]
+fn a_record_position_below_an_include_reads_the_window_after_it() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("test.i", "/* a comment */\n")
+        .start();
+    let answer = ws.complete("main.p", "{test.i}\nFIND FIRST |");
+    answer.list().contains(STRUCT, &["Customer", "Order"]);
 }
