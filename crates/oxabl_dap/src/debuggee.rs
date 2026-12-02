@@ -484,9 +484,32 @@ fn lock_unused(file: &File, path: &Path) -> io::Result<bool> {
     Ok(held.dev() == named.dev() && held.ino() == named.ino())
 }
 
+// Windows has no advisory lock: a locked range of a file cannot be read by another process, and
+// the AVM has to read the wrapper. A session of a named wrapper path holds a lock on a file next to
+// it instead (see `hold_wrapper_path`), so an old wrapper that this function sees is not in use.
 #[cfg(not(unix))]
 fn lock_unused(_file: &File, _path: &Path) -> io::Result<bool> {
     Ok(true)
+}
+
+// What a session holds so that no other session of this adapter uses its wrapper path: the wrapper
+// file itself on Unix, locked with `flock` (it is advisory, so the AVM reads the file all the
+// same), and on Windows a file next to a named wrapper, which goes with the session.
+#[derive(Debug)]
+struct WrapperLock {
+    _file: File,
+    #[cfg(windows)]
+    beside: PathBuf,
+}
+
+#[cfg(windows)]
+impl Drop for WrapperLock {
+    fn drop(&mut self) {
+        // The file goes while the lock is held, so no session finds it unlocked and leaves it.
+        if std::fs::remove_file(&self.beside).is_err() {
+            // Gone already.
+        }
+    }
 }
 
 // Locks the wrapper file that this session just made. The lock is held until the session ends.
@@ -496,9 +519,55 @@ fn lock_own(file: &File) -> io::Result<()> {
         .map_err(io::Error::from)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn lock_own(_file: &File) -> io::Result<()> {
     Ok(())
+}
+
+// On Unix the lock is on the wrapper file, which `lock_own` takes.
+#[cfg(unix)]
+fn hold_wrapper_path(_wrapper: &Path) -> io::Result<Option<WrapperLock>> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn held_by(file: File, _beside: Option<WrapperLock>) -> Option<WrapperLock> {
+    Some(WrapperLock { _file: file })
+}
+
+#[cfg(windows)]
+fn held_by(_file: File, beside: Option<WrapperLock>) -> Option<WrapperLock> {
+    beside
+}
+
+// Takes the lock on the file next to the wrapper path of a launch that names one. A session that
+// runs has it, so a second launch is refused, and the lock goes with the process of the adapter,
+// also when it is killed. A private directory made for the launch needs none.
+#[cfg(windows)]
+fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
+    let mut name = wrapper.as_os_str().to_owned();
+    name.push(".lock");
+    let beside = PathBuf::from(name);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&beside)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(WrapperLock {
+            _file: file,
+            beside,
+        })),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "wrapperPath {} is the wrapper of another debug session that is running: give each session its own wrapperPath, or none",
+                wrapper.display()
+            ),
+        )),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 // Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
@@ -548,13 +617,16 @@ fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
 
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
 // wrapper: it is removed first, so the write never follows a link. The directory of such a path
-// must be one that only the user can write.
-fn write_wrapper(plan: &Plan) -> io::Result<File> {
+// must be one that only the user can write. The result is what the session holds so that no other
+// session uses the path (`None` for a private directory that the plan made, on Windows).
+fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
+    let mut lock = None;
     if plan.wrapper_dir_made.is_none() {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
             check_wrapper_directory(directory)?;
         }
+        lock = hold_wrapper_path(&plan.wrapper_file)?;
         remove_old_wrapper(&plan.wrapper_file)?;
     }
     let mut file = OpenOptions::new()
@@ -565,7 +637,7 @@ fn write_wrapper(plan: &Plan) -> io::Result<File> {
     // a file that is not a wrapper yet, and leaves it.
     lock_own(&file)?;
     file.write_all(WRAPPER_SOURCE.as_bytes())?;
-    Ok(file)
+    Ok(held_by(file, lock))
 }
 
 /// What a try to end the AVM can say.
@@ -588,7 +660,7 @@ pub struct Debuggee {
     terminate_command: Option<Vec<String>>,
     // The lock on the wrapper file, held until the session ends: no other session of this
     // adapter removes or replaces a wrapper that is in use.
-    wrapper_lock: Option<File>,
+    wrapper_lock: Option<WrapperLock>,
     // The claim on the debug port.
     port_reservation: Option<Arc<PortReservation>>,
 }
@@ -652,7 +724,7 @@ fn start_process(
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
         avm_pid: None,
         terminate_command: plan.terminate_command.clone(),
-        wrapper_lock: Some(wrapper_lock),
+        wrapper_lock,
         port_reservation: plan.port_reservation.clone(),
     };
     Ok((debuggee, stdin))
@@ -792,6 +864,8 @@ impl Debuggee {
         if std::fs::remove_file(&self.wrapper_file).is_err() {
             // Not written, or removed already.
         }
+        // The path is free for another session as soon as the wrapper is gone.
+        self.wrapper_lock = None;
         if let Some(directory) = self.wrapper_dir_made.take() {
             if std::fs::remove_dir(&directory).is_err() {
                 // Not empty or gone: it is a temporary directory.
@@ -1355,13 +1429,12 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_wrapper_that_another_session_uses_is_not_replaced_and_is_free_when_that_session_ends() {
         let directory = scratch("lock");
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1388,7 +1461,6 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_old_wrapper_that_no_session_uses_is_replaced_though_it_was_locked_once() {
         // The lock of a session that ended is gone with its descriptor, whatever way it ended: a
@@ -1397,7 +1469,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1415,7 +1487,6 @@ mod tests {
         arguments
     }
 
-    #[cfg(unix)]
     #[test]
     fn two_plans_that_name_the_same_port_cannot_both_claim_it_and_a_free_port_is_never_given_twice()
     {
@@ -1456,12 +1527,10 @@ mod tests {
         assert!(warning.contains("Another program listens"), "{warning}");
         assert!(warning.contains(&taken.to_string()), "{warning}");
         // The claim is kept: another session cannot take the port while this one holds it.
-        if cfg!(unix) {
-            let mut other = plan(&local_launch(taken)).unwrap();
-            let error = other.claim_named_port().unwrap_err();
-            assert!(error.contains("another debug session"), "{error}");
-            other.discard();
-        }
+        let mut other = plan(&local_launch(taken)).unwrap();
+        let error = other.claim_named_port().unwrap_err();
+        assert!(error.contains("another debug session"), "{error}");
+        other.discard();
         busy.discard();
 
         // A free port gives no warning.
