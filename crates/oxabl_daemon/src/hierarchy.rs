@@ -1105,11 +1105,20 @@ fn class_files_of(
     match graph {
         Ok(Ok(graph)) => {
             gaps.extend(graph.gaps.into_iter().map(Gap::of_referent));
-            let unanalysed = graph.graph.unanalysed().len();
-            if unanalysed > 0 {
+            let mut unanalysed: Vec<&std::path::PathBuf> = graph
+                .graph
+                .unanalysed()
+                .iter()
+                .filter(|entry| is_class_file(&entry.file))
+                .map(|entry| &entry.file)
+                .collect();
+            unanalysed.sort();
+            if let Some(first) = unanalysed.first() {
+                let count = unanalysed.len();
                 gaps.push(Gap::standing(format!(
-                    "{unanalysed} file(s) of the workspace could not be analysed: each can \
-                     hold a subtype"
+                    "{count} class file(s) of the workspace could not be analysed, such as {}: \
+                     each can hold a subtype",
+                    first.display()
                 )));
             }
             count = class_list(host, session_root, &graph.graph).count;

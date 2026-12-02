@@ -814,6 +814,117 @@ fn a_method_is_renamed_with_its_overrides_in_every_class_and_each_call() {
 }
 
 #[test]
+fn an_unanalysed_procedure_is_no_subtype_gap_for_a_member_rename() {
+    let ws = classes();
+    // A procedure cannot declare a class or a subtype. Its failure to parse or
+    // read must not be counted as a class file that can hold one.
+    std::fs::write(
+        ws.path("broken.p"),
+        synthetic_encrypted_bytes(0x1234_5678_9abc_def0),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let message = refused(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    // A public method can be called from any file, so the references search
+    // stays fail-closed on the unreadable procedure.
+    assert!(message.contains("could not be analysed"), "{message}");
+    assert!(message.contains("broken.p"), "{message}");
+    // But a procedure can hold no subtype, so the class-file gap is absent.
+    assert!(!message.contains("class file(s)"), "{message}");
+    assert!(!message.contains("each can hold a subtype"), "{message}");
+}
+
+#[test]
+fn a_hierarchy_subtypes_query_ignores_an_unanalysed_procedure() {
+    let ws = classes();
+    std::fs::write(
+        ws.path("broken.p"),
+        synthetic_encrypted_bytes(0x1234_5678_9abc_def0),
+    )
+    .unwrap();
+    let base = ws.path("app/Base.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&base, BASE);
+    let prepared = session.request(
+        "textDocument/prepareTypeHierarchy",
+        position(&base, BASE, "Base:", 0),
+    );
+    let item = prepared["result"][0].clone();
+    assert!(
+        item["name"]
+            .as_str()
+            .is_some_and(|name| name.contains("Base")),
+        "{prepared}"
+    );
+    let answer = session.request("typeHierarchy/subtypes", json!({ "item": item }));
+    let items = answer["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        items
+            .iter()
+            .any(|item| item["name"] == json!("app.Derived")),
+        "{answer}"
+    );
+    assert!(
+        !answer.to_string().contains("each can hold a subtype"),
+        "{answer}"
+    );
+}
+
+const EXCLUDED_TEMPLATES: &str = "[workspace]\nname = \"rename\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\nexclude = [\"**/templates\"]\n";
+
+fn workspace_with_templates(config: &str) -> Workspace {
+    Workspace::configured(
+        config,
+        &[
+            ("app/Base.cls", BASE),
+            ("app/Derived.cls", DERIVED),
+            ("app/IRunner.cls", RUNNER),
+            ("app/Impl.cls", IMPL),
+            ("app/OtherImpl.cls", OTHER_IMPL),
+            ("caller.p", CALLER),
+        ],
+    )
+}
+
+#[test]
+fn an_excluded_unreadable_class_file_does_not_block_a_public_method_rename() {
+    let ws = workspace_with_templates(EXCLUDED_TEMPLATES);
+    std::fs::create_dir_all(ws.path("templates")).unwrap();
+    std::fs::write(
+        ws.path("templates/Broken.cls"),
+        synthetic_encrypted_bytes(0x0fed_cba9_8765_4321),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let files = renamed(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    assert!(files[&ws.path("app/Base.cls")].contains("METHOD PUBLIC VOID Go():"));
+}
+
+#[test]
+fn an_unreadable_class_file_blocks_a_public_method_rename_and_is_named() {
+    let ws = workspace_with_templates(CONFIG);
+    std::fs::create_dir_all(ws.path("templates")).unwrap();
+    std::fs::write(
+        ws.path("templates/Broken.cls"),
+        synthetic_encrypted_bytes(0x0fed_cba9_8765_4321),
+    )
+    .unwrap();
+    let caller = ws.path("caller.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&caller, CALLER);
+    let message = refused(&mut session, &caller, CALLER, "Run()", 0, "Go");
+    assert!(message.contains("class file(s)"), "{message}");
+    assert!(message.contains("templates/Broken.cls"), "{message}");
+}
+
+#[test]
 fn a_method_that_implements_an_interface_is_renamed_in_each_implementation() {
     let ws = classes();
     let caller = ws.path("caller.p");

@@ -122,6 +122,31 @@ fn check_exits_0_when_the_only_diagnostic_is_a_coverage_warning() {
 }
 
 #[test]
+fn check_walks_past_a_directory_the_sources_exclude() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("oxabl.toml"),
+        "[workspace]\nname = \"exclude\"\n\
+         [workspace.sources]\ndirectories = [\"src\"]\n\
+         exclude = [\"**/templates\"]\n",
+    );
+    write(&root.join("src/good.p"), CLEAN);
+    write(&root.join("src/templates/Bad.p"), UNPARSEABLE);
+
+    assert_eq!(code(&[s("check"), root.as_os_str()]), Some(0));
+
+    // The same tree without the pattern does check the template, and its parse
+    // error is the failure: the control that makes the first answer a result.
+    write(
+        &root.join("oxabl.toml"),
+        "[workspace]\nname = \"exclude\"\n\
+         [workspace.sources]\ndirectories = [\"src\"]\n",
+    );
+    assert_eq!(code(&[s("check"), root.as_os_str()]), Some(1));
+}
+
+#[test]
 fn check_exits_2_on_a_nonexistent_path() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("nope.p");

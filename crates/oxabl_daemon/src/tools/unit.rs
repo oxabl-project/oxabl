@@ -80,7 +80,12 @@ impl<'h> Unit<'h> {
         Ok(Unit {
             host,
             root: root.to_path_buf(),
-            classes: WalkedCatalog::shared(Arc::clone(&config.fs)).cancelled_by(cancel),
+            classes: WalkedCatalog::shared(Arc::clone(&config.fs))
+                .with_excludes(
+                    config.pipeline.config_root.clone(),
+                    config.pipeline.source_excludes.clone(),
+                )
+                .cancelled_by(cancel),
             config,
             overlay,
             warnings,

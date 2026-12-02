@@ -5,7 +5,8 @@ use oxabl_common::FileSet;
 
 use crate::config::WorkspaceConfig;
 use crate::config::normalize_root_extensions;
-use crate::discovery::{is_root_file_in, walk_directory_in};
+use crate::discovery::{is_root_file_in, walk_directory_in_excluding};
+use crate::exclude::Excludes;
 use crate::file_system::{EncodedFileSystem, FileSystem, InMemoryFileSystem};
 
 /// Top-level handle combining configuration, file identity, and file I/O.
@@ -61,8 +62,12 @@ impl Workspace {
     pub fn in_memory(config: WorkspaceConfig, mem_fs: InMemoryFileSystem) -> Self {
         let mut file_set = FileSet::new();
         let roots = normalize_root_extensions(&config.workspace.sources.root_extensions);
+        let excludes = Excludes::new(&config.workspace.sources.exclude).unwrap_or_default();
+        let exclude_root = Path::new("/");
         for path in mem_fs.paths() {
-            if is_root_file_in(path, &roots.extensions) {
+            if is_root_file_in(path, &roots.extensions)
+                && !excludes.excludes_path(exclude_root, path)
+            {
                 file_set.insert(path.to_path_buf());
             }
         }
@@ -90,6 +95,7 @@ impl Workspace {
 fn discover_files(root: &Path, config: &WorkspaceConfig) -> FileSet {
     let mut file_set = FileSet::new();
     let roots = normalize_root_extensions(&config.workspace.sources.root_extensions);
+    let excludes = Excludes::new(&config.workspace.sources.exclude).unwrap_or_default();
 
     for dir in &config.workspace.sources.directories {
         let abs_dir = if dir.is_absolute() {
@@ -105,7 +111,7 @@ fn discover_files(root: &Path, config: &WorkspaceConfig) -> FileSet {
             continue;
         }
 
-        for path in walk_directory_in(&abs_dir, &roots.extensions) {
+        for path in walk_directory_in_excluding(&abs_dir, &roots.extensions, root, &excludes) {
             file_set.insert(path);
         }
     }
@@ -269,6 +275,35 @@ directories = ["src/", "procs/"]
         assert!(ws.file_set.id(&tmp.join("procs/LEGACY.V")).is_some());
 
         // Clean up
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn from_path_skips_sources_the_exclude_globs_name() {
+        let tmp = std::env::temp_dir().join("oxabl_workspace_test_exclude");
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::create_dir_all(tmp.join("src/templates")).unwrap();
+        std::fs::create_dir_all(tmp.join("src/app")).unwrap();
+        std::fs::write(tmp.join("src/app/main.p"), "").unwrap();
+        std::fs::write(tmp.join("src/templates/T.cls"), "").unwrap();
+        std::fs::write(
+            tmp.join("oxabl.toml"),
+            r#"
+[workspace]
+name = "exclude-test"
+
+[workspace.sources]
+directories = ["src"]
+exclude = ["**/templates"]
+"#,
+        )
+        .unwrap();
+
+        let ws = Workspace::from_path(&tmp).unwrap();
+        assert_eq!(ws.file_set.len(), 1);
+        assert!(ws.file_set.id(&tmp.join("src/app/main.p")).is_some());
+        assert!(ws.file_set.id(&tmp.join("src/templates/T.cls")).is_none());
+
         std::fs::remove_dir_all(&tmp).ok();
     }
 

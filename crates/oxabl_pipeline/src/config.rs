@@ -42,7 +42,7 @@ use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, FeaturesConfig, IncludeEntry, LintConfig, PreprocessorConfig,
+    EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig, PreprocessorConfig,
     SourceDecoding, WorkspaceConfig, default_root_extensions, default_run_extensions, dlc_sources,
     find_workspace_root, include_entry, normalize_root_extensions, normalize_run_extensions,
 };
@@ -100,6 +100,10 @@ pub enum ConfigWarning {
     /// group, or an override pattern that is not a valid glob. The entry is
     /// ignored and the rest of the table applies.
     Lint(String),
+
+    /// A `[workspace.sources].exclude` pattern that is not a glob. The pattern is
+    /// dropped and the rest of the list still applies.
+    SourceExclude(String),
 }
 
 impl std::fmt::Display for ConfigWarning {
@@ -117,6 +121,7 @@ impl std::fmt::Display for ConfigWarning {
                 "root_extensions: ignoring `{entry}`, which cannot be a root file extension"
             ),
             ConfigWarning::Lint(msg) => write!(f, "lint: {msg}"),
+            ConfigWarning::SourceExclude(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -212,6 +217,16 @@ pub struct PipelineConfig {
     /// dot (`[workspace.sources].root_extensions`). Default `p`, `w`, `cls`, `v`.
     pub root_extensions: Vec<String>,
 
+    /// The files and directories a workspace walk skips
+    /// (`[workspace.sources].exclude`), relative to
+    /// [`config_root`](Self::config_root). Empty when no `oxabl.toml` was found.
+    pub source_excludes: Excludes,
+
+    /// The directory that holds the `oxabl.toml` this configuration came from.
+    /// `None` when no config file was found. The patterns of
+    /// [`source_excludes`](Self::source_excludes) are relative to it.
+    pub config_root: Option<PathBuf>,
+
     /// Which features the project uses (`[workspace.features]`). Both on
     /// without an `oxabl.toml` (off for an editor, see
     /// [`resolve_for_editor`](Self::resolve_for_editor)), both off with one that
@@ -261,6 +276,8 @@ impl Default for PipelineConfig {
             case_insensitive_lookup: false,
             decoding: SourceDecoding::default(),
             root_extensions: default_root_extensions(),
+            source_excludes: Excludes::default(),
+            config_root: None,
             features: FeaturesConfig::default(),
             has_assemblies: false,
             has_unlisted_include_paths: false,
@@ -270,6 +287,13 @@ impl Default for PipelineConfig {
 }
 
 impl PipelineConfig {
+    /// The directory the `[workspace.sources].exclude` patterns are relative to.
+    /// `fallback` is the workspace root a caller walks, used when this
+    /// configuration came from no `oxabl.toml`.
+    pub fn exclude_root<'a>(&'a self, fallback: &'a Path) -> &'a Path {
+        self.config_root.as_deref().unwrap_or(fallback)
+    }
+
     /// The disk filesystem for this configuration: every file it reads is decoded
     /// as [`decoding`](Self::decoding).
     pub fn file_system(&self) -> EncodedFileSystem {
@@ -578,8 +602,11 @@ fn resolve_at(
         // No config anywhere above the anchor: overrides only, silently.
         None => {
             let inputs = collect_config_inputs(None, None, &[]);
-            let (config, warnings) =
+            let (mut config, warnings) =
                 derive(&WorkspaceConfig::defaults(), &start_dir, overrides, schema);
+            // There is no `oxabl.toml` whose directory the exclude patterns
+            // could be relative to.
+            config.config_root = None;
             Resolution {
                 config,
                 warnings,
@@ -731,6 +758,18 @@ fn derive(
             .map(ConfigWarning::RootExtension),
     );
     let root_extensions = root_extensions.extensions;
+    let mut exclude_warnings = Vec::new();
+    let source_excludes = Excludes::new_lenient(
+        "[workspace.sources].exclude",
+        &config.workspace.sources.exclude,
+        |message| exclude_warnings.push(message),
+    );
+    warnings.extend(
+        exclude_warnings
+            .into_iter()
+            .map(ConfigWarning::SourceExclude),
+    );
+    let config_root = Some(root.to_path_buf());
     let decoding = config.workspace.sources.decoding();
 
     let schema_path = match schema_loading {
@@ -756,6 +795,8 @@ fn derive(
                     case_insensitive_lookup: config.workspace.sources.case_insensitive_lookup,
                     decoding,
                     root_extensions,
+                    source_excludes,
+                    config_root,
                     features: config.workspace.features,
                     has_assemblies,
                     has_unlisted_include_paths,
@@ -793,6 +834,8 @@ fn derive(
             case_insensitive_lookup: config.workspace.sources.case_insensitive_lookup,
             decoding,
             root_extensions,
+            source_excludes,
+            config_root,
             features: config.workspace.features,
             has_assemblies,
             has_unlisted_include_paths,
@@ -2216,6 +2259,28 @@ mod tests {
         assert_eq!(
             PipelineConfig::default().root_extensions,
             ["p", "w", "cls", "v"]
+        );
+    }
+
+    #[test]
+    fn source_excludes_are_compiled_and_a_bad_pattern_warns() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("oxabl.toml"),
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\nexclude = [\"**/templates\", \"a/[\"]\n",
+        )
+        .unwrap();
+        let (config, warnings) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        assert_eq!(config.config_root.as_deref(), Some(root));
+        assert!(config.source_excludes.excludes("src/templates/T.cls"));
+        assert!(!config.source_excludes.excludes("src/app/T.cls"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            matches!(&warnings[0], ConfigWarning::SourceExclude(message)
+                if message.contains("[workspace.sources].exclude") && message.contains("a/[")),
+            "{warnings:?}"
         );
     }
 
