@@ -29,6 +29,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
+          bins: cargo-nextest@0.9.152
           save-registry: true
 
   musl:

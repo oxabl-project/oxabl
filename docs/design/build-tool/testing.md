@@ -28,15 +28,15 @@ Part of [the oxabl build PRD](../build-tool.md).
 | --- | --- |
 | Observed analysis (slice 1) | `crates/oxabl_pipeline/tests/integration/observations.rs` |
 | CLI build and plan | `crates/oxabl/tests/build_*.rs`, one file per behaviour group |
-| Golden key vectors | `crates/oxabl/tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
+| Golden key vectors | `crates/oxabl/tests/build_tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
 | Worker program: golden digest of the compile part, the alias, the driver lint | `crates/oxabl_build/tests/worker_program.rs` |
-| The startup program (`[build.workers].startup`): run once for each worker (also a replacement and a view worker) before the first compile, a failing program, its output, its PROPATH, the key | `crates/oxabl/tests/build_startup.rs` and `crates/oxabl_build/tests/worker_startup_frames.rs`; the real-AVM cases are in `crates/oxabl/tests/build_openedge/startup.rs` |
-| Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_compile_messages.rs` |
+| The startup program (`[build.workers].startup`): run once for each worker (also a replacement and a view worker) before the first compile, a failing program, its output, its PROPATH, the key | `crates/oxabl/tests/build_tests/build_startup.rs` and `crates/oxabl_build/tests/worker_startup_frames.rs`; the real-AVM cases are in `crates/oxabl/tests/build_openedge/startup.rs` |
+| Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_tests/build_compile_messages.rs` |
 | Remote cache | `crates/oxabl/tests/build_remote_*.rs` (only the package that owns the `oxabl` binary gets `CARGO_BIN_EXE_oxabl`) |
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
-| The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
-| R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
-| `oxabl run`: the command of a session from `[build.workers]` and `[run]`, the runtime PROPATH, the tools, a missing installation | `crates/oxabl/tests/build_run_cli.rs` (the fake AVM is the runtime) |
+| The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
+| R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
+| `oxabl run`: the command of a session from `[build.workers]` and `[run]`, the runtime PROPATH, the tools, a missing installation | `crates/oxabl/tests/build_tests/build_run_cli.rs` (the fake AVM is the runtime) |
 | Parity | `scripts/plan-parity.sh` |
 
 ## The fake AVM
@@ -489,7 +489,7 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 
 ### The observed closure
 
-`crates/oxabl/tests/build_observed.rs`, with a unit that starts with bytes the analysis
+`crates/oxabl/tests/build_tests/build_observed.rs`, with a unit that starts with bytes the analysis
 cannot parse (as an encrypted source looks to it) and that the fake compiles:
 
 - It compiles in the first build and is not cached; the plan then keys it with
@@ -521,7 +521,7 @@ cannot parse (as an encrypted source looks to it) and that the fake compiles:
 
 ### Encrypted source
 
-`crates/oxabl/tests/build_encrypted.rs`, with synthetic bytes that start with the encrypted
+`crates/oxabl/tests/build_tests/build_encrypted.rs`, with synthetic bytes that start with the encrypted
 header (`oxabl_workspace::looks_encrypted`) and with the fake AVM. `key/tree.rs` has unit tests
 of the scan, of the hash cache and of the check after a compile (it reads the bytes that the cache
 file vouched for).

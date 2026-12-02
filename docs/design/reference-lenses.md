@@ -281,7 +281,7 @@ support the refresh shows an old count and list until the file changes.
 
 ## Tests
 
-`crates/oxabl/tests/reference_lens_lsp.rs` runs the real `oxabl lsp` over
+`crates/oxabl/tests/lsp_tests/reference_lens_lsp.rs` runs the real `oxabl lsp` over
 stdio. It checks that every count equals the length of find references for
 the same symbol, and that the lens leaves out the declaration. It also checks
 the counts of a program, procedures, a class, an interface, a property and

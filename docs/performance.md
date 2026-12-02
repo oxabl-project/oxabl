@@ -360,7 +360,7 @@ and parsed once for its analysis and its format check (`RawUnit`,
 binary, base `edee92a0`: `check big.p` 586.5 M to 484.9 M (−17.3%); `check -j 1
 src` of the generated `ci` workspace 722.8 M to 714.6 M (−1.1%, about 30 of 300 roots
 expand to themselves); `check resources/lsp_bench.p -I resources` 44.22 M to
-44.18 M (a root with includes, unchanged). `crates/oxabl/tests/check_lex_parse_counts.rs`
+44.18 M (a root with includes, unchanged). `crates/oxabl/tests/cli_tests/check_lex_parse_counts.rs`
 guards the counts. A change that lexes such a root a second time shows in
 `check-big` of `scripts/bench/cli.sh` as `tokenize` going from 2 full calls to
 3.
@@ -453,7 +453,7 @@ The bench `load_files_cached:sp2k` of `crates/oxabl_schema` (in memory) is the
 decode of an entry: 134 µs, against 353 µs for `load_files:sp2k`, which parses.
 `parse_df:sp2k` went from 373 µs to 296 µs.
 
-The test `crates/oxabl/tests/schema_cache.rs` is the guard: a test build counts
+The test `crates/oxabl/tests/cli_tests/schema_cache.rs` is the guard: a test build counts
 the schema files that a run parses, and the second run of a command must parse
 none.
 
@@ -493,7 +493,7 @@ the facts of each listed file and keeps only a file that defines the name,
 so the answer does not change. `oxabl::pipeline::definitions_in` and
 `SharedProducers::producers_of` give this superset to a library caller.
 
-`crates/oxabl/tests/check_producer_scan.rs` runs `oxabl check` over a tree
+`crates/oxabl/tests/cli_tests/check_producer_scan.rs` runs `oxabl check` over a tree
 twice: with a file that asks for a producer, and with a file that does not.
 The difference in parses is the parses of the scan, and the test wants one
 for each file that needs it. A test build also counts the expansions of each
@@ -513,14 +513,14 @@ the work.
 
 | Count | Where | Printed when | Test |
 | --- | --- | --- | --- |
-| line tables built (`SourceMap::built`) | `oxabl_common`, feature `test-panics` | `OXABL_TEST_SOURCE_MAPS` is set | `crates/oxabl/tests/check_source_maps.rs` |
-| schema files parsed (`schema_file_parsed`) | `oxabl_common`, feature `test-panics` | `OXABL_TEST_SCHEMA_PARSES` is set | `crates/oxabl/tests/schema_cache.rs` |
-| calls of `parse_program` (`parse_count`) | `oxabl_parser`, feature `test-counters` | `OXABL_TEST_PARSES` is set | `crates/oxabl/tests/check_producer_prefilter.rs`, `check_producer_scan.rs` |
-| expansions of each file of the producer scan | `oxabl_common::test_tally`, feature `test-panics` | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/check_producer_scan.rs` |
-| spellings of a path in the include findings of a root (`display_path::spell_from`) | `oxabl_common::test_tally`, feature `test-panics` | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/check_include_spelling.rs` |
+| line tables built (`SourceMap::built`) | `oxabl_common`, feature `test-panics` | `OXABL_TEST_SOURCE_MAPS` is set | `crates/oxabl/tests/cli_tests/check_source_maps.rs` |
+| schema files parsed (`schema_file_parsed`) | `oxabl_common`, feature `test-panics` | `OXABL_TEST_SCHEMA_PARSES` is set | `crates/oxabl/tests/cli_tests/schema_cache.rs` |
+| calls of `parse_program` (`parse_count`) | `oxabl_parser`, feature `test-counters` | `OXABL_TEST_PARSES` is set | `crates/oxabl/tests/cli_tests/check_producer_prefilter.rs`, `check_producer_scan.rs` |
+| expansions of each file of the producer scan | `oxabl_common::test_tally`, feature `test-panics` | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/cli_tests/check_producer_scan.rs` |
+| spellings of a path in the include findings of a root (`display_path::spell_from`) | `oxabl_common::test_tally`, feature `test-panics` | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/cli_tests/check_include_spelling.rs` |
 | path resolutions of `canonical_path`, for the include findings of one root's unit (the daemon) and the labels of an include's diagnostics (the language server) | `oxabl_common::test_tally`, feature `test-panics` | the test calls `test_tally::within` | `crates/oxabl_daemon/tests/integration/context_canonical.rs`, `crates/oxabl_lsp/tests/integration/related_canonical.rs` |
-| sites that a references request resolves in the unit that asks (`references.site_keys`, for each unit) | `oxabl_common::test_tally`, feature `test-panics`; the daemon writes it after the request | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/references_lsp.rs` (`a_local_name_costs_no_resolution_of_class_calls`) |
-| files each workspace pass of the daemon analyses | `oxabl_daemon`, through `oxabl_common`'s feature `test-panics` | `OXABL_TEST_PASS_COUNTS` is set | `crates/oxabl/tests/incremental_pass_lsp.rs` |
+| sites that a references request resolves in the unit that asks (`references.site_keys`, for each unit) | `oxabl_common::test_tally`, feature `test-panics`; the daemon writes it after the request | `OXABL_TEST_TALLY` is set | `crates/oxabl/tests/lsp_tests/references_lsp.rs` (`a_local_name_costs_no_resolution_of_class_calls`) |
+| files each workspace pass of the daemon analyses | `oxabl_daemon`, through `oxabl_common`'s feature `test-panics` | `OXABL_TEST_PASS_COUNTS` is set | `crates/oxabl/tests/lsp_tests/incremental_pass_lsp.rs` |
 
 `oxabl check --include-findings` spells each include file once for each worker, not once for each chain step of each expansion of each finding: `IncludeFiles` in `crates/oxabl/src/main.rs` keeps the text and the two spellings (relative and absolute root) of a file with one hash of its path. The rows share the spelling (`Arc<str>`), and the run filters the borrowed findings of the root instead of copying them. `oxabl_daemon::db::compute_context_diagnostics` resolves each distinct path once (`IsInclude`), and the language server's `Placer` resolves each label file once.
 
@@ -644,7 +644,7 @@ not have it.
 The test-only feature `test-counters` of `oxabl_parser` counts the calls of
 `parse_program` and the bytes that their tokens cover. A test build of `oxabl`
 prints the bytes lexed and parsed when `OXABL_TEST_LEX_PARSE` is set
-(`crates/oxabl/tests/check_lex_parse_counts.rs`). As for the lexer, Cargo
+(`crates/oxabl/tests/cli_tests/check_lex_parse_counts.rs`). As for the lexer, Cargo
 unifies the feature of the dev-dependency over a workspace build, so the
 CodSpeed CPU build has it on. Its cost is two relaxed atomic additions for each
 `parse_program`, and a build of the shipped binary does not have it.

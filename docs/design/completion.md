@@ -1250,19 +1250,19 @@ It is measured in two ways:
   closes a scope in the changed text (4.6 to 6.2 ms). The whole request of the
   daemon (`request_fresh/define`, `request_stale/define`) went from 5.2 ms and
   9.0 ms to 0.04 ms and 0.8 ms.
-- A black-box test over stdio (`crates/oxabl/tests/completion_budget_lsp.rs`)
+- A black-box test over stdio (`crates/oxabl/tests/lsp_tests/completion_budget_lsp.rs`)
   shows that the request path does not wait for an analysis: the refresh of a
   source with the marker `OXABL-TEST-HOLD:completion.refresh` waits three
   seconds before it analyses, in test builds only
   (`oxabl_common::hold_if_injected`). A completion after an edit answers
   before the hold ends, from the stale base, with `isIncomplete: true`.
-- A second black-box test (`crates/oxabl/tests/completion_review_lsp.rs`)
+- A second black-box test (`crates/oxabl/tests/lsp_tests/completion_review_lsp.rs`)
   uses the marker `OXABL-TEST-HOLD:completion.base@<ms>`: the first base of
   the document waits that long, in test builds only. A `.` at the end of a
   statement answers before the hold ends, and a request that needs a base
   waits for it.
 
-- A third black-box test (`crates/oxabl/tests/completion_speed_lsp.rs`) holds
+- A third black-box test (`crates/oxabl/tests/lsp_tests/completion_speed_lsp.rs`) holds
   the limit itself. It opens four files of 10,000 lines, asks once (the base),
   then asks nine times at the same text and nine times after a one-character
   edit above the cursor, and fails when the median of a series is 100 ms or
@@ -1299,7 +1299,7 @@ started ("The first base"), so it is inside the limit too, when the open is
 older than the analysis (80 to 110 ms for 9,400 lines in a release build). A
 request that comes earlier than that makes its own base and takes as long as
 the analysis (`COMPLETION_SETTLE=0` of the script).
-`crates/oxabl/tests/completion_prewarm_lsp.rs` asks the first request of four
+`crates/oxabl/tests/lsp_tests/completion_prewarm_lsp.rs` asks the first request of four
 files of 10,000 lines after their jobs ended and wants a median under 100 ms
 (a request that analyses takes over 200 ms in a test build); a second test
 holds the job with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows that a

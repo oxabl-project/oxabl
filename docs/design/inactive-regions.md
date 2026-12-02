@@ -214,7 +214,7 @@ server.
 
 ## Tests
 
-`crates/oxabl/tests/inactive_regions_lsp.rs` drives the real `oxabl lsp` over
+`crates/oxabl/tests/lsp_tests/inactive_regions_lsp.rs` drives the real `oxabl lsp` over
 stdio: nested chains under two compile environments, an edit, undecided
 conditions, compile-environment names the project does and does not set, a
 reference inside a reference, a chain inside an unclosed `&IF`, a name that an

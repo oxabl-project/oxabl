@@ -1,0 +1,15 @@
+[profile.default]
+# Surface slow tests without killing long integration or soak tests early.
+slow-timeout = { period = "60s", terminate-after = 10 }
+status-level = "pass"
+final-status-level = "flaky"
+
+[profile.ci]
+fail-fast = false
+status-level = "fail"
+final-status-level = "slow"
+slow-timeout = { period = "60s", terminate-after = 10 }
+# Include `oxabl_fake_avm` in archives so sharded test runners do not rebuild it.
+archive.include = [
+    { path = "debug/oxabl_fake_avm", relative-to = "target", on-missing = "ignore" },
+]

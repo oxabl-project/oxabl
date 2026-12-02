@@ -43,7 +43,7 @@ fuzz/target/release/slowest -n 10 fuzz/corpus/lint/*   # the slowest inputs of a
 
 Findings land in `fuzz/artifacts/<target>`; minimise one with
 `cargo +nightly fuzz tmin <target> <file>`. `fuzz/findings/` keeps the minimised
-inputs of the findings in the table below. `crates/oxabl/tests/format_stability.rs`
+inputs of the findings in the table below. `crates/oxabl/tests/cli_tests/format_stability.rs`
 formats each input of `findings/format` twice through `oxabl format --stdout`
 and fails when the second pass changes the output. `crates/oxabl_pipeline/tests/integration/navigate_findings.rs` replays each input of `findings/navigate` through the checks of the `navigate` target (highlights and definitions at every offset).
 
