@@ -226,11 +226,13 @@ pub struct PipelineConfig {
     pub has_assemblies: bool,
 
     /// Whether `[workspace.sources].include_paths` names an entry that oxabl
-    /// cannot list (`$LIB:<name>` or an unresolved `$DLC` entry).
+    /// cannot list: a `$LIB:<name>` with no usable `[workspace.libraries]`
+    /// declaration, or an unresolved `$DLC` entry.
     pub has_unlisted_include_paths: bool,
 
-    /// Lower-cased class name prefixes from `[build.external_packages]` that
-    /// external libraries may supply.
+    /// Lower-cased class name prefixes from `[build.external_packages]` and
+    /// from the declared libraries of `[workspace.libraries]` that external
+    /// libraries may supply.
     pub external_packages: Vec<String>,
 }
 
@@ -333,7 +335,7 @@ impl PipelineConfig {
 
     /// Whether the workspace can hold classes that oxabl cannot see through its
     /// source listing: .NET assemblies or unlisted include path entries
-    /// (`$LIB:` or unresolved `$DLC`).
+    /// (an undeclared `$LIB:` or an unresolved `$DLC`).
     pub fn class_listing_opaque(&self) -> bool {
         self.has_assemblies || self.has_unlisted_include_paths
     }
@@ -647,6 +649,7 @@ fn derive(
     let mut non_dlc: std::collections::HashSet<PathBuf> =
         overrides.include_paths.iter().map(absolutize).collect();
     let mut dlc_candidates: Vec<PathBuf> = Vec::new();
+    let mut library_packages: Vec<String> = Vec::new();
     for entry in &config.workspace.sources.include_paths {
         match include_entry(root, dlc.as_deref(), entry) {
             IncludeEntry::Directory(directory) => {
@@ -657,8 +660,17 @@ fn derive(
                     non_dlc.insert(directory);
                 }
             }
-            IncludeEntry::UnresolvedDlc | IncludeEntry::Library(_) => {
-                has_unlisted_include_paths = true;
+            IncludeEntry::UnresolvedDlc => has_unlisted_include_paths = true,
+            IncludeEntry::Library(name) => {
+                match config
+                    .workspace
+                    .libraries
+                    .get(&name)
+                    .and_then(library_package_prefixes)
+                {
+                    Some(prefixes) => library_packages.extend(prefixes),
+                    None => has_unlisted_include_paths = true,
+                }
             }
         }
     }
@@ -671,12 +683,17 @@ fn derive(
     }
     let has_assemblies =
         scan_assemblies(config, root, &oxabl_workspace::RealFileSystem).has_assemblies;
-    let external_packages: Vec<String> = config
+    let mut external_packages: Vec<String> = config
         .build
         .external_packages
         .keys()
         .map(|prefix| prefix.to_ascii_lowercase())
         .collect();
+    for prefix in library_packages {
+        if !external_packages.contains(&prefix) {
+            external_packages.push(prefix);
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     include_paths.retain(|p| seen.insert(p.clone()));
 
@@ -791,6 +808,27 @@ fn is_dlc_include_entry(entry: &Path) -> bool {
     entry
         .to_str()
         .is_some_and(|text| text == "$DLC" || text.starts_with("$DLC/"))
+}
+
+/// The lower-cased package prefixes a declared `$LIB:` library supplies, each
+/// with a trailing `.`, or `None` when an entry is empty or only dots: such a
+/// library is not described, so it stays unlisted and the caller fails closed.
+fn library_package_prefixes(library: &oxabl_workspace::LibraryConfig) -> Option<Vec<String>> {
+    library
+        .packages
+        .iter()
+        .map(|entry| {
+            let package = entry.trim().trim_end_matches('.');
+            if package.is_empty() {
+                return None;
+            }
+            let mut prefix = package.to_ascii_lowercase();
+            prefix.push('.');
+            assert!(!prefix.is_empty());
+            assert!(prefix.ends_with('.'));
+            Some(prefix)
+        })
+        .collect()
 }
 
 /// Whether the commands of `config` or the root directory may name .NET
@@ -2597,5 +2635,74 @@ mod tests {
                 .any(|w| matches!(w, ConfigWarning::Schema(d) if d.code.0 == "SCHEMA0001")),
             "expected SCHEMA0001 warning, got {missing_warnings:?}"
         );
+    }
+
+    fn derived(toml: &str) -> PipelineConfig {
+        let parsed =
+            WorkspaceConfig::from_toml(&format!("[workspace]\nname = \"p\"\n{toml}")).unwrap();
+        resolve_from_config(&parsed, Path::new("/ws"), &ConfigOverrides::default()).0
+    }
+
+    #[test]
+    fn an_undeclared_library_include_path_stays_unlisted() {
+        let config = derived("[workspace.sources]\ninclude_paths = [\"$LIB:vendor\"]\n");
+        assert!(config.has_unlisted_include_paths);
+    }
+
+    #[test]
+    fn declared_libraries_supply_their_packages_as_external() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\", \"$LIB:OpenEdge.Net\"]\n\
+             [workspace.libraries]\n\
+             vendor = { packages = [\"vendor\", \"VENDOR.\"] }\n\
+             \"OpenEdge.Net\" = { packages = [\"OpenEdge.Net.\"] }\n",
+        );
+        assert!(!config.has_unlisted_include_paths);
+        assert_eq!(
+            config
+                .external_packages
+                .iter()
+                .filter(|prefix| *prefix == "vendor.")
+                .count(),
+            1,
+            "{:?}",
+            config.external_packages
+        );
+        assert!(
+            config
+                .external_packages
+                .contains(&"openedge.net.".to_string()),
+            "{:?}",
+            config.external_packages
+        );
+    }
+
+    #[test]
+    fn a_procedure_only_library_is_listed() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:procs\"]\n\
+             [workspace.libraries]\nprocs = { packages = [] }\n",
+        );
+        assert!(!config.has_unlisted_include_paths);
+    }
+
+    #[test]
+    fn a_library_with_a_blank_package_entry_fails_closed() {
+        for entry in ["", ".", "  ", " . "] {
+            let config = derived(&format!(
+                "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\"]\n\
+                 [workspace.libraries]\nvendor = {{ packages = [\"{entry}\"] }}\n"
+            ));
+            assert!(config.has_unlisted_include_paths, "entry {entry:?}");
+        }
+    }
+
+    #[test]
+    fn one_undeclared_library_beside_a_declared_one_fails_closed() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\", \"$LIB:other\"]\n\
+             [workspace.libraries]\nvendor = { packages = [\"vendor\"] }\n",
+        );
+        assert!(config.has_unlisted_include_paths);
     }
 }

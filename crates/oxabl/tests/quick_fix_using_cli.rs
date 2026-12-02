@@ -364,6 +364,11 @@ const JSON: &str = "Progress.Json.ObjectModel.JsonObject";
 const J1: &str = "DEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nMESSAGE STRING(j:GetCharacter(\"a\")).\n";
 const J1_FIXED: &str = "USING Progress.Json.ObjectModel.JsonObject.\nDEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nMESSAGE STRING(j:GetCharacter(\"a\")).\n";
 
+// A `$LIB:` library whose packages are declared, and a procedure-only one.
+const LIBRARIES: &str = "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"src\", \"$LIB:vendor\", \"$LIB:procs\"]\n\n[workspace.libraries]\nvendor = { packages = [\"vendor\"] }\nprocs = { packages = [] }\n";
+const LIB_MAIN: &str = "DEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nDEFINE VARIABLE h AS Helper NO-UNDO.\nh = NEW Helper().\n";
+const LIB_EXTERNAL: &str = "USING vendor.*.\nDEFINE VARIABLE v AS vendor.Client NO-UNDO.\nDEFINE VARIABLE c AS Client NO-UNDO.\n";
+
 fn rows_for<'a>(report: &'a Value, name: &str) -> Vec<&'a Value> {
     let needle = format!("`{name}`");
     rows(report, "LINT0001")
@@ -748,6 +753,123 @@ fn a_wildcard_over_an_external_package_gets_no_finding() {
     external.write("src/main.p", text);
     let report = external.report(&["src/main.p"]);
     assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
+// `[workspace.libraries]` describes a `$LIB:` library: its packages are
+// external, and a bare name that needs no package of the library is still
+// decided by the class listing.
+#[test]
+fn a_declared_library_counts_as_listed_and_its_packages_as_external() {
+    let project = Project::new(LIBRARIES);
+    project.write("src/pkg/Helper.cls", "CLASS pkg.Helper:\nEND CLASS.\n");
+    project.write("src/main.p", LIB_MAIN);
+    let report = project.report(&["src/main.p"]);
+    let json_rows = rows_for(&report, "JsonObject");
+    assert_eq!(lines_of(&json_rows), [1, 2], "{report}");
+    for row in &json_rows {
+        assert_eq!(
+            project::fix_titles(row),
+            [("Add `USING Progress.Json.ObjectModel.JsonObject.`", true)],
+            "{row}"
+        );
+    }
+    let helper = rows_for(&report, "Helper");
+    assert_eq!(lines_of(&helper), [3, 4], "{report}");
+    for row in &helper {
+        assert_eq!(
+            project::fix_titles(row),
+            [("Add `USING pkg.Helper.`", true)],
+            "{row}"
+        );
+    }
+    project.write("src/external.p", LIB_EXTERNAL);
+    let report = project.report(&["src/external.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
+#[test]
+fn the_language_server_offers_the_using_with_a_declared_library() {
+    let project = Project::new(LIBRARIES);
+    project.write("src/pkg/Helper.cls", "CLASS pkg.Helper:\nEND CLASS.\n");
+    let text = LIB_MAIN.to_string();
+    project.write("src/main.p", &text);
+    project.write("src/external.p", LIB_EXTERNAL);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, &text);
+    let published = session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["version"] == json!(1)
+    });
+    let ours: Vec<&Value> = published["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "LINT0001")
+        .collect();
+    assert_eq!(ours.len(), 4, "{published}");
+    let mut lines: Vec<u64> = ours
+        .iter()
+        .map(|d| d["range"]["start"]["line"].as_u64().unwrap() + 1)
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 2, 3, 4], "{published}");
+    let json_actions = using_actions_at(&mut session, &uri, (0, 25));
+    assert_eq!(json_actions.len(), 1, "{json_actions:?}");
+    assert_eq!(
+        json_actions[0]["title"],
+        "Add `USING Progress.Json.ObjectModel.JsonObject.`"
+    );
+    let helper_actions = using_actions_at(&mut session, &uri, (2, 25));
+    assert_eq!(helper_actions.len(), 1, "{helper_actions:?}");
+    assert_eq!(helper_actions[0]["title"], "Add `USING pkg.Helper.`");
+    let external_path = project.root().join("src/external.p");
+    let external_uri = file_uri(&external_path);
+    session.open(&external_path, LIB_EXTERNAL);
+    let external = session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(external_uri)
+            && m["params"]["version"] == json!(1)
+    });
+    assert!(
+        !external["params"]["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "LINT0001"),
+        "{external}"
+    );
+}
+
+// A library that is not described, or that says an empty package, can hold a
+// class anywhere: every class-miss finding stays silent.
+#[test]
+fn an_undeclared_library_or_a_blank_package_silences_the_finding() {
+    let cases = [
+        (
+            "an undeclared library",
+            LIBRARIES.replace(
+                "include_paths = [\"src\", \"$LIB:vendor\", \"$LIB:procs\"]",
+                "include_paths = [\"src\", \"$LIB:vendor\", \"$LIB:procs\", \"$LIB:other\"]",
+            ),
+        ),
+        (
+            "a blank package",
+            LIBRARIES.replace(
+                "vendor = { packages = [\"vendor\"] }",
+                "vendor = { packages = [\"\"] }",
+            ),
+        ),
+    ];
+    for (name, config) in cases {
+        let project = Project::new(&config);
+        project.write("src/pkg/Helper.cls", "CLASS pkg.Helper:\nEND CLASS.\n");
+        project.write("src/main.p", LIB_MAIN);
+        let report = project.report(&["src/main.p"]);
+        assert!(rows(&report, "LINT0001").is_empty(), "{name}: {report}");
+    }
 }
 
 // The listing met its limit: a class could be anywhere in the part that was
