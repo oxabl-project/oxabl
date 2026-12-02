@@ -24,7 +24,7 @@ use oxabl_index::calls::MAX_SITES;
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, ReverseGraph, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
-    format_blocking_files, includers_of,
+    includers_of,
 };
 
 use crate::SessionHost;
@@ -474,15 +474,7 @@ pub fn answer_batch(
             let local = search.local.iter();
             let parts: Vec<&Part> = local.chain(remote.iter().map(|(part, _)| part)).collect();
             let reasons = unreached_includers(graph, &analysed, &parts, &rename.subject);
-            let (extra_gap, extra_blockers) = extra_include_blockers(
-                graph,
-                session_root,
-                &parts,
-                (&search.referent, &search.blocking_files),
-            );
             search.hidden.extend(reasons);
-            search.gaps.extend(extra_gap);
-            search.blocking_files.extend(extra_blockers);
         }
         answers[at] = Some(Ok(search.finish(remote, failed)));
     }
@@ -554,64 +546,6 @@ fn unreached_includers(
         }
     }
     reasons
-}
-
-/// Check any include file discovered only in remote units of a rename: an
-/// unresolved include elsewhere in the workspace may name that newly found
-/// include even when it did not match the includes seen in the origin unit.
-fn extra_include_blockers(
-    graph: &ReverseGraph,
-    session_root: &Path,
-    parts: &[&Part],
-    (referent, existing_blockers): (&Referent, &[String]),
-) -> (Option<Gap>, Vec<String>) {
-    let known: Vec<PathBuf> = referent
-        .reach
-        .iter()
-        .filter_map(|reach| match reach {
-            Reach::Included { include, .. } => {
-                Some(oxabl_index::search::normalize_lexically(include))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut extra: Vec<PathBuf> = Vec::new();
-    for part in parts {
-        if let Part::References(found) = part {
-            for occurrence in &found.occurrences {
-                let path = occurrence.place.path.as_path();
-                if oxabl_workspace::is_include_fragment(path) {
-                    let normalized = oxabl_index::search::normalize_lexically(path);
-                    if !known.contains(&normalized) && !extra.contains(&normalized) {
-                        extra.push(normalized);
-                    }
-                }
-            }
-        }
-    }
-    if extra.is_empty() {
-        return (None, Vec::new());
-    }
-    let blockers: Vec<_> = graph
-        .include_blockers(&extra)
-        .into_iter()
-        .filter(|entry| {
-            let formatted =
-                format_blocking_files("check", std::slice::from_ref(entry), Some(session_root)).1;
-            formatted
-                .first()
-                .is_some_and(|line| !existing_blockers.contains(line))
-        })
-        .collect();
-    if blockers.is_empty() {
-        return (None, Vec::new());
-    }
-    let header = format!(
-        "{} file(s) of the workspace can hide an includer",
-        blockers.len()
-    );
-    let (summary, full) = format_blocking_files(&header, &blockers, Some(session_root));
-    (Some(Gap::standing(summary)), full)
 }
 
 /// A query whose referent other files can name, while its search runs.

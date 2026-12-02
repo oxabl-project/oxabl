@@ -317,7 +317,7 @@ fn a_later_selection_wins_over_an_earlier_one() {
 }
 
 #[test]
-fn parse_recovered_unmodelled_and_unrelated_includes_leave_contexts_complete() {
+fn parse_recovered_and_unmodelled_files_leave_contexts_complete() {
     let dir = tree(CONFIG);
     std::fs::write(dir.path().join("broken.p"), "DO:\n  MESSAGE \"x\".\n").unwrap();
     std::fs::write(
@@ -325,7 +325,6 @@ fn parse_recovered_unmodelled_and_unrelated_includes_leave_contexts_complete() {
         "UNDERLINE orders.nothere:two().\n",
     )
     .unwrap();
-    std::fs::write(dir.path().join("other.p"), "{nowhere.i}\n").unwrap();
     let mut session = Session::start(dir.path());
     let shared = dir.path().join("shared.i");
     session.open(&shared, SHARED);
@@ -335,8 +334,10 @@ fn parse_recovered_unmodelled_and_unrelated_includes_leave_contexts_complete() {
     assert_eq!(answer["reason"], Value::Null, "{answer}");
     drop(session);
 
-    // A computed unresolved include can hide an includer and names the file.
+    // An unresolved include can hide an includer, whatever its name, and the
+    // reason names the file.
     std::fs::write(dir.path().join("dyn.p"), "{{&name}.i}\n").unwrap();
+    std::fs::write(dir.path().join("other.p"), "{nowhere.i}\n").unwrap();
     let mut session = Session::start(dir.path());
     session.open(&shared, SHARED);
     let answer = contexts(&mut session, &shared);
@@ -345,7 +346,11 @@ fn parse_recovered_unmodelled_and_unrelated_includes_leave_contexts_complete() {
         answer["reason"]
             .as_str()
             .unwrap()
-            .contains("dyn.p: include `{&name}.i` did not resolve"),
+            .contains("dyn.p: include `{&name}.i` did not resolve")
+            && answer["reason"]
+                .as_str()
+                .unwrap()
+                .contains("other.p: include `nowhere.i` did not resolve"),
         "{answer}"
     );
 }

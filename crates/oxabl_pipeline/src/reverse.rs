@@ -1416,15 +1416,16 @@ impl ReverseGraph {
         &self.degraded
     }
 
-    /// Workspace files that can hide an include edge to any file in `targets`.
+    /// Workspace files that can hide an include edge to an include file.
     ///
     /// Only gaps that can hide a missing include edge count: unanalysed files,
-    /// unreadable includes, preprocessor loss, and unresolved includes whose
-    /// name is computed, unknown, or matches one of `targets` by file name or
-    /// path suffix. `ParseRecovered` and `UnmodelledStatement` run after the
-    /// preprocessor finishes and cannot hide an include edge.
-    pub fn include_blockers(&self, targets: &[PathBuf]) -> Vec<BlockingFile> {
-        let target_parts = normalized_target_components(targets);
+    /// unreadable includes, preprocessor loss, and every unresolved include.
+    /// An unresolved include names a file that oxabl cannot see, and that file
+    /// can include any edited include, so its name never narrows the answer and
+    /// the set does not depend on which include files the question is about.
+    /// `ParseRecovered` and `UnmodelledStatement` run after the preprocessor
+    /// finishes and cannot hide an include edge.
+    pub fn include_blockers(&self) -> Vec<BlockingFile> {
         let include_rows = self.include_unresolved_by_file();
         let mut blockers = self.unanalysed_blockers();
         for entry in &self.degraded {
@@ -1432,7 +1433,7 @@ impl ReverseGraph {
                 .file_id(&entry.file)
                 .and_then(|id| include_rows.get(&id))
                 .map_or(&[][..], Vec::as_slice);
-            if let Some(reason) = degraded_include_reason(entry, rows, target_parts.as_deref()) {
+            if let Some(reason) = degraded_reason(entry, rows, DegradedScope::IncludeEdges) {
                 blockers.push(BlockingFile {
                     file: entry.file.clone(),
                     reason,
@@ -1471,7 +1472,8 @@ impl ReverseGraph {
                     .map_or(&[][..], Vec::as_slice);
                 BlockingFile {
                     file: entry.file.clone(),
-                    reason: degraded_any_reason(entry, rows),
+                    reason: degraded_reason(entry, rows, DegradedScope::Any)
+                        .unwrap_or_else(|| "incomplete dependency set".to_string()),
                 }
             })
             .collect();
@@ -1618,128 +1620,42 @@ impl ReverseGraph {
 }
 
 /// Sort `blockers` by normalized path then reason, and remove duplicates.
+/// A file is one part of the graph, so it is one blocker.
 fn sort_blockers(blockers: &mut Vec<BlockingFile>) {
     blockers.sort_by(|a, b| cmp_paths(&a.file, &b.file).then_with(|| a.reason.cmp(&b.reason)));
     blockers.dedup();
 }
 
-/// Normalised path components of each target include file, or `None` when any
-/// target cannot be decomposed as UTF-8 components (fail closed).
-fn normalized_target_components(targets: &[PathBuf]) -> Option<Vec<Vec<String>>> {
-    if targets.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(targets.len());
-    for target in targets {
-        let normalized = normalize_lexically(target);
-        let mut parts = Vec::new();
-        for component in normalized.components() {
-            if let std::path::Component::Normal(segment) = component {
-                let text = segment.to_str()?;
-                parts.push(text.to_string());
-            }
-        }
-        if parts.is_empty() {
-            return None;
-        }
-        out.push(parts);
-    }
-    Some(out)
+/// Which degradations of a file a question counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DegradedScope {
+    /// Only what can hide an include edge.
+    IncludeEdges,
+    /// Every degradation.
+    Any,
 }
 
-/// Whether an unresolved include reference can resolve to one of `targets`.
-///
-/// Fails closed: an unknowable, empty, computed or escaped name counts, and any
-/// literal name whose trailing path components (after the last `..`, if any)
-/// match a target's path suffix ignoring ASCII case counts.
-fn include_name_may_match(row: &UnresolvedReference, targets: Option<&[Vec<String>]>) -> bool {
-    assert!(row.kind.is_include());
-    let Some(targets) = targets else {
-        return true;
-    };
-    if matches!(
-        row.reason,
-        UnresolvedReason::Unknowable | UnresolvedReason::PresentButUnusable
-    ) {
-        return true;
-    }
-    let name = row.name.trim().trim_matches(['"', '\'']);
-    if name.is_empty() || name.contains(['{', '}', '&', '~']) {
-        return true;
-    }
-    let mut suffix: Vec<&str> = Vec::new();
-    for segment in name.split(['/', '\\']) {
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        if segment == ".." {
-            // Anything before `..` can cross directories or symlinks, so keep
-            // only the trailing components after the last `..`.
-            suffix.clear();
-            continue;
-        }
-        suffix.push(segment);
-    }
-    if suffix.is_empty() {
-        return true;
-    }
-    targets.iter().any(|target| {
-        target.len() >= suffix.len()
-            && target[target.len() - suffix.len()..]
-                .iter()
-                .zip(&suffix)
-                .all(|(a, b)| a.eq_ignore_ascii_case(b))
-    })
-}
-
-/// Plain-words reason why a degraded file can hide an include edge to one of
-/// `targets`, or `None` when none of its degradations can hide one.
-fn degraded_include_reason(
+/// Plain-words reason for a degraded file, or `None` when the scope counts
+/// none of its degradations.
+fn degraded_reason(
     entry: &Degraded,
     include_rows: &[&UnresolvedReference],
-    targets: Option<&[Vec<String>]>,
+    scope: DegradedScope,
 ) -> Option<String> {
     assert!(!entry.reasons.is_empty());
     let mut parts: Vec<String> = Vec::new();
     for reason in &entry.reasons {
         match reason {
-            DegradedReason::ParseRecovered | DegradedReason::UnmodelledStatement => {}
-            DegradedReason::UnreadableInclude => {
-                parts.push(format_unreadable_include_reason(include_rows));
-            }
-            DegradedReason::PreprocessorLoss => {
-                parts.push("preprocessing was incomplete".to_string());
-            }
-            DegradedReason::UnresolvedInclude => {
-                let unresolved: Vec<&UnresolvedReference> = include_rows
-                    .iter()
-                    .copied()
-                    .filter(|row| row.reason != UnresolvedReason::PresentButUnusable)
-                    .collect();
-                if unresolved.is_empty() {
-                    parts.push("an include did not resolve".to_string());
-                } else if let Some(hit) = unresolved
-                    .iter()
-                    .copied()
-                    .find(|row| include_name_may_match(row, targets))
-                {
-                    parts.push(format_unresolved_include_reason(hit));
+            DegradedReason::ParseRecovered => {
+                if scope == DegradedScope::Any {
+                    parts.push("parse error".to_string());
                 }
             }
-            _ => parts.push("incomplete dependency set".to_string()),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(" and "))
-}
-
-/// Plain-words reason for any degraded file, when all degradations count.
-fn degraded_any_reason(entry: &Degraded, include_rows: &[&UnresolvedReference]) -> String {
-    assert!(!entry.reasons.is_empty());
-    let mut parts: Vec<String> = Vec::new();
-    for reason in &entry.reasons {
-        match reason {
-            DegradedReason::ParseRecovered => parts.push("parse error".to_string()),
-            DegradedReason::UnmodelledStatement => parts.push("unmodelled statement".to_string()),
+            DegradedReason::UnmodelledStatement => {
+                if scope == DegradedScope::Any {
+                    parts.push("unmodelled statement".to_string());
+                }
+            }
             DegradedReason::UnreadableInclude => {
                 parts.push(format_unreadable_include_reason(include_rows));
             }
@@ -1759,7 +1675,7 @@ fn degraded_any_reason(entry: &Degraded, include_rows: &[&UnresolvedReference]) 
             _ => parts.push("incomplete dependency set".to_string()),
         }
     }
-    parts.join(" and ")
+    (!parts.is_empty()).then(|| parts.join(" and "))
 }
 
 fn format_unresolved_include_reason(row: &UnresolvedReference) -> String {

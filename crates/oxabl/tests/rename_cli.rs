@@ -257,7 +257,6 @@ fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_and_unmodelled_fi
         ("test.p", program.as_bytes()),
         ("broken.p", b"DO:\n  MESSAGE \"unclosed\".\n"),
         ("unmod.p", b"UNDERLINE orders.nothere:two().\n"),
-        ("other.p", b"{nowhere.i}\nMESSAGE \"x\".\n"),
     ]);
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::write(root.join("sub/test.i"), include).unwrap();
@@ -315,4 +314,54 @@ fn a_rename_refusal_names_the_blocking_files_and_prints_the_full_list_when_more_
         fs::read_to_string(root.join("sub/test.i")).unwrap(),
         include
     );
+}
+
+const HIDDEN_CONFIG: &str =
+    "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n";
+
+/// A project whose `y.p` includes `sub/mid.i`, a file outside the include
+/// paths that includes the edited `test.i`.
+fn hidden_includer(unresolved_name: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let files = [
+        ("oxabl.toml", HIDDEN_CONFIG.to_string()),
+        (
+            "src/test.p",
+            "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\nMESSAGE cName.\n".to_string(),
+        ),
+        ("src/test.i", "cName = \"x\".\n".to_string()),
+        (
+            "src/y.p",
+            format!("{{{unresolved_name}}}\nMESSAGE cName.\n"),
+        ),
+        (
+            "hidden/sub/mid.i",
+            "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\n".to_string(),
+        ),
+    ];
+    for (name, text) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    (dir, root)
+}
+
+#[test]
+fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_an_include() {
+    // `sub/mid.i` is not on the include paths, and oxabl cannot see that it
+    // includes `test.i`: the name of an unresolved include never narrows.
+    let (_dir, root) = hidden_includer("sub/mid.i");
+    let before = fs::read_to_string(root.join("src/test.i")).unwrap();
+    let out = rename(&root, "src/test.p:1:17", "cNameZ", &["--check"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("src/y.p: include `sub/mid.i` did not resolve"),
+        "{stderr}"
+    );
+    let out = rename(&root, "src/test.p:1:17", "cNameZ", &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(root.join("src/test.i")).unwrap(), before);
 }

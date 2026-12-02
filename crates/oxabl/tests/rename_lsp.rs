@@ -2302,20 +2302,16 @@ fn rename_with_logs(
 }
 
 #[test]
-fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_unmodelled_and_unrelated_includes() {
+fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_and_unmodelled_files() {
     let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
     let include = "cName = \"ok\".\n";
     let parse_recovered = "DO:\n  MESSAGE \"unclosed\".\n";
     let unmodelled = "UNDERLINE orders.nothere:two().\n";
-    let unrelated_include = "{nowhere.i}\nMESSAGE \"x\".\n";
-    let wrong_dir_include = "{other/test.i}\nMESSAGE \"y\".\n";
     let ws = Workspace::new(&[
         ("test.p", program),
         ("sub/test.i", include),
         ("broken.p", parse_recovered),
         ("unmod.p", unmodelled),
-        ("other.p", unrelated_include),
-        ("wrongdir.p", wrong_dir_include),
     ]);
     let file = ws.path("test.p");
     let mut session = Session::start(&ws.root);
@@ -2436,4 +2432,31 @@ fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_a
             "missing `{expected}` in {full_log}"
         );
     }
+}
+
+#[test]
+fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_an_include() {
+    // `sub/mid.i` is not on the include paths, and oxabl cannot see that it
+    // includes `test.i`: the name of an unresolved include never narrows.
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\nMESSAGE cName.\n";
+    let ws = Workspace::configured(
+        "[workspace]\nname = \"rename\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n",
+        &[
+            ("src/test.p", program),
+            ("src/test.i", "cName = \"x\".\n"),
+            ("src/y.p", "{sub/mid.i}\nMESSAGE cName.\n"),
+            (
+                "hidden/sub/mid.i",
+                "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\n",
+            ),
+        ],
+    );
+    let file = ws.path("src/test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let message = refused(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    assert!(
+        message.contains("src/y.p: include `sub/mid.i` did not resolve"),
+        "{message}"
+    );
 }

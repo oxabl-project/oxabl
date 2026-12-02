@@ -332,9 +332,7 @@ pub fn includer_contexts(
         }
     }
     roots.sort();
-    let blockers = workspace
-        .graph
-        .include_blockers(std::slice::from_ref(&include));
+    let blockers = workspace.graph.include_blockers();
     let mut gaps = Vec::new();
     if !blockers.is_empty() {
         let header = format!(

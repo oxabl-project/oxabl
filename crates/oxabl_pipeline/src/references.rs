@@ -689,8 +689,8 @@ impl Referent {
     ///
     /// When the search asked only which units include include files (no
     /// program, routine, class, member or table edges), only files that can
-    /// hide an include edge to those files count. Other queries keep the
-    /// whole-workspace counts.
+    /// hide an include edge count (`ReverseGraph::include_blockers`). Other
+    /// queries keep the whole-workspace counts.
     fn workspace_search_gaps(
         &self,
         graph: &ReverseGraph,
@@ -707,16 +707,7 @@ impl Referent {
                 .iter()
                 .all(|reach| matches!(reach, Reach::Included { .. }));
         if include_only {
-            let mut includes: Vec<PathBuf> = done
-                .iter()
-                .filter_map(|reach| match reach {
-                    Reach::Included { include, .. } => Some(search::normalize_lexically(include)),
-                    _ => None,
-                })
-                .collect();
-            includes.sort();
-            includes.dedup();
-            let blockers = graph.include_blockers(&includes);
+            let blockers = graph.include_blockers();
             if blockers.is_empty() {
                 return (gaps, Vec::new());
             }
