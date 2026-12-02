@@ -12,7 +12,7 @@ use oxabl_workspace::Observations;
 use super::intern::Interner;
 use crate::kinds::{EdgeKind, ObservationKind, degraded_reason, unresolved_reason};
 use crate::paths::PathMap;
-use crate::store::{Analysis, Edge, Observation, Unresolved};
+use crate::store::{Analysis, Edge, Observation, UnmodelledPlace, Unresolved};
 
 /// Turns what the pipeline found into the rows of the store.
 pub struct Converter<'a> {
@@ -55,6 +55,7 @@ impl Converter<'_> {
             analysed_gen: generation,
             content_hash,
             completeness: Vec::new(),
+            unmodelled_sites: Vec::new(),
             edges: Vec::new(),
             unresolved: Vec::new(),
             observations,
@@ -73,6 +74,7 @@ impl Converter<'_> {
             .iter()
             .map(|reason| degraded_code(*reason))
             .collect();
+        analysis.unmodelled_sites = self.unmodelled_sites(edges);
         let mut include_names: FxHashMap<&Path, Vec<&str>> = FxHashMap::default();
         for include in edges.include_names() {
             include_names
@@ -127,6 +129,23 @@ impl Converter<'_> {
             }
         }
         self.conditional(analysis, edges);
+    }
+
+    /// The places of the unmodelled statements, as canonical paths, sorted and
+    /// without repeats. The edge set already caps them.
+    fn unmodelled_sites(&self, edges: &DependencyEdges) -> Vec<UnmodelledPlace> {
+        let mut sites: Vec<UnmodelledPlace> = edges
+            .unmodelled_sites()
+            .iter()
+            .map(|site| UnmodelledPlace {
+                path: self.paths.canonical(&site.path),
+                line: site.line,
+                column: site.column,
+            })
+            .collect();
+        sites.sort();
+        sites.dedup();
+        sites
     }
 
     /// The conditional includes and the names of branches the analysis did not

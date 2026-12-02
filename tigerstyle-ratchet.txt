@@ -19,7 +19,6 @@ oxabl_bench clippy::cast_possible_truncation 9
 oxabl_bench clippy::cast_possible_wrap 2
 oxabl_bench clippy::cast_sign_loss 4
 oxabl_bench clippy::expect_used 2
-oxabl_bench clippy::let_underscore_must_use 1
 oxabl_bench clippy::too_many_lines 5
 oxabl_bench clippy::undocumented_unsafe_blocks 4
 oxabl_bench clippy::unwrap_used 33

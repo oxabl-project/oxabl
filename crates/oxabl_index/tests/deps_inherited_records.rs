@@ -49,6 +49,7 @@ fn schema_tables(source: &str) -> Vec<String> {
         })
     };
     let no_include = |_: VirtualSpan| None;
+    let no_unmodelled_site = |_: VirtualSpan| -> Option<(PathBuf, u32, u32)> { None };
     let edges = build_edge_set(&EdgeInputs {
         semantic: &semantic,
         schema: &schema,
@@ -62,6 +63,7 @@ fn schema_tables(source: &str) -> Vec<String> {
         preprocessor_loss: false,
         resolve_span: &identity,
         include_site: &no_include,
+        resolve_unmodelled_site: &no_unmodelled_site,
     });
     edges
         .of_kind(EdgeKind::SchemaTable)

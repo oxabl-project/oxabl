@@ -1354,7 +1354,7 @@ source.
 
 | Rule | Condition | Reason text |
 | --- | --- | --- |
-| K1 | The unit, or a class source in its closure, has a degraded edge set. | `degraded: <path>: <reason>` |
+| K1 | The unit, or a class source in its closure, has a degraded edge set. For `unmodelled-statement`, the reason also lists the `file:line:column` of each place the analysis could not attribute, at most eight, sorted by file, line and column. | `degraded: <path>: <reason>` (`degraded: <path>: unmodelled-statement (<file>:<line>:<column>, ...)`) |
 | K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason). | `unresolved-include: <name> in <path>` |
 | K3 | ... has an unresolved class, unless its reason is *absent from workspace* or *external*, its name starts with a prefix of `[build.external_packages]` (compared ignoring ASCII case), and one of the library entries listed for that prefix is on the unit PROPATH (so the library's bytes are in the key). | `unresolved-class: <name> in <path>` |
 | K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |

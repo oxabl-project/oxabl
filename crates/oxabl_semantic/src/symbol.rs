@@ -1082,6 +1082,14 @@ impl SymbolTable {
             .is_some_and(|side| !side.unattributed_unmodelled_uses.is_empty())
     }
 
+    /// Every place an unmodelled statement may name a class this table has no
+    /// record of, in walk order, in expanded coordinates.
+    pub fn unattributed_unmodelled_uses(&self) -> &[VirtualSpan] {
+        self.side
+            .as_deref()
+            .map_or(&[], |side| &side.unattributed_unmodelled_uses)
+    }
+
     /// Record a navigation site. Only the resolve pass calls this, and only when
     /// the context records sites.
     pub(crate) fn record_site(&mut self, site: Site) {

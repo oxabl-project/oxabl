@@ -77,8 +77,8 @@ pub use deps::{
     BranchKind, ClosureReference, Completeness, ConditionalBranch, ConditionalInclude,
     ConditionalIncludeClosure, ConditionalReference, DegradedReason, DependencyEdge,
     DependencyEdges, DirectIncludeInput, EdgeInputs, EdgeKind, EdgeTarget, IncludeName,
-    IncludeOriginInput, NestedUnresolvedIncludeInput, UnreadableIncludeInput,
-    UnresolvedIncludeInput, UnresolvedReference, build_edge_set,
+    IncludeOriginInput, MAX_UNMODELLED_SITES, NestedUnresolvedIncludeInput, UnmodelledSite,
+    UnreadableIncludeInput, UnresolvedIncludeInput, UnresolvedReference, build_edge_set,
 };
 pub use facts::{ClassFacts, FileFacts};
 pub use producers::{DeferredProducers, FileScan, SharedProducers, definitions_in};

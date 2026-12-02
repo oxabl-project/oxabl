@@ -120,8 +120,8 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT OR REPLACE INTO analyses (path_id, analysed_gen, content_hash,
-                    completeness, edges, unresolved, observations)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    completeness, unmodelled, edges, unresolved, observations)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (id, analysis) in &changes.analyses {
                 upsert.execute(params![
@@ -129,6 +129,7 @@ impl Store {
                     analysis.analysed_gen as i64,
                     analysis.content_hash.as_slice(),
                     analysis.completeness,
+                    analysis.unmodelled_sites,
                     analysis.edges,
                     analysis.unresolved,
                     analysis.observations,
