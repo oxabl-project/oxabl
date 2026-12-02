@@ -182,6 +182,16 @@ export function vsixAssetName(version: string, target?: string): string {
   return target ? `oxabl-vscode-${version}-${target}.vsix` : `oxabl-vscode-${version}.vsix`;
 }
 
+/**
+ * Which platform VSIX an update must or may take.
+ * `require`: the install carries a binary, so only the VSIX of its own target
+ * will do (a release without it is not complete). `prefer`: a universal
+ * install on a host that has a platform VSIX takes it when the release has the
+ * whole pair (VSIX and checksum), and the universal VSIX when it does not.
+ * No rule: the universal VSIX.
+ */
+export type TargetRule = { require: string } | { prefer: string };
+
 /** The outcome of a check that reached a verdict. Anything else throws an `UpdateError`. */
 export type UpdateCheck =
   | { kind: "current" }
@@ -194,15 +204,18 @@ export type UpdateCheck =
  * for a reload (see `pendingReloadVersion`). A missing tag or an incomplete
  * newest release throws: that is "not established", not "up to date".
  * An extension that carries its own binary (a platform-specific VSIX) passes
- * its `target`, so the update is the VSIX of the same target and keeps the
- * binary; any other extension gets the universal VSIX.
+ * `{ require: target }`, so the update is the VSIX of the same target and keeps
+ * the binary. A universal extension on a host with a platform VSIX passes
+ * `{ prefer: target }`. With no rule the update is the universal VSIX.
+ * The update is never older than the newest tag: a tag equal to `installed`
+ * gives `current`, so the move to a platform VSIX needs a version update.
  */
 export async function findUpdate(
   installed: string,
   env: UpdateEnv,
   log: (message: string) => void,
   pending?: PendingState,
-  target?: string,
+  target?: TargetRule,
 ): Promise<UpdateCheck> {
   const current = installedVersion(installed);
   if (!current) {
@@ -237,20 +250,27 @@ export async function findUpdate(
     throw notComplete;
   }
 
-  const vsixName = vsixAssetName(newest, target);
   const urlOf = (name: string): string | undefined => {
     const asset = (r.assets as { name?: unknown; browser_download_url?: unknown }[]).find(
       (a) => a?.name === name,
     );
     return typeof asset?.browser_download_url === "string" ? asset.browser_download_url : undefined;
   };
-  const vsixUrl = urlOf(vsixName);
-  const sha256Url = urlOf(`${vsixName}.sha256`);
-  if (!vsixUrl || !sha256Url) {
+  // A name is usable only as a whole pair: the VSIX and its checksum.
+  const pairOf = (name: string) => {
+    const vsixUrl = urlOf(name);
+    const sha256Url = urlOf(`${name}.sha256`);
+    return vsixUrl && sha256Url ? { vsixName: name, vsixUrl, sha256Url } : undefined;
+  };
+  const wanted =
+    target && "require" in target
+      ? pairOf(vsixAssetName(newest, target.require))
+      : ((target && pairOf(vsixAssetName(newest, target.prefer))) ?? pairOf(vsixAssetName(newest)));
+  if (!wanted) {
     log(`release ${tag} has no complete assets yet`);
     throw notComplete;
   }
-  return { kind: "available", update: { version: newest, vsixName, vsixUrl, sha256Url } };
+  return { kind: "available", update: { version: newest, ...wanted } };
 }
 
 /**

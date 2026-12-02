@@ -18,6 +18,7 @@ import {
   highestInstalledVersion,
   isPendingReloadSpent,
   type AvailableUpdate,
+  type TargetRule,
 } from "./update";
 
 const LAST_CHECK_KEY = "oxabl.updates.lastCheck";
@@ -122,12 +123,30 @@ async function checkForUpdates(
   }
 }
 
+/** The text of `/etc/os-release`, or `undefined` when it cannot be read (the host is then not Alpine). */
+function readOsRelease(): string | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  try {
+    return fs.readFileSync("/etc/os-release", "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * The VSIX target of this extension when it carries a binary: an update must
- * keep the binary, so it is the VSIX of the same target.
+ * The rule for the VSIX of an update. An install that carries a binary must
+ * keep it, so it takes the VSIX of its own target and nothing else. A
+ * universal install on a host that has a platform VSIX prefers it. Any other
+ * host gets the universal VSIX.
  */
-function ownTarget(context: vscode.ExtensionContext): string | undefined {
-  return fs.existsSync(bundledBinaryPath(context.extensionPath)) ? vsixTarget(process.platform, process.arch) : undefined;
+function targetRule(context: vscode.ExtensionContext): TargetRule | undefined {
+  const target = vsixTarget(process.platform, process.arch, readOsRelease());
+  if (!target) {
+    return undefined;
+  }
+  return fs.existsSync(bundledBinaryPath(context.extensionPath)) ? { require: target } : { prefer: target };
 }
 
 /** The extension's own release: find it, then install or offer it. Reports its own failure. */
@@ -150,7 +169,7 @@ async function checkExtension(
       await context.globalState.update(PENDING_KEY, undefined);
     }
     const onDisk = await highestInstalledVersion(dir);
-    const check = await findUpdate(installed, env, (m) => log.info(m), { record, dir, onDisk }, ownTarget(context));
+    const check = await findUpdate(installed, env, (m) => log.info(m), { record, dir, onDisk }, targetRule(context));
     if (check.kind === "current") {
       log.info("decision: up to date");
       if (manual) {

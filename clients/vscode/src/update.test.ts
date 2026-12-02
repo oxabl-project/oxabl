@@ -160,21 +160,98 @@ describe("findUpdate", () => {
     expect((await updateOf("0.1.0"))?.vsixName).toBe("oxabl-vscode-0.2.0.vsix");
   });
 
-  it("picks the VSIX of its own target for an extension that carries a binary", async () => {
+  it("with require, picks the VSIX of its own target for an extension that carries a binary", async () => {
     fake.tags = ["oxabl_vscode-v0.2.0"];
-    fake.release = release("0.2.0", {}, [undefined, "linux-x64", "win32-x64"]);
-    for (const target of ["linux-x64", "win32-x64"]) {
-      const check = await findUpdate("0.1.0", env(), log, undefined, target);
+    fake.release = release("0.2.0", {}, [undefined, "linux-x64", "alpine-x64", "win32-x64"]);
+    for (const target of ["linux-x64", "alpine-x64", "win32-x64"]) {
+      const check = await findUpdate("0.1.0", env(), log, undefined, { require: target });
       expect(check.kind === "available" && check.update.vsixName).toBe(`oxabl-vscode-0.2.0-${target}.vsix`);
     }
   });
 
-  it("never swaps a bundled binary for the universal VSIX: a release with no VSIX of its target is not complete", async () => {
+  it("with require, never swaps a bundled binary for the universal VSIX: a release with no VSIX of its target is not complete", async () => {
     fake.tags = ["oxabl_vscode-v0.2.0"];
     fake.release = release("0.2.0");
-    await expect(findUpdate("0.1.0", env(), log, undefined, "win32-x64")).rejects.toThrow(
+    await expect(findUpdate("0.1.0", env(), log, undefined, { require: "win32-x64" })).rejects.toThrow(
       "release v0.2.0 is not complete yet",
     );
+    fake.release = release("0.2.0", {}, [undefined, "linux-x64"]);
+    await expect(findUpdate("0.1.0", env(), log, undefined, { require: "alpine-x64" })).rejects.toThrow(
+      "release v0.2.0 is not complete yet",
+    );
+  });
+
+  it("with require, a platform VSIX without its checksum is not complete", async () => {
+    fake.tags = ["oxabl_vscode-v0.2.0"];
+    const rel = release("0.2.0", {}, [undefined, "linux-x64"]);
+    rel.assets = rel.assets.filter((a) => a.name !== "oxabl-vscode-0.2.0-linux-x64.vsix.sha256");
+    fake.release = rel;
+    await expect(findUpdate("0.1.0", env(), log, undefined, { require: "linux-x64" })).rejects.toThrow(
+      "release v0.2.0 is not complete yet",
+    );
+  });
+
+  describe("with prefer (a universal install on a host with a platform VSIX)", () => {
+    const prefer = (target: string) => findUpdate("0.1.0", env(), log, undefined, { prefer: target });
+    const nameOf = (check: Awaited<ReturnType<typeof prefer>>) =>
+      check.kind === "available" ? check.update.vsixName : check.kind;
+
+    it("takes the platform VSIX when the release has the whole pair", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      fake.release = release("0.2.0", {}, [undefined, "linux-x64", "alpine-x64", "win32-x64"]);
+      expect(nameOf(await prefer("linux-x64"))).toBe("oxabl-vscode-0.2.0-linux-x64.vsix");
+      expect(nameOf(await prefer("alpine-x64"))).toBe("oxabl-vscode-0.2.0-alpine-x64.vsix");
+      expect(nameOf(await prefer("win32-x64"))).toBe("oxabl-vscode-0.2.0-win32-x64.vsix");
+    });
+
+    it("takes the universal VSIX when the release has no platform VSIX", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      fake.release = release("0.2.0");
+      expect(nameOf(await prefer("linux-x64"))).toBe("oxabl-vscode-0.2.0.vsix");
+    });
+
+    it("takes the universal VSIX when the release has only the platform VSIX of another target", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      fake.release = release("0.2.0", {}, [undefined, "win32-x64"]);
+      expect(nameOf(await prefer("alpine-x64"))).toBe("oxabl-vscode-0.2.0.vsix");
+    });
+
+    it("takes the universal VSIX when the platform VSIX has no checksum (never a half pair)", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      const rel = release("0.2.0", {}, [undefined, "linux-x64"]);
+      rel.assets = rel.assets.filter((a) => a.name !== "oxabl-vscode-0.2.0-linux-x64.vsix.sha256");
+      fake.release = rel;
+      expect(nameOf(await prefer("linux-x64"))).toBe("oxabl-vscode-0.2.0.vsix");
+    });
+
+    it("takes the universal VSIX when only the checksum of the platform VSIX exists", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      const rel = release("0.2.0", {}, [undefined, "linux-x64"]);
+      rel.assets = rel.assets.filter((a) => a.name !== "oxabl-vscode-0.2.0-linux-x64.vsix");
+      fake.release = rel;
+      expect(nameOf(await prefer("linux-x64"))).toBe("oxabl-vscode-0.2.0.vsix");
+    });
+
+    it("is not complete when neither pair exists", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      fake.release = release("0.2.0", {}, []);
+      await expect(prefer("linux-x64")).rejects.toThrow("release v0.2.0 is not complete yet");
+    });
+
+    it("is not complete when the universal VSIX has no checksum and the platform VSIX is missing", async () => {
+      fake.tags = ["oxabl_vscode-v0.2.0"];
+      const rel = release("0.2.0");
+      rel.assets = rel.assets.filter((a) => !a.name.endsWith(".sha256"));
+      fake.release = rel;
+      await expect(prefer("linux-x64")).rejects.toThrow("release v0.2.0 is not complete yet");
+    });
+
+    it("makes no move at the same version, even when the release has the platform VSIX", async () => {
+      fake.tags = ["oxabl_vscode-v0.1.0"];
+      fake.release = release("0.1.0", {}, [undefined, "linux-x64"]);
+      expect(await prefer("linux-x64")).toEqual({ kind: "current" });
+      expect(requests.filter((u) => u.includes("/releases/tags/"))).toEqual([]);
+    });
   });
 
   it("reports current when the installed version is the newest", async () => {
@@ -293,6 +370,21 @@ describe("highestInstalledVersion", () => {
     expect(await highestInstalledVersion(tmp)).toBe("0.4.0");
     fs.writeFileSync(path.join(tmp, ".obsolete"), JSON.stringify({ "oxabl-project.oxabl-0.4.0-win32-x64": true }));
     expect(await highestInstalledVersion(tmp)).toBe("0.3.0");
+  });
+
+  it("reads the folder of an Alpine install and counts it as pending", async () => {
+    fs.mkdirSync(path.join(tmp, "oxabl-project.oxabl-0.3.0-alpine-x64"));
+    expect(await highestInstalledVersion(tmp)).toBe("0.3.0");
+    fake.tags = ["oxabl_vscode-v0.3.0"];
+    fake.release = release("0.3.0", {}, [undefined, "alpine-x64"]);
+    const check = await findUpdate(
+      "0.2.0",
+      env(),
+      () => {},
+      { record: { version: "0.3.0", dir: tmp }, dir: tmp, onDisk: await highestInstalledVersion(tmp) },
+      { prefer: "alpine-x64" },
+    );
+    expect(check).toEqual({ kind: "pending-reload", version: "0.3.0" });
   });
 
   it("skips a version marked obsolete", async () => {
