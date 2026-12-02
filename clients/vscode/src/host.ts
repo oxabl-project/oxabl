@@ -27,15 +27,34 @@ export function classifyHost(host: HostInfo): HostClass {
   return { kind: "unsupported", platform: host.platform, arch: host.arch };
 }
 
+/** Whether the text of `/etc/os-release` names Alpine (`ID=alpine` or `ID="alpine"`; `ID_LIKE` does not count). */
+export function isAlpine(osRelease: string | undefined): boolean {
+  if (osRelease === undefined) {
+    return false;
+  }
+  for (const line of osRelease.split(/\r?\n/)) {
+    const m = /^ID=(?:"alpine"|'alpine'|alpine)\s*$/.exec(line);
+    if (m) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The target of the platform-specific VSIX that carries a binary for this host
  * (`vsce package --target`), or `undefined` when none is released for it.
+ * `osRelease` is the text of `/etc/os-release`, or `undefined` when it cannot
+ * be read (that host is not Alpine). The caller reads the file once.
  */
-export function vsixTarget(platform: NodeJS.Platform, arch: string): string | undefined {
+export function vsixTarget(platform: NodeJS.Platform, arch: string, osRelease?: string): string | undefined {
   if (arch !== "x64") {
     return undefined;
   }
-  return platform === "linux" ? "linux-x64" : platform === "win32" ? "win32-x64" : undefined;
+  if (platform === "linux") {
+    return isAlpine(osRelease) ? "alpine-x64" : "linux-x64";
+  }
+  return platform === "win32" ? "win32-x64" : undefined;
 }
 
 export const WSL_DOCS_URL = "https://github.com/oxabl-project/oxabl/tree/master/clients/vscode#windows-and-wsl";
