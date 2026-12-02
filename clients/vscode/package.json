@@ -74,7 +74,6 @@
     "onView:oxabl.docs",
     "onCommand:oxabl.docs.openAtCursor",
     "onCommand:oxabl.docs.search",
-    "onCommand:oxabl.docs.openMessage",
     "onCommand:oxabl.docs.switchVersion",
     "onCommand:oxabl.docs.loadContents",
     "onCommand:oxabl.docs.clearCache"
@@ -224,10 +223,6 @@
         "title": "oxabl: Search the Documentation",
         "shortTitle": "Search",
         "icon": "$(search)"
-      },
-      {
-        "command": "oxabl.docs.openMessage",
-        "title": "oxabl: Open Documentation for a Message Number"
       },
       {
         "command": "oxabl.docs.switchVersion",
