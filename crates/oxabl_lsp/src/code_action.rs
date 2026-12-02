@@ -207,7 +207,7 @@ impl ActionProvider for OrganizeProvider {
     }
 
     fn provide(&self, ctx: &ActionContext<'_>, out: &mut Offered) {
-        let (Some(unit), Some((bases, config, watched, path, overlay))) = (
+        let (Some(unit), Some((bases, config, watched, path, overlay, deadline))) = (
             ctx.unit.filter(|_| ctx.features.format && ctx.explicit),
             ctx.using,
         ) else {
@@ -220,7 +220,8 @@ impl ActionProvider for OrganizeProvider {
             bases,
             fs: &config.fs,
             watched: watched.as_deref(),
-            limit: USING_WAIT,
+            deadline: *deadline,
+            wait_for_stale: false,
         };
         // An include that is open in an editor is read as the editor has it.
         let fs = oxabl_daemon::db::OverlayFs {
@@ -324,18 +325,20 @@ fn text_edits(ctx: &ActionContext<'_>, edits: Vec<oxabl_pipeline::RangeEdit>) ->
 /// Fills a fix that waits for the class listing.
 pub(crate) type FillFix<'a> = dyn Fn(&oxabl_common::Fix) -> Option<oxabl_common::Fix> + 'a;
 
-/// How long a request waits for the class listing of a session that is still
-/// being made.
+/// How long a request waits for a class listing of a session that is not made
+/// yet. A request never waits for a listing that is stale.
 pub(crate) const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// The session's bases and configuration, the watched folder, the path of the
-/// document, and the text of the open buffers.
+/// document, the text of the open buffers, and the time at which the request
+/// stops waiting: one for the whole request.
 pub(crate) type UsingInputs = (
     std::sync::Arc<oxabl_daemon::completion::Bases>,
     oxabl_daemon::db::AnalysisConfig,
     Option<std::path::PathBuf>,
     std::path::PathBuf,
     HashMap<std::path::PathBuf, std::sync::Arc<str>>,
+    std::time::Instant,
 );
 
 /// Whether the client asked in a way that makes the server compute: it named a
@@ -352,12 +355,13 @@ fn fill_using(
     text: &str,
     fix: &oxabl_common::Fix,
 ) -> Option<oxabl_common::Fix> {
-    let (bases, config, watched, path, _) = inputs;
+    let (bases, config, watched, path, _, deadline) = inputs;
     let catalog = oxabl_daemon::completion::WaitingCatalog {
         bases,
         fs: &config.fs,
         watched: watched.as_deref(),
-        limit: USING_WAIT,
+        deadline: *deadline,
+        wait_for_stale: false,
     };
     let entries = config.pipeline.include_paths_for(Some(path), text);
     let lookup = oxabl_pipeline::fix::UsingLookup {
@@ -478,6 +482,7 @@ impl Server<'_> {
                     .then(|| session.root().to_path_buf()),
                 path,
                 session.buffer_overlay(),
+                std::time::Instant::now() + USING_WAIT,
             ))
         })
     }

@@ -443,33 +443,34 @@ fn request<'q>(
 
 /// The class listing of a session for a request that must have an answer, such
 /// as a quick fix: it asks for the listing as [`compute_completion`] does, and
-/// waits, up to `limit`, for each entry that has no list yet or whose list is
-/// stale. A listing that is not whole because it met its bounds is returned at
-/// once.
+/// waits, until `deadline`, for each entry that has no list yet, and for an
+/// entry whose list is stale only when `wait_for_stale` is set. A listing that
+/// is not whole because it met its bounds is returned at once.
 pub struct WaitingCatalog<'a> {
     pub bases: &'a Bases,
     pub fs: &'a Arc<dyn oxabl_workspace::FileSystem>,
     pub watched: Option<&'a Path>,
-    pub limit: std::time::Duration,
+    pub deadline: std::time::Instant,
+    pub wait_for_stale: bool,
 }
 
 impl WaitingCatalog<'_> {
     /// The listing of `entries`, and whether an entry is still awaiting its
-    /// list after `limit`: the answer is then not final.
+    /// list after the wait: the answer is then not final.
     pub fn listed(&self, entries: &[PathBuf]) -> (oxabl_pipeline::completion::ListedClasses, bool) {
-        let catalog = Catalog {
-            listings: &self.bases.classes,
-            fs: self.fs,
-            watched: self.watched,
-        };
-        let deadline = std::time::Instant::now() + self.limit;
+        let listings = &self.bases.classes;
         loop {
-            let (listed, awaiting) = catalog.listings.ask(catalog.fs, entries, catalog.watched);
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if !awaiting || left.is_zero() {
-                return (listed, awaiting);
+            // Read before the question: a walk that ends in between wakes the wait.
+            let seen = listings.walks_ended();
+            let (listed, awaiting) = listings.ask(self.fs, entries, self.watched);
+            let left = self
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            let must_wait = awaiting.no_list || (self.wait_for_stale && awaiting.stale);
+            if !must_wait || left.is_zero() {
+                return (listed, awaiting.any());
             }
-            self.bases.classes.wait_ready(entries, left);
+            listings.wait_change(seen, left);
         }
     }
 }
@@ -481,10 +482,20 @@ impl ClassCatalog for WaitingCatalog<'_> {
 }
 
 impl Bases {
-    /// Block until no entry of `entries` awaits its class list, or `limit` has
-    /// passed: `true` when none does. It starts no walk.
-    pub fn wait_for_class_listing(&self, entries: &[PathBuf], limit: std::time::Duration) -> bool {
-        self.classes.wait_ready(entries, limit)
+    /// How many class listing walks have ended in this session.
+    pub fn class_walks_ended(&self) -> u64 {
+        self.classes.walks_ended()
+    }
+
+    /// Block until the number of ended walks is not `seen`, or `limit` has
+    /// passed. Returns the number then.
+    pub fn wait_class_walks(&self, seen: u64, limit: std::time::Duration) -> u64 {
+        self.classes.wait_change(seen, limit)
+    }
+
+    /// Whether a class listing walk runs for some entry of `entries`.
+    pub fn class_walking(&self, entries: &[PathBuf]) -> bool {
+        self.classes.walking(entries)
     }
 }
 

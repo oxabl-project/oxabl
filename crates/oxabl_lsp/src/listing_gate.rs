@@ -9,11 +9,15 @@
 //! listing walk. A panic or a listing that is not whole drops the findings:
 //! the answer is not established. A listing that is still being made (no list
 //! yet, or a stale one) drops them for now, and the server analyses the buffer
-//! again when it is ready ([`notify_when_ready`]).
+//! again when it is ready ([`Waits`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use lsp_types::Uri;
 use oxabl_daemon::completion::{Bases, WaitingCatalog};
 use oxabl_daemon::db::{AnalysisDatabase, Buffer, ContextDiagnostics};
 use oxabl_workspace::FileSystem;
@@ -25,12 +29,40 @@ use crate::code_action::USING_WAIT;
 pub(crate) enum Listing {
     /// Every entry is listed and whole: the findings stay.
     Whole,
-    /// A listing met its bounds, or the gate failed: the findings are dropped
-    /// for good.
+    /// A listing met its bounds, the gate failed, or a write cancelled the read
+    /// (that write schedules its own analysis): the findings are dropped and
+    /// nothing waits.
     Short,
     /// A listing of these entries was being made when the wait ended: the
     /// findings are dropped and the buffer is analysed again when it is ready.
-    Pending(Vec<PathBuf>),
+    Pending(Wait),
+}
+
+/// The listings that an analysis waited for.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Wait {
+    entries: Vec<PathBuf>,
+    /// The number of ended walks that the gate read before it asked.
+    walks_ended: u64,
+}
+
+/// A [`Wait`] with the bases of the session that holds the listings.
+pub(crate) struct Pending {
+    bases: Arc<Bases>,
+    wait: Wait,
+}
+
+impl Listing {
+    /// What the server keeps for a result with this gate, if it waits.
+    pub(crate) fn pending(self, bases: &Arc<Bases>) -> Option<Pending> {
+        match self {
+            Listing::Pending(wait) => Some(Pending {
+                bases: Arc::clone(bases),
+                wait,
+            }),
+            Listing::Whole | Listing::Short => None,
+        }
+    }
 }
 
 /// The session state a gate reads: the listings and the folder whose file events
@@ -40,43 +72,156 @@ pub(crate) struct Session<'a> {
     pub watched: Option<&'a Path>,
 }
 
-/// How long a parked analysis waits for a listing that is still being made.
-/// One that is not ready by then leaves the findings dropped until the next
-/// edit.
-const PARK: std::time::Duration = std::time::Duration::from_secs(300);
-
 /// Wait, up to [`USING_WAIT`], for the listing of `entries`.
 fn wait(fs: &Arc<dyn FileSystem>, entries: &[PathBuf], session: &Session<'_>) -> Listing {
+    let walks_ended = session.bases.class_walks_ended();
     let asked = oxabl_common::catch_panic(|| {
         let catalog = WaitingCatalog {
             bases: session.bases,
             fs,
             watched: session.watched,
-            limit: USING_WAIT,
+            deadline: Instant::now() + USING_WAIT,
+            wait_for_stale: true,
         };
         let (listed, awaiting) = catalog.listed(entries);
         (listed.complete, awaiting)
     });
     match asked {
         Ok((true, _)) => Listing::Whole,
-        Ok((false, true)) => Listing::Pending(entries.to_vec()),
+        Ok((false, true)) => Listing::Pending(Wait {
+            entries: entries.to_vec(),
+            walks_ended,
+        }),
         Ok((false, false)) | Err(_) => Listing::Short,
     }
 }
 
-/// After a result that waited for the listing of `entries`: block until the
-/// listing is ready (up to [`PARK`]) and then send `uri` on `ready`, so that the
-/// server analyses the buffer again. The caller is a thread that has sent its
-/// result and holds no database snapshot.
-pub(crate) fn notify_when_ready(
-    bases: &Bases,
-    entries: &[PathBuf],
-    ready: &crossbeam_channel::Sender<lsp_types::Uri>,
-    uri: lsp_types::Uri,
-) {
-    if bases.wait_for_class_listing(entries, PARK) {
-        // The server is gone when the send fails: nothing to notify.
-        ready.send(uri).ok();
+/// How often the notifier looks for a server that has gone.
+const NOTIFIER_POLL: Duration = Duration::from_secs(1);
+
+/// The analyses that wait for a class listing, one entry for each open
+/// document, and the one thread that says when a walk ended. An analysis that
+/// ends with [`Listing::Pending`] parks no thread: the server keeps its wait
+/// here, and the main loop analyses the document again when the walks that it
+/// waits for have ended.
+pub(crate) struct Waits {
+    pending: HashMap<Uri, Pending>,
+    notifier: Option<Notifier>,
+    ticks: crossbeam_channel::Sender<()>,
+    ticked: crossbeam_channel::Receiver<()>,
+}
+
+/// The thread that sends a tick when a walk of one session ends.
+struct Notifier {
+    bases: Arc<Bases>,
+    gone: Arc<AtomicBool>,
+}
+
+impl Drop for Notifier {
+    fn drop(&mut self) {
+        self.gone.store(true, Ordering::Release);
+    }
+}
+
+impl Waits {
+    pub(crate) fn new() -> Waits {
+        // One tick stands for any number of ended walks.
+        let (ticks, ticked) = crossbeam_channel::bounded(1);
+        Waits {
+            pending: HashMap::new(),
+            notifier: None,
+            ticks,
+            ticked,
+        }
+    }
+
+    /// Where the notifier says that a walk ended.
+    pub(crate) fn ticked(&self) -> crossbeam_channel::Receiver<()> {
+        self.ticked.clone()
+    }
+
+    /// Keep the wait of `uri` for its newest result, or forget it when that
+    /// result waits for nothing.
+    pub(crate) fn set(&mut self, uri: &Uri, pending: Option<Pending>) {
+        let Some(pending) = pending else {
+            self.pending.remove(uri);
+            return;
+        };
+        self.ensure_notifier(&pending.bases);
+        self.pending.insert(uri.clone(), pending);
+    }
+
+    /// A document closed.
+    pub(crate) fn forget(&mut self, uri: &Uri) {
+        self.pending.remove(uri);
+    }
+
+    /// The documents whose waits are over: a walk ended since the analysis
+    /// asked, and no walk runs now for its entries. An entry that is not kept
+    /// has no walk: the new analysis asks again. They leave the table.
+    pub(crate) fn take_ready(&mut self) -> Vec<Uri> {
+        let ready: Vec<Uri> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| {
+                p.bases.class_walks_ended() != p.wait.walks_ended
+                    && !p.bases.class_walking(&p.wait.entries)
+            })
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in &ready {
+            self.pending.remove(uri);
+        }
+        ready
+    }
+
+    /// Start the notifier for `bases` when none runs for them. A failed start
+    /// leaves the findings hidden until the next edit and ends nothing else.
+    fn ensure_notifier(&mut self, bases: &Arc<Bases>) {
+        if self
+            .notifier
+            .as_ref()
+            .is_some_and(|n| Arc::ptr_eq(&n.bases, bases))
+        {
+            return;
+        }
+        let gone = Arc::new(AtomicBool::new(false));
+        let (thread_bases, thread_gone, ticks) =
+            (Arc::clone(bases), Arc::clone(&gone), self.ticks.clone());
+        // Read here, not in the thread: a walk that ends before the thread runs
+        // must still send its tick.
+        let seen = bases.class_walks_ended();
+        // No analysis runs here: the default stack is enough.
+        let started = std::thread::Builder::new()
+            .name("oxabl-listing-notifier".to_string())
+            .spawn(move || notify(&thread_bases, &thread_gone, &ticks, seen));
+        self.notifier = match started {
+            Ok(_) => Some(Notifier {
+                bases: Arc::clone(bases),
+                gone,
+            }),
+            Err(error) => {
+                oxabl_daemon::stderr::log(&format!(
+                    "oxabl lsp: cannot start the class listing notifier: {error}"
+                ));
+                None
+            }
+        };
+    }
+}
+
+/// Send a tick each time a walk of `bases` ends, until `gone` is set.
+fn notify(bases: &Bases, gone: &AtomicBool, ticks: &crossbeam_channel::Sender<()>, mut seen: u64) {
+    while !gone.load(Ordering::Acquire) {
+        let now = bases.wait_class_walks(seen, NOTIFIER_POLL);
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        match ticks.try_send(()) {
+            Ok(()) | Err(crossbeam_channel::TrySendError::Full(())) => {}
+            Err(crossbeam_channel::TrySendError::Disconnected(())) => return,
+        }
     }
 }
 
@@ -98,8 +243,8 @@ pub(crate) fn gate_diagnostics(
     drop(snapshot);
     let gate = match inputs {
         Ok(Some((fs, entries))) => wait(&fs, &entries, session),
-        // A write cancelled the read: the buffer is analysed again anyway.
-        Ok(None) => Listing::Pending(Vec::new()),
+        // A write cancelled the read: that write schedules the next analysis.
+        Ok(None) => Listing::Short,
         Err(_) => Listing::Short,
     };
     if gate != Listing::Whole {
@@ -131,4 +276,90 @@ pub(crate) fn gate_context(
         outcome.drop_class_listing_findings();
     }
     gate
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use oxabl_workspace::InMemoryFileSystem;
+
+    use super::*;
+
+    fn uri() -> Uri {
+        Uri::from_str("file:///w/main.p").unwrap()
+    }
+
+    /// Ask for the listing of `/w` and wait for its walk. `true` when it still
+    /// awaits.
+    fn list_w(bases: &Bases) -> bool {
+        let mut fs = InMemoryFileSystem::new();
+        fs.insert(PathBuf::from("/w/A.cls"), "CLASS A:\nEND CLASS.\n");
+        let fs: Arc<dyn FileSystem> = Arc::new(fs);
+        let catalog = WaitingCatalog {
+            bases,
+            fs: &fs,
+            watched: None,
+            deadline: Instant::now() + Duration::from_secs(20),
+            wait_for_stale: true,
+        };
+        catalog.listed(&[PathBuf::from("/w")]).1
+    }
+
+    /// Bases with one walk that has ended, so that its count is not 0.
+    fn bases_after_a_walk() -> Arc<Bases> {
+        let bases = Arc::new(Bases::default());
+        assert!(!list_w(&bases));
+        assert_eq!(bases.class_walks_ended(), 1);
+        bases
+    }
+
+    fn pending(bases: &Arc<Bases>, entry: &str, walks_ended: u64) -> Option<Pending> {
+        Listing::Pending(Wait {
+            entries: vec![PathBuf::from(entry)],
+            walks_ended,
+        })
+        .pending(bases)
+    }
+
+    // The wait ends when the entry is not kept: the new analysis asks again and
+    // starts the walk. A wait with no walk since its analysis stays, so an entry
+    // that no walk can be made for does not analyse the buffer in a loop.
+    #[test]
+    fn a_wait_ends_when_a_walk_ended_and_its_entry_has_none() {
+        let bases = bases_after_a_walk();
+        let mut waits = Waits::new();
+        waits.set(&uri(), pending(&bases, "/not-kept", 0));
+        assert_eq!(waits.take_ready(), vec![uri()]);
+        assert!(waits.take_ready().is_empty(), "a wait is taken once");
+        waits.set(&uri(), pending(&bases, "/not-kept", 1));
+        assert!(waits.take_ready().is_empty());
+        // A later result that waits for nothing, and a closed document, end it.
+        waits.set(&uri(), pending(&bases, "/not-kept", 0));
+        waits.set(&uri(), None);
+        assert!(waits.take_ready().is_empty());
+        waits.set(&uri(), pending(&bases, "/not-kept", 0));
+        waits.forget(&uri());
+        assert!(waits.take_ready().is_empty());
+    }
+
+    // One notifier serves every document of a session.
+    #[test]
+    fn the_notifier_sends_one_tick_for_the_walks_that_ended() {
+        let bases = Arc::new(Bases::default());
+        let mut waits = Waits::new();
+        waits.set(&uri(), pending(&bases, "/w", 0));
+        let ticked = waits.ticked();
+        let notifier = waits.notifier.as_ref().map(|n| Arc::as_ptr(&n.bases));
+        waits.set(&uri(), pending(&bases, "/w", 0));
+        assert_eq!(
+            notifier,
+            waits.notifier.as_ref().map(|n| Arc::as_ptr(&n.bases))
+        );
+        assert!(ticked.try_recv().is_err());
+        assert!(!list_w(&bases));
+        ticked
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a tick after the walk ended");
+    }
 }
