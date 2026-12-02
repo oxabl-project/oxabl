@@ -3797,9 +3797,13 @@ pub const FIXTURES: &[ParityFixture] = &[
             },
         }],
     },
-    // Two spellings of one class whose file name carries capitals: the exact one
-    // finds it, the other is a case mismatch a case-sensitive file system rejects.
-    // They share one record, so the miss must not displace the link.
+    // Two spellings of one class whose file name carries capitals. AVM fact
+    // (OpenEdge 12.8, Linux; `orders/Price-Rule.cls` declares
+    // `CLASS orders.Price-Rule`): `AS orders.Price-Rule` then `AS
+    // orders.price-rule` compiles and runs, because the later spelling is
+    // answered from the type already loaded. So the later, wrong-case spelling
+    // gives no finding when the siblings are supplied. With the siblings
+    // withheld, no class is loaded and both spellings are misses.
     class_site_row! {
         name: "class_site_mixed_spellings_miss_last",
         root_file: "report.p",
@@ -3815,7 +3819,7 @@ pub const FIXTURES: &[ParityFixture] = &[
             }),
         }, CrossFileResolution {
             name: "orders.price-rule",
-            effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
                 code: "LINT0001",
                 severity: Severity::Error,
                 source: DiagnosticSource::Lint,
@@ -3826,19 +3830,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         source: "DEFINE VARIABLE v-exact AS orders.Price-Rule NO-UNDO.\n\
                  DEFINE VARIABLE v-mixed AS orders.price-rule NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-exact) VALID-OBJECT(v-mixed).\n",
-        diagnostics: &[ExpectedDiagnostic {
-            code: "LINT0001",
-            severity: Severity::Error,
-            source: DiagnosticSource::Lint,
-            start: 81,
-            end: 98,
-        }],
+        diagnostics: &[],
         needs: &[],
         target: "orders.price-rule",
         withheld: "orders.price-rule",
     },
-    // The same two spellings in the other order: the answer does not depend on
-    // which one the file writes first.
+    // The same two spellings in the other order. AVM fact (same setup): `AS
+    // orders.price-rule` first, then `AS orders.Price-Rule`, fails with error
+    // 5638 on the first line, and the wrong-case spelling alone fails with 5638
+    // too. The first spelling is a finding with and without the siblings; the
+    // exact one after it resolves.
     class_site_row! {
         name: "class_site_mixed_spellings_miss_first",
         root_file: "report.p",
@@ -3877,7 +3878,10 @@ pub const FIXTURES: &[ParityFixture] = &[
         withheld: "orders.price-rule",
     },
     // An ancestor the chain walk links, named again in a case the file system
-    // rejects. The walk's link must survive the later miss.
+    // rejects. The compile has loaded the ancestor before the body, so the later
+    // spelling is answered from it, as in `class_site_mixed_spellings_miss_last`
+    // (measured there, not for an inherited class). Withheld, nothing is loaded
+    // and the spelling is a miss.
     ParityFixture {
         name: "class_site_chain_walk_mixed_spelling",
         root_file: "orders/my-calc.cls",
@@ -3889,7 +3893,7 @@ pub const FIXTURES: &[ParityFixture] = &[
             },
             CrossFileResolution {
                 name: "orders.price-rule",
-                effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+                effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
                     code: "LINT0001",
                     severity: Severity::Error,
                     source: DiagnosticSource::Lint,
@@ -3904,13 +3908,7 @@ pub const FIXTURES: &[ParityFixture] = &[
                  DEFINE VARIABLE v-rule AS orders.price-rule NO-UNDO.\n        \
                  MESSAGE VALID-OBJECT(v-rule).\n    \
                  END METHOD.\nEND CLASS.\n",
-        diagnostics: &[ExpectedDiagnostic {
-            code: "LINT0001",
-            severity: Severity::Error,
-            source: DiagnosticSource::Lint,
-            start: 136,
-            end: 153,
-        }],
+        diagnostics: &[],
         format: ExpectedFormat::Unchanged,
         needs: &[],
         edges: &[

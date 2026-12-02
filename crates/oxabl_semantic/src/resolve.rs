@@ -1931,6 +1931,11 @@ struct LazyWalkerState {
     /// lookup. The one later change of a buffer's source, `link_inherited_record`,
     /// runs before any lookup in its block scope.
     bare_fields: FxHashMap<ScopeId, ScopeBareFields>,
+    /// Where the statement of the `VAR` list that the walk is inside starts. The
+    /// statement of each declarator spans only its own text, and the type sits
+    /// between the `VAR` keyword and the first one. A list is rare, so it is
+    /// kept here and not in the walker.
+    var_list: Option<u32>,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -2123,9 +2128,6 @@ enum TypeSearch {
     Range(u32, u32),
     /// The type name sits at the site span itself and a miss is recorded.
     Exact,
-    /// The type name comes before the declared name, after a `VAR` keyword,
-    /// and a miss is recorded.
-    AfterVarBefore(u32),
     /// Dependency bookkeeping only; do not record an unresolved type finding.
     Silent,
 }
@@ -2611,6 +2613,17 @@ impl<'a> ResolveWalker<'a> {
         names_external_package(&self.imports(), self.ctx.external_packages, raw)
     }
 
+    /// Whether the compile has already loaded the class that `raw` names, by
+    /// another spelling. The AVM answers a later spelling from the type it
+    /// holds, whatever its case, so only a spelling before the right one, or
+    /// with none, fails to resolve.
+    fn class_loaded_earlier(&self, raw: &str) -> bool {
+        matches!(
+            self.symbols.class_lookup(&self.class_miss_key(raw)),
+            Some(ClassLookup::Linked(_))
+        )
+    }
+
     /// [`Self::absent_reason`] for a *type* name at `span`, failing closed when
     /// the workspace or file may supply the class outside the source listing.
     fn absent_type_reason_at(&self, raw: &str, name: &OxablAtom, span: Span) -> UnresolvedReason {
@@ -2621,6 +2634,7 @@ impl<'a> ResolveWalker<'a> {
                 .first()
                 .is_some_and(|&at| at <= span.start);
         if self.ctx.workspace_class_listing_opaque
+            || self.class_loaded_earlier(raw)
             || self.imports().has_assembly_import()
             || self.tried_a_shipped_namespace(raw)
             || self.tried_an_external_package(raw)
@@ -2799,7 +2813,6 @@ impl<'a> ResolveWalker<'a> {
                 start: site.start,
                 end: site.end,
             }),
-            TypeSearch::AfterVarBefore(name_start) => self.find_var_type_span(raw, name_start),
             TypeSearch::Silent => None,
         };
         let Some(type_span) = type_span else {
@@ -2827,24 +2840,6 @@ impl<'a> ResolveWalker<'a> {
         bytes.get(start..start + 4).is_some_and(|head| {
             head[..3].eq_ignore_ascii_case(b"var") && head[3].is_ascii_whitespace()
         })
-    }
-
-    /// Locate the type `raw` of a `VAR` declarator that starts at `name_start`:
-    /// the last `VAR` keyword before the name opens the search.
-    fn find_var_type_span(&self, raw: &str, name_start: u32) -> Option<Span> {
-        const WINDOW: usize = 512;
-        let text = self.ctx.source;
-        let end = (name_start as usize).min(text.len());
-        let mut from = end.saturating_sub(WINDOW);
-        while !text.is_char_boundary(from) {
-            from += 1;
-        }
-        let var = oxabl_lexer::Lexer::new(&text[from..end])
-            .take_while(|token| token.kind != oxabl_lexer::Kind::Eof)
-            .filter(|token| token.kind == oxabl_lexer::Kind::Variable)
-            .last()?;
-        let after_var = from + var.end as usize;
-        self.find_type_span(raw, u32::try_from(after_var).ok()?, name_start)
     }
 
     /// Locate `raw` as a token or dotted name inside `from..to`, skipping
@@ -3474,10 +3469,9 @@ impl<'a> ResolveWalker<'a> {
             } => {
                 match type_source {
                     TypeSource::Explicit(dt) => {
-                        let is_var_item =
-                            stmt.span != Span::DUMMY && stmt.span.start == name.span.start;
-                        let search = if is_var_item {
-                            TypeSearch::AfterVarBefore(name.span.start)
+                        let var_list = self.lazy.as_ref().and_then(|lazy| lazy.var_list);
+                        let search = if let Some(list_start) = var_list {
+                            TypeSearch::Range(list_start, name.span.start)
                         } else if self.starts_with_var(stmt.span) {
                             TypeSearch::Range(stmt.span.start, name.span.start)
                         } else {
@@ -3937,8 +3931,16 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_block(*o, scope);
                 }
             }
-            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
+            StatementKind::Block(body) => {
                 self.walk_block(*body, scope);
+            }
+            StatementKind::VariableDeclarationList(body) => {
+                let lazy = self.lazy.get_or_insert_with(Default::default);
+                lazy.var_list = (stmt.span != Span::DUMMY).then_some(stmt.span.start);
+                self.walk_block(*body, scope);
+                if let Some(lazy) = &mut self.lazy {
+                    lazy.var_list = None;
+                }
             }
             StatementKind::Label { body, .. } => {
                 self.walk_statement(self.ctx.pools.stmt(*body), scope);
