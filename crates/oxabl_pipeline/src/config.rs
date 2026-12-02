@@ -212,6 +212,19 @@ pub struct PipelineConfig {
     /// was rejected. Read by every client: the CLI, the language server and the
     /// daemon.
     pub features: FeaturesConfig,
+
+    /// Whether the workspace names .NET assemblies (`-assemblies` in
+    /// `[build.workers].command`, `[run].parameters` or `[run].command`, or an
+    /// `assemblies.xml` file in the workspace root).
+    pub has_assemblies: bool,
+
+    /// Whether `[workspace.sources].include_paths` names an entry that oxabl
+    /// cannot list (`$LIB:<name>` or an unresolved `$DLC` entry).
+    pub has_unlisted_include_paths: bool,
+
+    /// Lower-cased class name prefixes from `[build.external_packages]` that
+    /// external libraries may supply.
+    pub external_packages: Vec<String>,
 }
 
 impl Default for PipelineConfig {
@@ -239,6 +252,9 @@ impl Default for PipelineConfig {
             decoding: SourceDecoding::default(),
             root_extensions: default_root_extensions(),
             features: FeaturesConfig::default(),
+            has_assemblies: false,
+            has_unlisted_include_paths: false,
+            external_packages: Vec::new(),
         }
     }
 }
@@ -288,6 +304,13 @@ impl PipelineConfig {
     /// one.
     pub fn searches_any_path(&self) -> bool {
         !self.include_paths.is_empty() || !self.root_relative_include_paths.is_empty()
+    }
+
+    /// Whether the workspace can hold classes that oxabl cannot see through its
+    /// source listing: .NET assemblies or unlisted include path entries
+    /// (`$LIB:` or unresolved `$DLC`).
+    pub fn class_listing_opaque(&self) -> bool {
+        self.has_assemblies || self.has_unlisted_include_paths
     }
 
     /// Resolve configuration for a run anchored at `anchor`, which may be the
@@ -403,6 +426,7 @@ fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion
     };
     if let Some(root) = root {
         push_unique(root.join("oxabl.toml"));
+        push_unique(root.join("assemblies.xml"));
         if let Some(expansion) = expansion {
             for entry in &expansion.entries {
                 push_unique(entry.clone());
@@ -584,17 +608,22 @@ fn derive(
     // is not stat'd twice per include lookup.
     let mut include_paths: Vec<PathBuf> = overrides.include_paths.iter().map(absolutize).collect();
     let dlc = dlc_sources(config.workspace.sources.dlc.as_deref(), root);
-    include_paths.extend(
-        config
-            .workspace
-            .sources
-            .include_paths
-            .iter()
-            .filter_map(|entry| match include_entry(root, dlc.as_deref(), entry) {
-                IncludeEntry::Directory(directory) => Some(directory),
-                IncludeEntry::UnresolvedDlc | IncludeEntry::Library(_) => None,
-            }),
-    );
+    let mut has_unlisted_include_paths = false;
+    for entry in &config.workspace.sources.include_paths {
+        match include_entry(root, dlc.as_deref(), entry) {
+            IncludeEntry::Directory(directory) => include_paths.push(directory),
+            IncludeEntry::UnresolvedDlc | IncludeEntry::Library(_) => {
+                has_unlisted_include_paths = true;
+            }
+        }
+    }
+    let has_assemblies = workspace_names_assemblies(config, root);
+    let external_packages: Vec<String> = config
+        .build
+        .external_packages
+        .keys()
+        .map(|prefix| prefix.to_ascii_lowercase())
+        .collect();
     let mut seen = std::collections::HashSet::new();
     include_paths.retain(|p| seen.insert(p.clone()));
 
@@ -657,6 +686,9 @@ fn derive(
                     decoding,
                     root_extensions,
                     features: config.workspace.features,
+                    has_assemblies,
+                    has_unlisted_include_paths,
+                    external_packages,
                 },
                 warnings,
             );
@@ -690,9 +722,42 @@ fn derive(
             decoding,
             root_extensions,
             features: config.workspace.features,
+            has_assemblies,
+            has_unlisted_include_paths,
+            external_packages,
         },
         warnings,
     )
+}
+
+/// Whether `arg` contains the AVM `-assemblies` startup parameter, alone or
+/// with an inline value (`-assemblies=...` or `-assemblies:...`).
+fn is_assemblies_flag(arg: &str) -> bool {
+    const FLAG: &str = "-assemblies";
+    arg.split_ascii_whitespace().any(|word| {
+        word.eq_ignore_ascii_case(FLAG)
+            || word
+                .get(..FLAG.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(FLAG))
+                && matches!(word.as_bytes().get(FLAG.len()), Some(b'=' | b':'))
+    })
+}
+
+/// Whether the workspace configuration or root directory names .NET assemblies.
+fn workspace_names_assemblies(config: &WorkspaceConfig, root: &Path) -> bool {
+    config
+        .build
+        .workers
+        .command
+        .iter()
+        .any(|arg| is_assemblies_flag(arg))
+        || config
+            .run
+            .parameters
+            .iter()
+            .any(|arg| is_assemblies_flag(arg))
+        || config.run.command.iter().any(|arg| is_assemblies_flag(arg))
+        || root.join("assemblies.xml").is_file()
 }
 
 static SCHEMA_CACHE: OnceLock<Box<dyn SchemaCache>> = OnceLock::new();
@@ -1300,7 +1365,14 @@ mod tests {
 
         let (_, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
         assert_eq!(stamps.config_root.as_deref(), Some(root));
-        assert_eq!(stamps.paths, [root.join("oxabl.toml"), a.clone()]);
+        assert_eq!(
+            stamps.paths,
+            [
+                root.join("oxabl.toml"),
+                root.join("assemblies.xml"),
+                a.clone()
+            ]
+        );
         let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
         assert_eq!(places.paths, [root.join("src"), a.clone(), a.clone()]);
 
@@ -1311,7 +1383,11 @@ mod tests {
         let (_, _, stamps) = PipelineConfig::resolve_with_inputs(root, &over);
         assert_eq!(
             stamps.paths,
-            [root.join("oxabl.toml"), root.join("db/b.df")]
+            [
+                root.join("oxabl.toml"),
+                root.join("assemblies.xml"),
+                root.join("db/b.df")
+            ]
         );
         let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &over);
         assert_eq!(places.paths, [root.join("src"), a.clone(), a]);
