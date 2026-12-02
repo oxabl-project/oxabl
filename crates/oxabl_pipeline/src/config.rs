@@ -219,9 +219,10 @@ pub struct PipelineConfig {
     /// daemon.
     pub features: FeaturesConfig,
 
-    /// Whether the workspace may name .NET assemblies (`-assemblies` or a `-pf`
-    /// parameter file in `[build.workers].command`, `[run].parameters` or
-    /// `[run].command`, or an `assemblies.xml` file in the workspace root).
+    /// Whether the workspace may name .NET assemblies (`-assemblies` in a
+    /// command or a parameter file it names, or an `assemblies.xml` file in the
+    /// workspace root). A parameter file that cannot be read counts as one that
+    /// names assemblies.
     pub has_assemblies: bool,
 
     /// Whether `[workspace.sources].include_paths` names an entry that oxabl
@@ -424,7 +425,8 @@ pub struct ConfigInputs {
     /// Nearest ancestor directory holding `oxabl.toml`, if any.
     pub config_root: Option<PathBuf>,
     /// Files and directories consulted during resolution (`oxabl.toml`,
-    /// configured schema entries, and expanded `.df` files).
+    /// configured schema entries, expanded `.df` files, and the parameter files
+    /// of the commands).
     pub paths: Vec<PathBuf>,
 }
 
@@ -437,10 +439,14 @@ impl ConfigInputs {
     }
 }
 
-/// Collect the filesystem paths that [`resolve_at`] reads for `root` and the
-/// schema `expansion` of its parsed configuration, without re-parsing any `.df`
-/// file.
-fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion>) -> ConfigInputs {
+/// Collect the filesystem paths that [`resolve_at`] reads for `root`, the
+/// schema `expansion` of its parsed configuration and the parameter files its
+/// commands name, without re-parsing any `.df` file.
+fn collect_config_inputs(
+    root: Option<&Path>,
+    expansion: Option<&SchemaExpansion>,
+    parameter_files: &[PathBuf],
+) -> ConfigInputs {
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push_unique = |path: PathBuf| {
@@ -459,6 +465,9 @@ fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion
                 push_unique(file.clone());
             }
         }
+    }
+    for file in parameter_files {
+        push_unique(file.clone());
     }
     ConfigInputs {
         config_root: root.map(Path::to_path_buf),
@@ -526,13 +535,15 @@ fn resolve_at(
         Some((root, Ok(config))) => {
             let expansion = (schema == SchemaLoading::Load)
                 .then(|| SchemaExpansion::of(&config, root, overrides.schema_path.as_ref()));
-            let inputs = collect_config_inputs(Some(root), expansion.as_ref());
+            let parameter_files = scan_assemblies(&config, root, &oxabl_workspace::RealFileSystem);
+            let inputs =
+                collect_config_inputs(Some(root), expansion.as_ref(), &parameter_files.files);
             let configured = if with_configured {
                 // The watch filter names the configured schema, not an override.
                 let shared = expansion
                     .as_ref()
                     .filter(|_| overrides.schema_path.is_none());
-                configured_inputs_of(&config, root, shared)
+                configured_inputs_of(&config, root, shared, &parameter_files.files)
             } else {
                 ConfiguredInputs::default()
             };
@@ -549,7 +560,7 @@ fn resolve_at(
         // configured surface to its default and report once — not once per
         // surface, which is what the three `resolved_*` helpers do today.
         Some((root, Err(message))) => {
-            let inputs = collect_config_inputs(Some(root), None);
+            let inputs = collect_config_inputs(Some(root), None, &[]);
             let (mut config, mut warnings) =
                 derive(&WorkspaceConfig::defaults(), root, overrides, schema);
             config.features = FeaturesConfig::OFF;
@@ -564,7 +575,7 @@ fn resolve_at(
         }
         // No config anywhere above the anchor: overrides only, silently.
         None => {
-            let inputs = collect_config_inputs(None, None);
+            let inputs = collect_config_inputs(None, None, &[]);
             let (config, warnings) =
                 derive(&WorkspaceConfig::defaults(), &start_dir, overrides, schema);
             Resolution {
@@ -658,7 +669,8 @@ fn derive(
             dlc_include_paths.push(directory);
         }
     }
-    let has_assemblies = workspace_names_assemblies(config, root, &oxabl_workspace::RealFileSystem);
+    let has_assemblies =
+        scan_assemblies(config, root, &oxabl_workspace::RealFileSystem).has_assemblies;
     let external_packages: Vec<String> = config
         .build
         .external_packages
@@ -781,45 +793,27 @@ fn is_dlc_include_entry(entry: &Path) -> bool {
         .is_some_and(|text| text == "$DLC" || text.starts_with("$DLC/"))
 }
 
-/// Whether `arg` contains the AVM `-assemblies` startup parameter, alone or
-/// with an inline value (`-assemblies=...` or `-assemblies:...`).
-fn is_assemblies_flag(arg: &str) -> bool {
-    const FLAG: &str = "-assemblies";
-    arg.split_ascii_whitespace().any(|word| {
-        word.eq_ignore_ascii_case(FLAG)
-            || word
-                .get(..FLAG.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(FLAG))
-                && matches!(word.as_bytes().get(FLAG.len()), Some(b'=' | b':'))
-    })
-}
-
-/// Whether `arg` has the AVM `-pf` startup parameter: a parameter file that
-/// can name `-assemblies`, `-pf` itself or more files.
-fn is_parameter_file_flag(arg: &str) -> bool {
-    arg.split_ascii_whitespace()
-        .any(|word| word.eq_ignore_ascii_case("-pf"))
-}
-
-/// Whether the workspace configuration or root directory may name .NET
-/// assemblies: `-assemblies`, or a `-pf` parameter file that can hold it, in a
-/// command of the configuration, or an `assemblies.xml` file in the root. A
-/// parameter file is not read, so any `-pf` counts.
-fn workspace_names_assemblies(
+/// Whether the commands of `config` or the root directory may name .NET
+/// assemblies: `-assemblies` in a command or in a parameter file it names, a
+/// parameter file that cannot be read or exceeds the scan bounds, or an
+/// `assemblies.xml` file in the root. The parameter files are read through
+/// `fs`, and each one is reported in `PfScan::files`, read or not.
+fn scan_assemblies(
     config: &WorkspaceConfig,
     root: &Path,
     fs: &dyn oxabl_workspace::FileSystem,
-) -> bool {
-    let commands = [
-        &config.build.workers.command,
-        &config.run.parameters,
-        &config.run.command,
-    ];
-    commands
-        .iter()
-        .flat_map(|command| command.iter())
-        .any(|arg| is_assemblies_flag(arg) || is_parameter_file_flag(arg))
-        || fs.exists(&root.join("assemblies.xml"))
+) -> crate::pf::PfScan {
+    let mut scan = crate::pf::scan_commands(
+        &[
+            &config.build.workers.command,
+            &config.run.parameters,
+            &config.run.command,
+        ],
+        root,
+        fs,
+    );
+    scan.has_assemblies |= fs.exists(&root.join("assemblies.xml"));
+    scan
 }
 
 static SCHEMA_CACHE: OnceLock<Box<dyn SchemaCache>> = OnceLock::new();
@@ -972,8 +966,9 @@ pub(crate) fn schema_sources(anchor: &Path) -> SchemaSources {
 /// include paths and the files under the workspace root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfiguredInputs {
-    /// The `.df` files and schema directories, and the directories walked for
-    /// root files, anchored. Each may lie outside the workspace root.
+    /// The `.df` files and schema directories, the directories walked for root
+    /// files, and the parameter files of the commands, anchored. Each may lie
+    /// outside the workspace root.
     pub paths: Vec<PathBuf>,
     /// A root-relative search path is absolute or leaves the directory of its
     /// root file, so no fixed list of directories says what the analysis reads.
@@ -994,6 +989,7 @@ fn configured_inputs_of(
     config: &WorkspaceConfig,
     root: &Path,
     shared: Option<&SchemaExpansion>,
+    parameter_files: &[PathBuf],
 ) -> ConfiguredInputs {
     let mut inputs = ConfiguredInputs::default();
     let own;
@@ -1010,6 +1006,7 @@ fn configured_inputs_of(
         .extend(sources.directories.iter().map(|dir| anchor_to(root, dir)));
     inputs.paths.extend(schema.entries.iter().cloned());
     inputs.paths.extend(schema.files.iter().cloned());
+    inputs.paths.extend(parameter_files.iter().cloned());
     inputs.unbounded = sources.root_relative_include_paths.iter().any(|path| {
         path.is_absolute()
             || path
@@ -1088,8 +1085,9 @@ impl PipelineConfig {
             "workspace root must not be empty"
         );
         let mut warnings = Vec::new();
-        // `assemblies.xml` is read through the same file system as the schema.
-        self.has_assemblies = workspace_names_assemblies(config, root, fs);
+        // `assemblies.xml` and the parameter files are read through the same file
+        // system as the schema.
+        self.has_assemblies = scan_assemblies(config, root, fs).has_assemblies;
         let files = schema_files_from_fs(config, root, fs, &mut warnings);
         if files.is_empty() {
             self.schema = Schema::empty();
@@ -2395,6 +2393,62 @@ mod tests {
         ] {
             assert!(has(toml), "{toml}");
         }
+    }
+
+    #[test]
+    fn a_readable_parameter_file_without_assemblies_is_an_input() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [build.workers]\ncommand = [\"prowin\", \"-pf\", \"connect.pf\"]\n",
+        );
+        write(root, "connect.pf", "-db mydb -S 50000\n");
+        let none = ConfigOverrides::default();
+
+        let (config, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(!config.has_assemblies);
+        assert!(
+            stamps.paths.contains(&root.join("connect.pf")),
+            "{stamps:?}"
+        );
+
+        let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
+        assert!(
+            places.paths.contains(&root.join("connect.pf")),
+            "{places:?}"
+        );
+    }
+
+    #[test]
+    fn a_parameter_file_outside_the_workspace_root_is_an_input() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let name = root.file_name().unwrap().to_string_lossy();
+        let outside = root.parent().unwrap().join(format!("{name}-pf"));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("connect.pf"), "-db mydb\n").unwrap();
+        let relative = format!("../{name}-pf/connect.pf");
+        write(
+            root,
+            "oxabl.toml",
+            &format!(
+                "[workspace]\nname = \"p\"\n\
+                 [build.workers]\ncommand = [\"prowin\", \"-pf\", \"{relative}\"]\n"
+            ),
+        );
+        let none = ConfigOverrides::default();
+        let expected = root.join(&relative);
+
+        let (config, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(!config.has_assemblies);
+        assert!(stamps.paths.contains(&expected), "{stamps:?}");
+        let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
+        assert!(places.paths.contains(&expected), "{places:?}");
+
+        fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]
