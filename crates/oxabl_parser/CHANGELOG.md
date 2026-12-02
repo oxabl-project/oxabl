@@ -1,5 +1,45 @@
 # Changelog
 
+## [8.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v7.0.0...oxabl_parser-v8.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834))
+* **ast:** the fields named above changed type, so every consumer of the AST must read them through the pools.
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639))
+
+### Bug Fixes
+
+* **parser:** accept NO-PREFETCH in FIND ([#658](https://github.com/oxabl-project/oxabl/issues/658)) ([d1eb5ba](https://github.com/oxabl-project/oxabl/commit/d1eb5baf2cff8adf53752a19280a489f46d2f049))
+* **parser:** give the name of an ACCUMULATE its own span ([#722](https://github.com/oxabl-project/oxabl/issues/722)) ([92a102a](https://github.com/oxabl-project/oxabl/commit/92a102adb6d072da45e6d8d065071e61d879fb30))
+* **parser:** read the access mode, STATIC and serialization of VAR ([#659](https://github.com/oxabl-project/oxabl/issues/659)) ([7dedb69](https://github.com/oxabl-project/oxabl/commit/7dedb698f87a6d78b8f05379ef3b293ae56ab615))
+* **parser:** read the record phrase options as the compiler does ([#675](https://github.com/oxabl-project/oxabl/issues/675)) ([6687ea3](https://github.com/oxabl-project/oxabl/commit/6687ea3d2501cade4e27be793cf9490447acf765))
+* **parser:** refuse VAR LIKE and keep the parameters of PUBLISH ... FROM ([#676](https://github.com/oxabl-project/oxabl/issues/676)) ([8cea2ef](https://github.com/oxabl-project/oxabl/commit/8cea2ef736eb1a556a833ed7c3d78339bd637a67))
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834)) ([d885c62](https://github.com/oxabl-project/oxabl/commit/d885c62ecbd85029656dc92afaeab54f5dce9e3d))
+
+
+### Performance Improvements
+
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656)) ([9d3190f](https://github.com/oxabl-project/oxabl/commit/9d3190f7a5e32ccadb30c4ce92a093a04472b385))
+* **ast:** make Expression Copy and intern names in a hash table of ids ([#643](https://github.com/oxabl-project/oxabl/issues/643)) ([b89fe4b](https://github.com/oxabl-project/oxabl/commit/b89fe4b0b97dabfac0172448a8c2cc181d700f0e))
+* **ast:** shrink statements and pool assign pairs and run arguments ([#663](https://github.com/oxabl-project/oxabl/issues/663)) ([168ae8f](https://github.com/oxabl-project/oxabl/commit/168ae8ff2d86775ade175d042529211057edd815))
+* fix fresh completion diff, finish [#630](https://github.com/oxabl-project/oxabl/issues/630) parser presizing, cache daemon pass config, and pre-fill NodeIndexVec ([#636](https://github.com/oxabl-project/oxabl/issues/636)) ([1d55278](https://github.com/oxabl-project/oxabl/commit/1d5527853d07ce13440452a3247dd453e71f1f27))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639)) ([f4e468c](https://github.com/oxabl-project/oxabl/commit/f4e468ca780c3c4cde278ad19ef34ee7af19855d)), closes [#503](https://github.com/oxabl-project/oxabl/issues/503)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 8.0.0 to 9.0.0
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+  * dev-dependencies
+    * oxabl_preprocessor bumped from 0.11.0 to 0.12.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+
 ## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v6.0.0...oxabl_parser-v7.0.0) (2026-11-27)
 
 
