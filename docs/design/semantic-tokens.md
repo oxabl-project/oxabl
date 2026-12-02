@@ -237,7 +237,7 @@ answer.
 
 ## Tests
 
-- `crates/oxabl/tests/semantic_tokens_lsp.rs` runs the real `oxabl lsp` and its
+- `crates/oxabl/tests/lsp_tests/semantic_tokens_lsp.rs` runs the real `oxabl lsp` and its
   daemon over stdio. It pins:
   - the tokens of one file with each kind of name, and a name that does not
     resolve;
@@ -260,7 +260,7 @@ answer.
   - the refresh request after an edit to an open include, also with the
     diagnostics off, and after an edit to an include that the context of an
     open include reads.
-- `crates/oxabl/tests/navigation_sweep_lsp.rs` asks for the tokens of the files
+- `crates/oxabl/tests/lsp_tests/navigation_sweep_lsp.rs` asks for the tokens of the files
   full of awkward names that the navigation sweep uses. Each token must be
   inside its file, on one line, one name and in order. The ranges of the lines,
   one by one, must give the tokens of the whole file.

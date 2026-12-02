@@ -332,7 +332,7 @@ fields through `[workspace.schema]`. No request depends on
 
 ## Tests
 
-`crates/oxabl/tests/definition_lsp.rs`, `document_highlight_lsp.rs` and
+`crates/oxabl/tests/lsp_tests/definition_lsp.rs`, `document_highlight_lsp.rs` and
 `document_link_lsp.rs` pin the targets, the uses and the links, and
 `hover_lsp.rs` pins the hover text of each kind of name.
 `highlight_cost.rs` of `oxabl_pipeline` counts the file system operations of a
@@ -383,7 +383,7 @@ of the pointer, and only the last one counts: a hover that a newer one replaced
 before it started, or that the client cancelled with `$/cancelRequest`, answers
 `RequestCanceled` (-32800) and computes nothing. A hover that has started runs
 to its end. A ticket that never started (no session, no thread) is withdrawn
-and cancels nothing. `crates/oxabl/tests/hover_cancel_lsp.rs` tests both
+and cancels nothing. `crates/oxabl/tests/lsp_tests/hover_cancel_lsp.rs` tests both
 through the server: a source with the marker `OXABL-TEST-HOLD:hover` makes its
 hover wait three seconds before it computes, in test builds only
 (`oxabl_common::hold_if_injected`), so the order of events does not depend on

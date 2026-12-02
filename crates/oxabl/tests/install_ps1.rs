@@ -14,6 +14,7 @@ mod zip_writer;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 
 use fake_github::{Reply, Server, WINDOWS_ASSET};
 use tempfile::TempDir;
@@ -28,29 +29,32 @@ fn script() -> PathBuf {
         .unwrap()
 }
 
-/// The PowerShells to run, each as a program name or path.
-fn shells() -> Vec<String> {
-    if let Ok(path) = std::env::var("OXABL_TEST_PWSH") {
-        return vec![path];
-    }
-    let mut found = Vec::new();
-    for name in ["pwsh", "powershell"] {
-        if name == "powershell" && !cfg!(windows) {
-            continue;
+/// The PowerShells to run, each as a program name or path. Probed once per test process.
+fn shells() -> &'static [String] {
+    static SHELLS: OnceLock<Vec<String>> = OnceLock::new();
+    SHELLS.get_or_init(|| {
+        if let Ok(path) = std::env::var("OXABL_TEST_PWSH") {
+            return vec![path];
         }
-        let runs = Command::new(name)
-            .args(["-NoProfile", "-Command", "exit 0"])
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if runs {
-            found.push(name.to_string());
+        let mut found = Vec::new();
+        for name in ["pwsh", "powershell"] {
+            if name == "powershell" && !cfg!(windows) {
+                continue;
+            }
+            let runs = Command::new(name)
+                .args(["-NoProfile", "-Command", "exit 0"])
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if runs {
+                found.push(name.to_string());
+            }
         }
-    }
-    assert!(
-        !found.is_empty(),
-        "no PowerShell found: put pwsh on PATH or set OXABL_TEST_PWSH"
-    );
-    found
+        assert!(
+            !found.is_empty(),
+            "no PowerShell found: put pwsh on PATH or set OXABL_TEST_PWSH"
+        );
+        found
+    })
 }
 
 /// A release archive with the fake executable of `version`.
@@ -150,10 +154,17 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn each_shell(test: impl Fn(&str)) {
-    for shell in shells() {
-        test(&shell);
+fn each_shell(test: impl Fn(&str) + Sync) {
+    let available = shells();
+    if available.len() == 1 {
+        test(&available[0]);
+        return;
     }
+    std::thread::scope(|scope| {
+        for shell in available {
+            scope.spawn(|| test(shell));
+        }
+    });
 }
 
 #[test]
