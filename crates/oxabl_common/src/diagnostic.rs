@@ -70,6 +70,11 @@ pub struct Diagnostic {
     /// The fixes of this finding, preferred first. Empty for most findings.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub fixes: Vec<Fix>,
+    /// Whether this finding holds only when the workspace's class listing is
+    /// complete. A client with a class catalog drops it when the listing is
+    /// incomplete.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub needs_complete_class_listing: bool,
 }
 
 /// A set of text edits that removes a finding (`docs/design/quick-fixes.md`).
@@ -172,6 +177,7 @@ impl Diagnostic {
             labels: Vec::new(),
             help: None,
             fixes: Vec::new(),
+            needs_complete_class_listing: false,
         }
     }
 
@@ -185,6 +191,7 @@ impl Diagnostic {
             labels: Vec::new(),
             help: None,
             fixes: Vec::new(),
+            needs_complete_class_listing: false,
         }
     }
 
@@ -198,7 +205,15 @@ impl Diagnostic {
             labels: Vec::new(),
             help: None,
             fixes: Vec::new(),
+            needs_complete_class_listing: false,
         }
+    }
+
+    /// Mark that this finding holds only when the workspace's class listing is
+    /// complete.
+    pub fn requiring_complete_class_listing(mut self) -> Self {
+        self.needs_complete_class_listing = true;
+        self
     }
 
     /// Add a fix. A rule adds its preferred fix first.

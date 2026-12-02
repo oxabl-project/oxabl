@@ -422,6 +422,7 @@ fn withholding_a_fixtures_siblings_changes_the_answer_exactly_as_declared() {
                     | CrossFileEffect::ResolvedFromWorkspaceMiss(_)
                     | CrossFileEffect::ResolvedSilently
                     | CrossFileEffect::Unresolvable
+                    | CrossFileEffect::UnresolvableSearched(_)
                     | CrossFileEffect::Unknowable => None,
                 })
                 .collect();
@@ -715,7 +716,8 @@ fn expected_spans_are_inside_their_source_and_land_on_real_text() {
         let resolved = fixture.resolutions.iter().filter_map(|r| match r.effect {
             CrossFileEffect::Resolved(finding)
             | CrossFileEffect::ResolvedFromWorkspaceMiss(finding)
-            | CrossFileEffect::Judged(finding) => Some(finding),
+            | CrossFileEffect::Judged(finding)
+            | CrossFileEffect::UnresolvableSearched(finding) => Some(finding),
             CrossFileEffect::ResolvedSilently
             | CrossFileEffect::Unresolvable
             | CrossFileEffect::Unknowable => None,

@@ -326,7 +326,7 @@ pub(crate) type FillFix<'a> = dyn Fn(&oxabl_common::Fix) -> Option<oxabl_common:
 
 /// How long a request waits for the class listing of a session that is still
 /// being made.
-const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+pub(crate) const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// The session's bases and configuration, the watched folder, the path of the
 /// document, and the text of the open buffers.

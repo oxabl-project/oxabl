@@ -280,6 +280,10 @@ pub mod panic_sites {
     pub const FIX_CONFLICT: &str = "fix.conflict";
     /// The fault of `--fix` that adds a token to the fixed text.
     pub const FIX_GUARD: &str = "fix.guard";
+    /// The file limit of the class listing walk, for
+    /// [`injected_bound`](super::injected_bound). The marker is in the entry
+    /// path.
+    pub const DAEMON_CLASS_LISTING_FILES: &str = "daemon.class-listing-files";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a

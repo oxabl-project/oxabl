@@ -1905,37 +1905,10 @@ impl<'c> Server<'c> {
                 self.spawn_context_analysis(uri, version, root);
                 continue;
             }
-            let Some((buffer, snapshot, schema, config_generation)) = self.host.with(|sessions| {
-                let session = sessions.get(&self.session_root)?;
-                Some((
-                    session.buffer(uri.as_str())?,
-                    session.database().clone(),
-                    session.schema_handle(),
-                    session.config_generation(),
-                ))
-            }) else {
+            let Some(inputs) = self.analysis_inputs(&uri) else {
                 continue;
             };
-            let tx = result_tx.clone();
-            oxabl_common::stack::builder()
-                .spawn(move || {
-                    // The guard is inside `analyze_guarded`, so the send below is
-                    // reached on every path — a panic must not leave this buffer
-                    // waiting forever on a result that never arrives (R8).
-                    let analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
-                    let _ = tx.send(ComputeResult {
-                        uri,
-                        version,
-                        diagnostics: analysis.diagnostics,
-                        dependencies: analysis.dependencies,
-                        inactive_regions: analysis.inactive_regions.map(|regions| {
-                            regions.iter().map(|span| (span.start, span.end)).collect()
-                        }),
-                        panicked: analysis.panicked,
-                        config_generation,
-                    });
-                })
-                .expect("failed to spawn an analysis thread");
+            spawn_analysis(result_tx.clone(), uri, version, inputs);
         }
         // The hints of an include read in a root change with the root: ask
         // the client again once the edits settle, not on every keystroke.
@@ -1947,6 +1920,37 @@ impl<'c> Server<'c> {
         if include_due && !context_due {
             self.refresh_semantic_tokens();
         }
+    }
+
+    /// What the analysis of the buffer `uri` reads, taken from the session in one
+    /// lock. `None` when the session or the buffer is gone.
+    fn analysis_inputs(&self, uri: &Uri) -> Option<AnalysisInputs> {
+        let (buffer, snapshot, schema, config_generation, bases, watched) =
+            self.host.with(|sessions| {
+                let session = sessions.get(&self.session_root)?;
+                Some((
+                    session.buffer(uri.as_str())?,
+                    session.database().clone(),
+                    session.schema_handle(),
+                    session.config_generation(),
+                    session.completion_bases(),
+                    session
+                        .files_watched()
+                        .then(|| session.root().to_path_buf()),
+                ))
+            })?;
+        let path = uri_to_path(uri)
+            .as_deref()
+            .map(oxabl_daemon::canonical_path);
+        Some(AnalysisInputs {
+            buffer,
+            snapshot,
+            schema,
+            config_generation,
+            bases,
+            watched,
+            path,
+        })
     }
 
     /// Publish a completed computation, or drop it, or re-arm it — whichever
@@ -2281,6 +2285,7 @@ impl<'c> Server<'c> {
             serde_json::json!({ "globPattern": "**/*.i" }),
             serde_json::json!({ "globPattern": "**/*.df" }),
             serde_json::json!({ "globPattern": "**/oxabl.toml" }),
+            serde_json::json!({ "globPattern": "**/assemblies.xml" }),
         ];
         watchers.extend(
             oxabl_workspace::ROOT_EXTENSIONS
@@ -2498,7 +2503,7 @@ impl<'c> Server<'c> {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if ext == Some("df") {
                 schema_changed = true;
-            } else if name == "oxabl.toml" {
+            } else if name == "oxabl.toml" || name == "assemblies.xml" {
                 config_changed = true;
             } else if ext == Some("i") {
                 changed_includes.push(path);
@@ -3092,6 +3097,94 @@ fn percent_decode(s: &str) -> Option<String> {
         i += 1;
     }
     String::from_utf8(out).ok()
+}
+
+/// What the analysis of one buffer reads (see [`Server::analysis_inputs`]).
+struct AnalysisInputs {
+    buffer: oxabl_daemon::db::Buffer,
+    snapshot: oxabl_daemon::db::AnalysisDatabase,
+    schema: oxabl_daemon::db::SchemaHandle,
+    config_generation: u64,
+    bases: std::sync::Arc<oxabl_daemon::completion::Bases>,
+    /// The workspace root, when the client watches the files.
+    watched: Option<PathBuf>,
+    path: Option<PathBuf>,
+}
+
+/// Analyse `uri` on a thread of its own and send the result tagged with the
+/// buffer `version` it read.
+fn spawn_analysis(
+    tx: crossbeam_channel::Sender<ComputeResult>,
+    uri: Uri,
+    version: i32,
+    inputs: AnalysisInputs,
+) {
+    oxabl_common::stack::builder()
+        .spawn(move || {
+            let AnalysisInputs {
+                buffer,
+                snapshot,
+                schema,
+                config_generation,
+                bases,
+                watched,
+                path,
+            } = inputs;
+            // The guard is inside `analyze_guarded`, so the send below is
+            // reached on every path — a panic must not leave this buffer
+            // waiting forever on a result that never arrives (R8).
+            let mut analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
+            if let Some(collected) = &mut analysis.diagnostics {
+                gate_class_listing_diagnostics(
+                    collected,
+                    &snapshot,
+                    buffer,
+                    (path.as_deref(), &bases, watched.as_deref()),
+                );
+            }
+            let _ = tx.send(ComputeResult {
+                uri,
+                version,
+                diagnostics: analysis.diagnostics,
+                dependencies: analysis.dependencies,
+                inactive_regions: analysis
+                    .inactive_regions
+                    .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
+                panicked: analysis.panicked,
+                config_generation,
+            });
+        })
+        .expect("failed to spawn an analysis thread");
+}
+
+/// Drop diagnostics that require a complete class listing when the session's
+/// listing of the file's include paths is not complete.
+fn gate_class_listing_diagnostics(
+    collected: &mut oxabl_analyze::CollectedDiagnostics,
+    snapshot: &oxabl_daemon::db::AnalysisDatabase,
+    buffer: oxabl_daemon::db::Buffer,
+    listing: (
+        Option<&Path>,
+        &oxabl_daemon::completion::Bases,
+        Option<&Path>,
+    ),
+) {
+    if !collected.needs_class_listing() {
+        return;
+    }
+    let (path, bases, watched) = listing;
+    let config = snapshot.config();
+    let text = buffer.text(snapshot);
+    let entries = config.pipeline.include_paths_for(path, text.as_str());
+    let catalog = oxabl_daemon::completion::WaitingCatalog {
+        bases,
+        fs: &config.fs,
+        watched,
+        limit: code_action::USING_WAIT,
+    };
+    if !oxabl_pipeline::completion::ClassCatalog::classes(&catalog, &entries).complete {
+        collected.drop_class_listing_findings();
+    }
 }
 
 #[cfg(test)]

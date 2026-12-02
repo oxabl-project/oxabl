@@ -535,6 +535,27 @@ fn lint0001_for(source: &str, workspace: &[(&str, &str)]) -> Vec<Diagnostic> {
         .collect()
 }
 
+#[test]
+fn the_type_of_a_declaration_is_reported_with_the_class_listing_mark() {
+    let source = "DEFINE VARIABLE v-a AS Nope NO-UNDO.\nDEFINE VARIABLE v-b AS pkg.Other NO-UNDO.\nDEFINE VARIABLE v-c AS CHARACTER NO-UNDO.\nVAR Nope2 v-d, v-e.\n";
+    let found = lint0001_for(
+        source,
+        &[("/src/pkg/Other.cls", "CLASS pkg.Other: END CLASS.")],
+    );
+    // One finding for each type, though the `VAR` list has two names.
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].message.contains("`Nope`"), "{found:?}");
+    assert!(found[1].message.contains("`Nope2`"), "{found:?}");
+    assert!(found.iter().all(|d| d.needs_complete_class_listing));
+    let (start, end) = (
+        found[0].span.span.start as usize,
+        found[0].span.span.end as usize,
+    );
+    assert_eq!(&source[start..end], "Nope");
+    // With no index attached nothing looked, so nothing is claimed.
+    assert!(lint0001_without_any_index(source).is_empty());
+}
+
 fn lint0001_without_any_index(source: &str) -> Vec<Diagnostic> {
     let schema = Schema::empty();
     let program = parse(source);
@@ -547,9 +568,7 @@ fn lint0001_without_any_index(source: &str) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// The three spellings AE2 names. The `AS CLASS pkg.Missing` declaration is
-/// deliberately absent: `DataType::Class` is a bare `String` with no span, so
-/// there is nothing to underline and nothing for the rule to see.
+/// The three spellings AE2 names.
 const ABSENT_SPELLINGS: [&str; 3] = [
     "USING pkg.Missing.\nMESSAGE \"hi\".\n",
     "DEFINE VARIABLE v-thing AS CLASS pkg.Missing NO-UNDO.\nv-thing = NEW pkg.Missing().\n",
@@ -566,22 +585,30 @@ fn each_absent_spelling_is_reported_with_the_search_path_help() {
             source,
             &[("/src/pkg/Other.cls", "CLASS pkg.Other: END CLASS.")],
         );
-        assert_eq!(found.len(), 1, "one finding for:\n{source}\ngot {found:?}");
-        assert!(
-            found[0]
-                .help
-                .as_deref()
-                .is_some_and(|h| h.contains("include_paths") && h.contains("-I")),
-            "R18: the finding names the search-path configuration: {:?}",
-            found[0].help
+        // The declared type and the `NEW` of the second spelling each report.
+        let expected = if source.contains("AS CLASS") { 2 } else { 1 };
+        assert_eq!(
+            found.len(),
+            expected,
+            "findings for:\n{source}\ngot {found:?}"
         );
-        // The span lands on real text rather than on a default.
-        let (start, end) = (
-            found[0].span.span.start as usize,
-            found[0].span.span.end as usize,
-        );
-        assert!(start < end && end <= source.len());
-        assert!(!source[start..end].trim().is_empty());
+        for finding in &found {
+            assert!(
+                finding
+                    .help
+                    .as_deref()
+                    .is_some_and(|h| h.contains("include_paths") && h.contains("-I")),
+                "R18: the finding names the search-path configuration: {:?}",
+                finding.help
+            );
+            // The span lands on real text rather than on a default.
+            let (start, end) = (
+                finding.span.span.start as usize,
+                finding.span.span.end as usize,
+            );
+            assert!(start < end && end <= source.len());
+            assert!(!source[start..end].trim().is_empty());
+        }
     }
 }
 

@@ -169,7 +169,8 @@ impl ClassListings {
             .name("oxabl-class-listing".to_string())
             .spawn(move || {
                 loop {
-                    let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, MAX_FILES));
+                    let max_files = max_files_for(&entry);
+                    let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files));
                     let mut state = lock(&state);
                     let Some(slot) = state.entries.get_mut(&entry) else {
                         return;
@@ -298,7 +299,7 @@ impl ClassCatalog for WalkedCatalog<'_> {
         let mut walked = self.walked.lock().unwrap_or_else(|e| e.into_inner());
         for entry in entries {
             let (classes, complete) = walked.entry(entry.clone()).or_insert_with(|| {
-                let found = walk(self.fs, entry, MAX_FILES);
+                let found = walk(self.fs, entry, max_files_for(entry));
                 (found.classes.into(), found.complete)
             });
             answer.lists.push(Arc::clone(classes));
@@ -306,6 +307,16 @@ impl ClassCatalog for WalkedCatalog<'_> {
         }
         answer
     }
+}
+
+/// The file limit of one walk of `entry`, lowered by the test hook in test
+/// builds only.
+fn max_files_for(entry: &Path) -> usize {
+    oxabl_common::injected_bound(
+        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_FILES,
+        &entry.to_string_lossy(),
+    )
+    .unwrap_or(MAX_FILES)
 }
 
 /// The classes under `entry`. The walk is bounded: by the files it reads

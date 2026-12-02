@@ -85,7 +85,7 @@ use oxabl_analyze::{
     BranchDirective, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
     DirectInclude, ExpandOptions, ExpandedFile, IncludeOrigin, IncludeOriginDiagnostic,
     PreprocessMode, RuleSelection, SkippedText, UnresolvedInclude, analyze_from_expanded,
-    analyze_from_expanded_inspecting, collect_from_expanded_with_summaries, collect_from_parsed,
+    analyze_from_expanded_inspecting, collect_from_expanded_with_settings, collect_from_parsed,
     expand_source_recording, expand_source_with,
 };
 
@@ -1939,14 +1939,22 @@ impl<'a> LintPipeline<'a> {
         }
     }
 
-    /// Write the keyword case and line breaks of the fixes of `diagnostics`,
-    /// fill their `USING` edits from the class catalog, and drop each fix that
-    /// fails the token guard.
+    /// Drop the findings that hold only when the class listing is complete,
+    /// when the catalog says it is not. Then write
+    /// the keyword case and line breaks of the fixes of `diagnostics`, fill
+    /// their `USING` edits from the class catalog, and drop each fix that fails
+    /// the token guard.
     fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
         let entries = self.class_catalog.map(|_| {
             self.config
                 .include_paths_for(self.file(), expansion.source())
         });
+        if let (Some(catalog), Some(entries)) = (self.class_catalog, entries.as_deref())
+            && diagnostics.needs_class_listing()
+            && !catalog.classes(entries).complete
+        {
+            diagnostics.drop_class_listing_findings();
+        }
         let using = self
             .class_catalog
             .zip(entries.as_deref())
@@ -1998,31 +2006,21 @@ impl<'a> LintPipeline<'a> {
                     .as_ref()
                     .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
                     .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
+                let settings = CollectSettings {
+                    schema: &self.config.schema,
+                    schema_loaded: self.config.schema_loaded,
+                    lint_severities: &lint_severities,
+                    source_context,
+                    selection,
+                    summaries: provider,
+                    external_packages: &self.config.external_packages,
+                    workspace_class_listing_opaque: self.config.class_listing_opaque(),
+                };
                 let (semantic, mut diagnostics) = self.with_run_index(|index| match unit {
-                    Some((tokens, program)) => collect_from_parsed(
-                        expanded,
-                        tokens,
-                        program,
-                        index,
-                        &CollectSettings {
-                            schema: &self.config.schema,
-                            schema_loaded: self.config.schema_loaded,
-                            lint_severities: &lint_severities,
-                            source_context,
-                            selection,
-                            summaries: provider,
-                        },
-                    ),
-                    None => collect_from_expanded_with_summaries(
-                        expanded,
-                        &self.config.schema,
-                        self.config.schema_loaded,
-                        &lint_severities,
-                        index,
-                        source_context,
-                        selection,
-                        provider,
-                    ),
+                    Some((tokens, program)) => {
+                        collect_from_parsed(expanded, tokens, program, index, &settings)
+                    }
+                    None => collect_from_expanded_with_settings(expanded, index, &settings),
                 });
                 self.place_fixes(expansion, &mut diagnostics);
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)

@@ -213,6 +213,12 @@ pub enum CrossFileEffect {
     /// the siblings supplied exactly as without them — a resolver reaching for a
     /// plausible-looking neighbour instead of declining would show up here.
     Unresolvable,
+    /// No supplied file declares the name, and the finding exists **only because a
+    /// path was searched**: it stands with the siblings supplied and withheld, and
+    /// it does not arrive on a leg that configures no search path (the browser's
+    /// exported entry point), where a miss stays `External`. The row's
+    /// `diagnostics` list carries the finding once, as for [`Self::Judged`].
+    UnresolvableSearched(ExpectedDiagnostic),
     /// The reference cannot be known statically at all (a `RUN VALUE(...)`
     /// target). No client resolves it and none reports it: silence either way,
     /// derived from unknowability rather than from absence.
@@ -493,6 +499,7 @@ impl ParityFixture {
                 // sixth effect cannot silently default to "changes nothing".
                 CrossFileEffect::ResolvedSilently
                 | CrossFileEffect::Unresolvable
+                | CrossFileEffect::UnresolvableSearched(_)
                 | CrossFileEffect::Unknowable => {}
             }
         }
@@ -528,7 +535,8 @@ impl ParityFixture {
                 // Nothing resolved *and* nothing was searched, so neither the
                 // absence claim nor the type verdict exists.
                 CrossFileEffect::ResolvedFromWorkspaceMiss(_) => {}
-                CrossFileEffect::Judged(finding) => {
+                CrossFileEffect::Judged(finding)
+                | CrossFileEffect::UnresolvableSearched(finding) => {
                     let target = row(finding);
                     if let Some(at) = expected.iter().position(|d| *d == target) {
                         expected.remove(at);
@@ -1742,12 +1750,9 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/calc-base.cls",
             source: CALC_BASE,
         }],
-        // Two of the three spellings are now observable in the diagnostic
-        // channel: the `USING` and the `NEW` both name a class, and with the
-        // sibling withheld each one is a name no configured path supplies. The
-        // declared type is the third spelling and stays silent — `DataType::Class`
-        // is a bare `String` with no span to underline, which is why the
-        // declaration form is deliberately out of scope.
+        // All three spellings are observable in the diagnostic channel: the
+        // `USING`, the declared type and the `NEW` each name a class, and with
+        // the sibling withheld each one is a name no configured path supplies.
         resolutions: &[
             CrossFileResolution {
                 name: "USING orders.calc-base",
@@ -1757,6 +1762,16 @@ pub const FIXTURES: &[ParityFixture] = &[
                     source: DiagnosticSource::Lint,
                     start: 6,
                     end: 22,
+                }),
+            },
+            CrossFileResolution {
+                name: "AS CLASS orders.calc-base",
+                effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                    code: "LINT0001",
+                    severity: Severity::Error,
+                    source: DiagnosticSource::Lint,
+                    start: 56,
+                    end: 72,
                 }),
             },
             CrossFileResolution {
@@ -1791,14 +1806,10 @@ pub const FIXTURES: &[ParityFixture] = &[
             },
         }],
     },
-    // The one cross-file resolution still invisible in the shared diagnostic
-    // channel, and it is invisible for a documented reason rather than by
-    // accident: the class is named *only* by an `AS CLASS` declaration, and
-    // `DataType::Class` is a bare `String` with no span, so there is nothing for
-    // `undefined-symbol` to underline when the class is missing. Supplying the
-    // sibling resolves the declaration's type and the member call through it; both
-    // halves are silent, which is what makes this the row that covers an agreed
-    // silence.
+    // The class is named *only* by an `AS CLASS` declaration. Supplying the
+    // sibling resolves the declaration's type and the member call through it, and
+    // both halves are silent. Withheld, the declared type is a name no configured
+    // path supplies and is reported at the type name.
     ParityFixture {
         name: "cross_file_declared_type",
         root_file: "report.p",
@@ -1808,15 +1819,21 @@ pub const FIXTURES: &[ParityFixture] = &[
         }],
         resolutions: &[CrossFileResolution {
             name: "orders.calc-base",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 32,
+                end: 48,
+            }),
         }],
         source: "DEFINE VARIABLE v-calc AS CLASS orders.calc-base NO-UNDO.\n\
                  MESSAGE v-calc:calc-total().\n",
         diagnostics: &[],
         format: ExpectedFormat::Unchanged,
         needs: &[],
-        // Silent in the diagnostic channel, but not in the edge set: the declared
-        // type is a class-naming site, so withheld it is a gap.
+        // The declared type is a class-naming site, so withheld it is also a gap
+        // in the edge set.
         edges: &[EdgeExpectation::ResolvedWithSiblings {
             edge: ExpectedEdge {
                 via: "class",
@@ -2591,7 +2608,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_parameter_type",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 33,
+                end: 49,
+            }),
+        }],
         source: "DEFINE INPUT PARAMETER p-calc AS orders.calc-base NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(p-calc).\n",
         diagnostics: &[],
@@ -2604,7 +2630,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_method_return_type",
         root_file: "orders/maker.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 38,
+                end: 54,
+            }),
+        }],
         source: "CLASS orders.maker:\n    \
                  METHOD PUBLIC orders.calc-base make-calc():\n        \
                  RETURN ?.\n    \
@@ -2619,7 +2654,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_function_return_type",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 27,
+                end: 43,
+            }),
+        }],
         source: "FUNCTION make-calc RETURNS orders.calc-base ():\n    \
                  RETURN ?.\nEND FUNCTION.\n",
         diagnostics: &[],
@@ -2633,7 +2677,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_prototype_param_forward",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 51,
+                end: 67,
+            }),
+        }],
         source: "FUNCTION use-calc RETURNS LOGICAL (INPUT p-calc AS orders.calc-base) FORWARD.\n",
         diagnostics: &[],
         needs: &[],
@@ -2644,7 +2697,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_prototype_param_in_super",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 51,
+                end: 67,
+            }),
+        }],
         source: "FUNCTION use-calc RETURNS LOGICAL (INPUT p-calc AS orders.calc-base) IN SUPER.\n",
         diagnostics: &[],
         needs: &[],
@@ -2657,7 +2719,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_generic_argument_type",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 59,
+                end: 75,
+            }),
+        }],
         source: "DEFINE INPUT PARAMETER p-list AS Progress.Collections.List<orders.calc-base> NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(p-list).\n",
         diagnostics: &[],
@@ -2669,7 +2740,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_generic_argument_new",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 93,
+                end: 109,
+            }),
+        }],
         source: "DEFINE VARIABLE v-obj AS Progress.Lang.Object NO-UNDO.\n\
                  v-obj = NEW Progress.Collections.List<orders.calc-base>().\n\
                  MESSAGE VALID-OBJECT(v-obj).\n",
@@ -2683,7 +2763,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_property_type",
         root_file: "orders/holder.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 56,
+                end: 72,
+            }),
+        }],
         source: "CLASS orders.holder:\n    \
                  DEFINE PUBLIC PROPERTY calc AS orders.calc-base NO-UNDO\n        \
                  GET.\n    \
@@ -2698,7 +2787,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_temp_table_field",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 60,
+                end: 76,
+            }),
+        }],
         source: "DEFINE TEMP-TABLE tt-calc NO-UNDO\n    \
                  FIELD f-calc AS CLASS orders.calc-base.\n\
                  FIND FIRST tt-calc NO-ERROR.\n",
@@ -2745,6 +2843,16 @@ pub const FIXTURES: &[ParityFixture] = &[
                 source: DiagnosticSource::Lint,
                 start: 6,
                 end: 22,
+            }),
+        },
+        CrossFileResolution {
+            name: "AS calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 50,
+                end: 59,
             }),
         }],
         source: "USING orders.calc-base.\n\
@@ -2859,7 +2967,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         }],
         resolutions: &[CrossFileResolution {
             name: "orders.calc-error",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 60,
+                end: 77,
+            }),
         }],
         source: "DO ON ERROR UNDO, THROW:\n    \
                  MESSAGE 1.\n    \
@@ -2879,7 +2993,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         siblings: BROKEN_CLASS_SIBLING,
         resolutions: &[CrossFileResolution {
             name: "orders.broken",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 25,
+                end: 38,
+            }),
         }],
         source: "DEFINE VARIABLE v-obj AS orders.broken NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-obj).\n",
@@ -2942,7 +3062,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_shipped_parent",
         root_file: "orders/my-error.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 124,
+                end: 140,
+            }),
+        }],
         source: "CLASS orders.my-error INHERITS Progress.Lang.AppError:\n    \
                  METHOD PUBLIC VOID raise-it():\n        \
                  DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n        \
@@ -3188,7 +3317,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         }],
         resolutions: &[CrossFileResolution {
             name: "orders.shade",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 27,
+                end: 39,
+            }),
         }],
         source: "DEFINE VARIABLE v-shade AS orders.shade NO-UNDO.\n\
                  v-shade = orders.shade:dark.\n\
@@ -3209,7 +3344,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         }],
         resolutions: &[CrossFileResolution {
             name: "orders.built",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 27,
+                end: 39,
+            }),
         }],
         source: "DEFINE VARIABLE v-built AS orders.built NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-built).\n",
@@ -3327,7 +3468,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "edges_unmodelled_statement_unattributed",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 26,
+                end: 42,
+            }),
+        }],
         source: "DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-calc).\n\
                  UNDERLINE mystery.helper:run().\n",
@@ -3352,7 +3502,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "edges_put_handle_receivers_are_no_gap",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 26,
+                end: 42,
+            }),
+        }],
         source: "DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n\
                  DEFINE VARIABLE h-widget AS HANDLE NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-calc).\n\
@@ -3645,11 +3804,35 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_mixed_spellings_miss_last",
         root_file: "report.p",
         siblings: PRICE_RULE_SIBLING,
-        resolutions: SILENT_PRICE_RULE,
+        resolutions: &[CrossFileResolution {
+            name: "orders.Price-Rule",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 27,
+                end: 44,
+            }),
+        }, CrossFileResolution {
+            name: "orders.price-rule",
+            effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 81,
+                end: 98,
+            }),
+        }],
         source: "DEFINE VARIABLE v-exact AS orders.Price-Rule NO-UNDO.\n\
                  DEFINE VARIABLE v-mixed AS orders.price-rule NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-exact) VALID-OBJECT(v-mixed).\n",
-        diagnostics: &[],
+        diagnostics: &[ExpectedDiagnostic {
+            code: "LINT0001",
+            severity: Severity::Error,
+            source: DiagnosticSource::Lint,
+            start: 81,
+            end: 98,
+        }],
         needs: &[],
         target: "orders.price-rule",
         withheld: "orders.price-rule",
@@ -3660,11 +3843,35 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_mixed_spellings_miss_first",
         root_file: "report.p",
         siblings: PRICE_RULE_SIBLING,
-        resolutions: SILENT_PRICE_RULE,
+        resolutions: &[CrossFileResolution {
+            name: "orders.Price-Rule",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 81,
+                end: 98,
+            }),
+        }, CrossFileResolution {
+            name: "orders.price-rule",
+            effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 27,
+                end: 44,
+            }),
+        }],
         source: "DEFINE VARIABLE v-mixed AS orders.price-rule NO-UNDO.\n\
                  DEFINE VARIABLE v-exact AS orders.Price-Rule NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(v-exact) VALID-OBJECT(v-mixed).\n",
-        diagnostics: &[],
+        diagnostics: &[ExpectedDiagnostic {
+            code: "LINT0001",
+            severity: Severity::Error,
+            source: DiagnosticSource::Lint,
+            start: 27,
+            end: 44,
+        }],
         needs: &[],
         target: "orders.price-rule",
         withheld: "orders.price-rule",
@@ -3675,17 +3882,35 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_chain_walk_mixed_spelling",
         root_file: "orders/my-calc.cls",
         siblings: PRICE_RULE_CHAIN_SIBLINGS,
-        resolutions: &[CrossFileResolution {
-            name: "rule-total",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[
+            CrossFileResolution {
+                name: "rule-total",
+                effect: CrossFileEffect::ResolvedSilently,
+            },
+            CrossFileResolution {
+                name: "orders.price-rule",
+                effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+                    code: "LINT0001",
+                    severity: Severity::Error,
+                    source: DiagnosticSource::Lint,
+                    start: 136,
+                    end: 153,
+                }),
+            },
+        ],
         source: "CLASS orders.my-calc INHERITS orders.calc-mid:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
                  rule-total().\n        \
                  DEFINE VARIABLE v-rule AS orders.price-rule NO-UNDO.\n        \
                  MESSAGE VALID-OBJECT(v-rule).\n    \
                  END METHOD.\nEND CLASS.\n",
-        diagnostics: &[],
+        diagnostics: &[ExpectedDiagnostic {
+            code: "LINT0001",
+            severity: Severity::Error,
+            source: DiagnosticSource::Lint,
+            start: 136,
+            end: 153,
+        }],
         format: ExpectedFormat::Unchanged,
         needs: &[],
         edges: &[
@@ -3720,7 +3945,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_implicit_lang_import",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 117,
+                end: 133,
+            }),
+        }],
         source: "DEFINE INPUT PARAMETER p-err AS AppError NO-UNDO.\n\
                  DEFINE VARIABLE v-obj AS Object NO-UNDO.\n\
                  DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n\
@@ -3741,7 +3975,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_implicit_lang_parent",
         root_file: "orders/my-error.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 110,
+                end: 126,
+            }),
+        }],
         source: "CLASS orders.my-error INHERITS AppError:\n    \
                  METHOD PUBLIC VOID raise-it():\n        \
                  DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n        \
@@ -3784,7 +4027,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_receiver_keyword_objects",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 83,
+                end: 99,
+            }),
+        }],
         source: "USING orders.*.\n\
                  DEFINE VARIABLE h-obj AS HANDLE NO-UNDO.\n\
                  DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n\
@@ -3840,7 +4092,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_builtin_type_names",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 150,
+                end: 166,
+            }),
+        }],
         source: "DEFINE VARIABLE v-char AS cha NO-UNDO.\n\
                  DEFINE VARIABLE v-widget AS WIDGET NO-UNDO.\n\
                  DEFINE VARIABLE v-none AS CLASS NO-UNDO.\n\
@@ -3859,7 +4120,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         siblings: HAND_SIBLING,
         resolutions: &[CrossFileResolution {
             name: "orders.hand",
-            effect: CrossFileEffect::ResolvedSilently,
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 42,
+                end: 46,
+            }),
         }],
         source: "USING orders.*.\n\
                  DEFINE VARIABLE v-hand AS Hand NO-UNDO.\n\
@@ -3875,7 +4142,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "edges_put_widget_receivers_are_no_gap",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 26,
+                end: 42,
+            }),
+        }],
         source: "DEFINE VARIABLE v-calc AS orders.calc-base NO-UNDO.\n\
                  DEFINE FRAME f-main WITH 1 DOWN.\n\
                  DEFINE QUERY q-cust FOR cust-tab.\n\
@@ -4166,7 +4442,16 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_chain_shipped_parent_through_wildcard",
         root_file: "orders/my-handler.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[CrossFileResolution {
+            name: "orders.calc-base",
+            effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 134,
+                end: 150,
+            }),
+        }],
         source: "USING OpenEdge.Web.*.\n\
                  CLASS orders.my-handler INHERITS WebHandler:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
@@ -4482,11 +4767,6 @@ const PRICE_RULE: &str = "CLASS orders.Price-Rule:\n    \
 const PRICE_RULE_SIBLING: &[SiblingFile] = &[SiblingFile {
     path: "orders/Price-Rule.cls",
     source: PRICE_RULE,
-}];
-
-const SILENT_PRICE_RULE: &[CrossFileResolution] = &[CrossFileResolution {
-    name: "orders.Price-Rule",
-    effect: CrossFileEffect::ResolvedSilently,
 }];
 
 /// A class that inherits the one above, and that one: a chain of two.

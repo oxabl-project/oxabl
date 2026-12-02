@@ -285,10 +285,15 @@ fn open(session: &mut Session, project: &Project, name: &str, version: u64) -> S
 }
 
 fn using_actions(session: &mut Session, uri: &str, line: u32) -> Vec<Value> {
+    using_actions_at(session, uri, (line, 10))
+}
+
+fn using_actions_at(session: &mut Session, uri: &str, at: (u32, u32)) -> Vec<Value> {
+    let (line, character) = at;
     let answer = session.request(
         "textDocument/codeAction",
         json!({"textDocument": {"uri": uri},
-               "range": {"start": {"line": line, "character": 10}, "end": {"line": line, "character": 10}},
+               "range": {"start": {"line": line, "character": character}, "end": {"line": line, "character": character}},
                "context": {"diagnostics": []}}),
     );
     answer["result"]
@@ -350,4 +355,369 @@ fn s8_a_new_class_file_is_seen() {
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+// The type of a declaration and the class of a `NEW` that resolve to no class,
+// and the `USING` fix for a built-in class.
+
+const JSON: &str = "Progress.Json.ObjectModel.JsonObject";
+const J1: &str = "DEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nMESSAGE STRING(j:GetCharacter(\"a\")).\n";
+const J1_FIXED: &str = "USING Progress.Json.ObjectModel.JsonObject.\nDEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nMESSAGE STRING(j:GetCharacter(\"a\")).\n";
+
+fn rows_for<'a>(report: &'a Value, name: &str) -> Vec<&'a Value> {
+    let needle = format!("`{name}`");
+    rows(report, "LINT0001")
+        .into_iter()
+        .filter(|row| row["message"].as_str().unwrap().contains(&needle))
+        .collect()
+}
+
+/// The `LINT0001` rows of `file` for `name`, and the lines they sit on.
+fn lines_of(rows: &[&Value]) -> Vec<u64> {
+    let mut lines: Vec<u64> = rows
+        .iter()
+        .map(|row| row["start"]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    lines
+}
+
+#[test]
+fn a_built_in_class_with_no_using_gets_a_finding_and_the_fix() {
+    let project = project();
+    project.write("src/main.p", J1);
+    let report = project.report(&["src/main.p"]);
+    let found = rows_for(&report, "JsonObject");
+    assert_eq!(lines_of(&found), [1, 2], "{report}");
+    let title = format!("Add `USING {JSON}.`");
+    for row in &found {
+        assert_eq!(project::fix_titles(row), [(title.as_str(), true)], "{row}");
+        assert_eq!(apply_fix(J1, &row["fixes"][0]), J1_FIXED);
+    }
+    project.run(&["--fix", "--no-format", "src/main.p"]);
+    assert_eq!(project.read("src/main.p"), J1_FIXED);
+    assert!(rows_for(&project.report(&["src/main.p"]), "JsonObject").is_empty());
+}
+
+#[test]
+fn a_type_with_no_class_gets_a_finding_and_no_fix() {
+    let project = project();
+    let text = "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n";
+    project.write("src/main.p", text);
+    let report = project.report(&["src/main.p"]);
+    let found = rows_for(&report, "Nope");
+    assert_eq!(lines_of(&found), [1], "{report}");
+    assert!(!has_fix(found[0]), "{}", found[0]);
+    project.run(&["--fix", "--no-format", "src/main.p"]);
+    assert_eq!(project.read("src/main.p"), text);
+}
+
+// Every place that takes a class type.
+#[test]
+fn each_place_of_a_class_type_is_checked() {
+    let project = project();
+    let text = "\
+DEFINE VARIABLE a AS Nope1 NO-UNDO.
+DEFINE INPUT PARAMETER b AS Nope2 NO-UNDO.
+VAR Nope3 c.
+VAR Nope7 d, e.
+DEFINE TEMP-TABLE tt FIELD f AS Nope4.
+FUNCTION fn RETURNS Nope5 ():
+    RETURN ?.
+END FUNCTION.
+CATCH e AS Nope6:
+END CATCH.
+MESSAGE STRING(a) b c d e.
+";
+    project.write("src/main.p", text);
+    let report = project.report(&["src/main.p"]);
+    for number in [1, 2, 3, 4, 5, 6, 7] {
+        let name = format!("Nope{number}");
+        assert_eq!(rows_for(&report, &name).len(), 1, "{name}: {report}");
+    }
+}
+
+#[test]
+fn a_member_of_a_class_file_with_an_unknown_type_is_checked() {
+    let project = project();
+    let class = "CLASS app.Main:\n    DEFINE PUBLIC PROPERTY P AS Nope GET. SET.\n    METHOD PUBLIC Nope2 Go(INPUT x AS Nope3):\n    END METHOD.\nEND CLASS.\n";
+    project.write("src/app/Main.cls", class);
+    let report = project.report(&["src/app/Main.cls"]);
+    for name in ["Nope", "Nope2", "Nope3"] {
+        assert_eq!(rows_for(&report, name).len(), 1, "{name}: {report}");
+    }
+}
+
+#[test]
+fn a_shared_simple_name_gets_a_finding_and_no_fix() {
+    let project = Project::new(CONF_USING);
+    // Two built-in classes of one name, in two packages.
+    let both = "DEFINE VARIABLE c AS ConfigBuilder NO-UNDO.\nMESSAGE STRING(c).\n";
+    // A built-in class and a workspace class of one name.
+    project.write(
+        "src/app/util/JsonObject.cls",
+        "CLASS app.util.JsonObject:\nEND CLASS.\n",
+    );
+    project.write("src/two.p", both);
+    project.write("src/mixed.p", J1);
+    for file in ["src/two.p", "src/mixed.p"] {
+        let report = project.report(&[file]);
+        let found: Vec<&Value> = rows(&report, "LINT0001");
+        assert!(!found.is_empty(), "{file}: {report}");
+        assert!(found.iter().all(|row| !has_fix(row)), "{file}: {report}");
+        project.run(&["--fix", "--no-format", file]);
+    }
+    assert_eq!(project.read("src/two.p"), both);
+    assert_eq!(project.read("src/mixed.p"), J1);
+}
+
+// Each of these is a program that compiles, or that oxabl cannot judge.
+#[test]
+fn a_class_name_that_resolves_or_may_exist_gets_no_finding() {
+    let cases: &[(&str, &str)] = &[
+        ("the USING is written", J1_FIXED),
+        (
+            "a wildcard USING of the package",
+            "USING Progress.Json.ObjectModel.*.\nDEFINE VARIABLE j AS JsonObject NO-UNDO.\nj = NEW JsonObject().\nMESSAGE STRING(j).\n",
+        ),
+        (
+            "a qualified name",
+            "DEFINE VARIABLE j AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\nj = NEW Progress.Json.ObjectModel.JsonObject().\nMESSAGE STRING(j).\n",
+        ),
+        (
+            "a class of the unnamed package",
+            "DEFINE VARIABLE p AS Plain NO-UNDO.\np = NEW Plain().\nMESSAGE STRING(p).\n",
+        ),
+        (
+            "a class of the workspace with its USING",
+            "USING app.util.Helper.\nDEFINE VARIABLE h AS Helper NO-UNDO.\nh = NEW Helper().\nMESSAGE STRING(h).\n",
+        ),
+        (
+            "a class of Progress.Lang, which every file imports",
+            "DEFINE VARIABLE o AS Object NO-UNDO.\nDEFINE VARIABLE e AS Error NO-UNDO.\nMESSAGE STRING(o) STRING(e).\n",
+        ),
+        (
+            "a USING FROM ASSEMBLY, which can hold any class",
+            "USING Vendor.Tools.* FROM ASSEMBLY.\nDEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n",
+        ),
+        (
+            "a class of a USING ... FROM ASSEMBLY, and another name beside it",
+            "USING Vendor.Tools.Foo FROM ASSEMBLY.\nDEFINE VARIABLE n AS Foo NO-UNDO.\nDEFINE VARIABLE m AS Bar NO-UNDO.\nMESSAGE STRING(n) m.\n",
+        ),
+        (
+            "a class name that the preprocessor writes",
+            "&SCOPED-DEFINE T Nope\nDEFINE VARIABLE n AS {&T} NO-UNDO.\nMESSAGE STRING(n).\n",
+        ),
+        (
+            "a primitive type",
+            "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT NO-UNDO.\nMESSAGE c i.\n",
+        ),
+    ];
+    for (name, text) in cases {
+        let project = project();
+        project.write("src/Plain.cls", "CLASS Plain:\nEND CLASS.\n");
+        project.write("src/main.p", text);
+        let report = project.report(&["src/main.p"]);
+        assert!(rows(&report, "LINT0001").is_empty(), "{name}: {report}");
+    }
+}
+
+// The compiler does not look in the package of the file, so a class of that
+// package needs a `USING` like any other.
+#[test]
+fn a_class_of_the_package_of_the_file_still_needs_its_using() {
+    let project = project();
+    project.write("src/app/x/Third.cls", "CLASS app.x.Third:\nEND CLASS.\n");
+    let class = "CLASS app.x.A1:\n    DEFINE PRIVATE VARIABLE t AS Third NO-UNDO.\nEND CLASS.\n";
+    project.write("src/app/x/A1.cls", class);
+    let report = project.report(&["src/app/x/A1.cls"]);
+    let found = rows_for(&report, "Third");
+    assert_eq!(found.len(), 1, "{report}");
+    assert_eq!(
+        project::fix_titles(found[0]),
+        [("Add `USING app.x.Third.`", true)]
+    );
+}
+
+fn silent_with(project: &Project, name: &str) {
+    project.write("src/main.p", J1);
+    project.write("src/control.p", "MESSAGE STRING(TODAY).\n");
+    let report = project.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{name}: {report}");
+    project.run(&["--fix", "--no-format", "src/main.p"]);
+    assert_eq!(project.read("src/main.p"), J1, "{name}");
+}
+
+// A class that oxabl cannot see makes the answer unsure: stay silent.
+#[test]
+fn a_workspace_that_may_hold_unseen_classes_gets_no_finding() {
+    let with_workers =
+        |args: &str| format!("{CONF_USING}\n[build.workers]\ncommand = [\"prowin\", {args}]\n");
+    let cases: Vec<(&str, String)> = vec![
+        ("assemblies in the worker command", with_workers("\"-assemblies\", \"asm\"")),
+        (
+            "assemblies in the run parameters",
+            format!("{CONF_USING}\n[run]\nparameters = [\"-assemblies\", \"asm\"]\n"),
+        ),
+        (
+            "a library entry on the include path",
+            "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"src\", \"$LIB:vendor\"]\n"
+                .to_string(),
+        ),
+    ];
+    for (name, config) in cases {
+        let project = Project::new(&config);
+        silent_with(&project, name);
+    }
+    let project = Project::new(CONF_USING);
+    project.write("assemblies.xml", "<assemblies/>\n");
+    silent_with(&project, "an assemblies.xml file");
+}
+
+// A package that `[build.external_packages]` names is supplied by a library.
+#[test]
+fn a_wildcard_over_an_external_package_gets_no_finding() {
+    let text = "USING Vendor.Tools.*.\nDEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n";
+    let plain = Project::new(CONF_USING);
+    plain.write("src/main.p", text);
+    assert_eq!(rows_for(&plain.report(&["src/main.p"]), "Nope").len(), 1);
+    let config = format!("{CONF_USING}\n[build.external_packages]\n\"Vendor.\" = [\"libs\"]\n");
+    let external = Project::new(&config);
+    external.write("src/main.p", text);
+    let report = external.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
+// The listing met its limit: a class could be anywhere in the part that was
+// not read.
+#[test]
+fn an_incomplete_class_listing_gets_no_finding() {
+    let dir = "OXABL-TEST-BOUND:daemon.class-listing-files@1";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    for name in ["A", "B", "C"] {
+        project.write(
+            &format!("{dir}/{name}.cls"),
+            format!("CLASS {name}:\nEND CLASS.\n"),
+        );
+    }
+    project.write("main.p", J1);
+    let report = project.report(&["main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+    project.run(&["--fix", "--no-format", "main.p"]);
+    assert_eq!(project.read("main.p"), J1);
+    // The same workspace with a listing that is whole reports.
+    let whole = Project::new(CONF_USING);
+    for name in ["A", "B", "C"] {
+        whole.write(
+            &format!("src/{name}.cls"),
+            format!("CLASS {name}:\nEND CLASS.\n"),
+        );
+    }
+    whole.write("main.p", J1);
+    assert_eq!(rows_for(&whole.report(&["main.p"]), "JsonObject").len(), 2);
+}
+
+#[test]
+fn the_language_server_shows_the_finding_and_offers_the_built_in_using() {
+    let project = project();
+    project.write("src/main.p", J1);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, J1);
+    let published = session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == json!(uri)
+    });
+    let ours: Vec<&Value> = published["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "LINT0001")
+        .collect();
+    assert_eq!(ours.len(), 2, "{published}");
+    let actions = using_actions_at(&mut session, &uri, (0, 25));
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0]["title"], format!("Add `USING {JSON}.`"));
+    let edit = &actions[0]["edit"]["documentChanges"][0]["edits"][0];
+    assert_eq!(edit["newText"], format!("USING {JSON}.\n"));
+}
+
+#[test]
+fn the_language_server_shows_no_finding_for_an_incomplete_listing() {
+    let dir = "OXABL-TEST-BOUND:daemon.class-listing-files@1";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    for name in ["A", "B", "C"] {
+        project.write(
+            &format!("{dir}/{name}.cls"),
+            format!("CLASS {name}:\nEND CLASS.\n"),
+        );
+    }
+    project.write("main.p", J1);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, J1);
+    let published = session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == json!(uri)
+    });
+    let found = published["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "LINT0001");
+    assert!(!found, "{published}");
+    assert!(using_actions_at(&mut session, &uri, (0, 25)).is_empty());
+}
+
+// A class name that a `{&name}` argument writes in an include is the caller's
+// text, not the include's.
+#[test]
+fn a_class_name_from_an_include_argument_gets_no_finding() {
+    let project = project();
+    project.write(
+        "src/decl.i",
+        "DEFINE VARIABLE n AS {&T} NO-UNDO.\nMESSAGE STRING(n).\n",
+    );
+    project.write("src/main.p", "{decl.i &T=Nope}\n");
+    let report = project.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
+// A workspace that starts to name assemblies is read again: the finding goes
+// when `assemblies.xml` appears.
+#[test]
+fn the_language_server_reads_an_assemblies_file_that_appears() {
+    let project = project();
+    project.write("src/main.p", J1);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, J1);
+    let has_finding = |m: &Value| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "LINT0001")
+    };
+    session.wait_for(|m| has_finding(m));
+    let assemblies = project.root().join("assemblies.xml");
+    project.write("assemblies.xml", "<assemblies/>\n");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&assemblies), "type": 1}]}
+    }));
+    session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && !has_finding(m)
+    });
 }
