@@ -117,7 +117,7 @@ export class SearchIndex {
       this.lastCost.wordsVisited++;
       give(this.postings[at], this.words[at] === token ? 100 : 70 - Math.min(this.words[at].length - token.length, 20));
     }
-    // A number, such as a message number, matches exactly.
+    // A number matches exactly.
     // The token inside a longer word, such as `string` in `substring`.
     if (token.length >= 3) {
       for (let i = 0; i < this.words.length; i++) {
@@ -127,7 +127,7 @@ export class SearchIndex {
         }
       }
     }
-    // A number, such as a message number, matches exactly. A word is read as a
+    // A number matches exactly. A word is read as a
     // typo only when nothing else matched, which keeps the common query fast.
     const allowed = /^\d+$/.test(token) ? 0 : token.length >= 8 ? 2 : token.length >= 4 ? 1 : 0;
     if (allowed === 0 || found.size > 0) {

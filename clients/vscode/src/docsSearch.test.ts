@@ -16,8 +16,8 @@ const sample = [
   entry("STRING function"),
   entry("Progress.Lang.Object class"),
   entry("ToString( ) method"),
-  entry("Message 12886 (12886)"),
-  entry("Message 12887 (12887)"),
+  entry("Build 12886"),
+  entry("Build 12887"),
   entry("DEFINE VARIABLE statement"),
   entry("ABSOLUTE function"),
 ];
@@ -48,9 +48,9 @@ describe("the search", () => {
     expect(titles(index, "object")).toContain("Progress.Lang.Object class");
   });
 
-  it("matches a message number exactly, with no typo tolerance", () => {
-    expect(titles(index, "12886")).toEqual(["Message 12886 (12886)"]);
-    expect(titles(index, "(12886)")).toEqual(["Message 12886 (12886)"]);
+  it("matches a number exactly, with no typo tolerance", () => {
+    expect(titles(index, "12886")).toEqual(["Build 12886"]);
+    expect(titles(index, "(12886)")).toEqual(["Build 12886"]);
   });
 
   it("needs every word of the query", () => {

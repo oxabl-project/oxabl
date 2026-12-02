@@ -610,7 +610,7 @@ nothing, and a new push does not create the release again.
 
 ## Documentation view
 
-The view of the Progress documentation (tree, search, page at the cursor, message numbers, cache, offline) has its own document: `docs/design/documentation-view.md`.
+The view of the Progress documentation (tree, search, page at the cursor, cache, offline) has its own document: `docs/design/documentation-view.md`.
 
 ## Compile views
 

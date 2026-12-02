@@ -278,15 +278,6 @@ export function flattenToc(nodes: TocNode[], bundle: string): TocEntry[] {
   return entries;
 }
 
-/**
- * The number of a compiler message in `text`: `12886`, `(12886)` or a line
- * that ends in `(12886)`. `undefined` when there is none.
- */
-export function messageNumberOf(text: string): number | undefined {
-  const m = /^\s*\(?(\d{1,6})\)?\s*$/.exec(text) ?? /\((\d{1,6})\)\s*$/.exec(text);
-  return m ? Number(m[1]) : undefined;
-}
-
 /** The kind of a member that the language server names, and the suffix of its page. */
 export const MEMBER_SUFFIX: Record<string, string> = {
   method: "-method",

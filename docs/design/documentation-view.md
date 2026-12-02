@@ -1,6 +1,6 @@
 # The documentation view
 
-The VS Code extension has a view of the Progress documentation. A person puts the cursor on a keyword, a built-in function, a handle attribute, a built-in class or one of its members and asks for its page. The view fetches the page, keeps it on the person's machine, and shows it beside the code. It also shows the table of contents as a tree, searches it, and opens the page of a compiler message.
+The VS Code extension has a view of the Progress documentation. A person puts the cursor on a keyword, a built-in function, a handle attribute, a built-in class or one of its members and asks for its page. The view fetches the page, keeps it on the person's machine, and shows it beside the code. It also shows the table of contents as a tree and searches it.
 
 ## Rules that decide every case
 
@@ -70,19 +70,13 @@ A name that is none of these answers `null`, and the extension says so.
 
 The pages of members are not in the data. The extension reads the page of the class (the person asked for the member, so this is part of the request) and takes the link whose text is the member's name and whose page is of the kind of the member (`-method`, `-property`, `-event`). When the class page has no such link, the view shows the class page with a note.
 
-## Compiler message numbers
+## Compiler messages
 
-A message from the compiler shows in the Problems panel with its number: `FAKE-FAIL (1234)`. A quick fix on that problem, **Open the documentation for message 1234**, opens the page.
-
-**Where Progress documents the messages.** The ABL Reference bundles and the API reference bundles hold no message descriptions. They document statements, functions, handles and classes. The messages are in a separate manual of Progress, "OpenEdge Messages", and the API does not serve a bundle of it under any name that was tried (`openedge-messages` with and without a version, `-reference` forms, `abl-messages`: all `404`). The public site's address for a search is a single-page application, which a request cannot read. So the view has no description for a number.
-
-What the quick fix does instead is what the issue allows: it searches the table of contents of the version for the number, as a word. One hit opens, several give a list, and none shows a page that says the table has no entry for the number and offers the search box. When Progress serves messages through the API, the change is one more bundle in `DOC_VERSIONS` and the search finds the numbers in its table with no other change.
-
-A diagnostic code cannot be a command link: VS Code does not run a command from a marker's code link. So the way from the Problems panel is the quick fix.
+Compiler messages show in the Problems panel with their number. The documentation view does not look a number up: Progress documents the messages in a separate "OpenEdge Messages" manual, and the documentation API does not serve it. A search of the table of contents would find no message page, so the view offers no command or quick fix for one.
 
 ## Search and the tree
 
-The tree reads the cached table of contents of the version and sends nothing. With no cached table it shows a welcome text with a button: **Load the table of contents**. The search and the message command ask for the tables of the version's bundles when they are not cached (one request for each bundle, at most two), because the person asked for a search.
+The tree reads the cached table of contents of the version and sends nothing. With no cached table it shows a welcome text with a button: **Load the table of contents**. The search asks for the tables of the version's bundles when they are not cached (one request for each bundle, at most two), because the person asked for a search.
 
 The index is built on the person's machine from the titles of the table (`docsSearch.ts`):
 
@@ -124,10 +118,9 @@ A link of the page becomes `href="#"` with data: a link to a documentation page 
 
 - `clients/vscode/src/docs*.test.ts` run against a local stub server (`docsStub.ts`, synthetic pages): the tree, a page, the cache (a second open sends no request, also from a new service), the age limit, offline with and without a cached page, a page the version lacks, the request headers, no request from the cache readers (also for the hover description, with the cache filled by the stub and a count of requests), the cache size limit, a damaged answer, a damaged cached table, a cache that cannot be written, a long page name, the choice of a version, the offers for a missing page, the search (typos, prefixes, numbers, the bound on the work of a query), and the sanitizer with a hostile page and a random-text sweep.
 - `crates/oxabl/tests/lsp_tests/doc_entry_lsp.rs` asks `oxabl/docEntry` of a real `oxabl lsp` for each kind of name, and for names that must give no page (a member of the workspace's class, or of a class that is not found, with the name of a handle attribute).
-- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, the page's script does not run, and the quick fix of a compiler message asks for the table and opens the page of its number.
+- The scenario `docs-view` of `clients/vscode/test/e2e` runs the command in a real VS Code against a fake API: the right pages are asked for, a second open sends no request, and the page's script does not run.
 
 ## Not in this change
 
 - The count of uses of a built-in in the workspace, with a link to the list. The references machinery has no referent for a built-in keyword.
 - The doc comments of a class of the workspace (#450).
-- A description of a message number, until the API serves one.
