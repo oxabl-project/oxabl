@@ -52,7 +52,7 @@ pub const WATCHED_RELIST: Duration = Duration::from_secs(600);
 #[derive(Default)]
 pub struct ClassListings {
     state: Arc<Mutex<State>>,
-    /// Wakes the callers of [`wait_ready`](ClassListings::wait_ready) when a
+    /// Wakes the callers of [`wait_change`](ClassListings::wait_change) when a
     /// walk ends.
     changed: Arc<Condvar>,
     /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
@@ -61,6 +61,9 @@ pub struct ClassListings {
 
 #[derive(Default)]
 struct State {
+    /// Counts the walks that ended. A waiter that saw a number sleeps until it
+    /// moves, so a walk that ends between a look and the wait is not missed.
+    walks_ended: u64,
     /// Orders the entries by their last use.
     tick: u64,
     entries: HashMap<PathBuf, Slot>,
@@ -88,6 +91,22 @@ struct Built {
     /// A class file changed since the walk: the list is served as incomplete
     /// until a new walk ends.
     stale: bool,
+}
+
+/// What the entries of a question still wait for.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Awaiting {
+    /// An entry has no list yet.
+    pub no_list: bool,
+    /// An entry has a list that a changed class file made stale.
+    pub stale: bool,
+}
+
+impl Awaiting {
+    /// Whether any entry waits for a walk.
+    pub fn any(self) -> bool {
+        self.no_list || self.stale
+    }
 }
 
 /// What a walk found under one entry.
@@ -122,18 +141,18 @@ impl ClassListings {
         self.ask(fs, entries, watched).0
     }
 
-    /// As [`classes`](Self::classes), and whether a walk is still making the
-    /// list of some entry: an entry that has no list, or whose list is stale.
-    /// Such an answer is incomplete because it is not ready, and a later one
-    /// may be whole. An answer that is incomplete with no such entry met its
-    /// bounds, and the same walk gives the same answer.
+    /// As [`classes`](Self::classes), and which entries a walk is still making
+    /// the list of ([`Awaiting`]). Such an answer is incomplete because it is
+    /// not ready, and a later one may be whole. An answer that is incomplete
+    /// with nothing awaiting met its bounds, and the same walk gives the same
+    /// answer.
     pub fn ask(
         &self,
         fs: &Arc<dyn FileSystem>,
         entries: &[PathBuf],
         watched: Option<&Path>,
-    ) -> (ListedClasses, bool) {
-        let mut awaiting = false;
+    ) -> (ListedClasses, Awaiting) {
+        let mut awaiting = Awaiting::default();
         let mut answer = ListedClasses {
             lists: Vec::with_capacity(entries.len()),
             complete: true,
@@ -143,6 +162,7 @@ impl ClassListings {
         let State {
             tick,
             entries: slots,
+            ..
         } = &mut *guard;
         for entry in entries {
             *tick += 1;
@@ -150,7 +170,7 @@ impl ClassListings {
                 // Every kept entry has a walk running: nothing is listed for
                 // this one yet.
                 answer.complete = false;
-                awaiting = true;
+                awaiting.no_list = true;
                 continue;
             }
             let slot = slots.entry(entry.clone()).or_insert(Slot {
@@ -173,11 +193,11 @@ impl ClassListings {
                 Some(built) => {
                     answer.lists.push(Arc::clone(&built.classes));
                     answer.complete &= built.complete && !built.stale;
-                    awaiting |= built.stale;
+                    awaiting.stale |= built.stale;
                 }
                 None => {
                     answer.complete = false;
-                    awaiting = true;
+                    awaiting.no_list = true;
                 }
             }
             if !fresh && !slot.walking {
@@ -190,24 +210,22 @@ impl ClassListings {
         (answer, awaiting)
     }
 
-    /// Block until no entry of `entries` is awaiting a list ([`ask`](Self::ask)),
-    /// or `limit` has passed. `true` when none is. It starts no walk: ask first.
-    pub fn wait_ready(&self, entries: &[PathBuf], limit: Duration) -> bool {
+    /// How many walks have ended. See [`wait_change`](Self::wait_change).
+    pub fn walks_ended(&self) -> u64 {
+        lock(&self.state).walks_ended
+    }
+
+    /// Block until the number of ended walks is not `seen`, or `limit` has
+    /// passed. Returns the number then. Read [`walks_ended`](Self::walks_ended)
+    /// before the question whose answer is waited for: a walk that ends in
+    /// between makes the wait return at once.
+    pub fn wait_change(&self, seen: u64, limit: Duration) -> u64 {
         let end = Instant::now() + limit;
         let mut guard = lock(&self.state);
-        loop {
-            let awaiting = entries.iter().any(|entry| {
-                guard
-                    .entries
-                    .get(entry)
-                    .is_none_or(|slot| slot.built.as_ref().is_none_or(|built| built.stale))
-            });
+        while guard.walks_ended == seen {
             let left = end.saturating_duration_since(Instant::now());
-            if !awaiting {
-                return true;
-            }
             if left.is_zero() {
-                return false;
+                break;
             }
             guard = self
                 .changed
@@ -215,6 +233,16 @@ impl ClassListings {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+        guard.walks_ended
+    }
+
+    /// Whether a walk runs for some entry of `entries`. An entry that is not
+    /// kept has none: a new question starts it again.
+    pub fn walking(&self, entries: &[PathBuf]) -> bool {
+        let guard = lock(&self.state);
+        entries
+            .iter()
+            .any(|entry| guard.entries.get(entry).is_some_and(|slot| slot.walking))
     }
 
     /// Start the walk of `entry`. It walks again while an event made its
@@ -239,7 +267,13 @@ impl ClassListings {
                     );
                     let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files));
                     let mut state = lock(&state);
-                    let Some(slot) = state.entries.get_mut(&entry) else {
+                    let State {
+                        walks_ended,
+                        entries,
+                        ..
+                    } = &mut *state;
+                    let Some(slot) = entries.get_mut(&entry) else {
+                        *walks_ended += 1;
                         changed.notify_all();
                         return;
                     };
@@ -269,6 +303,7 @@ impl ClassListings {
                             stale: false,
                         },
                     });
+                    *walks_ended += 1;
                     changed.notify_all();
                     return;
                 }
@@ -969,46 +1004,64 @@ mod tests {
         let listings = ClassListings::default();
         let entries = [PathBuf::from("/w")];
         let watched = Some(Path::new("/w"));
-        // No list yet: awaiting, and a wait that ends before the walk times out.
+        // No list yet: awaiting, and the walk is running.
+        let seen = listings.walks_ended();
         let (first, awaiting) = listings.ask(&fs, &entries, watched);
-        assert!(!first.complete && awaiting);
+        assert!(
+            !first.complete
+                && awaiting
+                    == Awaiting {
+                        no_list: true,
+                        stale: false
+                    }
+        );
+        assert!(listings.walking(&entries));
         // A waiter wakes when the walk ends, not when its limit passes.
         let waited = Instant::now();
-        assert!(listings.wait_ready(&entries, Duration::from_secs(20)));
+        assert_ne!(listings.wait_change(seen, Duration::from_secs(20)), seen);
         assert!(
             waited.elapsed() < Duration::from_secs(5),
             "{:?}",
             waited.elapsed()
         );
+        assert!(!listings.walking(&entries));
         let (whole, awaiting) = listings.ask(&fs, &entries, watched);
-        assert!(whole.complete && !awaiting);
+        assert!(whole.complete && !awaiting.any());
         settle(&listings);
         // A changed class file: the old list is served, incomplete and awaiting,
         // and a held walk keeps a waiter until it ends.
         *probe.gate.lock().unwrap() = true;
         listings.refresh(&[PathBuf::from("/w/app/Util.cls")]);
+        let seen = listings.walks_ended();
         let (stale, awaiting) = listings.ask(&fs, &entries, watched);
-        assert!(!stale.complete && awaiting && count(&stale) == 1);
-        assert!(!listings.wait_ready(&entries, Duration::from_millis(100)));
-        let (ready, woke_after) = {
+        assert!(
+            !stale.complete
+                && awaiting
+                    == Awaiting {
+                        no_list: false,
+                        stale: true
+                    }
+        );
+        assert_eq!(count(&stale), 1);
+        assert_eq!(listings.wait_change(seen, Duration::from_millis(100)), seen);
+        let (changed, woke_after) = {
             let listings = &listings;
-            let entries = &entries;
             std::thread::scope(|scope| {
                 let waiter = scope.spawn(move || {
-                    let ready = listings.wait_ready(entries, Duration::from_secs(20));
-                    (ready, Instant::now())
+                    let now = listings.wait_change(seen, Duration::from_secs(20));
+                    (now, Instant::now())
                 });
                 std::thread::sleep(Duration::from_millis(50));
                 let released = Instant::now();
                 *probe.gate.lock().unwrap() = false;
-                let (ready, woke) = waiter.join().unwrap();
-                (ready, woke.saturating_duration_since(released))
+                let (now, woke) = waiter.join().unwrap();
+                (now != seen, woke.saturating_duration_since(released))
             })
         };
-        assert!(ready, "the walk ended and the waiter did not wake");
+        assert!(changed, "the walk ended and the waiter did not wake");
         assert!(woke_after < Duration::from_secs(5), "{woke_after:?}");
         let (after, awaiting) = listings.ask(&fs, &entries, watched);
-        assert!(after.complete && !awaiting);
+        assert!(after.complete && !awaiting.any());
         settle(&listings);
     }
 

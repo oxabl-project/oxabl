@@ -163,12 +163,16 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
         })
     })?;
     if inspected.diagnostics.needs_class_listing() {
-        let text = inspected.sources.get(&inspected.root).cloned();
-        let entries = unit
-            .config
-            .pipeline
-            .include_paths_for(Some(file), text.as_deref().unwrap_or(""));
-        if !ClassCatalog::classes(&unit.classes, &entries).complete {
+        // The entries come from the text of the root. With no text they are
+        // unknown, and so is the listing: the findings go.
+        let whole = inspected.sources.get(&inspected.root).is_some_and(|text| {
+            let entries = unit
+                .config
+                .pipeline
+                .include_paths_for(Some(file), text.as_ref());
+            ClassCatalog::classes(&unit.classes, &entries).complete
+        });
+        if !whole {
             inspected.diagnostics.drop_class_listing_findings();
         }
     }

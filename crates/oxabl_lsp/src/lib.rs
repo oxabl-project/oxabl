@@ -1548,10 +1548,8 @@ struct Server<'c> {
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
     debouncer: crate::debounce::Debouncer,
-    /// Where an analysis that waited for a class listing says that the listing
-    /// is ready, and where the main loop reads it (see [`listing_gate`]).
-    listing_ready: crossbeam_channel::Sender<Uri>,
-    listing_ready_results: crossbeam_channel::Receiver<Uri>,
+    /// The analyses that wait for a class listing (see [`listing_gate`]).
+    listing_waits: listing_gate::Waits,
     /// The selected compilation context of each open include.
     contexts: includer_context::Contexts,
     /// The highlight requests of each open document, so one runs at a time.
@@ -1609,6 +1607,8 @@ struct ComputeResult {
     /// replaced, and publishing it would show one round of diagnostics under the
     /// old severities.
     config_generation: u64,
+    /// The class listing that the analysis waited for and did not get.
+    listing: Option<listing_gate::Pending>,
 }
 
 /// The id of the registration of the file watchers.
@@ -1640,7 +1640,6 @@ impl<'c> Server<'c> {
         } = negotiated;
         let formatter = FormatPipeline::new(oxabl_style::StyleGuide::default_base());
         let (context_events, context_results) = crossbeam_channel::unbounded();
-        let (listing_ready, listing_ready_results) = crossbeam_channel::unbounded();
         Server {
             connection,
             encoding: options.encoding.clone(),
@@ -1675,8 +1674,7 @@ impl<'c> Server<'c> {
             tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
-            listing_ready,
-            listing_ready_results,
+            listing_waits: listing_gate::Waits::new(),
             contexts: includer_context::Contexts::default(),
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
@@ -1712,7 +1710,7 @@ impl<'c> Server<'c> {
 
         let (lens_tx, lens_rx) = crossbeam_channel::unbounded();
         let context_rx = self.context_results.clone();
-        let listing_rx = self.listing_ready_results.clone();
+        let listing_rx = self.listing_waits.ticked();
         let mut shutdown_received = false;
         loop {
             // Size the timeout to the nearest pending debounce deadline.
@@ -1880,9 +1878,9 @@ impl<'c> Server<'c> {
                         self.handle_result(res);
                     }
                 }
-                recv(listing_rx) -> uri => {
-                    if let Ok(uri) = uri {
-                        self.analyse_again_for_listing(uri);
+                recv(listing_rx) -> tick => {
+                    if tick.is_ok() {
+                        self.analyse_again_for_listings();
                     }
                 }
                 recv(timer) -> _ => {
@@ -1922,13 +1920,7 @@ impl<'c> Server<'c> {
             let Some(inputs) = self.analysis_inputs(&uri) else {
                 continue;
             };
-            spawn_analysis(
-                result_tx.clone(),
-                self.listing_ready.clone(),
-                uri,
-                version,
-                inputs,
-            );
+            spawn_analysis(result_tx.clone(), uri, version, inputs);
         }
         // The hints of an include read in a root change with the root: ask
         // the client again once the edits settle, not on every keystroke.
@@ -2014,6 +2006,8 @@ impl<'c> Server<'c> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
+                self.listing_waits.set(&res.uri, res.listing);
+                self.analyse_again_for_listings();
                 self.record_dependencies(&res.uri, res.dependencies);
                 let Some(collected) = res.diagnostics else {
                     // Unreachable: `Publish` is only returned for a result that has
@@ -2044,11 +2038,13 @@ impl<'c> Server<'c> {
         }
     }
 
-    /// Analyse `uri` again: the class listing that its analysis waited for is
-    /// ready. A buffer that closed meanwhile has no analysis to run.
-    fn analyse_again_for_listing(&mut self, uri: Uri) {
-        if self.documents.get(&uri).is_some() {
-            self.debouncer.schedule(uri, std::time::Instant::now());
+    /// Analyse again the open documents whose analysis waited for a class
+    /// listing that is ready now.
+    pub(crate) fn analyse_again_for_listings(&mut self) {
+        for uri in self.listing_waits.take_ready() {
+            if self.documents.get(&uri).is_some() {
+                self.debouncer.schedule(uri, std::time::Instant::now());
+            }
         }
     }
 
@@ -2204,6 +2200,7 @@ impl<'c> Server<'c> {
                     self.documents.close(&uri);
                     self.quick_fixes.forget(&uri);
                     self.contexts.forget(&uri);
+                    self.listing_waits.forget(&uri);
                     self.highlight_turns.remove(&uri);
                     self.completions.remove(&uri);
                     self.outlines.invalidate(&uri);
@@ -3177,62 +3174,59 @@ struct AnalysisInputs {
 /// buffer `version` it read.
 fn spawn_analysis(
     tx: crossbeam_channel::Sender<ComputeResult>,
-    listing_ready: crossbeam_channel::Sender<Uri>,
     uri: Uri,
     version: i32,
     inputs: AnalysisInputs,
 ) {
-    oxabl_common::stack::builder()
-        .spawn(move || {
-            let AnalysisInputs {
-                buffer,
+    let started = oxabl_common::stack::builder().spawn(move || {
+        let AnalysisInputs {
+            buffer,
+            snapshot,
+            schema,
+            config_generation,
+            bases,
+            watched,
+            path,
+        } = inputs;
+        // The guard is inside `analyze_guarded` and the gate, so the send
+        // below is reached on every path — a panic must not leave this
+        // buffer waiting forever on a result that never arrives (R8).
+        let mut analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
+        let gate = match &mut analysis.diagnostics {
+            Some(collected) => listing_gate::gate_diagnostics(
+                collected,
                 snapshot,
-                schema,
-                config_generation,
-                bases,
-                watched,
-                path,
-            } = inputs;
-            // The guard is inside `analyze_guarded` and the gate, so the send
-            // below is reached on every path — a panic must not leave this
-            // buffer waiting forever on a result that never arrives (R8).
-            let mut analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
-            let gate = match &mut analysis.diagnostics {
-                Some(collected) => listing_gate::gate_diagnostics(
-                    collected,
-                    snapshot,
-                    buffer,
-                    (
-                        path.as_deref(),
-                        &listing_gate::Session {
-                            bases: &bases,
-                            watched: watched.as_deref(),
-                        },
-                    ),
+                buffer,
+                (
+                    path.as_deref(),
+                    &listing_gate::Session {
+                        bases: &bases,
+                        watched: watched.as_deref(),
+                    },
                 ),
-                None => listing_gate::Listing::Whole,
-            };
-            let parked = matches!(gate, listing_gate::Listing::Pending(_)).then(|| uri.clone());
-            let sent = tx.send(ComputeResult {
-                uri,
-                version,
-                diagnostics: analysis.diagnostics,
-                dependencies: analysis.dependencies,
-                inactive_regions: analysis
-                    .inactive_regions
-                    .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
-                panicked: analysis.panicked,
-                config_generation,
-            });
-            // The result is sent and no snapshot is held: park until the
-            // listing is ready, then ask for the analysis again.
-            if let (Ok(()), Some(uri), listing_gate::Listing::Pending(entries)) =
-                (sent, parked, gate)
-            {
-                listing_gate::notify_when_ready(&bases, &entries, &listing_ready, uri);
-            }
+            ),
+            None => listing_gate::Listing::Whole,
+        };
+        // A send to a server that has gone fails, and nothing is left to do.
+        tx.send(ComputeResult {
+            uri,
+            version,
+            diagnostics: analysis.diagnostics,
+            dependencies: analysis.dependencies,
+            inactive_regions: analysis
+                .inactive_regions
+                .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
+            panicked: analysis.panicked,
+            config_generation,
+            listing: gate.pending(&bases),
         })
-        .expect("failed to spawn an analysis thread");
+        .ok();
+    });
+    if let Err(error) = started {
+        // The buffer has no answer until its next edit. The client and the
+        // other documents are not harmed.
+        oxabl_daemon::stderr::log(&format!("oxabl lsp: cannot start an analysis: {error}"));
+    }
 }
 
 #[cfg(test)]
@@ -3299,6 +3293,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert_eq!(
@@ -3356,6 +3351,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(
@@ -3383,6 +3379,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(
@@ -3419,6 +3416,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: stale,
+            listing: None,
         });
 
         assert!(
@@ -3455,6 +3453,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: stale,
+            listing: None,
         });
 
         assert!(
@@ -3484,6 +3483,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: server.config_generation(),
+            listing: None,
         });
 
         let message = client.receiver.try_recv().expect("a publish was sent");
@@ -3551,6 +3551,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(server.debouncer.next_deadline().is_none());

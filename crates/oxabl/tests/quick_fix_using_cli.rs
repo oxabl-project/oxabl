@@ -912,6 +912,90 @@ fn a_finding_comes_back_after_a_walk_of_any_length() {
     session.wait_for(|m| published_finding(m, &uri));
 }
 
+/// The number of threads of the daemon of `session`.
+#[cfg(target_os = "linux")]
+fn daemon_threads(session: &Session) -> usize {
+    let pid = session.daemon_pid().expect("the daemon registered");
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the daemon runs")
+        .count()
+}
+
+// An analysis that waits for a class listing keeps no thread: the server keeps
+// one wait for each document and one notifier thread. A held walk and many
+// edits must not make the daemon's thread count grow.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_edits_under_a_held_walk_park_no_threads() {
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@90000";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    project.write(&format!("{dir}/A.cls"), "CLASS A:\nEND CLASS.\n");
+    project.write("main.p", NOPE);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, NOPE);
+    wait_for_log(&session, "oxabl-test: class listing walk held");
+    // The first analysis ended without its finding and waits for the walk.
+    session.wait_for(|m| published_without_finding(m, &uri));
+    let before = daemon_threads(&session);
+    const EDITS: u64 = 30;
+    for version in 2..2 + EDITS {
+        session.send(json!({
+            "jsonrpc": "2.0", "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": format!("{NOPE}/* {version} */\n")}]
+            }
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    session.wait_for(|m| {
+        published_without_finding(m, &uri) && m["params"]["version"] == json!(1 + EDITS)
+    });
+    let after = daemon_threads(&session);
+    assert!(
+        after <= before + 4,
+        "{before} threads before the edits and {after} after {EDITS} edits"
+    );
+}
+
+// A code action never waits for a stale listing: a class file that changed
+// gives "no fix now" at once, and the walk that is held does not hold the main
+// loop.
+#[test]
+fn a_code_action_does_not_wait_for_a_stale_class_listing() {
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@4000";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    project.write(&format!("{dir}/app/util/Helper.cls"), HELPER);
+    project.write("main.p", S1);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, S1);
+    session.wait_for(|m| published_finding(m, &uri));
+    assert_eq!(using_actions(&mut session, &uri, 1).len(), 1);
+    let class = project.root().join(dir).join("app/util/Helper.cls");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
+    }));
+    let started = std::time::Instant::now();
+    let actions = using_actions(&mut session, &uri, 1);
+    let took = started.elapsed();
+    assert!(actions.is_empty(), "{actions:?}");
+    assert!(
+        took < std::time::Duration::from_millis(1000),
+        "the code action took {took:?}"
+    );
+}
+
 // R-code that appears in an include path directory can be a class that the
 // compiler loads: the listing is no longer whole, and the finding goes. The
 // server asks for no r-code events, but a client that reports every file sends
