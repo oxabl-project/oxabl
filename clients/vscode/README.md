@@ -27,10 +27,15 @@ The extension is not on the Marketplace. Install it from a GitHub release:
 
 1. Open the newest release whose tag starts with `oxabl_vscode-v` on the
    [releases page](https://github.com/oxabl-project/oxabl/releases).
-2. Download `oxabl-vscode-<version>.vsix` (no binary; see
-   [Install the oxabl CLI](#install-the-oxabl-cli)), or the VSIX of your
-   platform that carries the `oxabl` binary,
-   `oxabl-vscode-<version>-linux-x64.vsix` or `oxabl-vscode-<version>-win32-x64.vsix`.
+2. Download the VSIX of your platform. It carries the `oxabl` CLI, so you
+   need no second install:
+   - Linux x86_64: `oxabl-vscode-<version>-linux-x64.vsix`
+   - Alpine Linux x86_64 (for example an Alpine container): `oxabl-vscode-<version>-alpine-x64.vsix`
+   - Windows x86_64: `oxabl-vscode-<version>-win32-x64.vsix`
+   - Any other platform: `oxabl-vscode-<version>.vsix`. It has no binary; see
+     [Install the oxabl CLI](#install-the-oxabl-cli).
+
+   A release that is older than the platform VSIXs has only the universal VSIX.
 3. Run `code --install-extension oxabl-vscode-<version>.vsix`. Or open the
    Extensions view, choose `…` and **Install from VSIX…**.
 
@@ -895,6 +900,13 @@ How the check works:
 - Any failure installs nothing. An automatic check stays silent and writes the
   reason to the **oxabl** output channel.
 - It never installs a version older than the one that runs.
+- It takes the VSIX of your platform when the release has it, so an extension
+  without the CLI moves to one that carries the CLI. It takes the universal
+  VSIX when the release has no VSIX for your platform. An extension that
+  carries the CLI only takes the VSIX of its own platform. A move happens only
+  with a newer version. An extension at 0.15.0 or older knows only the universal
+  VSIX, so it gets the CLI one release later. For which binary the editor runs, see
+  [Install the oxabl CLI](#install-the-oxabl-cli).
 - It talks to GitHub with Node's `http` and `https` modules, which VS Code's
   proxy support covers.
 

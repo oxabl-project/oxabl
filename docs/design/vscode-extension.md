@@ -610,13 +610,36 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
    without both assets is no update.
 3. It downloads the VSIX and the `.sha256`, verifies the digest, and installs
    the VSIX with `workbench.extensions.installExtension`. The new version
-   runs after a window reload. An extension that carries a binary
-   (`server/oxabl[.exe]` exists) takes the VSIX of its own target,
-   `oxabl-vscode-X.Y.Z-<target>.vsix`, so an update never swaps the binary for
-   the universal VSIX. A release without that asset is "not complete yet"
-   (fail closed). VS Code names the folder of a platform-specific install
-   `oxabl-project.oxabl-X.Y.Z-<target>`, and the check of the installed
-   versions (`highestInstalledVersion`) reads both forms.
+   runs after a window reload.
+4. Which VSIX it takes depends on the install. The host target comes from
+   `vsixTarget` (`host.ts`): `linux-x64`, `alpine-x64` (the file
+   `/etc/os-release` has `ID=alpine`; `updates.ts` reads it once, and a file
+   that cannot be read means "not Alpine"; `ID_LIKE` does not count) or
+   `win32-x64`. Any other host has no target.
+   - **An install that carries a binary** (`server/oxabl[.exe]` exists) takes
+     the VSIX of its own target, `oxabl-vscode-X.Y.Z-<target>.vsix`, or
+     nothing (`require`). An update never swaps the binary for the universal
+     VSIX. A release without that VSIX and its `.sha256` is "not complete
+     yet" (fail closed).
+   - **A universal install on a host with a target** takes the platform VSIX
+     of the newer version when the release has the whole pair, the VSIX and its
+     `.sha256` (`prefer`). Otherwise it takes the universal VSIX. A platform
+     VSIX without its checksum is a half pair and is not used. The move
+     happens only with a version update: the newest tag must be above the
+     running version. For the choice of the binary in the new VSIX, see
+     "Finding and installing the binary".
+   - **Any other install** takes the universal VSIX.
+
+   The release job uploads the platform VSIXs first and the universal VSIX
+   last, so a check that sees the universal pair finds the platform pairs
+   too. An install at 0.15.0 or older has code that knows only the universal
+   VSIX. It moves to the newer universal VSIX, and that version then moves to
+   the platform VSIX at the next release. So such an install gets a binary one
+   release later. The universal VSIX stays in every release.
+
+   VS Code names the folder of a platform-specific install
+   `oxabl-project.oxabl-X.Y.Z-<target>` (`alpine-x64` too), and the check of
+   the installed versions (`highestInstalledVersion`) reads both forms.
 
 The check runs at activation and then every 6 hours. The 24-hour stamp in
 `globalState` keeps it to one check a day. Each automatic check reads the
@@ -987,7 +1010,10 @@ install), `builds.ts` (processes, watchers, status bar, diagnostics),
 extension runs on the remote host, where the files and the binary are.
 `host.ts` classifies the host from `process.platform`, `process.arch` and
 `vscode.env.remoteName`: Linux x86_64 and Windows x86_64 (`win32-x64`) are
-supported, local or remote. A local Windows window of another architecture
+supported, local or remote. An Alpine host (`ID=alpine` in `/etc/os-release`)
+is Linux x86_64 and uses the same static musl binary; its platform VSIX
+target is `alpine-x64`, because VS Code names an Alpine remote that way. The
+self-update picks the VSIX with it (see "Self-update"). A local Windows window of another architecture
 (for example `arm64`) gets the message "Released oxabl binaries exist only for
 Linux x86_64 and Windows x86_64 (this is win32 arm64). Open this file in a
 window connected to WSL for ABL language features." with the offer to reopen
