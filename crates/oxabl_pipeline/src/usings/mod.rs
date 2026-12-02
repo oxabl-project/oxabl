@@ -522,7 +522,7 @@ fn additions(
     }
     let text = request.unit.text();
     let catalog = request.catalog.unwrap_or(&NO_CLASSES);
-    let entries = request.config.include_paths_for(request.path, text);
+    let entries = request.config.class_listing_paths_for(request.path, text);
     let lookup = UsingLookup {
         catalog,
         entries: &entries,
@@ -835,7 +835,7 @@ pub fn organize_usings(request: &OrganizeRequest<'_>) -> Result<Organized, Refus
         return Err(Refused::state("the file does not parse"));
     }
     let block = block::read(text, request.unit.tokens());
-    let entries = request.config.include_paths_for(request.path, text);
+    let entries = request.config.class_listing_paths_for(request.path, text);
     let mut listed = request
         .catalog
         .map(|catalog| catalog.classes(&entries))

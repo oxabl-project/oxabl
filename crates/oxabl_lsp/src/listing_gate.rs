@@ -282,7 +282,11 @@ pub(crate) fn gate_context(
     // The entries come from the text of the root, as the resolver searched
     // them. With no text the entries are unknown, and the answer is too.
     let gate = match outcome.text_of(root) {
-        Some(text) => wait(&fs, &pipeline.include_paths_for(Some(root), &text), session),
+        Some(text) => wait(
+            &fs,
+            &pipeline.class_listing_paths_for(Some(root), &text),
+            session,
+        ),
         None => Listing::Short,
     };
     if gate != Listing::Whole {

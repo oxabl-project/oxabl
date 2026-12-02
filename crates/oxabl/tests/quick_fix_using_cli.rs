@@ -610,6 +610,92 @@ fn a_workspace_that_may_hold_unseen_classes_gets_no_finding() {
     }
 }
 
+// `$DLC` holds OpenEdge's shipped r-code, such as `tty/_admin.r`: the class
+// listing skips those directories, so they hide no finding and no fix.
+const DLC_MAIN: &str = "DEFINE VARIABLE j AS JsonObject NO-UNDO.\n\
+DEFINE VARIABLE h AS pkg.Helper NO-UNDO.\n\
+h = NEW Helper().\n\
+MESSAGE STRING(j) STRING(h).\n";
+
+fn project_with_dlc_r_code() -> Project {
+    let project = Project::new(CONF_USING);
+    let dlc = project.root().join("dlc");
+    project.write(
+        "oxabl.toml",
+        format!(
+            "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\n\
+             include_paths = [\"src\", \"$DLC/tty\", \"$DLC\"]\ndlc = \"{}\"\n",
+            dlc.display()
+        ),
+    );
+    project.write("dlc/tty/_admin.r", "r-code bytes\n");
+    project.write("src/pkg/Helper.cls", "CLASS pkg.Helper:\nEND CLASS.\n");
+    project
+}
+
+#[test]
+fn dlc_include_paths_do_not_hide_class_findings_or_their_fixes() {
+    let project = project_with_dlc_r_code();
+    project.write("src/main.p", DLC_MAIN);
+    let report = project.report(&["src/main.p"]);
+    let json_rows = rows_for(&report, "JsonObject");
+    assert_eq!(lines_of(&json_rows), [1], "{report}");
+    let helper_rows = rows_for(&report, "Helper");
+    assert_eq!(lines_of(&helper_rows), [3], "{report}");
+    let json_title = format!("Add `USING {JSON}.`");
+    assert_eq!(
+        project::fix_titles(json_rows[0]),
+        [(json_title.as_str(), true)],
+        "{}",
+        json_rows[0]
+    );
+    assert_eq!(
+        project::fix_titles(helper_rows[0]),
+        [("Add `USING pkg.Helper.`", true)],
+        "{}",
+        helper_rows[0]
+    );
+}
+
+#[test]
+fn an_orphan_r_file_in_a_workspace_include_path_still_hides_the_class_findings() {
+    let project = project_with_dlc_r_code();
+    project.write("src/orphan.r", "r-code bytes\n");
+    project.write("src/main.p", DLC_MAIN);
+    let report = project.report(&["src/main.p"]);
+    assert!(rows(&report, "LINT0001").is_empty(), "{report}");
+}
+
+#[test]
+fn the_language_server_lists_classes_past_dlc_r_code() {
+    let project = project_with_dlc_r_code();
+    project.write("src/main.p", DLC_MAIN);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, DLC_MAIN);
+    let published = session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["diagnostics"]
+                .as_array()
+                .is_some_and(|found| found.iter().filter(|d| d["code"] == "LINT0001").count() == 2)
+    });
+    let ours: Vec<&Value> = published["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "LINT0001")
+        .collect();
+    assert_eq!(ours.len(), 2, "{published}");
+    let json_actions = using_actions_at(&mut session, &uri, (0, 25));
+    assert_eq!(json_actions.len(), 1, "{json_actions:?}");
+    assert_eq!(json_actions[0]["title"], format!("Add `USING {JSON}.`"));
+    let helper_actions = using_actions_at(&mut session, &uri, (2, 10));
+    assert_eq!(helper_actions.len(), 1, "{helper_actions:?}");
+    assert_eq!(helper_actions[0]["title"], "Add `USING pkg.Helper.`");
+}
+
 // R-code that its own source sits beside is the compile of that source.
 #[test]
 fn r_code_with_its_source_beside_it_does_not_hide_the_finding() {
