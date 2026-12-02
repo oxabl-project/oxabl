@@ -81,6 +81,9 @@ mod quick_fix_unused_cli;
 mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
 mod related_cli;
+// The scripts need a POSIX shell.
+#[cfg(unix)]
+mod release_vsix_script;
 mod rename_cli;
 mod schema_cache;
 mod schema_named_twice_cli;

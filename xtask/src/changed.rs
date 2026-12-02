@@ -168,6 +168,7 @@ pub const AREAS: [Area; 4] = [
             "include_path_config",
             "vscode_snippets",
             "vscode_lm_tools",
+            "release_vsix_script",
         ],
         jobs: &[],
     },
@@ -843,6 +844,9 @@ impl Accumulator {
         if rest.starts_with("snippets/") || rest == "test/keyword-case.json" {
             self.umbrella_test(tests, "vscode_snippets");
         }
+        if rest == "scripts/package-vsix.sh" || rest == "scripts/release-vsix.sh" {
+            self.umbrella_test(tests, "release_vsix_script");
+        }
         if rest == "package.json" {
             self.umbrella_test(tests, "semantic_tokens_lsp");
             self.umbrella_test(tests, "vscode_lm_tools");
@@ -1161,6 +1165,18 @@ mod tests {
             umbrella_targets(&selection),
             BTreeSet::from(["cli_tests".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_change_of_a_vsix_script_selects_the_test_that_runs_it() {
+        for script in ["package-vsix.sh", "release-vsix.sh"] {
+            let selection = select_paths(&[&format!("clients/vscode/scripts/{script}")]);
+            assert_eq!(
+                umbrella_targets(&selection),
+                BTreeSet::from(["cli_tests".to_owned()]),
+                "{script}"
+            );
+        }
     }
 
     #[test]
