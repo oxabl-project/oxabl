@@ -15,7 +15,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use oxabl_pipeline::completion::{ClassCatalog, ClassHeader, ListedClasses, class_header};
@@ -51,6 +52,9 @@ pub const WATCHED_RELIST: Duration = Duration::from_secs(600);
 #[derive(Default)]
 pub struct ClassListings {
     state: Arc<Mutex<State>>,
+    /// Wakes the callers of [`wait_ready`](ClassListings::wait_ready) when a
+    /// walk ends.
+    changed: Arc<Condvar>,
     /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
     relist: Option<(Duration, Duration)>,
 }
@@ -75,6 +79,10 @@ struct Slot {
 
 struct Built {
     at: Instant,
+    /// The walk saw r-code. No file event covers r-code (a build writes
+    /// thousands of files), so such a listing is walked again after [`RELIST`]
+    /// also under the watched folder.
+    has_rcode: bool,
     classes: Arc<[ClassListing]>,
     complete: bool,
     /// A class file changed since the walk: the list is served as incomplete
@@ -86,6 +94,7 @@ struct Built {
 struct Walked {
     classes: Vec<ClassListing>,
     complete: bool,
+    has_rcode: bool,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -110,6 +119,21 @@ impl ClassListings {
         entries: &[PathBuf],
         watched: Option<&Path>,
     ) -> ListedClasses {
+        self.ask(fs, entries, watched).0
+    }
+
+    /// As [`classes`](Self::classes), and whether a walk is still making the
+    /// list of some entry: an entry that has no list, or whose list is stale.
+    /// Such an answer is incomplete because it is not ready, and a later one
+    /// may be whole. An answer that is incomplete with no such entry met its
+    /// bounds, and the same walk gives the same answer.
+    pub fn ask(
+        &self,
+        fs: &Arc<dyn FileSystem>,
+        entries: &[PathBuf],
+        watched: Option<&Path>,
+    ) -> (ListedClasses, bool) {
+        let mut awaiting = false;
         let mut answer = ListedClasses {
             lists: Vec::with_capacity(entries.len()),
             complete: true,
@@ -126,6 +150,7 @@ impl ClassListings {
                 // Every kept entry has a walk running: nothing is listed for
                 // this one yet.
                 answer.complete = false;
+                awaiting = true;
                 continue;
             }
             let slot = slots.entry(entry.clone()).or_insert(Slot {
@@ -137,7 +162,7 @@ impl ClassListings {
             slot.used = *tick;
             let covered = watched.is_some_and(|root| entry.starts_with(root));
             let fresh = slot.built.as_ref().is_some_and(|built| {
-                let limit = if covered && built.complete {
+                let limit = if covered && built.complete && !built.has_rcode {
                     watched_relist
                 } else {
                     relist
@@ -148,8 +173,12 @@ impl ClassListings {
                 Some(built) => {
                     answer.lists.push(Arc::clone(&built.classes));
                     answer.complete &= built.complete && !built.stale;
+                    awaiting |= built.stale;
                 }
-                None => answer.complete = false,
+                None => {
+                    answer.complete = false;
+                    awaiting = true;
+                }
             }
             if !fresh && !slot.walking {
                 slot.walking = true;
@@ -158,25 +187,60 @@ impl ClassListings {
                 }
             }
         }
-        answer
+        (answer, awaiting)
+    }
+
+    /// Block until no entry of `entries` is awaiting a list ([`ask`](Self::ask)),
+    /// or `limit` has passed. `true` when none is. It starts no walk: ask first.
+    pub fn wait_ready(&self, entries: &[PathBuf], limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        let mut guard = lock(&self.state);
+        loop {
+            let awaiting = entries.iter().any(|entry| {
+                guard
+                    .entries
+                    .get(entry)
+                    .is_none_or(|slot| slot.built.as_ref().is_none_or(|built| built.stale))
+            });
+            let left = end.saturating_duration_since(Instant::now());
+            if !awaiting {
+                return true;
+            }
+            if left.is_zero() {
+                return false;
+            }
+            guard = self
+                .changed
+                .wait_timeout(guard, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     /// Start the walk of `entry`. It walks again while an event made its
     /// result wrong, so the entry has one walk at a time.
     fn start(&self, fs: Arc<dyn FileSystem>, entry: PathBuf, mut generation: u64) -> bool {
         let state = Arc::clone(&self.state);
+        let changed = Arc::clone(&self.changed);
         oxabl_common::stack::builder()
             .name("oxabl-class-listing".to_string())
             .spawn(move || {
                 loop {
                     let max_files = max_files_for(&entry);
-                    oxabl_common::hold_if_injected(
+                    let held = entry.to_string_lossy();
+                    oxabl_common::hold_if_injected_with(
                         oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
-                        &entry.to_string_lossy(),
+                        &held,
+                        || {
+                            crate::stderr::log(&format!(
+                                "oxabl-test: class listing walk held {held}"
+                            ))
+                        },
                     );
                     let walked = oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files));
                     let mut state = lock(&state);
                     let Some(slot) = state.entries.get_mut(&entry) else {
+                        changed.notify_all();
                         return;
                     };
                     if slot.generation != generation {
@@ -187,6 +251,7 @@ impl ClassListings {
                     slot.built = Some(match walked {
                         Ok(walked) => Built {
                             at: Instant::now(),
+                            has_rcode: walked.has_rcode,
                             classes: walked.classes.into(),
                             complete: walked.complete,
                             stale: false,
@@ -195,6 +260,7 @@ impl ClassListings {
                         // after the relist time walks again.
                         Err(_) => Built {
                             at: Instant::now(),
+                            has_rcode: false,
                             classes: slot.built.as_ref().map_or_else(
                                 || Arc::from(Vec::new()),
                                 |built| built.classes.clone(),
@@ -203,6 +269,7 @@ impl ClassListings {
                             stale: false,
                         },
                     });
+                    changed.notify_all();
                     return;
                 }
             })
@@ -280,6 +347,8 @@ impl ClassCatalog for Catalog<'_> {
 pub struct WalkedCatalog<'f> {
     fs: WalkedFs<'f>,
     walked: Mutex<HashMap<PathBuf, WalkedEntry>>,
+    /// Ends a walk early, with an incomplete list, when it is set.
+    cancel: Option<&'f AtomicBool>,
 }
 
 /// The file system of a [`WalkedCatalog`]: borrowed for one command, shared for
@@ -306,6 +375,7 @@ impl<'f> WalkedCatalog<'f> {
         WalkedCatalog {
             fs: WalkedFs::Borrowed(fs),
             walked: Mutex::default(),
+            cancel: None,
         }
     }
 
@@ -315,6 +385,20 @@ impl<'f> WalkedCatalog<'f> {
         WalkedCatalog {
             fs: WalkedFs::Shared(fs),
             walked: Mutex::default(),
+            cancel: None,
+        }
+    }
+
+    /// Stop each walk that has not ended when `flag` is set. Its list is then
+    /// incomplete, so the findings that need a whole listing are dropped.
+    pub fn cancelled_by<'g>(self, flag: &'g AtomicBool) -> WalkedCatalog<'g>
+    where
+        'f: 'g,
+    {
+        WalkedCatalog {
+            fs: self.fs,
+            walked: self.walked,
+            cancel: Some(flag),
         }
     }
 }
@@ -328,7 +412,8 @@ impl ClassCatalog for WalkedCatalog<'_> {
         let mut walked = self.walked.lock().unwrap_or_else(|e| e.into_inner());
         for entry in entries {
             let (classes, complete) = walked.entry(entry.clone()).or_insert_with(|| {
-                let found = walk(self.fs.get(), entry, max_files_for(entry));
+                let cancelled = || self.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+                let found = walk_until(self.fs.get(), entry, max_files_for(entry), &cancelled);
                 (found.classes.into(), found.complete)
             });
             answer.lists.push(Arc::clone(classes));
@@ -351,9 +436,25 @@ fn max_files_for(entry: &Path) -> usize {
 /// The classes under `entry`. The walk is bounded: by the files it reads
 /// (`max_files`), the directories and the depth.
 fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
+    walk_until(fs, entry, max_files, &|| false)
+}
+
+/// How many class files a walk reads between two looks at its cancel flag.
+const CANCEL_EVERY: usize = 64;
+
+/// [`walk`] that stops, with an incomplete list, once `cancelled` says so. It
+/// asks at each directory and after each [`CANCEL_EVERY`] class files, so the
+/// cost of a stop is a directory listing or 64 header reads.
+fn walk_until(
+    fs: &dyn FileSystem,
+    entry: &Path,
+    max_files: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Walked {
     let mut walked = Walked {
         classes: Vec::new(),
         complete: true,
+        has_rcode: false,
     };
     let mut directories = 0usize;
     let mut files = 0usize;
@@ -361,6 +462,10 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
     let mut stack = vec![(entry.to_path_buf(), String::new(), 0usize)];
     while let Some((dir, package, depth)) = stack.pop() {
         directories += 1;
+        if cancelled() {
+            walked.complete = false;
+            break;
+        }
         if directories > MAX_DIRECTORIES {
             walked.complete = false;
             break;
@@ -376,6 +481,7 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
         if has_orphan_rcode(&listing) {
             walked.complete = false;
         }
+        walked.has_rcode |= listing.iter().any(is_rcode);
         for found in listing {
             if found.name.starts_with('.') || found.name.contains(['.', ' ']) && found.is_dir {
                 continue;
@@ -396,6 +502,10 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
                     return walked;
                 }
                 files += 1;
+                if files.is_multiple_of(CANCEL_EVERY) && cancelled() {
+                    walked.complete = false;
+                    return walked;
+                }
                 list_class(
                     fs,
                     &dir.join(&found.name),
@@ -412,26 +522,44 @@ fn walk(fs: &dyn FileSystem, entry: &Path, max_files: usize) -> Walked {
 /// it. The compiler loads a class from r-code alone, and oxabl reads class
 /// files only, so such a file can be a class that the listing does not show.
 /// An r-code file whose source is beside it is that source's compile.
+///
+/// One pass over the listing collects the case-folded stems of the source
+/// files, and a second tests each r-code stem once. The cost is two passes and
+/// one stem allocation for each source file, in the size of the directory, which
+/// the listing already holds: the file limit of a walk counts class files only,
+/// so a flat directory of 20,000 sources and as many r-code files costs 40,000
+/// hash probes and no more.
 fn has_orphan_rcode(listing: &[oxabl_workspace::DirEntry]) -> bool {
+    fn split(found: &oxabl_workspace::DirEntry) -> Option<(&str, &str)> {
+        if found.is_dir {
+            return None;
+        }
+        found.name.rsplit_once('.')
+    }
+    let sources: std::collections::HashSet<String> = listing
+        .iter()
+        .filter_map(|found| {
+            let (stem, ext) = split(found)?;
+            oxabl_workspace::ROOT_EXTENSIONS
+                .iter()
+                .any(|source| ext.eq_ignore_ascii_case(source))
+                .then(|| stem.to_ascii_lowercase())
+        })
+        .collect();
     listing.iter().any(|found| {
-        let Some((stem, ext)) = found.name.rsplit_once('.') else {
-            return false;
-        };
-        !found.is_dir
-            && ext.eq_ignore_ascii_case("r")
-            && !listing.iter().any(|other| {
-                !other.is_dir
-                    && other
-                        .name
-                        .rsplit_once('.')
-                        .is_some_and(|(other_stem, other_ext)| {
-                            other_stem.eq_ignore_ascii_case(stem)
-                                && oxabl_workspace::ROOT_EXTENSIONS
-                                    .iter()
-                                    .any(|source| other_ext.eq_ignore_ascii_case(source))
-                        })
-            })
+        split(found).is_some_and(|(stem, ext)| {
+            ext.eq_ignore_ascii_case("r") && !sources.contains(&stem.to_ascii_lowercase())
+        })
     })
+}
+
+/// Whether the entry is an r-code file.
+fn is_rcode(found: &oxabl_workspace::DirEntry) -> bool {
+    !found.is_dir
+        && found
+            .name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("r"))
 }
 
 /// The name of a class file without `.cls`, when it can be a class name.
@@ -701,6 +829,48 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_that_saw_r_code_is_walked_again_after_the_short_time_also_under_the_watched_folder()
+     {
+        for (files, expected) in [
+            // Beside its source, the r-code is no orphan, and the listing is whole.
+            (
+                [
+                    ("/w/app/Util.cls", "CLASS app.Util:\n"),
+                    ("/w/app/x.p", ""),
+                    ("/w/app/x.r", ""),
+                ],
+                2,
+            ),
+            // With no r-code, only the backstop walks again.
+            (
+                [
+                    ("/w/app/Util.cls", "CLASS app.Util:\n"),
+                    ("/w/app/x.p", ""),
+                    ("/w/app/y.p", ""),
+                ],
+                1,
+            ),
+        ] {
+            let probe = Probe::with(&files);
+            let fs: Arc<dyn FileSystem> = probe.clone();
+            let listings = ClassListings::with_relist(Duration::ZERO, Duration::from_secs(3600));
+            let watched = Some(Path::new("/w"));
+            let entries = [PathBuf::from("/w")];
+            listed(&listings, &fs, watched, 1);
+            settle(&listings);
+            assert!(listings.classes(&fs, &entries, watched).complete);
+            settle(&listings);
+            probe.put("/w/app/Part.cls", "CLASS app.Part:\n");
+            // The request after the change starts a walk if the entry is due.
+            listings.classes(&fs, &entries, watched);
+            settle(&listings);
+            let answer = listings.classes(&fs, &entries, watched);
+            assert_eq!(count(&answer), expected, "{files:?}");
+            settle(&listings);
+        }
+    }
+
+    #[test]
     fn a_walk_that_was_not_whole_is_walked_again_also_under_the_watched_folder() {
         let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
         probe
@@ -793,6 +963,56 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_with_no_list_or_a_stale_list_awaits_its_walk_and_a_waiter_wakes_when_it_ends() {
+        let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let entries = [PathBuf::from("/w")];
+        let watched = Some(Path::new("/w"));
+        // No list yet: awaiting, and a wait that ends before the walk times out.
+        let (first, awaiting) = listings.ask(&fs, &entries, watched);
+        assert!(!first.complete && awaiting);
+        // A waiter wakes when the walk ends, not when its limit passes.
+        let waited = Instant::now();
+        assert!(listings.wait_ready(&entries, Duration::from_secs(20)));
+        assert!(
+            waited.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            waited.elapsed()
+        );
+        let (whole, awaiting) = listings.ask(&fs, &entries, watched);
+        assert!(whole.complete && !awaiting);
+        settle(&listings);
+        // A changed class file: the old list is served, incomplete and awaiting,
+        // and a held walk keeps a waiter until it ends.
+        *probe.gate.lock().unwrap() = true;
+        listings.refresh(&[PathBuf::from("/w/app/Util.cls")]);
+        let (stale, awaiting) = listings.ask(&fs, &entries, watched);
+        assert!(!stale.complete && awaiting && count(&stale) == 1);
+        assert!(!listings.wait_ready(&entries, Duration::from_millis(100)));
+        let (ready, woke_after) = {
+            let listings = &listings;
+            let entries = &entries;
+            std::thread::scope(|scope| {
+                let waiter = scope.spawn(move || {
+                    let ready = listings.wait_ready(entries, Duration::from_secs(20));
+                    (ready, Instant::now())
+                });
+                std::thread::sleep(Duration::from_millis(50));
+                let released = Instant::now();
+                *probe.gate.lock().unwrap() = false;
+                let (ready, woke) = waiter.join().unwrap();
+                (ready, woke.saturating_duration_since(released))
+            })
+        };
+        assert!(ready, "the walk ended and the waiter did not wake");
+        assert!(woke_after < Duration::from_secs(5), "{woke_after:?}");
+        let (after, awaiting) = listings.ask(&fs, &entries, watched);
+        assert!(after.complete && !awaiting);
+        settle(&listings);
+    }
+
+    #[test]
     fn the_session_keeps_a_bounded_number_of_entries_and_the_newest() {
         let fs = shared(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
         let listings = ClassListings::default();
@@ -841,6 +1061,87 @@ mod tests {
         let walked = walk(&fs, Path::new("/w"), MAX_FILES);
         assert!(!walked.complete, "the header is after the head");
         assert_eq!(names(&walked).len(), 1);
+    }
+
+    #[test]
+    fn a_walk_that_is_cancelled_stops_and_is_not_whole() {
+        let files: Vec<(String, String)> = (0..200)
+            .map(|k| (format!("/w/a/F{k}.cls"), format!("CLASS a.F{k}:\n")))
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let fs = fs(&files);
+        let cancel = AtomicBool::new(true);
+        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
+            cancel.load(Ordering::Relaxed)
+        });
+        assert!(!walked.complete);
+        assert!(walked.classes.is_empty(), "a cancelled walk reads on");
+        cancel.store(false, Ordering::Relaxed);
+        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
+            cancel.load(Ordering::Relaxed)
+        });
+        assert!(walked.complete);
+        assert_eq!(walked.classes.len(), 200);
+        // A flag that is set while it reads stops it after 64 files at most.
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let walked = walk_until(&fs, Path::new("/w"), MAX_FILES, &|| {
+            reads.fetch_add(1, Ordering::Relaxed) >= 2
+        });
+        assert!(!walked.complete);
+        assert!(walked.classes.len() <= 2 * CANCEL_EVERY);
+    }
+
+    #[test]
+    fn a_walked_catalog_stops_when_its_flag_is_set() {
+        let fs = fs(&[("/w/a/F.cls", "CLASS a.F:\n")]);
+        let flag = AtomicBool::new(false);
+        let entries = [PathBuf::from("/w")];
+        let open = WalkedCatalog::new(&fs).cancelled_by(&flag);
+        assert!(open.classes(&entries).complete);
+        flag.store(true, Ordering::Relaxed);
+        let stopped = WalkedCatalog::new(&fs).cancelled_by(&flag);
+        assert!(!stopped.classes(&entries).complete);
+    }
+
+    #[test]
+    fn r_code_with_no_source_of_its_name_beside_it_is_an_orphan() {
+        let listing = |names: &[(&str, bool)]| -> Vec<oxabl_workspace::DirEntry> {
+            names
+                .iter()
+                .map(|(name, is_dir)| oxabl_workspace::DirEntry {
+                    name: (*name).to_string(),
+                    is_dir: *is_dir,
+                })
+                .collect()
+        };
+        assert!(has_orphan_rcode(&listing(&[("Foo.r", false)])));
+        assert!(has_orphan_rcode(&listing(&[
+            ("Foo.r", false),
+            ("Bar.p", false)
+        ])));
+        // Beside its source, in any case, and for each source extension.
+        assert!(!has_orphan_rcode(&listing(&[
+            ("Foo.r", false),
+            ("foo.CLS", false)
+        ])));
+        assert!(!has_orphan_rcode(&listing(&[
+            ("Foo.R", false),
+            ("Foo.w", false)
+        ])));
+        // Another kind of file, or a directory, is no source.
+        assert!(has_orphan_rcode(&listing(&[
+            ("Foo.r", false),
+            ("Foo.i", false)
+        ])));
+        assert!(has_orphan_rcode(&listing(&[
+            ("Foo.r", false),
+            ("Foo.p", true)
+        ])));
+        assert!(!has_orphan_rcode(&listing(&[("Foo.r", true)])));
+        assert!(!has_orphan_rcode(&listing(&[])));
     }
 
     #[test]

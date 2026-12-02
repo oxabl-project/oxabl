@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::diagnostics::context_to_lsp_diagnostics;
-use crate::listing_gate::{Listing, Session, gate_context};
+use crate::listing_gate::{Listing, Session, gate_context, notify_when_ready};
 use crate::{Server, path_to_uri, uri_to_path};
 
 pub(crate) const LIST_METHOD: &str = "oxabl/includerContexts";
@@ -106,9 +106,6 @@ pub(crate) struct ContextResult {
     outcome: Option<ContextDiagnostics>,
     panicked: bool,
     config_generation: u64,
-    /// The class listing was not ready and the findings that need it were
-    /// dropped: analyse again.
-    listing_pending: bool,
 }
 
 /// The path of an open include file, or why the request does not apply to it.
@@ -292,6 +289,7 @@ impl Server<'_> {
             return;
         };
         let events = self.context_events.clone();
+        let listing_ready = self.listing_ready.clone();
         oxabl_common::stack::builder()
             .name("oxabl-context-analysis".to_string())
             .spawn(move || {
@@ -306,10 +304,10 @@ impl Server<'_> {
                         };
                         gate_context(found, snapshot, &root, &session)
                     });
-                    (outcome, gate == Some(Listing::Pending))
+                    (outcome, gate)
                 });
-                let (outcome, listing_pending, panicked) = match computed {
-                    Ok((outcome, pending)) => (outcome, pending, false),
+                let (outcome, gate, panicked) = match computed {
+                    Ok((outcome, gate)) => (outcome, gate, false),
                     Err(panic) => {
                         use std::io::Write as _;
                         let _ = writeln!(
@@ -317,18 +315,23 @@ impl Server<'_> {
                             "oxabl: context analysis panicked for {}: {panic}",
                             include.display()
                         );
-                        (None, false, true)
+                        (None, None, true)
                     }
                 };
-                let _ = events.send(ContextEvent::Computed(ContextResult {
+                let parked = matches!(gate, Some(Listing::Pending(_))).then(|| uri.clone());
+                let sent = events.send(ContextEvent::Computed(ContextResult {
                     uri,
                     version,
                     root,
                     outcome,
                     panicked,
                     config_generation,
-                    listing_pending,
                 }));
+                // The result is sent and no snapshot is held: park until the
+                // listing is ready, then ask for the analysis again.
+                if let (Ok(()), Some(uri), Some(Listing::Pending(entries))) = (sent, parked, gate) {
+                    notify_when_ready(&bases, &entries, &listing_ready, uri);
+                }
             })
             .expect("failed to spawn a context analysis thread");
     }
@@ -358,7 +361,6 @@ impl Server<'_> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
-                self.retry_for_listing(&res.uri, res.listing_pending);
                 let Some(outcome) = res.outcome else {
                     return;
                 };

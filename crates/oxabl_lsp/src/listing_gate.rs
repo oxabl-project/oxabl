@@ -7,29 +7,30 @@
 //! needs from the snapshot and drops the snapshot before it waits: a write to
 //! the database waits for every snapshot, so an edit must never wait for a
 //! listing walk. A panic or a listing that is not whole drops the findings:
-//! the answer is not established.
+//! the answer is not established. A listing that is still being made (no list
+//! yet, or a stale one) drops them for now, and the server analyses the buffer
+//! again when it is ready ([`notify_when_ready`]).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_daemon::completion::{Bases, WaitingCatalog};
 use oxabl_daemon::db::{AnalysisDatabase, Buffer, ContextDiagnostics};
-use oxabl_pipeline::completion::ClassCatalog;
 use oxabl_workspace::FileSystem;
 
 use crate::code_action::USING_WAIT;
 
 /// What the session's listing says about the entries of one file.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Listing {
     /// Every entry is listed and whole: the findings stay.
     Whole,
     /// A listing met its bounds, or the gate failed: the findings are dropped
     /// for good.
     Short,
-    /// A listing was not made in time: the findings are dropped and the
-    /// buffer is analysed again later.
-    Pending,
+    /// A listing of these entries was being made when the wait ended: the
+    /// findings are dropped and the buffer is analysed again when it is ready.
+    Pending(Vec<PathBuf>),
 }
 
 /// The session state a gate reads: the listings and the folder whose file events
@@ -38,6 +39,11 @@ pub(crate) struct Session<'a> {
     pub bases: &'a Bases,
     pub watched: Option<&'a Path>,
 }
+
+/// How long a parked analysis waits for a listing that is still being made.
+/// One that is not ready by then leaves the findings dropped until the next
+/// edit.
+const PARK: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Wait, up to [`USING_WAIT`], for the listing of `entries`.
 fn wait(fs: &Arc<dyn FileSystem>, entries: &[PathBuf], session: &Session<'_>) -> Listing {
@@ -48,13 +54,29 @@ fn wait(fs: &Arc<dyn FileSystem>, entries: &[PathBuf], session: &Session<'_>) ->
             watched: session.watched,
             limit: USING_WAIT,
         };
-        let listed = ClassCatalog::classes(&catalog, entries);
-        (listed.complete, listed.lists.len() >= entries.len())
+        let (listed, awaiting) = catalog.listed(entries);
+        (listed.complete, awaiting)
     });
     match asked {
         Ok((true, _)) => Listing::Whole,
-        Ok((false, false)) => Listing::Pending,
-        Ok((false, true)) | Err(_) => Listing::Short,
+        Ok((false, true)) => Listing::Pending(entries.to_vec()),
+        Ok((false, false)) | Err(_) => Listing::Short,
+    }
+}
+
+/// After a result that waited for the listing of `entries`: block until the
+/// listing is ready (up to [`PARK`]) and then send `uri` on `ready`, so that the
+/// server analyses the buffer again. The caller is a thread that has sent its
+/// result and holds no database snapshot.
+pub(crate) fn notify_when_ready(
+    bases: &Bases,
+    entries: &[PathBuf],
+    ready: &crossbeam_channel::Sender<lsp_types::Uri>,
+    uri: lsp_types::Uri,
+) {
+    if bases.wait_for_class_listing(entries, PARK) {
+        // The server is gone when the send fails: nothing to notify.
+        ready.send(uri).ok();
     }
 }
 
@@ -77,7 +99,7 @@ pub(crate) fn gate_diagnostics(
     let gate = match inputs {
         Ok(Some((fs, entries))) => wait(&fs, &entries, session),
         // A write cancelled the read: the buffer is analysed again anyway.
-        Ok(None) => Listing::Pending,
+        Ok(None) => Listing::Pending(Vec::new()),
         Err(_) => Listing::Short,
     };
     if gate != Listing::Whole {
@@ -99,9 +121,12 @@ pub(crate) fn gate_context(
     let config = snapshot.config();
     let (fs, pipeline) = (Arc::clone(&config.fs), Arc::clone(&config.pipeline));
     drop(snapshot);
-    let text = outcome.text_of(root);
-    let entries = pipeline.include_paths_for(Some(root), text.as_deref().unwrap_or(""));
-    let gate = wait(&fs, &entries, session);
+    // The entries come from the text of the root, as the resolver searched
+    // them. With no text the entries are unknown, and the answer is too.
+    let gate = match outcome.text_of(root) {
+        Some(text) => wait(&fs, &pipeline.include_paths_for(Some(root), &text), session),
+        None => Listing::Short,
+    };
     if gate != Listing::Whole {
         outcome.drop_class_listing_findings();
     }

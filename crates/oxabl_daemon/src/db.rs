@@ -590,6 +590,7 @@ impl AnalysisConfig {
         LintPipeline::new(&self.pipeline, &*self.fs)
             .with_preprocess(self.preprocess)
             .with_branch_tracking(true)
+            .with_deferred_class_listing()
     }
 }
 
@@ -1824,7 +1825,8 @@ fn analyse_root(
         .map_err(|error| (format!("cannot read it: {error}"), dependencies.clone()))?;
     let run = LintPipeline::new(&config.pipeline, &fs)
         .with_preprocess(config.preprocess)
-        .with_branch_tracking(true);
+        .with_branch_tracking(true)
+        .with_deferred_class_listing();
     let handle = run.with_file(root);
     let expansion = handle.expand(&source);
     dependencies.extend(expansion.dependency_paths().iter().cloned());

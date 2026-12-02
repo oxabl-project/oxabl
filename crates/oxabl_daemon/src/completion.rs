@@ -443,8 +443,9 @@ fn request<'q>(
 
 /// The class listing of a session for a request that must have an answer, such
 /// as a quick fix: it asks for the listing as [`compute_completion`] does, and
-/// waits, up to `limit`, for the entries that have no listing yet. A listing
-/// that is not whole because it met its bounds is returned at once.
+/// waits, up to `limit`, for each entry that has no list yet or whose list is
+/// stale. A listing that is not whole because it met its bounds is returned at
+/// once.
 pub struct WaitingCatalog<'a> {
     pub bases: &'a Bases,
     pub fs: &'a Arc<dyn oxabl_workspace::FileSystem>,
@@ -452,8 +453,10 @@ pub struct WaitingCatalog<'a> {
     pub limit: std::time::Duration,
 }
 
-impl ClassCatalog for WaitingCatalog<'_> {
-    fn classes(&self, entries: &[PathBuf]) -> oxabl_pipeline::completion::ListedClasses {
+impl WaitingCatalog<'_> {
+    /// The listing of `entries`, and whether an entry is still awaiting its
+    /// list after `limit`: the answer is then not final.
+    pub fn listed(&self, entries: &[PathBuf]) -> (oxabl_pipeline::completion::ListedClasses, bool) {
         let catalog = Catalog {
             listings: &self.bases.classes,
             fs: self.fs,
@@ -461,12 +464,27 @@ impl ClassCatalog for WaitingCatalog<'_> {
         };
         let deadline = std::time::Instant::now() + self.limit;
         loop {
-            let listed = catalog.classes(entries);
-            if listed.lists.len() >= entries.len() || std::time::Instant::now() >= deadline {
-                return listed;
+            let (listed, awaiting) = catalog.listings.ask(catalog.fs, entries, catalog.watched);
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if !awaiting || left.is_zero() {
+                return (listed, awaiting);
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.bases.classes.wait_ready(entries, left);
         }
+    }
+}
+
+impl ClassCatalog for WaitingCatalog<'_> {
+    fn classes(&self, entries: &[PathBuf]) -> oxabl_pipeline::completion::ListedClasses {
+        self.listed(entries).0
+    }
+}
+
+impl Bases {
+    /// Block until no entry of `entries` awaits its class list, or `limit` has
+    /// passed: `true` when none does. It starts no walk.
+    pub fn wait_for_class_listing(&self, entries: &[PathBuf], limit: std::time::Duration) -> bool {
+        self.classes.wait_ready(entries, limit)
     }
 }
 

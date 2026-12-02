@@ -1548,8 +1548,10 @@ struct Server<'c> {
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
     debouncer: crate::debounce::Debouncer,
-    /// The analyses in a row that waited for a class listing, for each buffer.
-    listing_retries: HashMap<Uri, u8>,
+    /// Where an analysis that waited for a class listing says that the listing
+    /// is ready, and where the main loop reads it (see [`listing_gate`]).
+    listing_ready: crossbeam_channel::Sender<Uri>,
+    listing_ready_results: crossbeam_channel::Receiver<Uri>,
     /// The selected compilation context of each open include.
     contexts: includer_context::Contexts,
     /// The highlight requests of each open document, so one runs at a time.
@@ -1607,15 +1609,7 @@ struct ComputeResult {
     /// replaced, and publishing it would show one round of diagnostics under the
     /// old severities.
     config_generation: u64,
-    /// The class listing was not made in time and the findings that need it
-    /// were dropped: the buffer is analysed again (see [`listing_gate`]).
-    listing_pending: bool,
 }
-
-/// How many times in a row a buffer is analysed again for a class listing that
-/// was not ready. A listing that never comes (every kept entry is walking)
-/// must not make a loop.
-pub(crate) const LISTING_RETRIES: u8 = 5;
 
 /// The id of the registration of the file watchers.
 const FILE_WATCH_ID: &str = "oxabl-file-watchers";
@@ -1646,6 +1640,7 @@ impl<'c> Server<'c> {
         } = negotiated;
         let formatter = FormatPipeline::new(oxabl_style::StyleGuide::default_base());
         let (context_events, context_results) = crossbeam_channel::unbounded();
+        let (listing_ready, listing_ready_results) = crossbeam_channel::unbounded();
         Server {
             connection,
             encoding: options.encoding.clone(),
@@ -1680,7 +1675,8 @@ impl<'c> Server<'c> {
             tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
-            listing_retries: HashMap::new(),
+            listing_ready,
+            listing_ready_results,
             contexts: includer_context::Contexts::default(),
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
@@ -1716,6 +1712,7 @@ impl<'c> Server<'c> {
 
         let (lens_tx, lens_rx) = crossbeam_channel::unbounded();
         let context_rx = self.context_results.clone();
+        let listing_rx = self.listing_ready_results.clone();
         let mut shutdown_received = false;
         loop {
             // Size the timeout to the nearest pending debounce deadline.
@@ -1883,6 +1880,11 @@ impl<'c> Server<'c> {
                         self.handle_result(res);
                     }
                 }
+                recv(listing_rx) -> uri => {
+                    if let Ok(uri) = uri {
+                        self.analyse_again_for_listing(uri);
+                    }
+                }
                 recv(timer) -> _ => {
                     self.fire_due_debounces(&result_tx);
                     self.fire_lens_refresh();
@@ -1920,7 +1922,13 @@ impl<'c> Server<'c> {
             let Some(inputs) = self.analysis_inputs(&uri) else {
                 continue;
             };
-            spawn_analysis(result_tx.clone(), uri, version, inputs);
+            spawn_analysis(
+                result_tx.clone(),
+                self.listing_ready.clone(),
+                uri,
+                version,
+                inputs,
+            );
         }
         // The hints of an include read in a root change with the root: ask
         // the client again once the edits settle, not on every keystroke.
@@ -2006,7 +2014,6 @@ impl<'c> Server<'c> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
-                self.retry_for_listing(&res.uri, res.listing_pending);
                 self.record_dependencies(&res.uri, res.dependencies);
                 let Some(collected) = res.diagnostics else {
                     // Unreachable: `Publish` is only returned for a result that has
@@ -2037,18 +2044,11 @@ impl<'c> Server<'c> {
         }
     }
 
-    /// Analyse `uri` again when its findings were dropped for a class listing
-    /// that was not ready, at most [`LISTING_RETRIES`] times in a row.
-    fn retry_for_listing(&mut self, uri: &Uri, pending: bool) {
-        if !pending {
-            self.listing_retries.remove(uri);
-            return;
-        }
-        let tries = self.listing_retries.entry(uri.clone()).or_insert(0);
-        if *tries < LISTING_RETRIES {
-            *tries += 1;
-            self.debouncer
-                .schedule(uri.clone(), std::time::Instant::now());
+    /// Analyse `uri` again: the class listing that its analysis waited for is
+    /// ready. A buffer that closed meanwhile has no analysis to run.
+    fn analyse_again_for_listing(&mut self, uri: Uri) {
+        if self.documents.get(&uri).is_some() {
+            self.debouncer.schedule(uri, std::time::Instant::now());
         }
     }
 
@@ -2467,7 +2467,8 @@ impl<'c> Server<'c> {
 
     /// A file came or went: the next workspace pass walks for its files, and
     /// does not keep the list of the pass before.
-    fn note_files_that_came_or_went(&self, params: &DidChangeWatchedFilesParams) {
+    fn note_files_that_came_or_went(&mut self, params: &DidChangeWatchedFilesParams) {
+        self.recheck_for_rcode(params, std::time::Instant::now());
         let came_or_went = params.changes.iter().any(|event| {
             matches!(
                 event.typ,
@@ -2594,6 +2595,16 @@ impl<'c> Server<'c> {
         // An include can also be what an indexed file's facts were read through.
         changed_sources.extend(changed_includes);
         self.invalidate_indexed_sources(&changed_sources, now);
+    }
+
+    /// R-code that came or went can make a class listing whole or short, and no
+    /// buffer depends on it: analyse every open buffer again.
+    fn recheck_for_rcode(&mut self, params: &DidChangeWatchedFilesParams, now: std::time::Instant) {
+        if rcode_came_or_went(params) {
+            for uri in self.open_uris() {
+                self.debouncer.schedule(uri, now);
+            }
+        }
     }
 
     /// Keep the events for files the session reads (see [`watch_scope`]). The
@@ -3024,9 +3035,29 @@ impl Drop for Server<'_> {
     }
 }
 
+/// Whether `params` reports r-code created or deleted. The server registers no
+/// glob for r-code (a build writes thousands of files), but a client that
+/// reports every file sends these events. The listing of an entry holds no
+/// r-code (the compiler loads a class from r-code alone, so a directory with
+/// r-code and no source is not a whole listing), so such an event drops it.
+fn rcode_came_or_went(params: &DidChangeWatchedFilesParams) -> bool {
+    params.changes.iter().any(|event| {
+        let is_rcode = uri_to_path(&event.uri).is_some_and(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("r"))
+        });
+        is_rcode
+            && matches!(
+                event.typ,
+                lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED
+            )
+    })
+}
+
 /// What `params` says of class files for the type listing of completion: the
 /// paths created or deleted, which drop what they are under, and the class
-/// files changed, which make it stale. A path with no extension may be a
+/// files changed, which make it stale. R-code created or deleted drops the
+/// listings it is under too, and a changed one drops nothing. A path with no extension may be a
 /// folder, which a client reports alone when it moves or deletes the folder
 /// (or reports nothing for, with a `**/*.cls` glob), so it counts as one.
 fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -3035,18 +3066,21 @@ fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec
         let Some(path) = uri_to_path(&event.uri) else {
             continue;
         };
-        let class = match path.extension() {
-            None => true,
-            Some(ext) => ext.eq_ignore_ascii_case("cls"),
+        let (class, rcode) = match path.extension() {
+            None => (true, false),
+            Some(ext) => (
+                ext.eq_ignore_ascii_case("cls"),
+                ext.eq_ignore_ascii_case("r"),
+            ),
         };
-        if !class {
+        if !class && !rcode {
             continue;
         }
         match event.typ {
             lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED => {
                 gone.push(path);
             }
-            lsp_types::FileChangeType::CHANGED if path.extension().is_some() => {
+            lsp_types::FileChangeType::CHANGED if class && path.extension().is_some() => {
                 changed.push(path);
             }
             _ => {}
@@ -3143,6 +3177,7 @@ struct AnalysisInputs {
 /// buffer `version` it read.
 fn spawn_analysis(
     tx: crossbeam_channel::Sender<ComputeResult>,
+    listing_ready: crossbeam_channel::Sender<Uri>,
     uri: Uri,
     version: i32,
     inputs: AnalysisInputs,
@@ -3177,7 +3212,8 @@ fn spawn_analysis(
                 ),
                 None => listing_gate::Listing::Whole,
             };
-            let _ = tx.send(ComputeResult {
+            let parked = matches!(gate, listing_gate::Listing::Pending(_)).then(|| uri.clone());
+            let sent = tx.send(ComputeResult {
                 uri,
                 version,
                 diagnostics: analysis.diagnostics,
@@ -3187,8 +3223,14 @@ fn spawn_analysis(
                     .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
                 panicked: analysis.panicked,
                 config_generation,
-                listing_pending: gate == listing_gate::Listing::Pending,
             });
+            // The result is sent and no snapshot is held: park until the
+            // listing is ready, then ask for the analysis again.
+            if let (Ok(()), Some(uri), listing_gate::Listing::Pending(entries)) =
+                (sent, parked, gate)
+            {
+                listing_gate::notify_when_ready(&bases, &entries, &listing_ready, uri);
+            }
         })
         .expect("failed to spawn an analysis thread");
 }
@@ -3257,7 +3299,6 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
-            listing_pending: false,
         });
 
         assert_eq!(
@@ -3315,7 +3356,6 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
-            listing_pending: false,
         });
 
         assert!(
@@ -3343,7 +3383,6 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: 0, // no configuration is resolved in this test
-            listing_pending: false,
         });
 
         assert!(
@@ -3380,7 +3419,6 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: stale,
-            listing_pending: false,
         });
 
         assert!(
@@ -3417,7 +3455,6 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: stale,
-            listing_pending: false,
         });
 
         assert!(
@@ -3447,7 +3484,6 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: server.config_generation(),
-            listing_pending: false,
         });
 
         let message = client.receiver.try_recv().expect("a publish was sent");
@@ -3515,7 +3551,6 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
-            listing_pending: false,
         });
 
         assert!(server.debouncer.next_deadline().is_none());

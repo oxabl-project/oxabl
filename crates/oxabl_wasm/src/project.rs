@@ -399,7 +399,9 @@ impl ProjectState {
         let Some(cached) = self.cached.as_ref() else {
             return ProjectAnalyzeResponse::err("failed to cache file");
         };
-        let run = LintPipeline::new(&self.pipeline_config, &self.fs);
+        // The project's files are the whole listing: a class that none holds is
+        // missing.
+        let run = LintPipeline::new(&self.pipeline_config, &self.fs).with_deferred_class_listing();
         let pipeline = run.with_file(&abs_path);
         let result = match cached.unit.as_ref() {
             Some(unit) => pipeline.collect_unit(&cached.expansion, unit),

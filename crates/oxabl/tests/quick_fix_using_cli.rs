@@ -797,6 +797,19 @@ fn published_finding(m: &Value, uri: &str) -> bool {
             .any(|d| d["code"] == "LINT0001")
 }
 
+/// Wait until the daemon logged `line`.
+fn wait_for_log(session: &Session, line: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !session.stderr().contains(line) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the daemon never logged `{line}`:\n{}",
+            session.stderr()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 // An analysis that waits for the class listing holds no database snapshot: a
 // write waits for every snapshot, so an edit would wait for the walk.
 #[test]
@@ -806,8 +819,9 @@ fn an_edit_does_not_wait_for_a_class_listing_walk() {
     let path = project.root().join("main.p");
     let uri = file_uri(&path);
     session.open(&path, NOPE);
-    // The analysis ran and now waits for the listing, which the walk holds.
-    std::thread::sleep(std::time::Duration::from_millis(400));
+    // The walk of the listing holds, and the analysis that started it waits for
+    // it: the walk starts only after the gate dropped the snapshot.
+    wait_for_log(&session, "oxabl-test: class listing walk held");
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didChange",
         "params": {
@@ -841,4 +855,160 @@ fn a_finding_that_waited_for_the_class_listing_is_shown_when_it_is_ready() {
     let uri = file_uri(&path);
     session.open(&path, NOPE);
     session.wait_for(|m| published_finding(m, &uri));
+}
+
+fn published_without_finding(m: &Value, uri: &str) -> bool {
+    m["method"] == "textDocument/publishDiagnostics"
+        && m["params"]["uri"] == json!(uri)
+        && !published_finding(m, uri)
+}
+
+const MAIN_WITH_A_CLASS: &str = "DEFINE VARIABLE a AS A NO-UNDO.\nDEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n) STRING(a).\n";
+
+// A class file that is saved makes its listing stale and starts a walk. The
+// finding goes while the walk runs, and comes back when it ends, with nothing
+// else from the person: the server analyses the buffer again.
+#[test]
+fn a_finding_comes_back_when_a_changed_class_file_is_listed_again() {
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@2500";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    project.write(&format!("{dir}/A.cls"), "CLASS A:\nEND CLASS.\n");
+    project.write("main.p", MAIN_WITH_A_CLASS);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, MAIN_WITH_A_CLASS);
+    session.wait_for(|m| published_finding(m, &uri));
+    let class = project.root().join(dir).join("A.cls");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
+    }));
+    // The listing is stale and its walk is held: the finding is dropped for now.
+    session.wait_for(|m| published_without_finding(m, &uri));
+    // The walk ends and the finding returns.
+    session.wait_for(|m| published_finding(m, &uri));
+}
+
+// The first walk of a large tree can take longer than any fixed number of
+// tries: the finding is shown whenever the walk ends.
+#[test]
+fn a_finding_comes_back_after_a_walk_of_any_length() {
+    let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@10000";
+    let config = format!(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let project = Project::new(&config);
+    project.write(&format!("{dir}/A.cls"), "CLASS A:\nEND CLASS.\n");
+    project.write("main.p", NOPE);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, NOPE);
+    session.wait_for(|m| published_without_finding(m, &uri));
+    session.wait_for(|m| published_finding(m, &uri));
+}
+
+// R-code that appears in an include path directory can be a class that the
+// compiler loads: the listing is no longer whole, and the finding goes. The
+// server asks for no r-code events, but a client that reports every file sends
+// them.
+#[test]
+fn r_code_that_appears_in_an_include_path_drops_the_finding() {
+    let config = "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"src\", \"rcode\"]\n";
+    let project = Project::new(config);
+    project.write("src/A.cls", "CLASS A:\nEND CLASS.\n");
+    project.write("rcode/keep.txt", "x\n");
+    let text = "DEFINE VARIABLE b AS acme.Bar NO-UNDO.\nMESSAGE STRING(b).\n";
+    project.write("main.p", text);
+    let mut session = lsp_session(&project);
+    let path = project.root().join("main.p");
+    let uri = file_uri(&path);
+    session.open(&path, text);
+    session.wait_for(|m| published_finding(m, &uri));
+    project.write("rcode/acme/Bar.r", "r-code bytes\n");
+    let rcode = project.root().join("rcode/acme/Bar.r");
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&rcode), "type": 1}]}
+    }));
+    session.wait_for(|m| published_without_finding(m, &uri));
+}
+
+/// The text of the first pass of `oxabl check --watch` over the project: what
+/// the process printed up to its `watching` line.
+fn first_watch_pass(project: &Project) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["check", "--watch", "--no-format"])
+        .arg(project.root())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = String::new();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        let line = lines.recv_timeout(left);
+        let done = line.as_ref().map_or(true, |line| line.contains("watching"));
+        if let Ok(line) = line {
+            seen.push_str(&line);
+            seen.push('\n');
+        }
+        if done {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(seen.contains("watching"), "no first pass:\n{seen}");
+    seen
+}
+
+// `check --watch` and `analyze` answer as `check` does: a listing that may miss
+// a class gives no finding, and a whole one gives it.
+#[test]
+fn watch_and_analyze_report_an_unknown_class_type_only_for_a_whole_listing() {
+    let config = "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"src\", \"rcode\"]\n";
+    let text = "DEFINE VARIABLE b AS acme.Bar NO-UNDO.\nMESSAGE STRING(b).\n";
+    let whole = Project::new(config);
+    whole.write("src/main.p", text);
+    let unsure = Project::new(config);
+    unsure.write("src/main.p", text);
+    unsure.write("rcode/acme/Bar.r", "r-code bytes\n");
+    let check = |project: &Project| rows(&project.report(&["src/main.p"]), "LINT0001").len();
+    assert_eq!((check(&whole), check(&unsure)), (1, 0));
+
+    assert!(
+        first_watch_pass(&whole).contains("LINT0001"),
+        "a whole listing reports in watch mode"
+    );
+    let watched = first_watch_pass(&unsure);
+    assert!(!watched.contains("LINT0001"), "{watched}");
+
+    let analyze = |project: &Project| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .current_dir(project.root())
+            .args(["analyze", "src/main.p"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    assert!(analyze(&whole).contains("LINT0001"));
+    let dumped = analyze(&unsure);
+    assert!(!dumped.contains("LINT0001"), "{dumped}");
 }
