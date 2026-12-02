@@ -403,6 +403,49 @@ fn check_gives_the_findings_of_a_file_and_of_the_workspace() {
     );
 }
 
+/// A workspace with three classes under `dir` (the one include path) and a
+/// `main.p` with a class type that no class declares.
+fn unknown_type_workspace(dir: &str) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = format!(
+        "[workspace]\nname = \"types\"\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    std::fs::write(tmp.path().join("oxabl.toml"), config).unwrap();
+    std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+    for name in ["A", "B", "C"] {
+        let class = format!("CLASS {name}:\nEND CLASS.\n");
+        std::fs::write(tmp.path().join(dir).join(format!("{name}.cls")), class).unwrap();
+    }
+    std::fs::write(
+        tmp.path().join("main.p"),
+        "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n",
+    )
+    .unwrap();
+    tmp
+}
+
+// A finding for a class that no listed class declares needs a whole listing. A
+// tool has none from a session, so it walks the include paths itself and
+// reports only when the walk is whole.
+#[test]
+fn check_reports_an_unknown_class_type_only_for_a_whole_class_listing() {
+    let whole = unknown_type_workspace("src");
+    let root = std::fs::canonicalize(whole.path()).unwrap();
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let text = mcp.text("check", json!({"path": "main.p"}));
+    assert!(text.contains("LINT0001"), "got {text}");
+
+    let cut = unknown_type_workspace("OXABL-TEST-BOUND:daemon.class-listing-files@1");
+    let root = std::fs::canonicalize(cut.path()).unwrap();
+    let mut mcp = Mcp::start(&root);
+    mcp.initialize();
+    let text = mcp.text("check", json!({"path": "main.p"}));
+    assert!(!text.contains("LINT0001"), "got {text}");
+    let text = mcp.text("check", json!({}));
+    assert!(!text.contains("LINT0001"), "got {text}");
+}
+
 #[test]
 fn definition_references_and_hover_answer_by_position() {
     let workspace = Workspace::new();

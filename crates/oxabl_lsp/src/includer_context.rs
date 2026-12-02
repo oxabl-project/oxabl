@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::diagnostics::context_to_lsp_diagnostics;
+use crate::listing_gate::{Listing, Session, gate_context};
 use crate::{Server, path_to_uri, uri_to_path};
 
 pub(crate) const LIST_METHOD: &str = "oxabl/includerContexts";
@@ -105,6 +106,9 @@ pub(crate) struct ContextResult {
     outcome: Option<ContextDiagnostics>,
     panicked: bool,
     config_generation: u64,
+    /// The class listing was not ready and the findings that need it were
+    /// dropped: analyse again.
+    listing_pending: bool,
 }
 
 /// The path of an open include file, or why the request does not apply to it.
@@ -270,26 +274,42 @@ impl Server<'_> {
         let Some(include) = uri_to_path(&uri) else {
             return;
         };
-        let Some((snapshot, schema, overlay, config_generation)) = self.host.with(|sessions| {
-            let session = sessions.get(&self.session_root)?;
-            Some((
-                session.database().clone(),
-                session.schema_handle(),
-                session.buffer_overlay(),
-                session.config_generation(),
-            ))
-        }) else {
+        let Some((snapshot, schema, overlay, config_generation, bases, watched)) =
+            self.host.with(|sessions| {
+                let session = sessions.get(&self.session_root)?;
+                Some((
+                    session.database().clone(),
+                    session.schema_handle(),
+                    session.buffer_overlay(),
+                    session.config_generation(),
+                    session.completion_bases(),
+                    session
+                        .files_watched()
+                        .then(|| session.root().to_path_buf()),
+                ))
+            })
+        else {
             return;
         };
         let events = self.context_events.clone();
         oxabl_common::stack::builder()
             .name("oxabl-context-analysis".to_string())
             .spawn(move || {
+                // The gate drops the snapshot before it waits for the listing.
                 let computed = oxabl_common::catch_panic(|| {
-                    compute_context_diagnostics(&snapshot, schema, &root, &include, overlay)
+                    let mut outcome =
+                        compute_context_diagnostics(&snapshot, schema, &root, &include, overlay);
+                    let gate = outcome.as_mut().map(|found| {
+                        let session = Session {
+                            bases: &bases,
+                            watched: watched.as_deref(),
+                        };
+                        gate_context(found, snapshot, &root, &session)
+                    });
+                    (outcome, gate == Some(Listing::Pending))
                 });
-                let (outcome, panicked) = match computed {
-                    Ok(outcome) => (outcome, false),
+                let (outcome, listing_pending, panicked) = match computed {
+                    Ok((outcome, pending)) => (outcome, pending, false),
                     Err(panic) => {
                         use std::io::Write as _;
                         let _ = writeln!(
@@ -297,7 +317,7 @@ impl Server<'_> {
                             "oxabl: context analysis panicked for {}: {panic}",
                             include.display()
                         );
-                        (None, true)
+                        (None, false, true)
                     }
                 };
                 let _ = events.send(ContextEvent::Computed(ContextResult {
@@ -307,6 +327,7 @@ impl Server<'_> {
                     outcome,
                     panicked,
                     config_generation,
+                    listing_pending,
                 }));
             })
             .expect("failed to spawn a context analysis thread");
@@ -337,6 +358,7 @@ impl Server<'_> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
+                self.retry_for_listing(&res.uri, res.listing_pending);
                 let Some(outcome) = res.outcome else {
                     return;
                 };

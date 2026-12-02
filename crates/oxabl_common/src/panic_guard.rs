@@ -284,6 +284,10 @@ pub mod panic_sites {
     /// [`injected_bound`](super::injected_bound). The marker is in the entry
     /// path.
     pub const DAEMON_CLASS_LISTING_FILES: &str = "daemon.class-listing-files";
+    /// The hold of a class listing walk before it reads the entry, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
+    /// entry path.
+    pub const DAEMON_CLASS_LISTING_WALK: &str = "daemon.class-listing-walk";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a
