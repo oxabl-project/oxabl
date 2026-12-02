@@ -1,5 +1,32 @@
 # Changelog
 
+## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v8.0.0...oxabl_ast-v9.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ast:** the fields named above changed type, so every consumer of the AST must read them through the pools.
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656))
+* **semantic:** fold each name of a program once into a dense id ([#649](https://github.com/oxabl-project/oxabl/issues/649))
+
+### Features
+
+* **lsp:** source actions to organize USINGs and strip AppBuilder markup ([#709](https://github.com/oxabl-project/oxabl/issues/709)) ([f8701a4](https://github.com/oxabl-project/oxabl/commit/f8701a4636fc649274ea7e375256be57a2cf77f5))
+
+
+### Bug Fixes
+
+* **parser:** give the name of an ACCUMULATE its own span ([#722](https://github.com/oxabl-project/oxabl/issues/722)) ([92a102a](https://github.com/oxabl-project/oxabl/commit/92a102adb6d072da45e6d8d065071e61d879fb30))
+
+
+### Performance Improvements
+
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656)) ([9d3190f](https://github.com/oxabl-project/oxabl/commit/9d3190f7a5e32ccadb30c4ce92a093a04472b385))
+* **ast:** make Expression Copy and intern names in a hash table of ids ([#643](https://github.com/oxabl-project/oxabl/issues/643)) ([b89fe4b](https://github.com/oxabl-project/oxabl/commit/b89fe4b0b97dabfac0172448a8c2cc181d700f0e))
+* **ast:** shrink statements and pool assign pairs and run arguments ([#663](https://github.com/oxabl-project/oxabl/issues/663)) ([168ae8f](https://github.com/oxabl-project/oxabl/commit/168ae8ff2d86775ade175d042529211057edd815))
+* fix fresh completion diff, finish [#630](https://github.com/oxabl-project/oxabl/issues/630) parser presizing, cache daemon pass config, and pre-fill NodeIndexVec ([#636](https://github.com/oxabl-project/oxabl/issues/636)) ([1d55278](https://github.com/oxabl-project/oxabl/commit/1d5527853d07ce13440452a3247dd453e71f1f27))
+* **semantic:** fold each name of a program once into a dense id ([#649](https://github.com/oxabl-project/oxabl/issues/649)) ([ee0bbc3](https://github.com/oxabl-project/oxabl/commit/ee0bbc316e17d84fdf38b45f2b4dfdcace6c0caf))
+
 ## [8.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v7.0.0...oxabl_ast-v8.0.0) (2026-11-27)
 
 

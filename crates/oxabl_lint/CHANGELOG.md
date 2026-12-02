@@ -1,5 +1,59 @@
 # Changelog
 
+## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lint-v8.0.0...oxabl_lint-v9.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834))
+* **ast:** the fields named above changed type, so every consumer of the AST must read them through the pools.
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656))
+* **semantic:** fold each name of a program once into a dense id ([#649](https://github.com/oxabl-project/oxabl/issues/649))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639))
+
+### Features
+
+* **lint:** quick fixes for diagnostics and oxabl check --fix ([#697](https://github.com/oxabl-project/oxabl/issues/697)) ([97129b4](https://github.com/oxabl-project/oxabl/commit/97129b4468feef2f6f50af19014aedd6f322a38a))
+* **lint:** report a method or function that can end without RETURN ([#674](https://github.com/oxabl-project/oxabl/issues/674)) ([e2f0381](https://github.com/oxabl-project/oxabl/commit/e2f03817122d3468cdfec7fe005a03f3755e83ce))
+
+
+### Bug Fixes
+
+* **parser:** read the record phrase options as the compiler does ([#675](https://github.com/oxabl-project/oxabl/issues/675)) ([6687ea3](https://github.com/oxabl-project/oxabl/commit/6687ea3d2501cade4e27be793cf9490447acf765))
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834)) ([d885c62](https://github.com/oxabl-project/oxabl/commit/d885c62ecbd85029656dc92afaeab54f5dce9e3d))
+
+
+### Performance Improvements
+
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656)) ([9d3190f](https://github.com/oxabl-project/oxabl/commit/9d3190f7a5e32ccadb30c4ce92a093a04472b385))
+* **ast:** make Expression Copy and intern names in a hash table of ids ([#643](https://github.com/oxabl-project/oxabl/issues/643)) ([b89fe4b](https://github.com/oxabl-project/oxabl/commit/b89fe4b0b97dabfac0172448a8c2cc181d700f0e))
+* **ast:** shrink statements and pool assign pairs and run arguments ([#663](https://github.com/oxabl-project/oxabl/issues/663)) ([168ae8f](https://github.com/oxabl-project/oxabl/commit/168ae8ff2d86775ade175d042529211057edd815))
+* **build:** cut dev debuginfo and merge integration test binaries ([#652](https://github.com/oxabl-project/oxabl/issues/652)) ([0842ecd](https://github.com/oxabl-project/oxabl/commit/0842ecdf704d93ca96c196398912e3c1b761a12e))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639)) ([f4e468c](https://github.com/oxabl-project/oxabl/commit/f4e468ca780c3c4cde278ad19ef34ee7af19855d)), closes [#503](https://github.com/oxabl-project/oxabl/issues/503)
+* **semantic:** fold each name of a program once into a dense id ([#649](https://github.com/oxabl-project/oxabl/issues/649)) ([ee0bbc3](https://github.com/oxabl-project/oxabl/commit/ee0bbc316e17d84fdf38b45f2b4dfdcace6c0caf))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 8.0.0 to 9.0.0
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_effects bumped from 0.4.0 to 0.5.0
+    * oxabl_flow bumped from 0.6.0 to 0.7.0
+    * oxabl_handles bumped from 0.4.0 to 0.5.0
+    * oxabl_index bumped from 8.0.0 to 9.0.0
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+    * oxabl_nulls bumped from 0.4.0 to 0.5.0
+    * oxabl_scope bumped from 0.4.0 to 0.5.0
+    * oxabl_semantic bumped from 8.0.0 to 9.0.0
+  * dev-dependencies
+    * oxabl_index bumped from 8.0.0 to 9.0.0
+    * oxabl_schema bumped from 0.7.0 to 0.8.0
+    * oxabl_parser bumped from 7.0.0 to 8.0.0
+    * oxabl_preprocessor bumped from 0.11.0 to 0.12.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+
 ## [8.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lint-v7.0.0...oxabl_lint-v8.0.0) (2026-11-27)
 
 
