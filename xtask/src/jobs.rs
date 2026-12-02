@@ -446,8 +446,8 @@ fn check_job() -> Job {
         "check",
         vec![
             step(
-                "cargo check --workspace",
-                Command::cargo(&["check", "--workspace"]),
+                "cargo check --workspace --locked",
+                Command::cargo(&["check", "--workspace", "--locked"]),
             ),
             check(
                 "workflows use only allowed actions",
@@ -1037,14 +1037,16 @@ mod tests {
         let selection = xtask_calls(&job_block(&workflow, "changes"));
         assert!(!selection.is_empty());
         assert!(
-            selection.iter().all(|call| call.contains("--list")),
+            selection
+                .iter()
+                .all(|call| call.contains("--list") || call.contains("--is-version-only")),
             "{selection:?}"
         );
         counted += selection.len();
         assert_eq!(workflow.lines().filter(|l| is_call(l)).count(), counted);
     }
 
-    /// A pull request runs a job only when `changes` selected it, and no job runs on `closed`.
+    /// A job runs only when `changes` selected it (every job on a full run), and no job runs on `closed`.
     #[test]
     fn every_job_runs_only_when_selected_and_never_on_close() {
         let workflow = workflow("ci.yml");
@@ -1060,9 +1062,9 @@ mod tests {
             );
             assert!(
                 block.contains(&format!(
-                    "github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), '{name}')"
+                    "contains(fromJSON(needs.changes.outputs.jobs), '{name}')"
                 )),
-                "{name} runs on a pull request only when selected, and always elsewhere"
+                "{name} runs only when selected: a full run selects every job"
             );
         }
         for (workflow_id, xtask_name) in PREP_JOBS {
@@ -1077,9 +1079,9 @@ mod tests {
             );
             assert!(
                 block.contains(&format!(
-                    "github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), '{xtask_name}')"
+                    "contains(fromJSON(needs.changes.outputs.jobs), '{xtask_name}')"
                 )),
-                "{workflow_id} runs on a pull request only when {xtask_name} is selected"
+                "{workflow_id} runs only when {xtask_name} is selected"
             );
         }
         assert!(
@@ -1095,6 +1097,27 @@ mod tests {
         let block = job_block(&workflow, "ci").join("\n");
         assert!(block.contains("name: CI\n"), "the check is named CI");
         assert!(block.contains("if: always()"), "CI runs after a failure");
+        assert!(
+            !block.contains("EVENT"),
+            "CI judges a run by what `changes` selected, not by its event"
+        );
+        assert!(
+            block.contains("($selected | length) > 0"),
+            "an empty selection is not a pass"
+        );
+        let changes = job_block(&workflow, "changes").join("\n");
+        assert!(
+            changes.contains("cargo xtask ci --is-version-only --base \"$base\""),
+            "the selection reads the content of the diff, not a branch name"
+        );
+        assert!(
+            changes.contains("MERGE_BASE: ${{ github.event.merge_group.base_sha }}"),
+            "the merge queue diff starts at the base of its group"
+        );
+        assert!(
+            !changes.contains("release-please"),
+            "no rule by branch name"
+        );
         let needs = block
             .lines()
             .find(|line| line.trim_start().starts_with("needs:"))
