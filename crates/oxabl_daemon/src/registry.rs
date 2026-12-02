@@ -3327,7 +3327,9 @@ mod windows_tests {
     fn a_leaf_that_is_a_file_is_refused() {
         let base = tempfile::tempdir().expect("a base directory");
         let parent = base.path().join("oxabl");
-        fs::create_dir(&parent).expect("the parent");
+        // The walk refuses a parent that others may use, and the temporary directory of a
+        // runner is one, so the test makes its own private parent.
+        oxabl_sys::security::create_private_dir(&parent).expect("the private parent");
         let dir = parent.join("daemon");
         fs::write(&dir, b"not a directory").expect("a file in the place of the leaf");
         let error = walk_registration_dir_windows(&dir, Missing::Create).expect_err("a file");

@@ -399,6 +399,9 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
 
+    // A FIFO does not exist on Windows; `a_directory_is_not_read_as_a_source` has the same rule
+    // there.
+    #[cfg(unix)]
     #[test]
     fn a_pipe_is_not_read_as_a_source() {
         let dir = scratch("fifo");
@@ -420,6 +423,15 @@ mod tests {
         std::fs::remove_file(&fifo).unwrap();
         std::fs::remove_dir(&dir).unwrap();
         let reason = answer.expect("the read blocked on a pipe").unwrap_err();
+        assert!(reason.contains("not a regular file"), "{reason}");
+    }
+
+    #[test]
+    fn a_directory_is_not_read_as_a_source() {
+        let dir = scratch("directory");
+        let path = dir.to_string_lossy().into_owned();
+        let reason = Sources::default().content(Some(&path), 0).unwrap_err();
+        std::fs::remove_dir(&dir).unwrap();
         assert!(reason.contains("not a regular file"), "{reason}");
     }
 

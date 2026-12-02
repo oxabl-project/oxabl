@@ -1275,7 +1275,9 @@ mod tests {
             std::process::id(),
             directory_name()
         ));
-        std::fs::create_dir(&directory).unwrap();
+        // The product refuses a wrapper directory that others can use, and the temporary
+        // directory of a Windows runner is one, so the test makes its own private one.
+        oxabl_sys::security::create_private_dir(&directory).unwrap();
         directory
     }
 
