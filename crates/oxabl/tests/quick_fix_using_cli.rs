@@ -963,6 +963,25 @@ fn many_edits_under_a_held_walk_park_no_threads() {
     );
 }
 
+// A write that waits for the snapshot of an analysis cancels its read of the
+// include path entries. The analysis must then run again: before, its result was
+// published with no finding that needs the listing, and nothing scheduled it.
+#[test]
+fn a_write_that_cancels_the_read_of_the_entries_makes_the_buffer_analysed_again() {
+    let project = project();
+    let held = format!("/* OXABL-TEST-HOLD:lsp.listing-gate@1500 */\n{S1}");
+    project.write("src/main.p", &held);
+    project.write("src/other.p", "MESSAGE 1.\n");
+    let mut session = lsp_session(&project);
+    let path = project.root().join("src/main.p");
+    let uri = file_uri(&path);
+    session.open(&path, &held);
+    // The gate holds its snapshot. A write now waits for it, and cancels the read.
+    wait_for_log(&session, "oxabl-test: class listing gate held");
+    session.open(&project.root().join("src/other.p"), "MESSAGE 1.\n");
+    session.wait_for(|m| published_finding(m, &uri));
+}
+
 // A code action never waits for a stale listing: a class file that changed
 // gives "no fix now" at once, and the walk that is held does not hold the main
 // loop.

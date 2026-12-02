@@ -29,10 +29,13 @@ use crate::code_action::USING_WAIT;
 pub(crate) enum Listing {
     /// Every entry is listed and whole: the findings stay.
     Whole,
-    /// A listing met its bounds, the gate failed, or a write cancelled the read
-    /// (that write schedules its own analysis): the findings are dropped and
-    /// nothing waits.
+    /// A listing met its bounds (also a question of more entries than the
+    /// session keeps) or the gate failed: the findings are dropped and nothing
+    /// waits.
     Short,
+    /// A write cancelled the read of the entries. The analysis is not final: the
+    /// caller drops its result, and the server analyses the buffer again.
+    Cancelled,
     /// A listing of these entries was being made when the wait ended: the
     /// findings are dropped and the buffer is analysed again when it is ready.
     Pending(Wait),
@@ -60,7 +63,7 @@ impl Listing {
                 bases: Arc::clone(bases),
                 wait,
             }),
-            Listing::Whole | Listing::Short => None,
+            Listing::Whole | Listing::Short | Listing::Cancelled => None,
         }
     }
 }
@@ -100,13 +103,17 @@ fn wait(fs: &Arc<dyn FileSystem>, entries: &[PathBuf], session: &Session<'_>) ->
 const NOTIFIER_POLL: Duration = Duration::from_secs(1);
 
 /// The analyses that wait for a class listing, one entry for each open
-/// document, and the one thread that says when a walk ended. An analysis that
+/// document, and the thread that says when a walk ended (one for each client
+/// connection, because `Waits` belongs to the connection's server). An analysis that
 /// ends with [`Listing::Pending`] parks no thread: the server keeps its wait
 /// here, and the main loop analyses the document again when the walks that it
 /// waits for have ended.
 pub(crate) struct Waits {
     pending: HashMap<Uri, Pending>,
     notifier: Option<Notifier>,
+    /// A start of the notifier failed: the failure is logged once and the start
+    /// is not tried again.
+    notifier_failed: bool,
     ticks: crossbeam_channel::Sender<()>,
     ticked: crossbeam_channel::Receiver<()>,
 }
@@ -130,6 +137,7 @@ impl Waits {
         Waits {
             pending: HashMap::new(),
             notifier: None,
+            notifier_failed: false,
             ticks,
             ticked,
         }
@@ -176,8 +184,12 @@ impl Waits {
     }
 
     /// Start the notifier for `bases` when none runs for them. A failed start
-    /// leaves the findings hidden until the next edit and ends nothing else.
+    /// is logged once. The findings stay hidden until the next edit, and nothing
+    /// else ends.
     fn ensure_notifier(&mut self, bases: &Arc<Bases>) {
+        if self.notifier_failed {
+            return;
+        }
         if self
             .notifier
             .as_ref()
@@ -201,6 +213,7 @@ impl Waits {
                 gone,
             }),
             Err(error) => {
+                self.notifier_failed = true;
                 oxabl_daemon::stderr::log(&format!(
                     "oxabl lsp: cannot start the class listing notifier: {error}"
                 ));
@@ -243,8 +256,8 @@ pub(crate) fn gate_diagnostics(
     drop(snapshot);
     let gate = match inputs {
         Ok(Some((fs, entries))) => wait(&fs, &entries, session),
-        // A write cancelled the read: that write schedules the next analysis.
-        Ok(None) => Listing::Short,
+        // No other write schedules this buffer again.
+        Ok(None) => Listing::Cancelled,
         Err(_) => Listing::Short,
     };
     if gate != Listing::Whole {
@@ -361,5 +374,34 @@ mod tests {
         ticked
             .recv_timeout(Duration::from_secs(5))
             .expect("a tick after the walk ended");
+    }
+
+    // A question of more entries than the session keeps removed its own entries
+    // and walked them again, and each analysis was scheduled again for ever. It
+    // gives `Short`, starts no new walk when it is asked again, and no wait is
+    // stored.
+    #[test]
+    fn a_file_with_more_include_path_entries_than_the_session_keeps_waits_for_nothing() {
+        let bases = Bases::default();
+        let fs: Arc<dyn FileSystem> = Arc::new(InMemoryFileSystem::new());
+        let session = Session {
+            bases: &bases,
+            watched: None,
+        };
+        let entries: Vec<PathBuf> = (0..oxabl_daemon::completion::MAX_CLASS_LISTING_ENTRIES + 6)
+            .map(|k| PathBuf::from(format!("/d{k}")))
+            .collect();
+        let started = Instant::now();
+        let first = wait(&fs, &entries, &session);
+        assert!(first == Listing::Short);
+        assert!(
+            started.elapsed() < USING_WAIT,
+            "the gate waited for walks that cannot be kept: {:?}",
+            started.elapsed()
+        );
+        let ended = bases.class_walks_ended();
+        let again = wait(&fs, &entries, &session);
+        assert_eq!(bases.class_walks_ended(), ended, "no walk started again");
+        assert!(again.pending(&Arc::new(Bases::default())).is_none());
     }
 }
