@@ -637,9 +637,14 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
    the platform VSIX at the next release. So such an install gets a binary one
    release later. The universal VSIX stays in every release.
 
-   VS Code names the folder of a platform-specific install
-   `oxabl-project.oxabl-X.Y.Z-<target>` (`alpine-x64` too), and the check of
-   the installed versions (`highestInstalledVersion`) reads both forms.
+   An install from a VSIX file, as the self-update makes, goes into the folder
+   `oxabl-project.oxabl-X.Y.Z` for every target, and VS Code records no target
+   for it. A gallery install of a platform-specific extension gets
+   `oxabl-project.oxabl-X.Y.Z-<target>`. The check of the installed versions
+   (`highestInstalledVersion`) reads both forms. VS Code also installs a VSIX
+   of any target from a file (a `linux-x64` VSIX on an Alpine host, seen with
+   the VS Code server 1.1.3), so the target of an update comes from the
+   extension's own check (`targetRule`), not from VS Code.
 
 The check runs at activation and then every 6 hours. The 24-hour stamp in
 `globalState` keeps it to one check a day. Each automatic check reads the
