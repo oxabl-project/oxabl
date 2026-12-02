@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { installSkill, skillInstallArgs } from "./skill";
+import { exe, writeStandIn } from "./standIn";
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
 
@@ -15,18 +16,24 @@ afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-/** A shell script that logs its arguments and then runs `body`. */
+/** A stand-in program that logs its arguments and then runs `body` (JavaScript). */
 function fakeBinary(body: string): { binary: string; args: () => string } {
   const log = path.join(tmp, "args.log");
-  const binary = path.join(tmp, "oxabl");
-  fs.writeFileSync(binary, `#!/bin/sh\nprintf '%s\\n' "$*" > '${log}'\n${body}\n`, { mode: 0o755 });
+  const binary = path.join(tmp, exe("oxabl"));
+  writeStandIn(binary, `require("fs").writeFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");\n${body}\n`);
   return { binary, args: () => fs.readFileSync(log, "utf8").trim() };
 }
+
+const say = (text: string, stream: "stdout" | "stderr" = "stdout") => `process.${stream}.write(${JSON.stringify(`${text}\n`)});`;
 
 describe("installSkill", () => {
   it("runs `oxabl skill install` and returns one line for the store and one per link", async () => {
     const fake = fakeBinary(
-      `echo '/h/.local/share/oxabl/skills/oxabl: installed'\necho '/h/.agents/skills/oxabl: linked'\necho '/h/.claude/skills/oxabl: linked'`,
+      [
+        say("/h/.local/share/oxabl/skills/oxabl: installed"),
+        say("/h/.agents/skills/oxabl: linked"),
+        say("/h/.claude/skills/oxabl: linked"),
+      ].join("\n"),
     );
 
     const result = await installSkill(fake.binary);
@@ -47,7 +54,9 @@ describe("installSkill", () => {
   });
 
   it("returns the error line of a refused install", async () => {
-    const fake = fakeBinary(`echo 'error: not installed by oxabl: /h/.claude/skills/oxabl (a file); nothing was written' >&2\nexit 2`);
+    const fake = fakeBinary(
+      `${say("error: not installed by oxabl: /h/.claude/skills/oxabl (a file); nothing was written", "stderr")}\nprocess.exitCode = 2;`,
+    );
 
     const result = await installSkill(fake.binary);
 
@@ -58,7 +67,7 @@ describe("installSkill", () => {
   });
 
   it("says a binary without the skill command is too old", async () => {
-    const fake = fakeBinary(`echo "error: unrecognized subcommand 'skill'" >&2\nexit 2`);
+    const fake = fakeBinary(`${say("error: unrecognized subcommand 'skill'", "stderr")}\nprocess.exitCode = 2;`);
 
     const result = await installSkill(fake.binary);
 

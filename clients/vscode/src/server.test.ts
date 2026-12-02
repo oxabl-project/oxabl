@@ -100,8 +100,8 @@ describe("install path", () => {
   });
 
   it("is ~/.local/bin/oxabl, or OXABL_INSTALL_DIR when set", () => {
-    expect(defaultInstallPath({}, "/home/u")).toBe(installPath);
-    expect(defaultInstallPath({ OXABL_INSTALL_DIR: "/opt/bin" }, "/home/u")).toBe("/opt/bin/oxabl");
+    expect(defaultInstallPath({}, "/home/u", "linux")).toBe(installPath);
+    expect(defaultInstallPath({ OXABL_INSTALL_DIR: "/opt/bin" }, "/home/u", "linux")).toBe("/opt/bin/oxabl");
   });
 });
 
@@ -267,7 +267,8 @@ describe("prepareBundledBinary", () => {
 describe("the order with a bundled and a managed binary", () => {
   const bundled = "/ext/server/oxabl";
   const managed = "/home/u/.local/bin/oxabl";
-  const cargo = "/home/u/.cargo/bin/oxabl";
+  // `resolveServerBinary` joins a PATH directory with the host's `path.join`.
+  const cargo = path.join("/home/u/.cargo/bin", "oxabl");
   const present = new Set([bundled, managed, cargo]);
   const resolve = (over: Partial<DiscoveryEnv>) =>
     resolveServerBinary({

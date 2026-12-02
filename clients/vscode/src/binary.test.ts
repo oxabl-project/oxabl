@@ -1,11 +1,13 @@
 // The choice of the binary, the CLI update and the notices, through the real `CliManager`. `vscode` is a
-// stand-in that records what is shown and asked; the binaries are shell scripts that answer `--version` and
+// stand-in that records what is shown and asked; the binaries are stand-in programs that answer `--version` and
 // the `self-update` commands and record every call, so a call that was not wanted shows in the log.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { exe, writeStandIn } from "./standIn";
 
 const state = vi.hoisted(() => ({
   extensionPath: "",
@@ -59,9 +61,7 @@ vi.mock("vscode", () => ({
 
 type Binary = typeof import("./binary");
 
-const posix = process.platform !== "win32";
-
-describe.skipIf(!posix)("the binary of the editor, its updates and its notices", () => {
+describe("the binary of the editor, its updates and its notices", () => {
   let root: string;
   let calls: string;
   let binary: Binary;
@@ -74,36 +74,37 @@ describe.skipIf(!posix)("the binary of the editor, its updates and its notices",
   const updatesOf = (file: string) => invocations(file).filter((l) => l.includes("self-update") && !l.includes("--help"));
 
   /**
-   * A script that is a binary of version `version` (a file next to it holds the version, so
+   * A stand-in program that is a binary of version `version` (a file next to it holds the version, so
    * `self-update` can change it). `version` "junk" makes `--version` print nothing useful.
    */
   function script(file: string, version: string, latest = "9.9.9"): string {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(`${file}.version`, version);
-    fs.writeFileSync(
+    writeStandIn(
       file,
-      `#!/bin/sh
-echo "$0 $*" >> "${calls}"
-read v < "$0.version"
-case "$1" in
-  --version) if [ "$v" = junk ]; then echo "garbage"; else echo "oxabl $v"; fi ;;
-  self-update)
-    case "$2" in
-      --help) exit 0 ;;
-      --check) echo "{\\"installed\\":\\"$v\\",\\"latest\\":\\"${latest}\\",\\"update\\":true,\\"managed\\":true}" ;;
-      *) echo "${latest}" > "$0.version"; echo "updated to ${latest}" ;;
-    esac ;;
-esac
+      `const fs = require("fs");
+const self = process.argv[1];
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, [self, ...args].join(" ") + "\\n");
+const version = fs.readFileSync(self + ".version", "utf8").trim();
+const say = (text) => process.stdout.write(text + "\\n");
+if (args[0] === "--version") {
+  say(version === "junk" ? "garbage" : "oxabl " + version);
+} else if (args[0] === "self-update" && args[1] === "--check") {
+  say(JSON.stringify({ installed: version, latest: ${JSON.stringify(latest)}, update: true, managed: true }));
+} else if (args[0] === "self-update" && args[1] !== "--help") {
+  fs.writeFileSync(self + ".version", ${JSON.stringify(latest)} + "\\n");
+  say("updated to " + ${JSON.stringify(latest)});
+}
 `,
-      { mode: 0o755 },
     );
     return file;
   }
 
-  const bundledFile = () => path.join(state.extensionPath, "server", "oxabl");
+  const bundledFile = () => path.join(state.extensionPath, "server", exe("oxabl"));
   const installDir = () => path.join(root, "bin");
-  const managedFile = () => path.join(installDir(), "oxabl");
-  const cargoFile = () => path.join(root, "path", "oxabl");
+  const managedFile = () => path.join(installDir(), exe("oxabl"));
+  const cargoFile = () => path.join(root, "path", exe("oxabl"));
 
   function record(file: string): void {
     const recordFile = path.join(root, "data", "oxabl", "install.json");

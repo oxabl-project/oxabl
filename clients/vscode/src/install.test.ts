@@ -19,10 +19,13 @@ import {
   type CliRelease,
 } from "./install";
 import { UpdateError, type UpdateEnv } from "./net";
+import { exe, standInBytes } from "./standIn";
 import { crc32 } from "./zip";
 
 const VERSION = "9.8.7";
-const SCRIPT = `#!/bin/sh\necho "oxabl ${VERSION}"\n`;
+/** A program that answers `--version` as the release binary of `version` does. */
+const programOf = (version: string) => standInBytes(`process.stdout.write("oxabl ${version}\\n");`);
+const PROGRAM = programOf(VERSION);
 
 /** A one-entry deflated zip, as the Windows release asset is. */
 function zipOf(name: string, body: Buffer): Buffer {
@@ -197,9 +200,9 @@ describe("with a release server", () => {
     });
   });
 
-  // The shell script runs on Linux whatever its name, so the Windows flow (zip, `.exe` names, the
-  // old file moved aside) runs end to end here.
-  describe.skipIf(process.platform === "win32")("installCli", () => {
+  // The stand-in program runs on this system whatever its name, so the Windows flow (zip, `.exe` names,
+  // the old file moved aside) runs end to end on every system.
+  describe("installCli", () => {
     const releaseFor = (asset: string): CliRelease => ({
       version: VERSION,
       asset,
@@ -208,30 +211,33 @@ describe("with a release server", () => {
     });
 
     it("installs the Linux binary and writes the record", async () => {
-      publish(BINARY_ASSET, Buffer.from(SCRIPT));
-      const target = { path: path.join(tmp, "bin", "oxabl"), recordPath: path.join(tmp, "data", "install.json") };
+      publish(BINARY_ASSET, PROGRAM);
+      const target = { path: path.join(tmp, "bin", exe("oxabl")), recordPath: path.join(tmp, "data", "install.json") };
       await installCli(releaseFor(BINARY_ASSET), env, target, "linux");
-      expect(fs.readFileSync(target.path, "utf8")).toBe(SCRIPT);
-      expect(fs.statSync(target.path).mode & 0o111).not.toBe(0);
+      expect(fs.readFileSync(target.path).equals(PROGRAM)).toBe(true);
+      if (process.platform !== "win32") {
+        // Windows has no execute bit: a file runs by its extension.
+        expect(fs.statSync(target.path).mode & 0o111).not.toBe(0);
+      }
       expect(JSON.parse(fs.readFileSync(target.recordPath, "utf8"))).toMatchObject({ format: 1, version: VERSION });
-      expect(fs.readdirSync(path.join(tmp, "bin"))).toEqual(["oxabl"]);
+      expect(fs.readdirSync(path.join(tmp, "bin"))).toEqual([exe("oxabl")]);
     });
 
     it("installs oxabl.exe from the Windows zip over an old one and leaves no staged or old file", async () => {
-      publish(WINDOWS_ASSET, zipOf("oxabl.exe", Buffer.from(SCRIPT)));
+      publish(WINDOWS_ASSET, zipOf("oxabl.exe", PROGRAM));
       const dir = path.join(tmp, "bin");
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, "oxabl.exe"), "old");
       fs.writeFileSync(path.join(dir, ".oxabl-old-abc123.exe"), "left by an earlier run");
       const target = { path: path.join(dir, "oxabl.exe"), recordPath: path.join(tmp, "data", "install.json") };
       await installCli(releaseFor(WINDOWS_ASSET), env, target, "win32");
-      expect(fs.readFileSync(target.path, "utf8")).toBe(SCRIPT);
+      expect(fs.readFileSync(target.path).equals(PROGRAM)).toBe(true);
       expect(fs.readdirSync(dir)).toEqual(["oxabl.exe"]);
       expect(JSON.parse(fs.readFileSync(target.recordPath, "utf8")).path).toBe(fs.realpathSync(target.path));
     });
 
     it("installs nothing on a checksum mismatch and keeps the old binary", async () => {
-      publish(WINDOWS_ASSET, zipOf("oxabl.exe", Buffer.from(SCRIPT)), "0".repeat(64));
+      publish(WINDOWS_ASSET, zipOf("oxabl.exe", PROGRAM), "0".repeat(64));
       const dir = path.join(tmp, "bin");
       fs.mkdirSync(dir);
       fs.writeFileSync(path.join(dir, "oxabl.exe"), "old");
@@ -243,15 +249,15 @@ describe("with a release server", () => {
     });
 
     it("installs nothing when the zip holds no oxabl.exe", async () => {
-      publish(WINDOWS_ASSET, zipOf("other.exe", Buffer.from(SCRIPT)));
+      publish(WINDOWS_ASSET, zipOf("other.exe", PROGRAM));
       const target = { path: path.join(tmp, "bin", "oxabl.exe"), recordPath: path.join(tmp, "data", "install.json") };
       await expect(installCli(releaseFor(WINDOWS_ASSET), env, target, "win32")).rejects.toThrow("holds no oxabl.exe");
       expect(fs.existsSync(target.path)).toBe(false);
     });
 
     it("installs nothing when the binary reports another version", async () => {
-      publish(BINARY_ASSET, Buffer.from('#!/bin/sh\necho "oxabl 1.2.3"\n'));
-      const target = { path: path.join(tmp, "bin", "oxabl"), recordPath: path.join(tmp, "data", "install.json") };
+      publish(BINARY_ASSET, programOf("1.2.3"));
+      const target = { path: path.join(tmp, "bin", exe("oxabl")), recordPath: path.join(tmp, "data", "install.json") };
       await expect(installCli(releaseFor(BINARY_ASSET), env, target, "linux")).rejects.toThrow("not oxabl 9.8.7");
       expect(fs.readdirSync(path.join(tmp, "bin"))).toEqual([]);
     });

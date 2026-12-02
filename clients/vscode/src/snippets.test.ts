@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { keywordCaseFor, keywordCaseOf, memoizeReader, parseSnippets, renderBody } from "./snippets";
+import { native } from "./testPaths";
 
 const shipped = fs.readFileSync(path.join(__dirname, "..", "snippets", "abl.json"), "utf8");
 
@@ -107,28 +108,28 @@ describe("keywordCaseOf against the table shared with the server", () => {
 
 describe("keywordCaseFor", () => {
   const files: Record<string, string> = {
-    "/p/oxabl.toml": '[workspace.style]\nkeyword_case = "Lowercase"\n',
-    "/q/oxabl.toml": "",
+    [native("/p/oxabl.toml")]: '[workspace.style]\nkeyword_case = "Lowercase"\n',
+    [native("/q/oxabl.toml")]: "",
   };
   const read = async (file: string) => files[file];
 
   it("takes the nearest oxabl.toml above the directory", async () => {
-    expect(await keywordCaseFor("/p/src/deep", read)).toBe("lower");
-    expect(await keywordCaseFor("/q/src", read)).toBe("upper");
+    expect(await keywordCaseFor(native("/p/src/deep"), read)).toBe("lower");
+    expect(await keywordCaseFor(native("/q/src"), read)).toBe("upper");
   });
 
   it("is upper when no oxabl.toml is above", async () => {
-    expect(await keywordCaseFor("/r/src", read)).toBe("upper");
+    expect(await keywordCaseFor(native("/r/src"), read)).toBe("upper");
   });
 
   it("counts a file that cannot be read as absent", async () => {
     const failing = async (file: string) => {
-      if (file === "/p/src/oxabl.toml") {
+      if (file === native("/p/src/oxabl.toml")) {
         throw new Error("EACCES");
       }
       return read(file);
     };
-    expect(await keywordCaseFor("/p/src", failing)).toBe("lower");
+    expect(await keywordCaseFor(native("/p/src"), failing)).toBe("lower");
   });
 });
 
@@ -141,8 +142,8 @@ describe("keywordCaseFor with a cancelled request", () => {
       cancelled = true;
       return undefined;
     };
-    expect(await keywordCaseFor("/a/b/c", read, () => cancelled)).toBeUndefined();
-    expect(reads).toEqual(["/a/b/c/oxabl.toml"]);
+    expect(await keywordCaseFor(native("/a/b/c"), read, () => cancelled)).toBeUndefined();
+    expect(reads).toEqual([native("/a/b/c/oxabl.toml")]);
   });
 });
 

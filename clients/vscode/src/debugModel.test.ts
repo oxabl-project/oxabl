@@ -32,6 +32,7 @@ import {
   targetOf,
 } from "./debugModel";
 import { approvalKey, type Launch } from "./runModel";
+import { native, natives } from "./testPaths";
 
 const launch: Launch = {
   command: ["_progres", "-b", "-pf", "/w/db.pf", "-p", "a.p"],
@@ -325,7 +326,7 @@ describe("targetOf", () => {
 
 describe("programFile", () => {
   it("makes a relative program a path of the folder and leaves an absolute one", () => {
-    expect(programFile("src/a.p", "/w")).toBe("/w/src/a.p");
+    expect(programFile("src/a.p", "/w")).toBe(native("/w/src/a.p"));
     expect(programFile("/x/a.p", "/w")).toBe("/x/a.p");
     expect(programFile("a.p", undefined)).toBe("a.p");
   });
@@ -342,11 +343,9 @@ describe("notDebuggable", () => {
 
 describe("parameterFilesOf", () => {
   it("lists the -pf files and reads a relative one from the directory of the AVM", () => {
-    expect(parameterFilesOf(["_progres", "-pf", "db.pf", "-pf", "/abs/x.pf", "-pf", "{root}/r.pf", "-b"], "/w", "/work")).toEqual([
-      "/w/db.pf",
-      "/abs/x.pf",
-      "/work/r.pf",
-    ]);
+    expect(parameterFilesOf(["_progres", "-pf", "db.pf", "-pf", "/abs/x.pf", "-pf", "{root}/r.pf", "-b"], "/w", "/work")).toEqual(
+      natives(["/w/db.pf", "/abs/x.pf", "/work/r.pf"]),
+    );
     expect(parameterFilesOf(["_progres", "-pf"], "/w", "/w")).toEqual([]);
   });
 });
@@ -445,7 +444,7 @@ describe("parameterFileClosure", () => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("reads the -pf words of a parameter file: quotes group, comment lines and other words are skipped", () => {
-    expect(nestedParameterFiles('# -pf no.pf\n-db x -pf "a b.pf"\n  -pf\tc.pf -pf', "/w")).toEqual(["/w/a b.pf", "/w/c.pf"]);
+    expect(nestedParameterFiles('# -pf no.pf\n-db x -pf "a b.pf"\n  -pf\tc.pf -pf', "/w")).toEqual(natives(["/w/a b.pf", "/w/c.pf"]));
   });
 
   it("follows a -pf of a -pf, and a PROSTARTUP, and says nothing when every file is a plain file", async () => {

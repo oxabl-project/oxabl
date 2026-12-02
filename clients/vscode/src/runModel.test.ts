@@ -242,7 +242,10 @@ describe("the terminal", () => {
     expect(options).toMatchObject({ name: "oxabl: a.p", shellPath: "/bin/sh", cwd: "/w", env: launch.env });
     expect(options.shellArgs.slice(2)).toEqual(["oxabl-run", ...launch.command]);
   });
+});
 
+// The Unix wrapper is `/bin/sh`; Windows has its own wrapper in PowerShell, which the next block runs.
+describe.skipIf(process.platform === "win32")("the terminal script on Unix", () => {
   const runScript = (command: string[], input: string) => {
     const shaped = terminalOptions({ ...launch, command, env: {} }, "x", "linux");
     return spawnSync(shaped.shellPath, shaped.shellArgs, { input, encoding: "utf8" });
@@ -273,6 +276,44 @@ describe("the terminal", () => {
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(ended).toBe(false);
     child.stdin.write("\n");
+    expect(await exit).toBe(0);
+  });
+});
+
+// The code of the program has no double quote: Windows PowerShell 5.1 takes the double quotes out of the
+// arguments of a native program, so a word with one reaches the program changed.
+describe.skipIf(process.platform !== "win32")("the terminal script on Windows", () => {
+  const node = process.execPath;
+  const runScript = (code: string, words: string[], input: string) => {
+    const shaped = terminalOptions({ ...launch, command: [node, "-e", code, "--", ...words], env: {}, cwd: process.cwd(), mode: "character" }, "x", "win32");
+    return spawnSync(shaped.shellPath, shaped.shellArgs, { input, encoding: "utf8" });
+  };
+
+  it("keeps the output, says the exit code and ends with it, for a zero and a non-zero code", () => {
+    const ok = runScript("console.log('hello')", [], "\r\n");
+    expect(ok.stdout).toContain("hello");
+    expect(ok.stdout).toContain("[oxabl] exited with code 0");
+    expect(ok.status).toBe(0);
+    const failed = runScript("console.log('oops'); process.exit(3)", [], "\r\n");
+    expect(failed.stdout).toContain("oops");
+    expect(failed.stdout).toContain("[oxabl] exited with code 3");
+    expect(failed.status).toBe(3);
+  });
+
+  it("passes an argument with a space or a quote as one word", () => {
+    const got = runScript("console.log(process.argv.slice(1).map((word) => '[' + word + ']').join(''))", ["a b", "it's;rm -rf x"], "\r\n");
+    expect(got.stdout).toContain("[a b][it's;rm -rf x]");
+  });
+
+  it("waits for Enter before it closes", async () => {
+    const shaped = terminalOptions({ ...launch, command: [node, "-e", "0"], env: {}, cwd: process.cwd(), mode: "character" }, "x", "win32");
+    const child = spawn(shaped.shellPath, shaped.shellArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    let ended = false;
+    const exit = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+    void exit.then(() => (ended = true));
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    expect(ended).toBe(false);
+    child.stdin.write("\r\n");
     expect(await exit).toBe(0);
   });
 });
