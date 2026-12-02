@@ -575,6 +575,19 @@ pub struct SourcesConfig {
     /// the defaults you still need.
     #[serde(default = "default_root_extensions")]
     pub root_extensions: Vec<String>,
+
+    /// Glob patterns, relative to the directory holding `oxabl.toml`, of files
+    /// and directories that no workspace walk reads. Default empty.
+    ///
+    /// Write them with `/`. `*` stays inside one directory, `**` crosses
+    /// directories, and a pattern that matches a directory excludes every file
+    /// under it. A directory is not entered at all. `oxabl check`,
+    /// `oxabl check --watch`, `oxabl format`, the language server, the class
+    /// listing and `oxabl build` all apply the list, so generated `.cls`
+    /// templates can be kept out of the workspace while they stay on disk. A
+    /// file named on the command line is still read.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl SourcesConfig {
@@ -675,6 +688,7 @@ impl Default for SourcesConfig {
             encoding: crate::SourceEncoding::default(),
             fallback_encoding: None,
             root_extensions: default_root_extensions(),
+            exclude: Vec::new(),
         }
     }
 }

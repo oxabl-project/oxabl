@@ -145,6 +145,7 @@ pub use outline_includes::{
     IncludeFile, IncludeOutline, MAX_INCLUDED_SYMBOLS, OutlineNode, marker as outline_marker,
     outline_with_includes, outline_with_includes_of,
 };
+pub use oxabl_workspace::Excludes;
 // Re-exported so a client of navigation and the call hierarchy can name the
 // byte spans their answers carry.
 pub use oxabl_ast::Span;

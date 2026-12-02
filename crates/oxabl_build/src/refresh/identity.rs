@@ -56,6 +56,7 @@ pub fn analysis_identity(
         e.str(v.name());
     });
     encoder.strs(&normalize_root_extensions(&sources.root_extensions).extensions);
+    encoder.strs(&sources.exclude);
     encoder.strs(&config.build.exclude);
     option(&mut encoder, settings.dlc.as_ref(), |e, v| {
         e.str(&text(v));

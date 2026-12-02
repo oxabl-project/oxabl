@@ -41,6 +41,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::exclude::Excludes;
+
 /// Extensions that make a file an ABL *root* — a unit worth analyzing on its
 /// own. Matched case-insensitively by [`is_root_file`]; `.i` is deliberately
 /// absent (R9, see the module docs).
@@ -139,6 +141,27 @@ pub fn walk_directory_in<E: AsRef<str>>(dir: &Path, extensions: &[E]) -> Vec<Pat
     walk_matching(dir, |path| is_root_file_in(path, extensions))
 }
 
+/// [`walk_directory`] with the `[workspace.sources].exclude` globs applied.
+///
+/// `root` is the directory that holds `oxabl.toml`. The walk does not enter a
+/// directory whose root-relative path matches an exclude, so an excluded
+/// template tree is never read.
+pub fn walk_directory_excluding(dir: &Path, root: &Path, excludes: &Excludes) -> Vec<PathBuf> {
+    walk_matching_excluding(dir, root, excludes, is_root_file)
+}
+
+/// [`walk_directory_in`] with the `[workspace.sources].exclude` globs applied.
+pub fn walk_directory_in_excluding<E: AsRef<str>>(
+    dir: &Path,
+    extensions: &[E],
+    root: &Path,
+    excludes: &Excludes,
+) -> Vec<PathBuf> {
+    walk_matching_excluding(dir, root, excludes, |path| {
+        is_root_file_in(path, extensions)
+    })
+}
+
 /// Recursively collect the include fragments (`.i`) under `dir`, sorted and
 /// deduplicated, by the same walk as [`walk_directory`].
 ///
@@ -147,6 +170,16 @@ pub fn walk_directory_in<E: AsRef<str>>(dir: &Path, extensions: &[E]) -> Vec<Pat
 /// strict rules, asks for them here and nowhere else.
 pub fn walk_include_fragments(dir: &Path) -> Vec<PathBuf> {
     walk_matching(dir, is_include_fragment)
+}
+
+/// [`walk_include_fragments`] with the `[workspace.sources].exclude` globs
+/// applied.
+pub fn walk_include_fragments_excluding(
+    dir: &Path,
+    root: &Path,
+    excludes: &Excludes,
+) -> Vec<PathBuf> {
+    walk_matching_excluding(dir, root, excludes, is_include_fragment)
 }
 
 /// The files a workspace walk found, and whether the walk met a symbolic link
@@ -159,6 +192,15 @@ pub struct DiscoveredPath {
 
 fn walk_matching(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     walk_matching_detailed(dir, wanted).files
+}
+
+fn walk_matching_excluding(
+    dir: &Path,
+    root: &Path,
+    excludes: &Excludes,
+    wanted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
+    walk_matching_detailed_excluding(dir, root, excludes, wanted).files
 }
 
 fn walk_matching_detailed(dir: &Path, wanted: impl Fn(&Path) -> bool) -> DiscoveredPath {
@@ -190,6 +232,52 @@ fn walk_matching_detailed(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Discove
     // Dedupe *after* sorting so the surviving spelling of a doubly-reachable
     // file is the lexicographically first one, not whichever the walk happened
     // to reach first.
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    files.retain(|path| seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())));
+    DiscoveredPath {
+        files,
+        reached_by_link: true,
+    }
+}
+
+/// [`walk_matching_detailed`] with the exclude globs. The `filter_entry` prunes
+/// a matched directory before the walk reads it, so an excluded tree is not
+/// listed at all.
+fn walk_matching_detailed_excluding(
+    dir: &Path,
+    root: &Path,
+    excludes: &Excludes,
+    wanted: impl Fn(&Path) -> bool,
+) -> DiscoveredPath {
+    if excludes.is_empty() {
+        return walk_matching_detailed(dir, wanted);
+    }
+    let mut reached_by_link = false;
+    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(dir)
+        .follow_links(true)
+        .into_iter()
+        // Depth 0 is the directory the caller named. A configured source
+        // directory is still filtered file by file below, so an excluded one
+        // yields nothing without a special case here.
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || (!is_hidden_directory(entry) && !excludes.excludes_path(root, entry.path()))
+        })
+        .filter_map(|entry| entry.ok())
+        .inspect(|entry| reached_by_link |= entry.depth() > 0 && entry.path_is_symlink())
+        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| wanted(entry.path()))
+        .map(walkdir::DirEntry::into_path)
+        .collect();
+    files.sort();
+
+    if !reached_by_link {
+        return DiscoveredPath {
+            files,
+            reached_by_link: false,
+        };
+    }
+
     let mut seen: HashSet<PathBuf> = HashSet::new();
     files.retain(|path| seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())));
     DiscoveredPath {
@@ -252,6 +340,53 @@ pub fn discover_path_in_detailed<E: AsRef<str>>(
     Ok(walk_matching_detailed(path, |file| {
         is_root_file_in(file, extensions)
     }))
+}
+
+/// [`discover_path_in`] with the `[workspace.sources].exclude` globs applied to
+/// a directory walk. An explicitly named file is still returned as it is.
+pub fn discover_path_in_excluding<E: AsRef<str>>(
+    path: &Path,
+    extensions: &[E],
+    root: &Path,
+    excludes: &Excludes,
+) -> Result<Vec<PathBuf>, String> {
+    discover_path_in_detailed_excluding(path, extensions, root, excludes).map(|found| found.files)
+}
+
+/// [`discover_path_in_excluding`], also reporting whether the walk met a
+/// symbolic link below the root.
+pub fn discover_path_in_detailed_excluding<E: AsRef<str>>(
+    path: &Path,
+    extensions: &[E],
+    root: &Path,
+    excludes: &Excludes,
+) -> Result<DiscoveredPath, String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+
+    if path.is_file() {
+        // Naming a file is an explicit instruction: it is read even when an
+        // exclude pattern matches it.
+        return Ok(DiscoveredPath {
+            files: vec![path.to_path_buf()],
+            reached_by_link: false,
+        });
+    }
+
+    if !path.is_dir() {
+        return Err(format!(
+            "Path is not a file or directory: {}",
+            path.display()
+        ));
+    }
+
+    Ok(walk_matching_detailed_excluding(
+        path,
+        root,
+        excludes,
+        |file| is_root_file_in(file, extensions),
+    ))
 }
 
 #[cfg(test)]
@@ -551,6 +686,47 @@ mod tests {
         let found = discover_path(tmp.path()).unwrap();
         assert_eq!(found, walk_directory(tmp.path()));
         assert!(!found.is_empty());
+    }
+
+    #[test]
+    fn exclude_globs_prune_directories_and_leave_an_explicit_file_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("src/templates/deep")).unwrap();
+        std::fs::create_dir_all(root.join("src/generated")).unwrap();
+        std::fs::create_dir_all(root.join("src/app")).unwrap();
+        for name in [
+            "src/app/main.p",
+            "src/templates/T.cls",
+            "src/templates/deep/U.cls",
+            "src/generated/G.cls",
+        ] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let excludes =
+            crate::Excludes::new(&["**/templates".to_string(), "src/generated".to_string()])
+                .unwrap();
+
+        let found = walk_directory_in_excluding(root, ROOT_EXTENSIONS, root, &excludes);
+        assert_eq!(file_names(&found), vec!["main.p"]);
+
+        // A directory named on the command line is walked under the same
+        // rules, but a file named on it is an explicit instruction.
+        let template = root.join("src/templates/T.cls");
+        assert_eq!(
+            discover_path_in_excluding(&template, ROOT_EXTENSIONS, root, &excludes),
+            Ok(vec![template])
+        );
+        assert!(
+            discover_path_in_excluding(
+                &root.join("src/templates"),
+                ROOT_EXTENSIONS,
+                root,
+                &excludes
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]

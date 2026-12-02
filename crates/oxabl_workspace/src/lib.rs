@@ -4,6 +4,7 @@ mod config;
 mod discovery;
 mod encoding;
 mod encrypted;
+mod exclude;
 mod file_system;
 mod include_paths;
 mod observations;
@@ -24,8 +25,9 @@ pub use config::{
 };
 pub use discovery::{
     DiscoveredPath, ROOT_EXTENSIONS, discover_path, discover_path_in, discover_path_in_detailed,
-    is_include_fragment, is_root_file, is_root_file_in, walk_directory, walk_directory_in,
-    walk_include_fragments,
+    discover_path_in_detailed_excluding, discover_path_in_excluding, is_include_fragment,
+    is_root_file, is_root_file_in, walk_directory, walk_directory_excluding, walk_directory_in,
+    walk_directory_in_excluding, walk_include_fragments, walk_include_fragments_excluding,
 };
 pub use encoding::{DecodedSource, SourceDecoding, SourceEncoding};
 pub use encrypted::{
@@ -33,6 +35,7 @@ pub use encrypted::{
     include_note as encrypted_include_note, is_encrypted, looks_encrypted, may_be_encrypted,
     read_head as read_encrypted_head,
 };
+pub use exclude::{Excludes, relative_path as relative_glob_path};
 pub use file_system::{
     DirEntry, EncodedFileSystem, FileSystem, InMemoryFileSystem, RealFileSystem,
 };

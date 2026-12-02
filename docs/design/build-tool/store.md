@@ -301,7 +301,7 @@ The analysis identity is BLAKE3 in derive-key mode with the context
    release;
 3. `[workspace.sources]`: `directories`, `include_paths`, `root_relative_include_paths`,
    `run_extensions`, `case_insensitive_lookup`, `encoding`, `fallback_encoding`,
-   `root_extensions`, and `[build].exclude`, each in its canonical form;
+   `root_extensions`, `exclude`, and `[build].exclude`, each in its canonical form;
 4. `[workspace.preprocessor]`: every field, in declaration order;
 5. the content hash of each `[workspace.schema]` file, in order.
 
@@ -329,7 +329,8 @@ nothing.
 
 1. **Load.** Read `paths`, `files`, `listings` and `analyses` in one read transaction.
 2. **Walk.** Walk `[workspace.sources].directories` with the shared walk primitive and
-   `root_extensions`, minus `[build].exclude`. Each file found is a unit.
+   `root_extensions`, minus `[workspace.sources].exclude` and `[build].exclude`. Each
+   file found is a unit.
 3. **Stat.** Stat every unit and every tracked path, in parallel with scoped threads. The
    files and absent paths of each stored observed closure are tracked paths too. For a
    present file, the stored hash is reused when `size`, `mtime_ns`, `ctime_ns`, `ino` and

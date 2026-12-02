@@ -60,8 +60,11 @@ impl BuildSettings {
             )
             .map_err(|error| BuildError::Usage(format!("[run].command {error}")))?;
         }
-        let excludes = Excludes::new(&build.exclude).map_err(BuildError::Usage)?;
         let sources = &config.workspace.sources;
+        let source_excludes = Excludes::new(&sources.exclude).map_err(BuildError::Usage)?;
+        let build_excludes =
+            Excludes::new_for("[build].exclude", &build.exclude).map_err(BuildError::Usage)?;
+        let excludes = source_excludes.merged(&build_excludes);
         let unit_directories = if sources.directories.is_empty() {
             vec![root.to_path_buf()]
         } else {
