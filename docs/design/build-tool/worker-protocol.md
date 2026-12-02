@@ -120,7 +120,7 @@ Oxabl to the worker:
 | `OPTIONS` | `id` `name=value`... | Define a set of compile options. |
 | `COMPILE` | `req` `propath-id` `options-id` `stage` `xref` `debug-list` `listing` `count` | Start a request. `xref` is `none`, `xref` or `xref-xml` (slice 7 adds `private`, a private text `XREF` for verification). `debug-list` and `listing` are `0` or `1`. `count` `UNIT` lines follow. `stage` is relative to the worker root and starts with `./` (see [Compiling](#compiling)). |
 | `UNIT` | `req` `compile-name` | One unit of the request, in compile order. |
-| `VIEW` | `req` `propath-id` `options-id` `stage` `kind` `unit` | Compile one unit to make a view of it and no r-code ([compile-views.md](../compile-views.md)). `kind` is `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax` (the messages only). The answer is `MSG` lines, one `DONE` and `END`, as for `COMPILE`. The output file is `<stage>/out/<kind>/<unit>.out`. `stage` starts with `./`, as for `COMPILE`. |
+| `VIEW` | `req` `propath-id` `options-id` `stage` `kind` `unit` | Compile one unit to make a view of it and no r-code ([compile-views.md](../compile-views.md)). `kind` is `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax` (the messages only; the worker compiles it with `LISTING`, because a bare compile aborts with error 468 when the r-code of the source exists). The answer is `MSG` lines, one `DONE` and `END`, as for `COMPILE`. The output file is `<stage>/out/<kind>/<unit>.out`. `stage` starts with `./`, as for `COMPILE`. |
 | `PING` | `n` | Liveness. |
 | `QUIT` | | End the session. |
 
@@ -577,7 +577,7 @@ The program is four files that oxabl joins into one text: a header line
 | Part | Holds |
 | --- | --- |
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
-| View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase or none, and no `SAVE`. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
+| View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase, and no `SAVE`. The `syntax` shape uses `LISTING` too, so it is never a bare compile. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
 | Startup part | The run of `[build.workers].startup`: it finds the program, copies and hashes it, and runs the copy on its own PROPATH and with its own output, in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcPrivate) NO-ERROR` and no statement outside a procedure. |
 | Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part. |
 
