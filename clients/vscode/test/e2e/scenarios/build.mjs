@@ -641,7 +641,8 @@ export async function cliUpdateNotify(ctx) {
 export async function cliUpdateUnmanaged(ctx) {
   const name = "cli-update-unmanaged";
   await cliSession(ctx, name, { mode: "auto", selfUpdate: { latest: CLI_NEXT }, managed: false }, async ({ profile, log }) => {
-    await waitForLog(profile, "is not managed by an oxabl installer; the extension does not update it");
+    // The check logs why it asks no binary: the install record names none ("CLI update check: ..." in src/binary.ts).
+    await waitForLog(profile, "no oxabl binary that an oxabl installer manages; the extension does not update another");
     check(`${name}: the reason is in the output channel`, true);
     check(`${name}: the binary is not asked to update`, selfUpdates(log()).length === 0, selfUpdates(log()).map((l) => l.args.join(" ")).join(", "));
     check(`${name}: the binary is unchanged`, fakeVersion(profile) === "9.9.9");
