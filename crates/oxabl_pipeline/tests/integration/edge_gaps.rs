@@ -193,6 +193,50 @@ fn the_include_depth_limit_degrades_the_set() {
 }
 
 #[test]
+fn an_unmodelled_statement_site_names_its_file_line_and_column() {
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(
+        PathBuf::from("/proj/inc/bad.i"),
+        "MESSAGE \"x\".
+UNDERLINE orders.nothere:two().
+",
+    );
+    let config = config("/proj");
+    let run = LintPipeline::new(&config, &fs);
+    let pipeline = run.with_file("/proj/main.p");
+
+    let own = pipeline
+        .edge_set(
+            "UNDERLINE orders.nothere:two().
+",
+        )
+        .expect("edge set");
+    assert_eq!(
+        own.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
+    let sites = own.unmodelled_sites();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(sites[0].path, PathBuf::from("/proj/main.p"));
+    assert_eq!((sites[0].line, sites[0].column), (1, 11));
+
+    let included = pipeline
+        .edge_set(
+            "{inc/bad.i}
+",
+        )
+        .expect("edge set");
+    assert_eq!(
+        included.completeness().reasons(),
+        [DegradedReason::UnmodelledStatement]
+    );
+    let sites = included.unmodelled_sites();
+    assert_eq!(sites.len(), 1, "{sites:?}");
+    assert_eq!(sites[0].path, PathBuf::from("/proj/inc/bad.i"));
+    assert_eq!((sites[0].line, sites[0].column), (2, 11));
+}
+
+#[test]
 fn an_unmodelled_statement_naming_a_class_is_an_edge_or_degrades_the_set() {
     let mut fs = InMemoryFileSystem::new();
     fs.insert(

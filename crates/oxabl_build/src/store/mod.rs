@@ -11,8 +11,8 @@ mod results;
 mod rows;
 
 pub use blob::{
-    decode_completeness, decode_edges, decode_observations, decode_observed, decode_unresolved,
-    encode_edges, encode_observations, encode_observed,
+    decode_completeness, decode_edges, decode_observations, decode_observed, decode_unmodelled,
+    decode_unresolved, encode_edges, encode_observations, encode_observed, encode_unmodelled,
 };
 pub use commit::Changes;
 pub use ddl::STORE_FORMAT;
@@ -25,5 +25,5 @@ pub use results::{
 };
 pub use rows::{
     Analysis, BinaryRow, Edge, FileRow, ListingRow, Observation, ObservedClosure, StoredAnalysis,
-    Unresolved, tracked,
+    UnmodelledPlace, Unresolved, tracked,
 };

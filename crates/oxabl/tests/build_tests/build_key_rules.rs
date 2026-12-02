@@ -33,6 +33,93 @@ fn a_degraded_edge_set_gives_no_key_k1() {
 }
 
 #[test]
+fn an_unmodelled_statement_names_its_file_line_and_column_k1() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/a.p",
+        "MESSAGE \"a\".
+UNDERLINE orders.nothere:two().
+",
+    );
+
+    let plan = workspace.plan();
+
+    assert_unkeyable(
+        &plan,
+        "src/a.p",
+        &["degraded: src/a.p: unmodelled-statement (src/a.p:2:11)"],
+    );
+
+    // The places survive the store, so the next plan gives the same reason.
+    let again = workspace.plan();
+    assert_unkeyable(
+        &again,
+        "src/a.p",
+        &["degraded: src/a.p: unmodelled-statement (src/a.p:2:11)"],
+    );
+
+    let mut text = std::process::Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    text.current_dir(workspace.root())
+        .args(["build", "--plan", "--probe"]);
+    let output = run(text);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(
+        out.contains("degraded: src/a.p: unmodelled-statement (src/a.p:2:11)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_unmodelled_statement_in_an_include_names_the_include_k1() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/inc/bad.i",
+        "UNDERLINE orders.nothere:two().
+",
+    );
+    workspace.write(
+        "src/a.p",
+        "{inc/bad.i}
+",
+    );
+
+    let plan = workspace.plan();
+
+    assert_unkeyable(
+        &plan,
+        "src/a.p",
+        &["degraded: src/a.p: unmodelled-statement (src/inc/bad.i:1:11)"],
+    );
+}
+
+#[test]
+fn an_unmodelled_statement_in_a_class_names_the_class_k1() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/a.p",
+        "DEFINE VARIABLE o AS pkg.Foo NO-UNDO.
+o = NEW pkg.Foo().
+",
+    );
+    workspace.write(
+        "src/pkg/Foo.cls",
+        "CLASS pkg.Foo:
+  UNDERLINE orders.nothere:two().
+END CLASS.
+",
+    );
+
+    let plan = workspace.plan();
+
+    assert_unkeyable(
+        &plan,
+        "src/a.p",
+        &["degraded: src/pkg/Foo.cls: unmodelled-statement (src/pkg/Foo.cls:2:13)"],
+    );
+}
+
+#[test]
 fn a_degraded_include_in_the_closure_gives_no_key_k1() {
     let workspace = Keyed::simple();
     workspace.write("src/a.p", "{inc/b.i}\n");

@@ -5,7 +5,9 @@
 //! path id is stored as the difference to the previous one of its kind.
 
 use super::StoreError;
-use super::rows::{Analysis, Edge, Observation, ObservedClosure, StoredAnalysis, Unresolved};
+use super::rows::{
+    Analysis, Edge, Observation, ObservedClosure, StoredAnalysis, UnmodelledPlace, Unresolved,
+};
 use crate::kinds::{EdgeKind, ObservationKind};
 
 const VERSION: u8 = 1;
@@ -222,6 +224,37 @@ pub fn decode_completeness(bytes: &[u8]) -> Result<Vec<u8>, StoreError> {
     Ok(reasons)
 }
 
+/// Encode the places of the unmodelled statements, sorted by path, line and
+/// column. An empty list is one count of zero.
+pub fn encode_unmodelled(places: &[UnmodelledPlace]) -> Vec<u8> {
+    let mut sorted: Vec<&UnmodelledPlace> = places.iter().collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut out = vec![VERSION];
+    put_varint(&mut out, sorted.len() as u64);
+    for place in sorted {
+        put_text(&mut out, &place.path);
+        put_varint(&mut out, u64::from(place.line));
+        put_varint(&mut out, u64::from(place.column));
+    }
+    out
+}
+
+pub fn decode_unmodelled(bytes: &[u8]) -> Result<Vec<UnmodelledPlace>, StoreError> {
+    let mut reader = Reader::new(bytes)?;
+    let count = usize::try_from(reader.varint()?)
+        .map_err(|_| corrupt("unmodelled site count out of range"))?;
+    let mut places = Vec::with_capacity(count.min(bytes.len()));
+    for _ in 0..count {
+        let path = reader.text()?;
+        let line = u32::try_from(reader.varint()?).map_err(|_| corrupt("line out of range"))?;
+        let column = u32::try_from(reader.varint()?).map_err(|_| corrupt("column out of range"))?;
+        places.push(UnmodelledPlace { path, line, column });
+    }
+    reader.finish()?;
+    Ok(places)
+}
+
 /// Encode an observed closure: `varint count`, then each entry as `u8 kind`
 /// (`1` file, `2` absent path, `3` listed class source) and its canonical
 /// path, sorted by kind and path.
@@ -278,6 +311,7 @@ impl Analysis {
             analysed_gen: self.analysed_gen,
             content_hash: self.content_hash,
             completeness: encode_completeness(&self.completeness),
+            unmodelled_sites: encode_unmodelled(&self.unmodelled_sites),
             edges: encode_edges(&self.edges),
             unresolved: encode_unresolved(&self.unresolved),
             observations: encode_observations(&self.observations),
@@ -291,6 +325,7 @@ impl StoredAnalysis {
             analysed_gen: self.analysed_gen,
             content_hash: self.content_hash,
             completeness: decode_completeness(&self.completeness)?,
+            unmodelled_sites: decode_unmodelled(&self.unmodelled_sites)?,
             edges: decode_edges(&self.edges)?,
             unresolved: decode_unresolved(&self.unresolved)?,
             observations: decode_observations(&self.observations)?,

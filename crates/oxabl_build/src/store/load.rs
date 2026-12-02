@@ -172,8 +172,8 @@ impl Reading<'_> {
     pub fn analyses(&self) -> Result<Vec<(u32, StoredAnalysis)>, StoreError> {
         let mut out = Vec::new();
         let mut statement = self.tx.prepare(
-            "SELECT path_id, analysed_gen, content_hash, completeness, edges, unresolved,
-                    observations FROM analyses",
+            "SELECT path_id, analysed_gen, content_hash, completeness, unmodelled, edges,
+                    unresolved, observations FROM analyses",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -183,9 +183,10 @@ impl Reading<'_> {
                     analysed_gen: row.get::<_, i64>(1)? as u64,
                     content_hash: hash_of(row.get(2)?)?,
                     completeness: row.get(3)?,
-                    edges: row.get(4)?,
-                    unresolved: row.get(5)?,
-                    observations: row.get(6)?,
+                    unmodelled_sites: row.get(4)?,
+                    edges: row.get(5)?,
+                    unresolved: row.get(6)?,
+                    observations: row.get(7)?,
                 },
             ));
         }

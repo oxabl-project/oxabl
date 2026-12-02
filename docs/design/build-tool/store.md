@@ -50,7 +50,9 @@ include name as written to the include edges: a store of format 2 is replaced th
 way, and the next refresh analyses every file again. Format 4 adds `ctime_ns` and
 `observed_ns` to the `outputs` table, for the check of intact outputs. The manifest of the
 r-code beside the sources (`<state>/installed`) is not in the store, so a new store does
-not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)).
+not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format 5 adds the
+`unmodelled` blob to `analyses`, which holds the `file:line:column` of each unmodelled
+statement a degraded reason names.
 
 On open:
 
@@ -121,6 +123,7 @@ CREATE TABLE analyses (
     analysed_gen INTEGER NOT NULL,
     content_hash BLOB NOT NULL,
     completeness BLOB NOT NULL,
+    unmodelled   BLOB NOT NULL,
     edges        BLOB NOT NULL,
     unresolved   BLOB NOT NULL,
     observations BLOB NOT NULL
@@ -239,6 +242,10 @@ format.
   and the UTF-8 name, sorted by `(kind, name)`.
 - `completeness`: `varint count`, then one `u8` per degraded reason, sorted. Count 0 means
   complete.
+- `unmodelled`: `varint count`, then each entry as `varint length` and the UTF-8 canonical
+  path, `varint line` and `varint column`, sorted by `(path, line, column)`. These are the
+  places of the unmodelled statements that made `completeness` hold the `unmodelled-statement`
+  reason. The count is 0 for every other analysis.
 
 Edge kinds: `1` direct include, `2` transitive include, `3` class, `4` program, `5` shared
 producer, `6` conditional include (resolved), `7` conditional class (resolved), `8`

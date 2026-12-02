@@ -8,7 +8,7 @@ use super::compile_key::EntryDigest;
 use crate::kinds::{EdgeKind, degraded_reason, unresolved_reason};
 use crate::paths::propath::is_dlc;
 use crate::refresh::{Content, Outcome};
-use crate::store::Unresolved;
+use crate::store::{UnmodelledPlace, Unresolved};
 
 /// What the worker reported about one PROPATH entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +157,22 @@ fn degraded_name(code: u8) -> &'static str {
     }
 }
 
+/// The K1 reason for one degraded code. An unmodelled statement also names the
+/// places the analysis could not attribute, so a person can find the statement
+/// without reading the whole file. The places are in the analysis of `path`,
+/// which is an include's own path when the statement is in an include.
+fn degraded_reason_text(path: &str, code: u8, sites: &[UnmodelledPlace]) -> String {
+    let name = degraded_name(code);
+    if code != degraded_reason::UNMODELLED_STATEMENT || sites.is_empty() {
+        return format!("degraded: {path}: {name}");
+    }
+    let places: Vec<String> = sites
+        .iter()
+        .map(|site| format!("{}:{}:{}", site.path, site.line, site.column))
+        .collect();
+    format!("degraded: {path}: {name} ({})", places.join(", "))
+}
+
 fn is_computed(row: &Unresolved) -> bool {
     row.reason == unresolved_reason::COMPUTED_NAME || row.name.contains(['{', '&'])
 }
@@ -265,7 +281,7 @@ impl Rules<'_> {
             };
             let path = self.outcome.name(node);
             for code in &analysis.completeness {
-                let reason = format!("degraded: {path}: {}", degraded_name(*code));
+                let reason = degraded_reason_text(path, *code, &analysis.unmodelled_sites);
                 match node == unit {
                     true => verdict.add_unreadable(1, reason),
                     false => verdict.add_reason(1, reason),
