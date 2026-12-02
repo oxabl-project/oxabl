@@ -2252,3 +2252,188 @@ fn a_table_like_the_table_of_a_field_shows_its_default_label() {
     let files = renamed(&mut session, &file, &text, "custName AS", 0, "clientName");
     assert!(files[&file].contains("clientName AS"), "{files:?}");
 }
+
+/// Synthetic encrypted bytes starting with `0x13` and the XCODE header, long
+/// enough with pseudo-random non-text bytes to trigger both current and
+/// stricter encrypted-source detectors.
+fn synthetic_encrypted_bytes(seed: u64) -> Vec<u8> {
+    let mut bytes = vec![0x13, 0x59, 0x2f, 0x25, 0x07, 0x09, 0x31, 0x49, 0x3b, 0x25];
+    let mut state = seed;
+    for _ in 0..512 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.push((state >> 24) as u8);
+    }
+    bytes
+}
+
+/// Send `textDocument/rename` and collect any `window/logMessage` text sent
+/// before its response.
+fn rename_with_logs(
+    session: &mut Session,
+    file: &Path,
+    text: &str,
+    needle: &str,
+    occurrence: usize,
+    new_name: &str,
+) -> (Value, Vec<String>) {
+    let mut params = position(file, text, needle, occurrence);
+    params["newName"] = json!(new_name);
+    let id = 80_000 + occurrence as u64;
+    session.send(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "textDocument/rename",
+        "params": params
+    }));
+    let mut logged = Vec::new();
+    loop {
+        let message = session.wait_for(|_| true);
+        if message["method"] == json!("window/logMessage")
+            && let Some(text) = message["params"]["message"].as_str()
+        {
+            logged.push(text.to_string());
+        }
+        if message["id"] == json!(id) && message.get("method").is_none() {
+            return (message, logged);
+        }
+    }
+}
+
+#[test]
+fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_unmodelled_and_unrelated_includes() {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
+    let parse_recovered = "DO:\n  MESSAGE \"unclosed\".\n";
+    let unmodelled = "UNDERLINE orders.nothere:two().\n";
+    let unrelated_include = "{nowhere.i}\nMESSAGE \"x\".\n";
+    let wrong_dir_include = "{other/test.i}\nMESSAGE \"y\".\n";
+    let ws = Workspace::new(&[
+        ("test.p", program),
+        ("sub/test.i", include),
+        ("broken.p", parse_recovered),
+        ("unmod.p", unmodelled),
+        ("other.p", unrelated_include),
+        ("wrongdir.p", wrong_dir_include),
+    ]);
+    let file = ws.path("test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let files = renamed(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    assert!(files[&file].contains("cNameZ AS"), "{files:?}");
+    assert!(files[&ws.path("sub/test.i")].contains("cNameZ = \"ok\"."));
+    assert!(files.values().all(|text| !text.contains("cName ")));
+}
+
+#[test]
+fn a_rename_with_a_place_in_an_include_refuses_files_that_can_hide_an_includer_and_logs_the_full_list()
+ {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
+
+    // Encrypted file: refuses and names the file with its plain-words reason.
+    let ws = Workspace::new(&[("test.p", program), ("sub/test.i", include)]);
+    std::fs::create_dir_all(ws.path("ms")).unwrap();
+    std::fs::write(
+        ws.path("ms/encrypted.p"),
+        synthetic_encrypted_bytes(0x2545_f491_4f6c_dd1d),
+    )
+    .unwrap();
+    let file = ws.path("test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let (answer, logged) = rename_with_logs(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    let message = refusal(&answer);
+    assert!(
+        message.contains("ms/encrypted.p: could not be analysed (encrypted)"),
+        "{message}"
+    );
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("ms/encrypted.p: could not be analysed (encrypted)")),
+        "{logged:?}"
+    );
+    drop(session);
+
+    // Computed unresolved include: refuses and names the file and written name.
+    let ws = Workspace::new(&[
+        ("test.p", program),
+        ("sub/test.i", include),
+        ("x.p", "{{&name}.i}\nMESSAGE \"x\".\n"),
+    ]);
+    let file = ws.path("test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let message = refused(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    assert!(
+        message.contains("x.p: include `{&name}.i` did not resolve"),
+        "{message}"
+    );
+    drop(session);
+
+    // Matching literal unresolved include: refuses and names the file and include.
+    let ws = Workspace::new(&[
+        ("test.p", program),
+        ("sub/test.i", include),
+        ("bare.p", "{test.i}\nMESSAGE \"b\".\n"),
+    ]);
+    let file = ws.path("test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let message = refused(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    assert!(
+        message.contains("bare.p: include `test.i` did not resolve"),
+        "{message}"
+    );
+    drop(session);
+
+    // Five blocking files: error message names the first three and "and 2 more",
+    // while window/logMessage records all five.
+    let ws = Workspace::new(&[
+        ("test.p", program),
+        ("sub/test.i", include),
+        ("b-dyn.p", "{{&name}.i}\nMESSAGE \"b\".\n"),
+        ("c-bare.p", "{test.i}\nMESSAGE \"c\".\n"),
+        ("d-loss.p", "&IF TRUE &THEN\nMESSAGE \"d\".\n"),
+        ("e-unreadable.p", "{enc.i}\nMESSAGE \"e\".\n"),
+    ]);
+    std::fs::write(
+        ws.path("a-enc.p"),
+        synthetic_encrypted_bytes(0x9e37_79b9_7f4a_7c15),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.path("enc.i"),
+        synthetic_encrypted_bytes(0x7f4a_7c15_9e37_79b9),
+    )
+    .unwrap();
+    let file = ws.path("test.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, program);
+    let (answer, logged) = rename_with_logs(&mut session, &file, program, "cName AS", 0, "cNameZ");
+    let message = refusal(&answer);
+    assert!(
+        message.contains("a-enc.p: could not be analysed (encrypted)")
+            && message.contains("b-dyn.p: include `{&name}.i` did not resolve")
+            && message.contains("c-bare.p: include `test.i` did not resolve")
+            && message.contains("and 2 more"),
+        "{message}"
+    );
+    assert!(!message.contains("d-loss.p"), "{message}");
+    assert!(!message.contains("e-unreadable.p"), "{message}");
+    let full_log = logged.join("\n");
+    for expected in [
+        "a-enc.p: could not be analysed (encrypted)",
+        "b-dyn.p: include `{&name}.i` did not resolve",
+        "c-bare.p: include `test.i` did not resolve",
+        "d-loss.p: preprocessing was incomplete",
+        "e-unreadable.p: include `enc.i` could not be read",
+    ] {
+        assert!(
+            full_log.contains(expected),
+            "missing `{expected}` in {full_log}"
+        );
+    }
+}

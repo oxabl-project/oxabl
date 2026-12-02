@@ -205,8 +205,21 @@ they leave out or date the whole search of other files.
 says that only a part of the search can be short:
 
 - Files of the workspace that could not be analysed, or whose dependency set
-  is incomplete (a recovered parse, an include that was not found): they can
-  hold a reference that the graph does not show.
+  is incomplete: they can hold a reference that the graph does not show. Each
+  standing line names the first three files with their reason in plain words
+  and `and N more`. When the search asks only which units include include
+  files (a non-routine, non-member name declared in or placed in an include),
+  only files that can hide a missing include edge to those files count
+  (`ReverseGraph::include_blockers`): unanalysed files, files with an
+  unreadable include (`UnreadableInclude`) or preprocessor loss
+  (`PreprocessorLoss`), and files with an unresolved include
+  (`UnresolvedInclude`) whose name is computed, unknown, empty, escaped or
+  matches a target include file by file name or path suffix (ignoring ASCII
+  case, after any `..`). Files degraded only by `ParseRecovered` or
+  `UnmodelledStatement` do not count for that question because include edges
+  come from the preprocessor, which ran to the end. Searches that read
+  program, routine, class, member or table edges still count every unanalysed
+  and every degraded file of the workspace.
 - For an internal procedure or function: a `RUN ... IN h` where a file gets
   `h` from somewhere else (a parameter, a shared variable, `SESSION`) is not
   followed.
