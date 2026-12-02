@@ -305,7 +305,7 @@ these marks.
 
 ## Tests
 
-`crates/oxabl/tests/references_lsp.rs` runs the real `oxabl lsp` over stdio:
+`crates/oxabl/tests/lsp_tests/references_lsp.rs` runs the real `oxabl lsp` over stdio:
 local names and names declared in an include, a program, an internal procedure
 and a method in files that are not open, the call hierarchy in both
 directions, dynamic calls as unresolved items, enum members, members and

@@ -12,7 +12,7 @@
 //!   every job. Documents select the format check only.
 
 use crate::jobs::JOB_NAMES;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -107,6 +107,7 @@ pub const AREAS: [Area; 4] = [
     Area {
         name: "cli",
         patterns: &[
+            "cli_tests",
             "*_cli",
             "!build_*",
             "check_*",
@@ -178,7 +179,7 @@ const EVERY_JOB_FILES: [&str; 9] = [
     "clippy.toml",
     ".clippy.toml",
 ];
-const EVERY_JOB_DIRECTORIES: [&str; 3] = [".github/", "xtask/", ".cargo/"];
+const EVERY_JOB_DIRECTORIES: [&str; 4] = [".github/", "xtask/", ".cargo/", ".config/"];
 
 /// A crate of the workspace, or the fuzz crate that sits outside it.
 #[derive(Debug, Clone)]
@@ -481,10 +482,13 @@ pub fn homes_of(entry: &str) -> Vec<Home> {
 /// The files and directories of `crates/oxabl/tests/`, and the tests that need a feature.
 #[derive(Debug, Clone, Default)]
 pub struct UmbrellaTests {
-    /// File stems of the top-level test targets.
+    /// Names of Cargo integration test targets: top-level `*.rs` stems and directories
+    /// containing `main.rs` (such as `build_tests`, `lsp_tests`, `cli_tests`).
     pub files: BTreeSet<String>,
-    /// Names of the directories.
+    /// Names of helper and fixture directories (those without `main.rs`).
     pub directories: BTreeSet<String>,
+    /// Consolidated submodule stem to its integration test target name.
+    pub modules: BTreeMap<String, String>,
     /// Entries that are neither a Rust file nor a directory.
     pub strays: BTreeSet<String>,
     /// Tests that `required-features` keeps out of a plain `cargo test`.
@@ -517,6 +521,31 @@ fn gated_tests(manifest: &str) -> BTreeSet<String> {
     gated
 }
 
+fn load_target_modules(
+    target_directory: &Path,
+    target_name: &str,
+    modules: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    assert!(!target_name.is_empty(), "a target has a name");
+    let listing = std::fs::read_dir(target_directory)
+        .map_err(|error| format!("cannot read {}: {error}", target_directory.display()))?;
+    for entry in listing {
+        let entry = entry.map_err(|error| format!("cannot list {target_name}: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "main.rs" {
+            continue;
+        }
+        if let Some(stem) = name.strip_suffix(".rs") {
+            let previous = modules.insert(stem.to_owned(), target_name.to_owned());
+            assert!(
+                previous.is_none(),
+                "duplicate consolidated test module `{stem}`"
+            );
+        }
+    }
+    Ok(())
+}
+
 impl UmbrellaTests {
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
         let directory = root.join(TESTS_DIRECTORY);
@@ -530,7 +559,13 @@ impl UmbrellaTests {
                 .file_type()
                 .map_err(|error| format!("cannot stat {name}: {error}"))?;
             if kind.is_dir() {
-                tests.directories.insert(name);
+                let path = entry.path();
+                if path.join("main.rs").is_file() {
+                    load_target_modules(&path, &name, &mut tests.modules)?;
+                    tests.files.insert(name);
+                } else {
+                    tests.directories.insert(name);
+                }
             } else if let Some(stem) = name.strip_suffix(".rs") {
                 tests.files.insert(stem.to_owned());
             } else {
@@ -671,7 +706,8 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
-        let homes = homes_of(entry);
+        let target = tests.modules.get(entry).map_or(entry, String::as_str);
+        let homes = homes_of(target);
         if homes.is_empty() {
             self.every_job = true;
             return;
@@ -681,8 +717,8 @@ impl Accumulator {
                 Home::Shared => self.every_area(),
                 Home::Area(index) => {
                     self.area_jobs(index);
-                    if tests.files.contains(entry) || !tests.directories.contains(entry) {
-                        self.umbrella_targets.insert(entry.to_owned());
+                    if tests.files.contains(target) || !tests.directories.contains(target) {
+                        self.umbrella_targets.insert(target.to_owned());
                     } else {
                         let all = tests.in_area(index);
                         self.umbrella_targets.extend(all);
@@ -983,8 +1019,8 @@ mod tests {
         );
         assert_eq!(packages(&selection), ["oxabl_daemon", "oxabl_lsp"]);
         assert_eq!(umbrella_targets(&selection), files_of("lsp", &tests));
-        assert!(umbrella_targets(&selection).contains("daemon_exit_lsp"));
-        assert!(!umbrella_targets(&selection).contains("build_compile_basic"));
+        assert!(umbrella_targets(&selection).contains("lsp_tests"));
+        assert!(!umbrella_targets(&selection).contains("build_tests"));
     }
 
     #[test]
@@ -997,7 +1033,7 @@ mod tests {
     #[test]
     fn a_document_that_a_test_reads_selects_that_test() {
         let selection = select_paths(&["docs/build-wrapper.md"]);
-        assert!(umbrella_targets(&selection).contains("build_wrapper"));
+        assert!(umbrella_targets(&selection).contains("build_tests"));
         let selection = select_paths(&["docs/overview.md"]);
         assert!(packages(&selection).contains(&"oxabl_lint".to_owned()));
     }
@@ -1051,7 +1087,7 @@ mod tests {
         assert!(selection.jobs.contains("grammar-drift"));
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from(["vscode_snippets".to_owned()])
+            BTreeSet::from(["cli_tests".to_owned()])
         );
     }
 
@@ -1060,10 +1096,7 @@ mod tests {
         let selection = select_paths(&["clients/vscode/package.json"]);
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from([
-                "semantic_tokens_lsp".to_owned(),
-                "vscode_lm_tools".to_owned()
-            ])
+            BTreeSet::from(["cli_tests".to_owned(), "lsp_tests".to_owned()])
         );
     }
 
@@ -1095,10 +1128,10 @@ mod tests {
 
     #[test]
     fn one_umbrella_test_file_selects_that_file_only() {
-        let selection = select_paths(&["crates/oxabl/tests/format_cli.rs"]);
+        let selection = select_paths(&["crates/oxabl/tests/cli_tests/format_cli.rs"]);
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from(["format_cli".to_owned()])
+            BTreeSet::from(["cli_tests".to_owned()])
         );
         assert!(packages(&selection).is_empty());
         assert_eq!(
@@ -1163,7 +1196,7 @@ mod tests {
     #[test]
     fn a_change_of_the_fake_avm_selects_the_debug_adapter_test_that_runs_on_it() {
         let selection = select_paths(&["crates/oxabl_fake_avm/src/debug/server.rs"]);
-        assert!(umbrella_targets(&selection).contains("debug_adapter_cli"));
+        assert!(umbrella_targets(&selection).contains("cli_tests"));
     }
 
     #[test]

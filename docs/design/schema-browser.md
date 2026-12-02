@@ -158,7 +158,7 @@ layer.
 
 ## Tests
 
-- `crates/oxabl/tests/schema_lsp.rs`: the real `oxabl lsp` over stdio. Two
+- `crates/oxabl/tests/lsp_tests/schema_lsp.rs`: the real `oxabl lsp` over stdio. Two
   `.df` files with a table in both, a table and a field with one name,
   non-ASCII names (ranges in UTF-16 and UTF-8), a field added to a table of
   another file, a file that breaks off and a file that is not there. The
@@ -172,7 +172,7 @@ layer.
   its last file; a file named before and after its own directory (the tree
   shows the field it adds and go to definition finds it); an extended table that starts with an `ADD INDEX`; and
   the `directories` of the answer.
-- `crates/oxabl/tests/schema_named_twice_cli.rs`: `oxabl check` over the same
+- `crates/oxabl/tests/cli_tests/schema_named_twice_cli.rs`: `oxabl check` over the same
   two workspaces gives no finding and exit 0, as before the dedupe.
   `OXABL_CHECK_BIN` runs the cases with another build, for a comparison.
 - `clients/vscode/src/schemaModel.test.ts`: the filter (a field by name, label

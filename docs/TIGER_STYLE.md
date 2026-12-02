@@ -19,7 +19,7 @@ The style is new here. The code does not meet all of it yet.
 ### Control flow
 
 - Use simple, explicit control flow.
-- Recursion needs a depth limit that the code states, checks and tests. The parser stops at `Parser::MAX_NESTING` and `Parser::MAX_CHAIN`, so each pass over its tree has a known depth. A new recursive pass uses that limit or carries its own counter. *Held by:* `crates/oxabl/tests/deep_nesting.rs`, review.
+- Recursion needs a depth limit that the code states, checks and tests. The parser stops at `Parser::MAX_NESTING` and `Parser::MAX_CHAIN`, so each pass over its tree has a known depth. A new recursive pass uses that limit or carries its own counter. *Held by:* `crates/oxabl/tests/cli_tests/deep_nesting.rs`, review.
 - Split a compound condition into nested `if` and `else`. State an invariant positively: write `if index < count`, not `if index >= count`. For each `if`, decide if it needs an `else`. *Held by:* review. Clippy's `collapsible_if` and `collapsible_else_if` are off for this reason.
 
 ### Limits

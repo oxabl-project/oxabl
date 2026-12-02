@@ -452,7 +452,7 @@ FS — required because `WorkspaceConfig::from_path` and the ancestor walk use
 - `malformed_oxabl_toml_surfaces_error_not_panic` — assert an `Err`/diagnostic is
   returned and behavior degrades to flags-only.
 
-**CLI end-to-end** (`crates/oxabl/tests/include_path_config.rs`) — the binary's
+**CLI end-to-end** (`crates/oxabl/tests/cli_tests/include_path_config.rs`) — the binary's
 `main.rs` symbols are not importable from a test crate, so drive the **built
 binary** via `env!("CARGO_BIN_EXE_oxabl")` with a `tempfile` workspace (add
 `tempfile`, and optionally `assert_cmd`, as `[dev-dependencies]` of

@@ -532,7 +532,7 @@ text above, or differ from the steps document:
 
 ## Tests
 
-The black-box tests are `crates/oxabl/tests/class_members_cli.rs` (through
-`oxabl check`) and `crates/oxabl/tests/class_members_lsp.rs` (through
+The black-box tests are `crates/oxabl/tests/cli_tests/class_members_cli.rs` (through
+`oxabl check`) and `crates/oxabl/tests/lsp_tests/class_members_lsp.rs` (through
 `oxabl lsp`). They cover every acceptance criterion of #437 and every
 fail-closed case in this document.
