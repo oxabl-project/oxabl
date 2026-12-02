@@ -535,14 +535,21 @@ person can set the value back in the settings.
   the extension loads or ships a file it must not:
   - **Universal**, `package-vsix.sh <out-dir>`: `oxabl-vscode-<version>.vsix`.
     It has no binary. The extension finds `oxabl` as it did before.
-  - **Platform-specific**, `package-vsix.sh <out-dir> --target <linux-x64|win32-x64>
-    --binary <file> [--sha256 <file>]`: `oxabl-vscode-<version>-<target>.vsix`
+  - **Platform-specific**, `package-vsix.sh <out-dir> --target
+    <linux-x64|alpine-x64|win32-x64> --binary <file> [--sha256 <file>]
+    [--expect-version <X.Y.Z>]`: `oxabl-vscode-<version>-<target>.vsix`
     (`vsce package --target`). It carries the binary as `server/oxabl`
-    (`linux-x64`) or `server/oxabl.exe` (`win32-x64`). `--binary` is the
+    (`linux-x64` and `alpine-x64`, the same static musl binary) or
+    `server/oxabl.exe` (`win32-x64`). `--binary` is the
     binary, or for `win32-x64` the release zip
     `oxabl-x86_64-pc-windows-msvc.zip`, from which the script takes `oxabl.exe`.
     With `--sha256` the script checks the digest (and the file name in the
     checksum file) of `--binary` before it builds, and stops on a difference.
+    With `--expect-version` (`linux-x64` and `alpine-x64` only) the script
+    runs the staged `server/oxabl --version` before it builds, and stops
+    unless it prints exactly `oxabl <X.Y.Z>`. The `win32-x64` binary cannot
+    run on the Linux runner, so the script refuses `--expect-version` for it:
+    the proof there is the `.sha256` of the released zip.
     The script stages the binary in `clients/vscode/server/` (git-ignored),
     removes that directory on every exit and refuses to start when it exists.
     `.vscodeignore` ships `server/oxabl` and `server/oxabl.exe` and nothing
@@ -551,13 +558,43 @@ person can set the value back in the settings.
   The script reads the VSIX with Node (`scripts/zip-entries.mjs`), so it needs
   no `unzip`.
   CI runs the universal form on every pull request and keeps the VSIX as an
-  artifact. The release job `vsix` runs it for the tagged commit, checks that
-  the tag names the packaged version, and uploads both files to the release.
-  The release workflow does not build the platform-specific VSIXs yet: the
-  binary is a release asset of another tag (`oxabl-vX.Y.Z`), so the job needs a
-  rule for which binary version an extension version carries. Until then every
-  release has the universal VSIX only, and the self-update below handles both
-  kinds.
+  artifact. The release job `vsix` checks that the tag names the packaged
+  version, then builds the release VSIXs as below and uploads them.
+  The release job `vsix` runs `clients/vscode/scripts/release-vsix.sh` and
+  builds four VSIXs for each extension release: the universal one and the
+  `linux-x64`, `alpine-x64` and `win32-x64` ones. The rules are:
+  - **Pin.** The binary of an extension release is the release
+    `oxabl-v<V>` of the `oxabl` crate, where `<V>` is the `version` in
+    `crates/oxabl/Cargo.toml` at the extension's tagged commit. The script
+    asks GitHub for that release by its tag. It never asks for the newest
+    release or tag. The binary is never built in the `vsix` job.
+  - **Download and verify.** The script downloads
+    `oxabl-x86_64-unknown-linux-musl` (for `linux-x64` and `alpine-x64`) and
+    `oxabl-x86_64-pc-windows-msvc.zip` with their `.sha256` files. It stops
+    when the release is missing, a draft or a pre-release, when an asset is
+    missing, when a digest differs, or when a `.sha256` names another file.
+    The message names the asset. The Linux binary must also print exactly
+    `oxabl <V>` for `--version` (`--expect-version`).
+  - **Upload order.** One `gh release upload` call sends the three platform
+    VSIXs and their checksums. A second call, after it, sends the universal
+    VSIX and its checksum. An updater that looks between the two calls never
+    sees the universal VSIX alone. A test in `xtask` (`jobs.rs`) checks the
+    order.
+  - **Fail closed.** The job needs `release-please`, `binary` and
+    `windows-binary`. In a release of the extension alone, the two binary
+    jobs are skipped and `vsix` still runs. If a binary job fails, or an
+    asset is missing or wrong, the `vsix` job fails or does not run, and the
+    release offers nothing. The workflow also fails when the crate release
+    `oxabl-v<V>` does not exist yet.
+  - **Rerun.** A rerun of `binary` or `windows-binary` for a crate tag does
+    not rebuild any VSIX. After it, run `vsix` again for each extension tag
+    whose `crates/oxabl/Cargo.toml` names that version (a manual run with
+    `tag` set to the extension tag).
+
+  `crates/oxabl/tests/cli_tests/release_vsix_script.rs` tests `release-vsix.sh` against
+  a fake GitHub with a stand-in for `package-vsix.sh`, and
+  `package-vsix.sh --expect-version` with a stand-in for `pnpm`. They need no
+  `vsce`.
 
 ## Self-update
 
@@ -637,7 +674,9 @@ the VSIX is not compared with the tag; the release job checks that the tag
 names the packaged version before it uploads.
 
 If the `vsix` job fails, the release has no assets and no extension offers
-it. Re-run the failed job in the same workflow run. If the job did not run at
+it. This includes a failed or missing binary asset of the crate release that
+the extension pins ("Build and release"). Fix that first, then re-run the
+failed job in the same workflow run. If the job did not run at
 all (Release Please failed after it created the release), run the workflow by
 hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
 job then builds that tag and uploads. A manual run without `tag` uploads

@@ -1707,4 +1707,98 @@ mod tests {
             "a master run is never cancelled"
         );
     }
+
+    /// The `vsix` job of the release workflow builds the platform VSIXs from the released binaries,
+    /// so it must wait for both binary jobs (a skipped one still lets it run, a failed one does
+    /// not), call `release-vsix.sh`, and upload the platform VSIXs before the universal one: an
+    /// updater that looks between the two uploads must never see the universal VSIX alone.
+    #[test]
+    fn the_release_vsix_job_waits_for_the_binaries_and_uploads_the_platform_vsixs_first() {
+        let workflow = workflow("release.yml");
+        let block = job_block(&workflow, "vsix").join("\n");
+
+        let needs = block
+            .lines()
+            .find(|line| line.trim_start().starts_with("needs:"))
+            .expect("the job has needs");
+        for name in ["release-please", "binary", "windows-binary"] {
+            assert!(
+                needs.contains(&format!("{name},")) || needs.contains(&format!("{name}]")),
+                "the vsix job does not wait for {name}"
+            );
+        }
+
+        let condition = block
+            .split("if: >-")
+            .nth(1)
+            .and_then(|rest| rest.split("runs-on:").next())
+            .expect("the job has an if");
+        assert!(
+            condition.contains("!cancelled()"),
+            "a skipped binary job would skip this job without !cancelled()"
+        );
+        for job in ["binary", "windows-binary"] {
+            assert!(
+                condition.contains(&format!("needs.{job}.result != 'failure'")),
+                "a failed {job} must stop the vsix job"
+            );
+        }
+
+        let run_lines: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        assert!(
+            run_lines
+                .iter()
+                .any(|line| line.contains("scripts/release-vsix.sh")),
+            "the job does not call release-vsix.sh"
+        );
+        assert!(
+            !run_lines
+                .iter()
+                .any(|line| line.contains("scripts/package-vsix.sh")),
+            "the job packages by itself: it must use release-vsix.sh, which pins the binary"
+        );
+
+        let uploads: Vec<usize> = block
+            .match_indices("gh release upload")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(
+            uploads.len(),
+            2,
+            "two upload calls: platform, then universal"
+        );
+        let first = &block[uploads[0]..uploads[1]];
+        let second = &block[uploads[1]..];
+        for target in ["linux-x64", "alpine-x64", "win32-x64"] {
+            assert!(
+                first.contains(&format!("-{target}.vsix\"")),
+                "the first upload lacks the {target} VSIX"
+            );
+            assert!(
+                first.contains(&format!("-{target}.vsix.sha256\"")),
+                "the first upload lacks the {target} checksum"
+            );
+            assert!(
+                !second.contains(target),
+                "the second upload holds the {target} VSIX"
+            );
+        }
+        for universal in [
+            "oxabl-vscode-$version.vsix\"",
+            "oxabl-vscode-$version.vsix.sha256\"",
+        ] {
+            assert!(
+                second.contains(universal),
+                "the second upload lacks {universal}"
+            );
+            assert!(
+                !first.contains(universal),
+                "the universal VSIX goes in the second upload, after the platform VSIXs"
+            );
+        }
+    }
 }

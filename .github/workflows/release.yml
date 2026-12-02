@@ -142,15 +142,23 @@ jobs:
 
   vsix:
     name: VS Code extension
-    needs: release-please
+    # The platform VSIXs carry the binary that the crate release published, so
+    # this job waits for the two binary jobs. In a release of the extension
+    # alone they are skipped, and this job still runs; if either failed, it
+    # does not run and the release offers no VSIX at all.
+    needs: [release-please, binary, windows-binary]
     # On workflow_dispatch only for an explicit oxabl_vscode tag, built from
-    # that tag. The extension updates itself from these two assets, so a
-    # release without them is never offered (see clients/vscode/README.md,
-    # "Updates").
+    # that tag. The extension updates itself from these assets, so a release
+    # without them is never offered (see clients/vscode/README.md, "Updates").
     if: >-
-      ${{ (github.event_name == 'push' && needs.release-please.outputs.vscode_released == 'true')
-      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl_vscode-v')) }}
+      ${{ !cancelled()
+      && needs.release-please.result == 'success'
+      && needs.binary.result != 'failure' && needs.binary.result != 'cancelled'
+      && needs.windows-binary.result != 'failure' && needs.windows-binary.result != 'cancelled'
+      && ((github.event_name == 'push' && needs.release-please.outputs.vscode_released == 'true')
+      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl_vscode-v'))) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: clients/vscode
@@ -173,9 +181,27 @@ jobs:
           fi
         env:
           TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
-      - run: bash scripts/package-vsix.sh dist
+      - name: Build the VSIXs
+        run: bash scripts/release-vsix.sh dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The platform VSIXs first: an updater that looks between the two calls
+      # must never see the universal VSIX alone, which it would install.
       - name: Upload to the release
-        run: gh release upload "$TAG" dist/*.vsix dist/*.vsix.sha256 --clobber
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          gh release upload "$TAG" \
+            "dist/oxabl-vscode-$version-linux-x64.vsix" \
+            "dist/oxabl-vscode-$version-linux-x64.vsix.sha256" \
+            "dist/oxabl-vscode-$version-alpine-x64.vsix" \
+            "dist/oxabl-vscode-$version-alpine-x64.vsix.sha256" \
+            "dist/oxabl-vscode-$version-win32-x64.vsix" \
+            "dist/oxabl-vscode-$version-win32-x64.vsix.sha256" \
+            --clobber
+          gh release upload "$TAG" \
+            "dist/oxabl-vscode-$version.vsix" \
+            "dist/oxabl-vscode-$version.vsix.sha256" \
+            --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
