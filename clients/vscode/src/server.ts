@@ -8,12 +8,22 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { managedIsPreferred } from "./binaryModel";
+
 /** Inputs to discovery — everything that would otherwise touch global state. */
 export interface DiscoveryEnv {
   /** The `oxabl.server.path` setting, verbatim (may be undefined/blank). */
   configuredPath?: string;
-  /** The binary inside the extension (`bundledBinaryPath`), tried after the setting. */
+  /** The binary inside the extension (`bundledBinaryPath`), tried after the setting and the managed binary. */
   bundledPath?: string;
+  /** `--version` of the bundled binary, when it could be read. */
+  bundledVersion?: string;
+  /**
+   * The binary that the install record names, with its version when it could be
+   * read. Used only when there is a bundled binary, and only when its version is
+   * not older than the bundled one.
+   */
+  managed?: { path: string; version?: string };
   /** The default install path (`defaultInstallPath`), tried after the bundled binary and before `PATH`. */
   installPath?: string;
   /** Directories from `PATH`, in search order. */
@@ -25,7 +35,23 @@ export interface DiscoveryEnv {
 }
 
 /** Where a binary was found. */
-export type BinarySource = "setting" | "bundled" | "install" | "path";
+export type BinarySource = "setting" | "managed" | "bundled" | "install" | "path";
+
+/** The reason that a log line gives for a source. */
+export function sourceReason(source: BinarySource): string {
+  switch (source) {
+    case "setting":
+      return "setting";
+    case "managed":
+      return "managed install";
+    case "bundled":
+      return "bundled";
+    case "install":
+      return "install path";
+    case "path":
+      return "PATH";
+  }
+}
 
 /** Result of resolving the server binary. */
 export type DiscoveryResult =
@@ -50,13 +76,16 @@ export function splitPath(rawPath: string | undefined, platform: NodeJS.Platform
 
 /**
  * Resolve the `oxabl` binary. Precedence (KTD4, and the bundled binary of a
- * platform-specific VSIX):
+ * platform-specific VSIX, which is a minimum and not a pin):
  *   1. `oxabl.server.path` setting, when set to a non-blank value — trusted
  *      verbatim (highest precedence); a bad path surfaces at spawn time (R8).
- *   2. The binary bundled in the extension, `<extension>/server/oxabl[.exe]`.
- *   3. The default install path (see `defaultInstallPath`).
- *   4. `oxabl` discovered on `PATH`.
- *   5. Nothing found — the caller surfaces an actionable error (R8).
+ *   2. With a bundled binary: the managed binary (the install record's path)
+ *      when its version is at or above the bundled version.
+ *   3. The binary bundled in the extension, `<extension>/server/oxabl[.exe]`.
+ *   4. The default install path (see `defaultInstallPath`).
+ *   5. `oxabl` discovered on `PATH`.
+ *   6. Nothing found — the caller surfaces an actionable error (R8).
+ * Without a bundled binary (the universal VSIX), steps 2 and 3 do not exist.
  */
 export function resolveServerBinary(env: DiscoveryEnv): DiscoveryResult {
   const platform = env.platform ?? process.platform;
@@ -68,6 +97,9 @@ export function resolveServerBinary(env: DiscoveryEnv): DiscoveryResult {
   }
 
   if (env.bundledPath && fileExists(env.bundledPath)) {
+    if (env.managed && managedIsPreferred(env.managed.version, env.bundledVersion) && fileExists(env.managed.path)) {
+      return { kind: "found", command: env.managed.path, source: "managed" };
+    }
     return { kind: "found", command: env.bundledPath, source: "bundled" };
   }
 
@@ -175,16 +207,3 @@ export function prepareBundledBinary(
     ? { ok: true }
     : { ok: false, reason: `the bundled oxabl ${file} is still not executable after chmod` };
 }
-
-/**
- * The bundled binary ships with the extension version, so a Marketplace or
- * VSIX update of the extension replaces it. Nothing else updates it: the
- * extension never installs over it and never offers to.
- */
-export function updatesWithExtension(source: BinarySource): boolean {
-  return source === "bundled";
-}
-
-export const BUNDLED_UPDATE_MESSAGE =
-  "oxabl: the CLI is bundled with the oxabl extension and updates with the extension itself. " +
-  "Update the extension to get a newer CLI.";

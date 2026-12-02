@@ -4,15 +4,15 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
-  BUNDLED_UPDATE_MESSAGE,
   bundledBinaryPath,
   defaultInstallDir,
   defaultInstallPath,
   prepareBundledBinary,
   resolveServerBinary,
   serverCandidateNames,
+  sourceReason,
   splitPath,
-  updatesWithExtension,
+  type DiscoveryEnv,
   type ModeOps,
 } from "./server";
 
@@ -264,13 +264,98 @@ describe("prepareBundledBinary", () => {
   });
 });
 
-describe("updatesWithExtension", () => {
-  it("is true only for the bundled binary, which the extension never updates itself", () => {
-    expect(updatesWithExtension("bundled")).toBe(true);
-    for (const source of ["setting", "install", "path"] as const) {
-      expect(updatesWithExtension(source)).toBe(false);
+describe("the order with a bundled and a managed binary", () => {
+  const bundled = "/ext/server/oxabl";
+  const managed = "/home/u/.local/bin/oxabl";
+  const cargo = "/home/u/.cargo/bin/oxabl";
+  const present = new Set([bundled, managed, cargo]);
+  const resolve = (over: Partial<DiscoveryEnv>) =>
+    resolveServerBinary({
+      bundledPath: bundled,
+      bundledVersion: "8.1.0",
+      managed: { path: managed, version: "8.1.0" },
+      installPath: managed,
+      pathDirs: ["/home/u/.cargo/bin"],
+      fileExists: (p) => present.has(p),
+      platform: "linux",
+      ...over,
+    });
+  const found = (command: string, source: string) => ({ kind: "found", command, source });
+
+  it("takes a managed binary that is newer", () => {
+    expect(resolve({ managed: { path: managed, version: "8.2.0" } })).toEqual(found(managed, "managed"));
+    expect(resolve({ managed: { path: managed, version: "10.0.0" } })).toEqual(found(managed, "managed"));
+  });
+
+  it("takes a managed binary of the same version", () => {
+    expect(resolve({})).toEqual(found(managed, "managed"));
+  });
+
+  it("takes the bundled binary when the managed one is older", () => {
+    expect(resolve({ managed: { path: managed, version: "8.0.9" } })).toEqual(found(bundled, "bundled"));
+    expect(resolve({ managed: { path: managed, version: "7.9.9" } })).toEqual(found(bundled, "bundled"));
+  });
+
+  it("compares the numbers of a version, not its text", () => {
+    expect(resolve({ managed: { path: managed, version: "8.10.0" }, bundledVersion: "8.9.0" })).toMatchObject({
+      source: "managed",
+    });
+    expect(resolve({ managed: { path: managed, version: "8.9.0" }, bundledVersion: "8.10.0" })).toMatchObject({
+      source: "bundled",
+    });
+  });
+
+  it("takes the bundled binary when the version of the managed one cannot be read", () => {
+    expect(resolve({ managed: { path: managed, version: undefined } })).toMatchObject({ source: "bundled" });
+    expect(resolve({ managed: { path: managed, version: "eight" } })).toMatchObject({ source: "bundled" });
+  });
+
+  it("takes the bundled binary when its own version cannot be read", () => {
+    expect(resolve({ bundledVersion: undefined })).toMatchObject({ source: "bundled" });
+  });
+
+  it("takes the bundled binary when there is no managed binary, or it is not on disk", () => {
+    expect(resolve({ managed: undefined })).toMatchObject({ source: "bundled" });
+    const gone = new Set([bundled, cargo]);
+    expect(resolve({ fileExists: (p) => gone.has(p) })).toMatchObject({ source: "bundled" });
+  });
+
+  it("takes the setting before the managed binary", () => {
+    expect(resolve({ configuredPath: "/opt/oxabl", managed: { path: managed, version: "9.0.0" } })).toEqual(
+      found("/opt/oxabl", "setting"),
+    );
+  });
+
+  it("goes on to the install path and PATH when the bundled binary cannot run", () => {
+    expect(resolve({ bundledPath: undefined, bundledVersion: undefined, managed: undefined })).toEqual(
+      found(managed, "install"),
+    );
+    present.delete(managed);
+    try {
+      expect(resolve({ bundledPath: undefined, bundledVersion: undefined, managed: undefined })).toEqual(
+        found(cargo, "path"),
+      );
+    } finally {
+      present.add(managed);
     }
-    expect(BUNDLED_UPDATE_MESSAGE).toContain("updates with the extension");
+  });
+
+  it("ignores a managed binary in an install with no bundled binary: the order stays as it was", () => {
+    const env = { bundledPath: undefined, bundledVersion: undefined, managed: { path: managed, version: "9.0.0" } };
+    expect(resolve({ ...env, installPath: cargo })).toEqual(found(cargo, "install"));
+    expect(resolve({ ...env, installPath: undefined })).toEqual(found(cargo, "path"));
+  });
+});
+
+describe("sourceReason", () => {
+  it("names the reason of each source for the log", () => {
+    expect(["setting", "managed", "bundled", "install", "path"].map((s) => sourceReason(s as never))).toEqual([
+      "setting",
+      "managed install",
+      "bundled",
+      "install path",
+      "PATH",
+    ]);
   });
 });
 

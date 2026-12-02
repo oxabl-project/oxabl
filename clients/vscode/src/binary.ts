@@ -6,23 +6,35 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import { parseUpdateCheck, runCli, supportsSelfUpdate } from "./cli";
+import {
+  DONT_SHOW_AGAIN,
+  KEEP_BUTTON,
+  UPDATE_BUTTON,
+  cliAction,
+  cliUpdateTarget,
+  decideNotices,
+  effectiveMode,
+  type Notice,
+  type NoticeKind,
+} from "./binaryModel";
+import { binaryVersion, parseUpdateCheck, runCli, supportsSelfUpdate } from "./cli";
 import { WSL_DOCS_URL, classifyHost, hostMessage, type HostClass } from "./host";
-import { installCli, findCliRelease, installRecordPath, isManaged } from "./install";
+import { installCli, findCliRelease, installRecordPath, isManaged, managedBinaryPath } from "./install";
 import { apiBaseFrom } from "./net";
 import {
-  BUNDLED_UPDATE_MESSAGE,
   bundledBinaryPath,
   defaultInstallPath,
   prepareBundledBinary,
   resolveServerBinary,
+  sourceReason,
   splitPath,
-  updatesWithExtension,
   type DiscoveryResult,
 } from "./server";
 
 const DONT_ASK_KEY = "oxabl.install.dontAsk";
 const CLI_SKIPPED_KEY = "oxabl.updates.cliSkipped";
+const NOTICES_SHOWN_KEY = "oxabl.binary.noticesShown";
+const NOTICES_MUTED_KEY = "oxabl.binary.noticesMuted";
 const CLI_RELEASE_URL = "https://github.com/oxabl-project/oxabl/releases/tag/oxabl-v";
 const CHECK_TIMEOUT_MS = 60_000;
 const REOPEN_IN_WSL = "remote-wsl.reopenInWSL";
@@ -60,14 +72,52 @@ function usableBundledPath(): string | undefined {
   return undefined;
 }
 
-/** The binary by the setting, then the one bundled in the extension, then the install path, then `PATH`. */
+/** What `CliManager.measure` found: the binaries and their versions. The choice is made from it. */
+interface Measured {
+  bundledPath?: string;
+  bundledVersion?: string;
+  /** The binary of the install record, only measured when there is a bundled binary. */
+  managed?: { path: string; version?: string };
+  /** The first binary of the order without the bundled one, when the record does not name it. */
+  unmanaged?: { path: string; version?: string };
+}
+
+let measured: Measured | undefined;
+
+/**
+ * The binary by the setting, then (with a bundled binary) the managed one when
+ * it is not older, then the bundled one, then the install path, then `PATH`.
+ * It reads what `CliManager.measure` stored. Before the first measurement it
+ * finds nothing, so no binary starts too early.
+ */
 export function resolveBinary(): DiscoveryResult {
+  if (!measured) {
+    return { kind: "not-found" };
+  }
   return resolveServerBinary({
     configuredPath: vscode.workspace.getConfiguration("oxabl").get<string>("server.path"),
-    bundledPath: usableBundledPath(),
+    bundledPath: measured.bundledPath,
+    bundledVersion: measured.bundledVersion,
+    managed: measured.managed,
     installPath: defaultInstallPath(),
     pathDirs: splitPath(process.env.PATH),
   });
+}
+
+/** The first binary that the install path and `PATH` give, when the record does not name it and it is not the bundled one. */
+async function findUnmanaged(bundled: string): Promise<{ path: string; version?: string } | undefined> {
+  const first = resolveServerBinary({ installPath: defaultInstallPath(), pathDirs: splitPath(process.env.PATH) });
+  if (first.kind !== "found") {
+    return undefined;
+  }
+  const same = await fs.promises.realpath(first.command).then(
+    async (a) => a === (await fs.promises.realpath(bundled).catch(() => undefined)),
+    () => false,
+  );
+  if (same || (await isManaged(first.command, installRecordPath()))) {
+    return undefined;
+  }
+  return { path: first.command, version: await binaryVersion(first.command) };
 }
 
 function currentHost(): HostClass {
@@ -77,7 +127,8 @@ function currentHost(): HostClass {
 export class CliManager {
   /**
    * `onChanged` runs after the binary was installed or updated on request, so the
-   * language server and the build pick it up.
+   * language server and the build pick it up. The versions are measured again
+   * first, so the choice follows the new binary.
    */
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -90,6 +141,100 @@ export class CliManager {
         `oxabl: ${reason}. The extension does not start it. Reinstall the extension, or set oxabl.server.path.`,
       );
     };
+  }
+
+  /**
+   * Read the versions of the bundled and the managed binary and store the
+   * choice that `resolveBinary` reads. Runs before the first language client,
+   * and again when the CLI changes or the server restarts. It writes nothing:
+   * the only exception is the executable bit of the bundled binary.
+   */
+  async measure(): Promise<void> {
+    const bundledPath = usableBundledPath();
+    const next: Measured = {};
+    if (bundledPath) {
+      const managedPath = await managedBinaryPath(installRecordPath());
+      const [bundledVersion, managedVersion, unmanaged] = await Promise.all([
+        binaryVersion(bundledPath),
+        managedPath ? binaryVersion(managedPath) : Promise.resolve(undefined),
+        findUnmanaged(bundledPath),
+      ]);
+      next.bundledPath = bundledPath;
+      next.bundledVersion = bundledVersion;
+      next.managed = managedPath ? { path: managedPath, version: managedVersion } : undefined;
+      next.unmanaged = unmanaged;
+      if (bundledVersion === undefined) {
+        this.log.warn(`the bundled oxabl ${bundledPath} did not report a version; the editor uses it anyway`);
+      }
+    }
+    measured = next;
+    const choice = resolveBinary();
+    if (choice.kind !== "found") {
+      this.log.info("oxabl binary: none found");
+      return;
+    }
+    const version =
+      choice.source === "bundled"
+        ? next.bundledVersion
+        : choice.source === "managed"
+          ? next.managed?.version
+          : await binaryVersion(choice.command);
+    this.log.info(`oxabl binary: ${choice.command} (${version ?? "version unknown"}), ${sourceReason(choice.source)}`);
+  }
+
+  /** After an install or an update: measure again, then let the language server and the build pick the choice up. */
+  private async changed(): Promise<void> {
+    await this.measure();
+    await this.onChanged();
+  }
+
+  /**
+   * The notices of a bundled binary (see `decideNotices`). Each kind shows at
+   * most once for each extensions folder, and never after Don't Show Again.
+   * Resolves when the person has answered every notice, so the caller does not await it.
+   */
+  async showNotices(): Promise<void> {
+    const choice = resolveBinary();
+    const dir = path.dirname(this.context.extensionUri.fsPath);
+    const shownByDir = this.context.globalState.get<Record<string, NoticeKind[]>>(NOTICES_SHOWN_KEY) ?? {};
+    const configuration = vscode.workspace.getConfiguration();
+    const notices = decideNotices({
+      bundledInUse: choice.kind === "found" && choice.source === "bundled",
+      bundledVersion: measured?.bundledVersion,
+      managed: measured?.managed,
+      unmanaged: measured?.unmanaged,
+      mode: effectiveMode(configuration.get<string>("oxabl.updates"), configuration.get<unknown>("extensions.autoUpdate")),
+      declinedCli: this.context.globalState.get<boolean>(DONT_ASK_KEY) === true,
+      shown: new Set(shownByDir[dir] ?? []),
+      muted: new Set(this.context.globalState.get<NoticeKind[]>(NOTICES_MUTED_KEY) ?? []),
+    });
+    const answers: Promise<void>[] = [];
+    for (const notice of notices) {
+      const latest = this.context.globalState.get<Record<string, NoticeKind[]>>(NOTICES_SHOWN_KEY) ?? {};
+      await this.context.globalState.update(NOTICES_SHOWN_KEY, { ...latest, [dir]: [...(latest[dir] ?? []), notice.kind] });
+      answers.push(this.showNotice(notice));
+    }
+    await Promise.all(answers);
+  }
+
+  private async showNotice(notice: Notice): Promise<void> {
+    this.log.info(`notice: ${notice.kind}`);
+    const choice = await vscode.window.showInformationMessage(notice.text, ...notice.buttons);
+    if (choice === undefined || choice === KEEP_BUTTON) {
+      return;
+    }
+    if (choice === DONT_SHOW_AGAIN) {
+      const muted = this.context.globalState.get<NoticeKind[]>(NOTICES_MUTED_KEY) ?? [];
+      await this.context.globalState.update(NOTICES_MUTED_KEY, [...muted, notice.kind]);
+    } else if (choice === UPDATE_BUTTON) {
+      const managed = measured?.managed?.path;
+      if (managed) {
+        await this.updateManaged(managed, true);
+      }
+    } else if (notice.kind === "unmanaged") {
+      // The button opens the setting; the person writes it.
+      await vscode.commands.executeCommand("workbench.action.openSettings", "oxabl.server.path");
+    }
   }
 
   /**
@@ -134,20 +279,17 @@ export class CliManager {
 
   /** The command `oxabl: Install or Update the CLI`. */
   async installOrUpdate(): Promise<void> {
-    const found = resolveBinary();
-    if (found.kind === "found") {
-      if (updatesWithExtension(found.source)) {
-        void vscode.window.showInformationMessage(BUNDLED_UPDATE_MESSAGE);
-        return;
-      }
-      if (await isManaged(found.command, installRecordPath())) {
-        await this.updateManaged(found.command, true);
-      } else {
-        void vscode.window.showInformationMessage(
-          `oxabl: ${found.command} was not installed by the oxabl installer, so the extension does not update it. ` +
-            "Update it the way you installed it (for example `cargo install oxabl`).",
-        );
-      }
+    const installPath = defaultInstallPath();
+    const action = cliAction({ ...(await this.updateInput()), installPath, installPathExists: fs.existsSync(installPath) });
+    if (action.kind === "update") {
+      await this.updateManaged(action.path, true);
+      return;
+    }
+    if (action.kind === "refuse") {
+      void vscode.window.showInformationMessage(
+        `oxabl: ${action.path} was not installed by the oxabl installer, so the extension does not update it. ` +
+          "Update it the way you installed it (for example `cargo install oxabl`).",
+      );
       return;
     }
     const host = currentHost();
@@ -156,6 +298,24 @@ export class CliManager {
       return;
     }
     await this.install();
+  }
+
+  /** What the update and install commands need to know: whether there is a bundled binary, the record's binary and the resolved one. */
+  private async updateInput(): Promise<{
+    bundled: boolean;
+    managedPath?: string;
+    resolved?: { command: string; managed: boolean };
+  }> {
+    const found = resolveBinary();
+    const bundled = measured?.bundledPath !== undefined;
+    return {
+      bundled,
+      managedPath: bundled ? await managedBinaryPath(installRecordPath()) : undefined,
+      resolved:
+        found.kind === "found"
+          ? { command: found.command, managed: await isManaged(found.command, installRecordPath()) }
+          : undefined,
+    };
   }
 
   /**
@@ -187,7 +347,7 @@ export class CliManager {
       this.log.info(`installed oxabl ${release.version} to ${target}`);
       if (announce) {
         void vscode.window.showInformationMessage(`oxabl ${release.version} is installed in ${path.dirname(target)}.`);
-        await this.onChanged();
+        await this.changed();
       }
       return true;
     } catch (err) {
@@ -199,28 +359,17 @@ export class CliManager {
   }
 
   /**
-   * The CLI half of the extension's update check. Only a managed binary is
-   * asked (`oxabl self-update --check --json`); `auto` installs a newer release
+   * The CLI half of the extension's update check. Only the managed binary (the
+   * one that the install record names) is asked, also when the editor runs a
+   * bundled binary (`oxabl self-update --check --json`); `auto` installs a newer release
    * and says so in the status bar, any other mode asks first. A manual check
    * also reports "up to date". Throws when the check gives no answer, so
    * nothing is installed on a guess.
    */
   async checkForUpdate(mode: "auto" | "notify" | "off", manual: boolean): Promise<void> {
-    const found = resolveBinary();
-    if (found.kind !== "found") {
-      this.log.info("CLI update check: no oxabl binary");
-      return;
-    }
-    const binary = found.command;
-    if (updatesWithExtension(found.source)) {
-      this.log.info(`CLI update check: ${binary} is bundled with the extension and updates with it`);
-      if (manual) {
-        void vscode.window.showInformationMessage(BUNDLED_UPDATE_MESSAGE);
-      }
-      return;
-    }
-    if (!(await isManaged(binary, installRecordPath()))) {
-      this.log.info(`CLI update check: ${binary} is not managed by an oxabl installer; the extension does not update it`);
+    const binary = cliUpdateTarget(await this.updateInput());
+    if (!binary) {
+      this.log.info("CLI update check: no oxabl binary that an oxabl installer manages; the extension does not update another");
       return;
     }
     if (!manual && process.env.OXABL_NO_SELF_UPDATE) {
@@ -251,7 +400,7 @@ export class CliManager {
       this.log.info(`CLI update check: install v${check.latest}`);
       await this.runSelfUpdate(binary);
       vscode.window.setStatusBarMessage(`$(check) oxabl CLI updated to v${check.latest}`, 30_000);
-      await this.onChanged();
+      await this.changed();
       return;
     }
     this.log.info(`CLI update check: offer v${check.latest}`);
@@ -297,7 +446,7 @@ export class CliManager {
           const line = await this.runSelfUpdate(binary);
           if (announce) {
             void vscode.window.showInformationMessage(line);
-            await this.onChanged();
+            await this.changed();
           }
           return true;
         } catch (err) {

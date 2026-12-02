@@ -130,6 +130,20 @@ export async function isManaged(binary: string, recordPath: string): Promise<boo
   }
 }
 
+/** The binary that the record names, when the record is valid and the file exists. Nothing is written. */
+export async function managedBinaryPath(recordPath: string): Promise<string | undefined> {
+  const record = await readInstallRecord(recordPath);
+  if (!record) {
+    return undefined;
+  }
+  try {
+    await fs.promises.realpath(record.path);
+    return record.path;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface InstallTarget {
   /** The binary to write, e.g. `~/.local/bin/oxabl`. */
   path: string;

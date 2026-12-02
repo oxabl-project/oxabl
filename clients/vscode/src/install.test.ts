@@ -14,6 +14,7 @@ import {
   findCliRelease,
   installCli,
   installRecordPath,
+  managedBinaryPath,
   replaceBinary,
   type CliRelease,
 } from "./install";
@@ -77,6 +78,44 @@ describe("installRecordPath", () => {
   it("takes HOME, then USERPROFILE, for the home directory", () => {
     expect(installRecordPath({ HOME: "/h", USERPROFILE: "/p" }, undefined, "linux")).toBe("/h/.local/share/oxabl/install.json");
     expect(installRecordPath({ USERPROFILE: "C:\\p" }, undefined, "win32")).toBe("C:\\p\\.local\\share\\oxabl\\install.json");
+  });
+});
+
+describe("managedBinaryPath", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-managed-"));
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const record = (body: unknown) => {
+    const file = path.join(dir, "install.json");
+    fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+    return file;
+  };
+
+  it("is the path that the record names, when the file exists", async () => {
+    const binary = path.join(dir, "oxabl");
+    fs.writeFileSync(binary, "");
+    expect(await managedBinaryPath(record({ format: 1, installer: "vscode", path: binary, version: "1.0.0" }))).toBe(binary);
+  });
+
+  it("is nothing when the file is gone, the record is absent, malformed or names a relative path", async () => {
+    expect(await managedBinaryPath(record({ format: 1, installer: "vscode", path: path.join(dir, "gone"), version: "1.0.0" }))).toBeUndefined();
+    expect(await managedBinaryPath(path.join(dir, "absent.json"))).toBeUndefined();
+    expect(await managedBinaryPath(record("not json"))).toBeUndefined();
+    expect(await managedBinaryPath(record({ format: 1, installer: "vscode", path: "oxabl", version: "1.0.0" }))).toBeUndefined();
+  });
+
+  it("writes nothing", async () => {
+    const binary = path.join(dir, "oxabl");
+    fs.writeFileSync(binary, "x");
+    const file = record({ format: 1, installer: "vscode", path: binary, version: "1.0.0" });
+    const before = fs.readdirSync(dir).sort();
+    await managedBinaryPath(file);
+    expect(fs.readdirSync(dir).sort()).toEqual(before);
+    expect(fs.readFileSync(binary, "utf8")).toBe("x");
   });
 });
 
