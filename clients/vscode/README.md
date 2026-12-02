@@ -738,6 +738,13 @@ container the PROPATH (`-e PROPATH={propath}`), because the variables of the
 process do not reach it. The debugger ends an AVM in a container with `kill
 -KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
 
+When `[build.workers].command` is `docker exec` or `podman exec`, a launch without `launch.json`
+cannot work: the AVM in the container cannot read the wrapper that the debugger writes in the
+temporary directory of this machine. The debugger refuses it before it starts, and asks for a
+`launch.json` configuration with `wrapperPath`, `wrapperAvmPath`, `host` and `port`, starting from
+the "Debug in a container" example below (Add Configuration gives the "oxabl: Launch in a container"
+snippet).
+
 A breakpoint can have a condition, a hit count and a log message (right-click the
 red circle, **Edit Breakpoint**). A condition compares variables, parameters,
 fields of the current record and array items with literals, with `AND`, `OR` and

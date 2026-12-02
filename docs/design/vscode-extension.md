@@ -758,6 +758,15 @@ configuration adds no map, so a project whose AVM runs in a container (the paths
 `[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
 root that `oxabl run` reports, is not done.
 
+**A derived container command.** A command from `oxabl.toml` that is `docker exec` or `podman exec`
+has no `wrapperPath`: the adapter would write the wrapper in a temporary directory of this machine,
+which the AVM in the container cannot read, and it would connect to `127.0.0.1`, which a container on
+a bridge network does not serve. `derivedContainerProblem` refuses such a launch in `derive()`, after
+the fields of `launch.json` are merged and before the approval question. The message names
+`wrapperPath`, `wrapperAvmPath`, `host` and `port`, and the "Debug in a container" configuration
+(the snippet **oxabl: Launch in a container**). A `wrapperPath` in `launch.json` beside the derived
+command is the answer, and a `command` of `launch.json` is not refused.
+
 **Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
 configuration provider and the adapter factory refuse, so a session that came by another way (a
 `launch.json` that VS Code runs itself) starts no adapter and no AVM. VS Code asks its own
