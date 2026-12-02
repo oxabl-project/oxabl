@@ -108,6 +108,7 @@ mod outline;
 mod outline_includes;
 #[cfg(test)]
 mod parity;
+mod pf;
 pub mod position;
 mod references;
 mod rename;
@@ -167,8 +168,9 @@ pub use position::{
     Position, ResolvedSpan, resolve_diagnostic, resolve_file_span, resolve_offset, resolve_offsets,
 };
 pub use reverse::{
-    AnalysedPart, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId, ReverseGraph,
-    Subject, Unanalysed, UnnameableEdge, UnresolvedRow, dependency_section,
+    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId,
+    MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed, UnnameableEdge, UnresolvedRow,
+    dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
 pub use unit::{ExpandedUnit, LazyRawUnit, RawUnit, lex_parse_counts};

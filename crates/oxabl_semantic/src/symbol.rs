@@ -618,6 +618,21 @@ struct SymbolSideMaps {
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
+    /// Declared class type names (`AS <name>`, `VAR <name>`, `RETURNS <name>`,
+    /// `METHOD ... <name>`, `CATCH ... AS <name>`, generic type arguments) that
+    /// resolved to no class. Empty on clean files.
+    unresolved_types: Vec<UnresolvedTypeRef>,
+}
+
+/// A class type name in a declaration that resolved to no class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedTypeRef {
+    /// The class name as written in the source.
+    pub name: String,
+    /// Byte span of the type name in the expanded text.
+    pub span: oxabl_ast::Span,
+    /// Why the name did not resolve.
+    pub reason: crate::UnresolvedReason,
 }
 
 /// Where the file names something, and the files behind synthesized symbols.
@@ -1303,6 +1318,43 @@ impl SymbolTable {
     /// The record `temp_table`'s `LIKE` clause copies, when it names one.
     pub fn temp_table_like(&self, temp_table: SymbolId) -> Option<RecordSource> {
         self.records.as_deref()?.like.get(&temp_table).copied()
+    }
+
+    /// Record a declared class type that resolved to no class.
+    pub(crate) fn record_unresolved_type(&mut self, entry: UnresolvedTypeRef) {
+        assert!(!entry.name.is_empty());
+        assert!(entry.span.start < entry.span.end);
+        let side = self.side_mut();
+        // The names of a `VAR` list each find the one type.
+        if side
+            .unresolved_types
+            .iter()
+            .all(|seen| seen.span != entry.span)
+        {
+            side.unresolved_types.push(entry);
+        }
+    }
+
+    /// Declared class type names that resolved to no class, in walk order.
+    pub fn unresolved_types(&self) -> &[UnresolvedTypeRef] {
+        self.side
+            .as_deref()
+            .map_or(&[], |side| side.unresolved_types.as_slice())
+    }
+
+    /// Soften unqualified misses in an include fragment opened alone, whose
+    /// includer may supply a `USING`.
+    pub(crate) fn soften_fragment_type_misses(&mut self) {
+        let Some(side) = self.side.as_deref_mut() else {
+            return;
+        };
+        for entry in &mut side.unresolved_types {
+            if entry.reason == crate::UnresolvedReason::AbsentFromWorkspace
+                && !entry.name.contains('.')
+            {
+                entry.reason = crate::UnresolvedReason::External;
+            }
+        }
     }
 }
 

@@ -223,7 +223,7 @@ impl Engine<'_, '_, '_, '_> {
             Some(catalog) => {
                 let entries = request
                     .config
-                    .include_paths_for(Some(request.path), request.text);
+                    .class_listing_paths_for(Some(request.path), request.text);
                 catalog.classes(&entries)
             }
             None => ListedClasses::default(),

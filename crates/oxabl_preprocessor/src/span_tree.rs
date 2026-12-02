@@ -68,6 +68,10 @@ pub struct UnresolvedInclude {
     /// the text after it. Whether the file exists says nothing about what the
     /// reference would have included.
     pub unterminated: bool,
+    /// The include name held a `{&name}` or `{N}` reference whose value was
+    /// undefined, absent or uncertain, so `name` keeps the written form and
+    /// what file it would resolve to cannot be known.
+    pub computed: bool,
 }
 
 /// An include reference that resolved to a file, with the name it was written

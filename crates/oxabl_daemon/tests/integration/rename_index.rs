@@ -98,6 +98,7 @@ fn a_rename_refuses_while_the_index_is_out_of_date_and_goes_through_when_it_is_c
         refused.expect("no rename was refused in 60 s over an index that each write dates");
     assert!(
         refused
+            .reasons
             .iter()
             .any(|reason| reason.contains("not ready or is out of date")),
         "{refused:?}"

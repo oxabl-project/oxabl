@@ -42,8 +42,27 @@ pub struct Ask<'a> {
     pub new_name: Option<&'a str>,
 }
 
+/// Why a rename was refused: the concise reasons shown to the user, and the
+/// full list of workspace files that blocked the rename (each as `path: reason`),
+/// for logging when the concise reason only names the first few.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RenameRefusal {
+    pub reasons: Vec<String>,
+    pub blocking_files: Vec<String>,
+}
+
+impl RenameRefusal {
+    /// A refusal with no workspace-file blocker list.
+    pub fn only(reasons: Vec<String>) -> Self {
+        RenameRefusal {
+            reasons,
+            blocking_files: Vec::new(),
+        }
+    }
+}
+
 /// The result of a rename request: the edits, or every reason for a refusal.
-pub type Outcome = Result<RenameEdits, Vec<String>>;
+pub type Outcome = Result<RenameEdits, RenameRefusal>;
 
 /// The edits that rename the name at byte `offset` of `file` to `new_name`, in
 /// the unit `root` of the workspace at `session_root`. With no new name the
@@ -62,7 +81,7 @@ pub fn rename_at(
 ) -> Result<Outcome, ReferenceError> {
     let new_name = ask.new_name;
     if let Some(Err(reason)) = new_name.map(check_new_name) {
-        return Ok(Err(vec![reason]));
+        return Ok(Err(RenameRefusal::only(vec![reason])));
     }
     let query = ReferenceQuery::Rename {
         file: ask.file.to_path_buf(),
@@ -86,7 +105,7 @@ pub fn rename_at(
                     absorb(&mut answer, other);
                 }
             }
-            Err(reasons) => return Ok(Err(reasons)),
+            Err(reasons) => return Ok(Err(RenameRefusal::only(reasons))),
         }
     }
     Ok(judge(&answer))
@@ -154,6 +173,7 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
     into.hidden.extend(other.hidden);
     into.elsewhere.extend(other.elsewhere);
     into.bound_here.extend(other.bound_here);
+    into.blocking_files.extend(other.blocking_files);
     for (path, text) in other.texts {
         into.texts.entry(path).or_insert(text);
     }
@@ -162,12 +182,12 @@ fn absorb(into: &mut ReferenceAnswer, other: ReferenceAnswer) {
 /// Turn an answer into edits, or into the reasons it cannot be.
 fn judge(answer: &ReferenceAnswer) -> Outcome {
     if let Some(reason) = &answer.refusal {
-        return Err(vec![reason.clone()]);
+        return Err(RenameRefusal::only(vec![reason.clone()]));
     }
     if !answer.resolved {
-        return Err(vec![
+        return Err(RenameRefusal::only(vec![
             "oxabl finds no declaration of the name at the cursor".to_string(),
-        ]);
+        ]));
     }
     let mut reasons: Vec<String> = Vec::new();
     if answer.volatile {
@@ -213,12 +233,7 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
     let mut seen = std::collections::HashSet::new();
     reasons.retain(|reason| seen.insert(reason.clone()));
     if !reasons.is_empty() {
-        if reasons.len() > MAX_REASONS {
-            let more = reasons.len() - MAX_REASONS;
-            reasons.truncate(MAX_REASONS);
-            reasons.push(format!("and {more} more reason(s)"));
-        }
-        return Err(reasons);
+        return Err(refusal_of(answer, reasons));
     }
     let texts = files
         .keys()
@@ -229,6 +244,27 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         texts,
         old_name: answer.name.clone(),
     })
+}
+
+/// The refusal for `reasons`: at most [`MAX_REASONS`] of them, and each
+/// blocking workspace file once.
+fn refusal_of(answer: &ReferenceAnswer, mut reasons: Vec<String>) -> RenameRefusal {
+    if reasons.len() > MAX_REASONS {
+        let more = reasons.len() - MAX_REASONS;
+        reasons.truncate(MAX_REASONS);
+        reasons.push(format!("and {more} more reason(s)"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let blocking_files = answer
+        .blocking_files
+        .iter()
+        .filter(|entry| seen.insert(*entry))
+        .cloned()
+        .collect();
+    RenameRefusal {
+        reasons,
+        blocking_files,
+    }
 }
 
 /// A place that the edit changes and that a unit binds to another declaration,

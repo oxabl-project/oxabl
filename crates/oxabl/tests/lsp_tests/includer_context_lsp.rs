@@ -312,3 +312,94 @@ fn a_later_selection_wins_over_an_earlier_one() {
         unused(d, "spare-v")
     });
 }
+
+#[test]
+fn parse_recovered_and_unmodelled_files_leave_contexts_complete() {
+    let dir = tree(CONFIG);
+    std::fs::write(dir.path().join("broken.p"), "DO:\n  MESSAGE \"x\".\n").unwrap();
+    std::fs::write(
+        dir.path().join("unmod.p"),
+        "UNDERLINE orders.nothere:two().\n",
+    )
+    .unwrap();
+    let mut session = Session::start(dir.path());
+    let shared = dir.path().join("shared.i");
+    session.open(&shared, SHARED);
+
+    let answer = contexts(&mut session, &shared);
+    assert_eq!(answer["complete"], json!(true), "{answer}");
+    assert_eq!(answer["reason"], Value::Null, "{answer}");
+    drop(session);
+
+    // An unresolved include can hide an includer, whatever its name, and the
+    // reason names the file.
+    std::fs::write(dir.path().join("dyn.p"), "{{&name}.i}\n").unwrap();
+    std::fs::write(dir.path().join("other.p"), "{nowhere.i}\n").unwrap();
+    let mut session = Session::start(dir.path());
+    session.open(&shared, SHARED);
+    let answer = contexts(&mut session, &shared);
+    assert_eq!(answer["complete"], json!(false), "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap()
+            .contains("dyn.p: include `{&name}.i` did not resolve")
+            && answer["reason"]
+                .as_str()
+                .unwrap()
+                .contains("other.p: include `nowhere.i` did not resolve"),
+        "{answer}"
+    );
+}
+
+/// A tree whose include `decl.i` names a class that no listed class declares,
+/// and whose `root.p` expands it. The include path `lib` holds three classes.
+fn unknown_type_tree(lib: &str) -> tempfile::TempDir {
+    let config = format!(
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\", \"{lib}\"]\n"
+    );
+    let dir = tree(&config);
+    std::fs::write(
+        dir.path().join("decl.i"),
+        "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("root.p"), "{decl.i}\n").unwrap();
+    std::fs::create_dir_all(dir.path().join(lib)).unwrap();
+    for name in ["A", "B", "C"] {
+        std::fs::write(
+            dir.path().join(lib).join(format!("{name}.cls")),
+            format!("CLASS {name}:\nEND CLASS.\n"),
+        )
+        .unwrap();
+    }
+    dir
+}
+
+fn is_unknown_class(diagnostics: &[Value]) -> bool {
+    diagnostics.iter().any(|d| d["code"] == json!("LINT0001"))
+}
+
+// The findings of an include in the context of a root that need a whole class
+// listing stay only when the session's listing is whole.
+#[test]
+fn a_selected_root_reports_an_unknown_class_type_only_for_a_whole_class_listing() {
+    let whole = unknown_type_tree("lib");
+    let mut session = Session::start(whole.path());
+    let decl = whole.path().join("decl.i");
+    session.open(&decl, &std::fs::read_to_string(&decl).unwrap());
+    diagnostics_where(&session, &decl, |_| true);
+    select(&mut session, &decl, Some(&whole.path().join("root.p")));
+    diagnostics_where(&session, &decl, is_unknown_class);
+
+    let cut = unknown_type_tree("OXABL-TEST-BOUND:daemon.class-listing-files@1");
+    let mut session = Session::start(cut.path());
+    let decl = cut.path().join("decl.i");
+    session.open(&decl, &std::fs::read_to_string(&decl).unwrap());
+    diagnostics_where(&session, &decl, |_| true);
+    select(&mut session, &decl, Some(&cut.path().join("root.p")));
+    // The context analysis publishes; it must not hold the finding.
+    let published = diagnostics_where(&session, &decl, |_| true);
+    assert!(!is_unknown_class(&published), "{published:#?}");
+    assert_no_publish(&session, &decl, Duration::from_secs(2), is_unknown_class);
+}

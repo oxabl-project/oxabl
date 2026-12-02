@@ -201,7 +201,7 @@ pub fn descriptors() -> Value {
 
 /// What a rename from the command line asks and gets: the edits, or every reason
 /// the rename is refused, with the root of the workspace the paths are under.
-pub type RenameResult = Result<crate::rename::RenameEdits, Vec<String>>;
+pub type RenameResult = Result<crate::rename::RenameEdits, crate::rename::RenameRefusal>;
 
 /// Rename the name at `line` and `column` (counted from 1) of `path` to
 /// `new_name`, with no editor attached: the session reads the disk. `path` is
@@ -235,7 +235,9 @@ pub fn rename_place(
             Ok(outcome) => Some(Ok(outcome)),
             Err(crate::references::ReferenceError::Modified) => None,
             Err(crate::references::ReferenceError::Failed(reason)) => Some(Err(reason)),
-            Err(crate::references::ReferenceError::Refused(reason)) => Some(Ok(Err(vec![reason]))),
+            Err(crate::references::ReferenceError::Refused(reason)) => {
+                Some(Ok(Err(crate::rename::RenameRefusal::only(vec![reason]))))
+            }
             Err(crate::references::ReferenceError::Cancelled) => {
                 Some(Err("the rename was cancelled".to_string()))
             }

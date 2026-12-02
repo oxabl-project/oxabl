@@ -110,6 +110,9 @@ pub struct ReferenceAnswer {
     pub elsewhere: Vec<oxabl_pipeline::OtherBinding>,
     /// For a rename: the places that each unit binds to the referent.
     pub bound_here: Vec<oxabl_pipeline::OtherBinding>,
+    /// Workspace files that can hide a dependency edge of this search, in full,
+    /// formatted as `<path>: <reason>` for logging.
+    pub blocking_files: Vec<String>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -287,6 +290,7 @@ pub fn answer_batch(
                     volatile: false,
                     pass: None,
                     count_reasons: Vec::new(),
+                    blocking_files: Vec::new(),
                 });
             }
         }
@@ -324,10 +328,16 @@ pub fn answer_batch(
                     search
                         .gaps
                         .extend(graph.gaps.iter().cloned().map(Gap::of_referent));
-                    let found = search.referent.search(&graph.graph, root, MAX_UNITS);
+                    let found = search.referent.search_in(
+                        &graph.graph,
+                        root,
+                        Some(session_root),
+                        MAX_UNITS,
+                    );
                     search.gaps.extend(found.gaps);
                     search.count_reasons = found.counts;
                     search.hidden = found.hidden;
+                    search.blocking_files = found.blocking_files;
                     if let Some(rename) = &search.rename {
                         search
                             .hidden
@@ -556,6 +566,7 @@ struct Pending {
     volatile: bool,
     pass: Option<Pass>,
     count_reasons: Vec<String>,
+    blocking_files: Vec<String>,
 }
 
 impl Pending {
@@ -652,6 +663,7 @@ impl Pending {
         answer.name = referent.name.clone();
         answer.rename_kind = self.rename.as_ref().map(|rename| rename.subject.kind);
         answer.declarations = referent.declarations();
+        answer.blocking_files = std::mem::take(&mut self.blocking_files);
         answer
     }
 }

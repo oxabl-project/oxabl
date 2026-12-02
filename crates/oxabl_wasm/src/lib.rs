@@ -252,8 +252,11 @@ fn analyze_over(
     // nonetheless reachable natively, where this crate's unit tests live, and it
     // reports as an empty diagnostic set: the wire shape deliberately gains no
     // `error` field for something the browser can never observe.
+    // The file system is the whole project: a class that no file in it holds is
+    // missing, so the findings that need a whole class listing stay.
     let result = LintPipeline::new(config, fs)
         .with_preprocess(false)
+        .with_deferred_class_listing()
         .run(source);
 
     let source_map = SourceMap::new(source);

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::diagnostics::context_to_lsp_diagnostics;
+use crate::listing_gate::{Pending, Session, gate_context};
 use crate::{Server, path_to_uri, uri_to_path};
 
 pub(crate) const LIST_METHOD: &str = "oxabl/includerContexts";
@@ -105,6 +106,8 @@ pub(crate) struct ContextResult {
     outcome: Option<ContextDiagnostics>,
     panicked: bool,
     config_generation: u64,
+    /// The class listing that the analysis waited for and did not get.
+    listing: Option<Pending>,
 }
 
 /// The path of an open include file, or why the request does not apply to it.
@@ -270,26 +273,42 @@ impl Server<'_> {
         let Some(include) = uri_to_path(&uri) else {
             return;
         };
-        let Some((snapshot, schema, overlay, config_generation)) = self.host.with(|sessions| {
-            let session = sessions.get(&self.session_root)?;
-            Some((
-                session.database().clone(),
-                session.schema_handle(),
-                session.buffer_overlay(),
-                session.config_generation(),
-            ))
-        }) else {
+        let Some((snapshot, schema, overlay, config_generation, bases, watched)) =
+            self.host.with(|sessions| {
+                let session = sessions.get(&self.session_root)?;
+                Some((
+                    session.database().clone(),
+                    session.schema_handle(),
+                    session.buffer_overlay(),
+                    session.config_generation(),
+                    session.completion_bases(),
+                    session
+                        .files_watched()
+                        .then(|| session.root().to_path_buf()),
+                ))
+            })
+        else {
             return;
         };
         let events = self.context_events.clone();
-        oxabl_common::stack::builder()
+        let started = oxabl_common::stack::builder()
             .name("oxabl-context-analysis".to_string())
             .spawn(move || {
+                // The gate drops the snapshot before it waits for the listing.
                 let computed = oxabl_common::catch_panic(|| {
-                    compute_context_diagnostics(&snapshot, schema, &root, &include, overlay)
+                    let mut outcome =
+                        compute_context_diagnostics(&snapshot, schema, &root, &include, overlay);
+                    let gate = outcome.as_mut().map(|found| {
+                        let session = Session {
+                            bases: &bases,
+                            watched: watched.as_deref(),
+                        };
+                        gate_context(found, snapshot, &root, &session)
+                    });
+                    (outcome, gate)
                 });
-                let (outcome, panicked) = match computed {
-                    Ok(outcome) => (outcome, false),
+                let (outcome, gate, panicked) = match computed {
+                    Ok((outcome, gate)) => (outcome, gate, false),
                     Err(panic) => {
                         use std::io::Write as _;
                         let _ = writeln!(
@@ -297,19 +316,28 @@ impl Server<'_> {
                             "oxabl: context analysis panicked for {}: {panic}",
                             include.display()
                         );
-                        (None, true)
+                        (None, None, true)
                     }
                 };
-                let _ = events.send(ContextEvent::Computed(ContextResult {
-                    uri,
-                    version,
-                    root,
-                    outcome,
-                    panicked,
-                    config_generation,
-                }));
-            })
-            .expect("failed to spawn a context analysis thread");
+                // A send to a server that has gone fails, and nothing is left to do.
+                events
+                    .send(ContextEvent::Computed(ContextResult {
+                        uri,
+                        version,
+                        root,
+                        outcome,
+                        panicked,
+                        config_generation,
+                        listing: gate.and_then(|gate| gate.pending(&bases)),
+                    }))
+                    .ok();
+            });
+        if let Err(error) = started {
+            // The include has no answer until its next edit.
+            oxabl_daemon::stderr::log(&format!(
+                "oxabl lsp: cannot start a context analysis: {error}"
+            ));
+        }
     }
 
     fn handle_context_result(&mut self, res: ContextResult) {
@@ -337,6 +365,8 @@ impl Server<'_> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
+                self.listing_waits.set(&res.uri, res.listing);
+                self.analyse_again_for_listings();
                 let Some(outcome) = res.outcome else {
                     return;
                 };

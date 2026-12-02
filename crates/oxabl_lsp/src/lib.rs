@@ -56,6 +56,7 @@ mod hierarchy;
 mod inactive_regions;
 mod includer_context;
 mod inlay_hint;
+mod listing_gate;
 mod navigation;
 mod outline_includes;
 pub mod position;
@@ -1547,6 +1548,8 @@ struct Server<'c> {
     syntax: editor_syntax::SyntaxCache,
     /// Per-URI debounce timers (R13).
     debouncer: crate::debounce::Debouncer,
+    /// The analyses that wait for a class listing (see [`listing_gate`]).
+    listing_waits: listing_gate::Waits,
     /// The selected compilation context of each open include.
     contexts: includer_context::Contexts,
     /// The highlight requests of each open document, so one runs at a time.
@@ -1604,6 +1607,8 @@ struct ComputeResult {
     /// replaced, and publishing it would show one round of diagnostics under the
     /// old severities.
     config_generation: u64,
+    /// The class listing that the analysis waited for and did not get.
+    listing: Option<listing_gate::Pending>,
 }
 
 /// The id of the registration of the file watchers.
@@ -1669,6 +1674,7 @@ impl<'c> Server<'c> {
             tool_calls: tools::Calls::new(),
             syntax: editor_syntax::SyntaxCache::default(),
             debouncer: crate::debounce::Debouncer::new(debounce_window),
+            listing_waits: listing_gate::Waits::new(),
             contexts: includer_context::Contexts::default(),
             highlight_turns: navigation::HighlightTurns::default(),
             context_events,
@@ -1704,6 +1710,7 @@ impl<'c> Server<'c> {
 
         let (lens_tx, lens_rx) = crossbeam_channel::unbounded();
         let context_rx = self.context_results.clone();
+        let listing_rx = self.listing_waits.ticked();
         let mut shutdown_received = false;
         loop {
             // Size the timeout to the nearest pending debounce deadline.
@@ -1871,6 +1878,11 @@ impl<'c> Server<'c> {
                         self.handle_result(res);
                     }
                 }
+                recv(listing_rx) -> tick => {
+                    if tick.is_ok() {
+                        self.analyse_again_for_listings();
+                    }
+                }
                 recv(timer) -> _ => {
                     self.fire_due_debounces(&result_tx);
                     self.fire_lens_refresh();
@@ -1905,37 +1917,10 @@ impl<'c> Server<'c> {
                 self.spawn_context_analysis(uri, version, root);
                 continue;
             }
-            let Some((buffer, snapshot, schema, config_generation)) = self.host.with(|sessions| {
-                let session = sessions.get(&self.session_root)?;
-                Some((
-                    session.buffer(uri.as_str())?,
-                    session.database().clone(),
-                    session.schema_handle(),
-                    session.config_generation(),
-                ))
-            }) else {
+            let Some(inputs) = self.analysis_inputs(&uri) else {
                 continue;
             };
-            let tx = result_tx.clone();
-            oxabl_common::stack::builder()
-                .spawn(move || {
-                    // The guard is inside `analyze_guarded`, so the send below is
-                    // reached on every path — a panic must not leave this buffer
-                    // waiting forever on a result that never arrives (R8).
-                    let analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
-                    let _ = tx.send(ComputeResult {
-                        uri,
-                        version,
-                        diagnostics: analysis.diagnostics,
-                        dependencies: analysis.dependencies,
-                        inactive_regions: analysis.inactive_regions.map(|regions| {
-                            regions.iter().map(|span| (span.start, span.end)).collect()
-                        }),
-                        panicked: analysis.panicked,
-                        config_generation,
-                    });
-                })
-                .expect("failed to spawn an analysis thread");
+            spawn_analysis(result_tx.clone(), uri, version, inputs);
         }
         // The hints of an include read in a root change with the root: ask
         // the client again once the edits settle, not on every keystroke.
@@ -1947,6 +1932,37 @@ impl<'c> Server<'c> {
         if include_due && !context_due {
             self.refresh_semantic_tokens();
         }
+    }
+
+    /// What the analysis of the buffer `uri` reads, taken from the session in one
+    /// lock. `None` when the session or the buffer is gone.
+    fn analysis_inputs(&self, uri: &Uri) -> Option<AnalysisInputs> {
+        let (buffer, snapshot, schema, config_generation, bases, watched) =
+            self.host.with(|sessions| {
+                let session = sessions.get(&self.session_root)?;
+                Some((
+                    session.buffer(uri.as_str())?,
+                    session.database().clone(),
+                    session.schema_handle(),
+                    session.config_generation(),
+                    session.completion_bases(),
+                    session
+                        .files_watched()
+                        .then(|| session.root().to_path_buf()),
+                ))
+            })?;
+        let path = uri_to_path(uri)
+            .as_deref()
+            .map(oxabl_daemon::canonical_path);
+        Some(AnalysisInputs {
+            buffer,
+            snapshot,
+            schema,
+            config_generation,
+            bases,
+            watched,
+            path,
+        })
     }
 
     /// Publish a completed computation, or drop it, or re-arm it — whichever
@@ -1990,6 +2006,8 @@ impl<'c> Server<'c> {
                 self.debouncer.schedule(res.uri, std::time::Instant::now());
             }
             Disposition::Publish => {
+                self.listing_waits.set(&res.uri, res.listing);
+                self.analyse_again_for_listings();
                 self.record_dependencies(&res.uri, res.dependencies);
                 let Some(collected) = res.diagnostics else {
                     // Unreachable: `Publish` is only returned for a result that has
@@ -2016,6 +2034,16 @@ impl<'c> Server<'c> {
                 let regions = res.inactive_regions.unwrap_or_default();
                 self.publish_inactive_regions(&res.uri, res.version, regions);
                 self.publish(res.uri.clone(), lsp_diags, Some(res.version));
+            }
+        }
+    }
+
+    /// Analyse again the open documents whose analysis waited for a class
+    /// listing that is ready now.
+    pub(crate) fn analyse_again_for_listings(&mut self) {
+        for uri in self.listing_waits.take_ready() {
+            if self.documents.get(&uri).is_some() {
+                self.debouncer.schedule(uri, std::time::Instant::now());
             }
         }
     }
@@ -2172,6 +2200,7 @@ impl<'c> Server<'c> {
                     self.documents.close(&uri);
                     self.quick_fixes.forget(&uri);
                     self.contexts.forget(&uri);
+                    self.listing_waits.forget(&uri);
                     self.highlight_turns.remove(&uri);
                     self.completions.remove(&uri);
                     self.outlines.invalidate(&uri);
@@ -2257,10 +2286,11 @@ impl<'c> Server<'c> {
     }
 
     /// Best-effort dynamic registration of file watchers for `*.i`, `*.df`,
-    /// `oxabl.toml`, and **every root source extension**, so a real editor forwards
-    /// their changes as `workspace/didChangeWatchedFiles` (R16/R17, and R10 for the
-    /// last group). Clients without dynamic registration simply ignore it; the
-    /// server needs no response.
+    /// `oxabl.toml`, `assemblies.xml`, `*.pf`, and **every root source
+    /// extension**, so a real editor forwards their changes as
+    /// `workspace/didChangeWatchedFiles` (R16/R17, and R10 for the last group).
+    /// Clients without dynamic registration simply ignore it; the server needs
+    /// no response.
     ///
     /// The root extensions are the reason a dependency edit on disk reaches the
     /// buffers that resolved against it: a `.cls` saved in another editor, or
@@ -2281,6 +2311,8 @@ impl<'c> Server<'c> {
             serde_json::json!({ "globPattern": "**/*.i" }),
             serde_json::json!({ "globPattern": "**/*.df" }),
             serde_json::json!({ "globPattern": "**/oxabl.toml" }),
+            serde_json::json!({ "globPattern": "**/assemblies.xml" }),
+            serde_json::json!({ "globPattern": "**/*.pf" }),
         ];
         watchers.extend(
             oxabl_workspace::ROOT_EXTENSIONS
@@ -2434,7 +2466,8 @@ impl<'c> Server<'c> {
 
     /// A file came or went: the next workspace pass walks for its files, and
     /// does not keep the list of the pass before.
-    fn note_files_that_came_or_went(&self, params: &DidChangeWatchedFilesParams) {
+    fn note_files_that_came_or_went(&mut self, params: &DidChangeWatchedFilesParams) {
+        self.recheck_for_rcode(params, std::time::Instant::now());
         let came_or_went = params.changes.iter().any(|event| {
             matches!(
                 event.typ,
@@ -2495,10 +2528,9 @@ impl<'c> Server<'c> {
                 continue;
             };
             let ext = path.extension().and_then(|e| e.to_str());
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if ext == Some("df") {
                 schema_changed = true;
-            } else if name == "oxabl.toml" {
+            } else if is_config_file(&path) {
                 config_changed = true;
             } else if ext == Some("i") {
                 changed_includes.push(path);
@@ -2561,6 +2593,16 @@ impl<'c> Server<'c> {
         // An include can also be what an indexed file's facts were read through.
         changed_sources.extend(changed_includes);
         self.invalidate_indexed_sources(&changed_sources, now);
+    }
+
+    /// R-code that came or went can make a class listing whole or short, and no
+    /// buffer depends on it: analyse every open buffer again.
+    fn recheck_for_rcode(&mut self, params: &DidChangeWatchedFilesParams, now: std::time::Instant) {
+        if rcode_came_or_went(params) {
+            for uri in self.open_uris() {
+                self.debouncer.schedule(uri, now);
+            }
+        }
     }
 
     /// Keep the events for files the session reads (see [`watch_scope`]). The
@@ -2991,9 +3033,41 @@ impl Drop for Server<'_> {
     }
 }
 
+/// Whether a watched file is configuration: `oxabl.toml`, `assemblies.xml`,
+/// or a startup parameter file that the configuration reads.
+fn is_config_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "oxabl.toml"
+        || name == "assemblies.xml"
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pf"))
+}
+
+/// Whether `params` reports r-code created or deleted. The server registers no
+/// glob for r-code (a build writes thousands of files), but a client that
+/// reports every file sends these events. The listing of an entry holds no
+/// r-code (the compiler loads a class from r-code alone, so a directory with
+/// r-code and no source is not a whole listing), so such an event drops it.
+fn rcode_came_or_went(params: &DidChangeWatchedFilesParams) -> bool {
+    params.changes.iter().any(|event| {
+        let is_rcode = uri_to_path(&event.uri).is_some_and(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("r"))
+        });
+        is_rcode
+            && matches!(
+                event.typ,
+                lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED
+            )
+    })
+}
+
 /// What `params` says of class files for the type listing of completion: the
 /// paths created or deleted, which drop what they are under, and the class
-/// files changed, which make it stale. A path with no extension may be a
+/// files changed, which make it stale. R-code created or deleted drops the
+/// listings it is under too, and a changed one drops nothing. A path with no extension may be a
 /// folder, which a client reports alone when it moves or deletes the folder
 /// (or reports nothing for, with a `**/*.cls` glob), so it counts as one.
 fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -3002,18 +3076,21 @@ fn class_file_events(params: &DidChangeWatchedFilesParams) -> (Vec<PathBuf>, Vec
         let Some(path) = uri_to_path(&event.uri) else {
             continue;
         };
-        let class = match path.extension() {
-            None => true,
-            Some(ext) => ext.eq_ignore_ascii_case("cls"),
+        let (class, rcode) = match path.extension() {
+            None => (true, false),
+            Some(ext) => (
+                ext.eq_ignore_ascii_case("cls"),
+                ext.eq_ignore_ascii_case("r"),
+            ),
         };
-        if !class {
+        if !class && !rcode {
             continue;
         }
         match event.typ {
             lsp_types::FileChangeType::CREATED | lsp_types::FileChangeType::DELETED => {
                 gone.push(path);
             }
-            lsp_types::FileChangeType::CHANGED if path.extension().is_some() => {
+            lsp_types::FileChangeType::CHANGED if class && path.extension().is_some() => {
                 changed.push(path);
             }
             _ => {}
@@ -3094,6 +3171,82 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// What the analysis of one buffer reads (see [`Server::analysis_inputs`]).
+struct AnalysisInputs {
+    buffer: oxabl_daemon::db::Buffer,
+    snapshot: oxabl_daemon::db::AnalysisDatabase,
+    schema: oxabl_daemon::db::SchemaHandle,
+    config_generation: u64,
+    bases: std::sync::Arc<oxabl_daemon::completion::Bases>,
+    /// The workspace root, when the client watches the files.
+    watched: Option<PathBuf>,
+    path: Option<PathBuf>,
+}
+
+/// Analyse `uri` on a thread of its own and send the result tagged with the
+/// buffer `version` it read.
+fn spawn_analysis(
+    tx: crossbeam_channel::Sender<ComputeResult>,
+    uri: Uri,
+    version: i32,
+    inputs: AnalysisInputs,
+) {
+    let started = oxabl_common::stack::builder().spawn(move || {
+        let AnalysisInputs {
+            buffer,
+            snapshot,
+            schema,
+            config_generation,
+            bases,
+            watched,
+            path,
+        } = inputs;
+        // The guard is inside `analyze_guarded` and the gate, so the send
+        // below is reached on every path — a panic must not leave this
+        // buffer waiting forever on a result that never arrives (R8).
+        let mut analysis = analyze_guarded(&snapshot, buffer, schema, uri.as_str());
+        let gate = match &mut analysis.diagnostics {
+            Some(collected) => listing_gate::gate_diagnostics(
+                collected,
+                snapshot,
+                buffer,
+                (
+                    path.as_deref(),
+                    &listing_gate::Session {
+                        bases: &bases,
+                        watched: watched.as_deref(),
+                    },
+                ),
+            ),
+            None => listing_gate::Listing::Whole,
+        };
+        // A write cancelled the read of the entries: the result is not final,
+        // and no diagnostics gives the `Retry` that analyses the buffer again.
+        if gate == listing_gate::Listing::Cancelled {
+            analysis.diagnostics = None;
+        }
+        // A send to a server that has gone fails, and nothing is left to do.
+        tx.send(ComputeResult {
+            uri,
+            version,
+            diagnostics: analysis.diagnostics,
+            dependencies: analysis.dependencies,
+            inactive_regions: analysis
+                .inactive_regions
+                .map(|regions| regions.iter().map(|span| (span.start, span.end)).collect()),
+            panicked: analysis.panicked,
+            config_generation,
+            listing: gate.pending(&bases),
+        })
+        .ok();
+    });
+    if let Err(error) = started {
+        // The buffer has no answer until its next edit. The client and the
+        // other documents are not harmed.
+        oxabl_daemon::stderr::log(&format!("oxabl lsp: cannot start an analysis: {error}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr;
@@ -3158,6 +3311,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert_eq!(
@@ -3215,6 +3369,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(
@@ -3242,6 +3397,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(
@@ -3278,6 +3434,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: stale,
+            listing: None,
         });
 
         assert!(
@@ -3314,6 +3471,7 @@ mod tests {
             inactive_regions: None,
             panicked: true,
             config_generation: stale,
+            listing: None,
         });
 
         assert!(
@@ -3343,6 +3501,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: server.config_generation(),
+            listing: None,
         });
 
         let message = client.receiver.try_recv().expect("a publish was sent");
@@ -3410,6 +3569,7 @@ mod tests {
             inactive_regions: None,
             panicked: false,
             config_generation: 0, // no configuration is resolved in this test
+            listing: None,
         });
 
         assert!(server.debouncer.next_deadline().is_none());

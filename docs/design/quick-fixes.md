@@ -12,7 +12,7 @@ The first fixes:
 | --- | --- |
 | `missing-no-undo` (TX006) | Add `NO-UNDO` to the definition |
 | `unused-variable` (LINT0002) | Remove the `DEFINE VARIABLE` statement |
-| `undefined-symbol` (LINT0001), a class name | Add `USING pkg.Name.` for the one class of that name |
+| `undefined-symbol` (LINT0001), a class name | Add `USING pkg.Name.` for the one class of that name, in the workspace or the built-in classes |
 | `default-lock` (LK001) | Add `NO-LOCK`, or add `EXCLUSIVE-LOCK` (two fixes) |
 
 ## The rule that decides every case
@@ -546,60 +546,65 @@ A comment line above the statement stays.
 
 ### Add a `USING` (LINT0001)
 
-Title ``Add `USING pkg.Name.` `` (the qualified name as the class header
-writes it), preferred.
+Title ``Add `USING pkg.Name.` `` (the qualified name as the class header writes it), preferred.
 
-The finding: `undefined-symbol` on the class name of a `NEW Name()` that the
-resolver searched, with the reason `AbsentFromWorkspace` and a name with no
-`.` (the rule reports no other class operand today). The rule adds a deferred
-fix (`Deferred::AddUsing`) to such a finding. The pipeline makes its edit or
-drops it, because the rule cannot list the classes of the workspace.
+**The finding.** `undefined-symbol` reports a class name that resolves to no class, with the reason `AbsentFromWorkspace`. The rule is the same as for every other name: the meaning is "this name is undefined", and the compiler gives errors 5638 (`Invalid datatype specified`) and 12886 (`Could not find class or interface`) for the same programs. The rule reports the name at these places:
 
-**The class listing.** The fix reads the `ClassListing`s under each include
-path entry that `completion.md` ("The class listing") describes, through a
-`ClassCatalog`. `oxabl_pipeline::fix::using_for` makes the edit from the
-listing and the root's own text, and the `USING` edit is the one that type
-completion makes (`completion::types::Preamble`), so the two cannot disagree.
+- the class of a `NEW Name()`;
+- the type of `DEFINE VARIABLE`, `DEFINE PARAMETER`, `DEFINE PROPERTY`, `DEFINE TEMP-TABLE ... FIELD`, `VAR`, `FUNCTION ... RETURNS`, `METHOD` (return and parameter types), `CATCH ... AS`, and the type arguments of a generic type;
+- the name of a `USING` (a class that no file declares).
 
-- `oxabl check` gives `LintPipeline::with_class_catalog` a
-  `oxabl_daemon::completion::WalkedCatalog`, which walks each include path entry
-  on the calling thread the first time a finding asks for it and keeps the walk
-  for the run. A run that shows no fixes (no `--json`, no `--fix`) gives no
-  catalog and walks nothing.
-- The analysis of the language server is memoized, and a listing changes with
-  the files on disk, so the analysis does not use it. The deferred fix stays in
-  the kept fixes of the document, and a code action request fills it from the
-  session's listing (`oxabl_daemon::completion::WaitingCatalog`, which waits up
-  to 1.5 s for an entry that has no listing yet; a listing that stopped at its
-  file limit is used as it is). The daemon drops the listing on a created or
-  deleted `.cls` file, as for completion, so the next request sees it.
-- Without a listing the pipeline leaves a deferred fix as it is
-  (`fix::Placer`), and no JSON row or action shows it.
+A name with a `.` is a qualified class name. It gets a finding and no fix. The compiler does not look in the package of the file, so a class of the package of the file needs its `USING` like any other.
+
+The type of a `VAR` list is found from the statement of the whole list (the `VAR` keyword to the first name), because the statement of each name spans only its own text.
+
+**Two spellings of one class.** The compiler answers a class name from the type it already loaded, whatever the case of the name. AVM fact (OpenEdge 12.8, Linux, `orders/Price-Rule.cls` declaring `CLASS orders.Price-Rule`): `DEFINE VARIABLE a AS orders.Price-Rule` then `DEFINE VARIABLE b AS orders.price-rule` compiles and runs. The wrong-case spelling first and then the right one fails with error 5638 on the first line, and the wrong-case spelling alone fails with 5638. So a spelling that differs only in case from a class that an earlier name of the compile resolved (also through the `INHERITS` chain) gives no finding. The same spelling before the right one, or alone, gives the finding.
+
+**What stays silent.** The finding fails closed: oxabl reports a name only when no class of that name can exist. The rule keeps silent when:
+
+- the class listing of the include paths is not complete (see "The class listing"): the walk met its file, directory or depth limit, a directory could not be listed, or a class file could not be read;
+- a listed workspace directory holds r-code with no source of the same name beside it (`Name.r` with no `Name.cls`, `.p`, `.w` or `.v`): the compiler loads a class from r-code alone, and oxabl reads class files only. R-code that its source sits beside is the compile of that source and does not count;
+- the workspace may name .NET assemblies: `-assemblies` in `[build.workers].command`, `[run].parameters` or `[run].command`, or in a parameter file that one of them names with `-pf`, or an `assemblies.xml` file in the workspace root. A parameter file is read through the configuration's file system, with bounds: a nesting depth of 8, 32 files, and 1 MiB for each file. The path of a `-pf` is relative to the workspace root. A file that cannot be read, a `-pf` with no path, and a file past a bound count as naming assemblies. The scan follows nested `-pf` words and skips `#` comments. The daemon stamps the parameter files, so a configuration that starts to name assemblies is read again. The configuration reads `assemblies.xml` through the same file system: the real disk for `oxabl check` and the daemon, the project's own file system for a client that has one (the browser);
+- an entry of `[workspace.sources].include_paths` is one that oxabl cannot list: an undeclared `$LIB:<name>` procedure library (`.pl`), or a `$DLC` entry with no `dlc` directory. Oxabl does not read the member list of a procedure library, because no public description of the format is at hand to read it with a bound and a refusal for what it does not know. A `[workspace.libraries]` entry declares the packages of a `$LIB:<name>` library, so that library counts as listed: its packages are external, as under `[build.external_packages]`, and a name outside them can still be reported. A library with no declaration, or with an empty or blank package entry, stays unlisted;
+- the file has a `USING ... FROM ASSEMBLY`;
+- the name may be supplied by a library: a `USING pkg.*` of a namespace that ships with the AVM (`Progress.`, `OpenEdge.`, `System.`, `Microsoft.`), or a name under a prefix of `[build.external_packages]`. A `USING myapp.*` over a package that the complete listing covers does not silence a name;
+- the name is a class that every file imports (`Progress.Lang.*`) or a built-in class that a `USING` or a qualified name reaches;
+- the name is written by a preprocessor reference (`{&name}`, `{1}`), or an include that oxabl could not read comes before it;
+- the file is an include opened alone: its includer may write the `USING`;
+- the type is one of the two arms of an `&IF` type.
+
+**Which clients report.** The findings that need a whole class listing carry `Diagnostic::needs_complete_class_listing`. The default is closed: a `LintPipeline` with no class catalog drops them, because it cannot know that a class is missing, and a client opts in when it has a listing.
+
+- `oxabl check` (also with `--watch`, which makes a catalog for each pass) and `oxabl analyze` give `LintPipeline::with_class_catalog` a `oxabl_daemon::completion::WalkedCatalog`, which walks each include path entry on the calling thread the first time a finding asks for it and keeps the walk for the run. A run with no such finding walks nothing. The same catalog fills the `USING` fix.
+- The `check` tool of `oxabl mcp` walks the include paths the same way, once for each call, after its analysis has dropped the snapshot (a tool never keeps a snapshot across a wait). It does not use the session's listing: a client that does not watch the files can have a listing that is a minute old, and an agent that has just written a class file expects the next call to see it. The walk stops, with an incomplete listing, when the call is cancelled (`WalkedCatalog::cancelled_by`).
+- The language server and the tools that run over the session's database build their pipeline with `LintPipeline::with_deferred_class_listing`: the pipeline keeps the findings and the caller checks the listing. The gate (`crates/oxabl_lsp/src/listing_gate.rs`) runs on the analysis thread after the analysis. It reads the file system and the include path entries from the snapshot and drops the snapshot before it waits, up to 1.5 s, for each entry that has no list yet or whose list is stale (a walk is making it): a write to the database waits for every snapshot, so an edit must never wait for a walk. The gate is inside a panic guard, so the result is always sent. A listing that stopped at its limit, or a gate that failed, drops the findings for good. So does a question with more distinct entries than the session keeps (`MAX_ENTRIES`, 64): it lists the first 64, walks no other, and answers incomplete with nothing awaiting, so the gate gives `Short` and no wait is stored. Without this bound the question would remove its own entries and walk them again at each analysis. A question never removes an entry that it asked for itself. A write that cancels the gate's read of the entries is the same as a cancelled analysis: the result is dropped and the server analyses the buffer again. The gate of an include in a context reads no query, so no write cancels it. A listing that was still being made when the wait ended drops them for now: the analysis thread sends its result, with the entries it waited for, and ends. It parks no thread. The server keeps one wait for each open document (`Waits` in `listing_gate.rs`; a later result of the document replaces it or removes it, and a close removes it) and one notifier thread for each client connection (`Waits` belongs to the connection's server; the thread stays for the connection and wakes once each second to look for a server that has gone), which waits on the count of ended walks of `ClassListings` and sends one tick, so a burst of ended walks is one tick. On the tick the main loop analyses again each document whose wait is over: a walk ended since its analysis asked, and no walk runs now for its entries. An entry that the session does not keep has no walk: the new analysis asks again and starts it. So the findings return when the listing is ready, however long the walk takes, and the threads are at most one notifier for each client connection. A failed start of the notifier is logged once and is not tried again, and a failed start of an analysis thread is logged: the findings stay hidden until the next edit. A class file that is saved makes its listing stale, so it is the same case. The server registers no watch for r-code (a build writes thousands of files). A client that reports r-code created or deleted drops the listings it is under, and the server analyses every open buffer again; otherwise an entry whose walk saw r-code is walked again after 60 s, and any other entry after 10 minutes, so r-code that appears in a directory with none can keep a finding for that long. The analysis of an include in the context of its includer uses the same gate. The `oxabl/expandedUnit` view has no listing and shows none of these findings.
+- `oxabl fix --organize-usings` and its code action defer too: they ask their own catalog whether the listing is whole before they add a `USING`.
+- The library (`oxabl::analyze`) and any other caller that builds a `LintPipeline` with neither a catalog nor the deferral report none of them. The browser (`oxabl_wasm`) defers: the files of its project are the whole listing, so a class that no file holds is missing. Its file-less entry point has no search path and reports none.
+
+The parity table holds what a client with a whole listing reports. `a_pipeline_with_no_class_catalog_drops_the_findings_that_need_a_listing` shows that a pipeline with no catalog answers the same minus those findings, and the parity legs of the pipeline and the browser use the deferral, so no row of the table changed.
+
+The listing does not cover a startup parameter file that the AVM reads at every start without a command naming it (`$DLC/startup.pf`, or the file that `PROSTARTUP` names) and that holds `-assemblies`. A project that does this must put `-assemblies` or a `-pf` word in `[build.workers].command`, `[run].parameters` or `[run].command`, or an `assemblies.xml` file in the root, to silence the finding.
+
+The language server reads an `assemblies.xml` or a `-pf` file change through its watcher, as it reads an `oxabl.toml` change. A `-pf` file outside the workspace root is a configured input, so the server keeps its event.
+
+**The fix.** The rule adds a deferred fix (`Deferred::AddUsing`) to the finding of a name with no `.`. The pipeline makes its edit or drops it, because the rule cannot list the classes of the workspace.
+
+**The class listing.** The fix reads the `ClassListing`s under each include path entry that `completion.md` ("The class listing") describes, through a `ClassCatalog`. The walk does not cover an entry `$DLC` or `$DLC/...` of `[workspace.sources].include_paths`: that is the OpenEdge installation, where Progress ships compiled `.r` files with no source beside them, and its shipped classes (`Progress.*`, `OpenEdge.*`) are already in the built-in catalog and the shipped-namespace rules. The preprocessor and `RUN` still search these entries. An orphan `.r` file in a workspace include path still makes the listing incomplete. `oxabl_pipeline::fix::using_for` makes the edit from the listing, the built-in class catalog and the root's own text, and the `USING` edit is the one that type completion makes (`completion::types::Preamble`), so the two cannot disagree. The same listing says whether the finding stands. The deferred fix stays in the kept fixes of the document, and a code action request fills it from the session's listing. The daemon drops the listing on a created or deleted `.cls` file, as for completion, so the next request sees it. A request waits, up to 1.5 s in all (one deadline for the request, not one for each fix), only for an entry that has no list yet; a stale list is served as incomplete, so the fix is not offered until a new walk ends. The main loop never waits for a walk that a changed class file started. A client with no catalog leaves a deferred fix as it is (`fix::Placer`).
 
 The fix is offered only when all of these are true:
 
 - the listing is complete (not past its file limit, each entry listed);
-- exactly one listed class has the simple name (case-insensitive), and its
-  header scan found its declared name;
-- no built-in class (#154 catalog) has the simple name;
+- exactly one class has the simple name (case-insensitive) across the listing and the built-in class catalog (`oxabl_semantic::all_builtin_classes`). A built-in class and a workspace class of one name, or two built-in classes in two packages, have no fix. A listed class counts once only when its header scan found its declared name;
 - no `USING` of the file already names a class of that simple name;
-- the `USING` edit can be placed (below), and the fix has the condition
-  `WholeExpansion`. (The `USING` edit lies at the top of the file, where
-  `Preamble` accepts no directive and no include, so no `&IF` branch holds it.)
+- the `USING` edit can be placed (below), and the fix has the condition `WholeExpansion`. (The `USING` edit lies at the top of the file, where `Preamble` accepts no directive and no include, so no `&IF` branch holds it.)
 
-**The `USING` edit** is the one of completion ("The `USING` edit"), made by
-the same function from the root's own text:
+**The `USING` edit** is the one of completion ("The `USING` edit"), made by the same function from the root's own text:
 
-- after the last `USING` statement at the top of the file: a line break, then
-  `USING pkg.Name.`, at the indentation of that statement;
-- with no `USING`: at the start of the line of the first statement, after a
-  header comment: `USING pkg.Name.` and a line break;
-- no edit when an include reference or a preprocessor directive comes before
-  the first statement, or the first statement or the last `USING` is not own
-  text.
+- after the last `USING` statement at the top of the file: a line break, then `USING pkg.Name.`, at the indentation of that statement;
+- with no `USING`: at the start of the line of the first statement, after a header comment: `USING pkg.Name.` and a line break;
+- no edit when an include reference or a preprocessor directive comes before the first statement, or the first statement or the last `USING` is not own text.
 
-All `NEW Name()` findings of one file get the same fix, so `--fix` adds one
-`USING`.
+All findings of one class name in a file get the same fix, so `--fix` adds one `USING`.
 
 ## Out of scope
 

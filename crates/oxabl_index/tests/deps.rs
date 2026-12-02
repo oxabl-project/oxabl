@@ -103,7 +103,11 @@ fn inputs<'a>(
 }
 
 fn nested(name: &str, include_site: Option<Span>) -> NestedUnresolvedIncludeInput<'_> {
-    NestedUnresolvedIncludeInput { name, include_site }
+    NestedUnresolvedIncludeInput {
+        name,
+        include_site,
+        unknowable: false,
+    }
 }
 
 fn dirs(entries: &[&str]) -> Vec<PathBuf> {
@@ -425,6 +429,7 @@ fn an_unresolvable_include_is_its_own_row_with_a_reason() {
         name: "nowhere.i",
         site: Span { start: 0, end: 11 },
         unterminated: false,
+        computed: false,
     }];
     let edges = build_edge_set(&inputs(&semantic, &schema, &[], &[], &unresolved_includes));
 
@@ -553,6 +558,7 @@ fn reasons_are_sorted_and_not_repeated() {
         name: "a.i",
         site: Span { start: 0, end: 5 },
         unterminated: false,
+        computed: false,
     }];
     let edges = build_edge_set(&EdgeInputs {
         parse_recovered: true,
@@ -633,6 +639,7 @@ fn an_unterminated_include_is_unknowable_not_absent() {
         name: "a.i",
         site: Span { start: 0, end: 1 },
         unterminated: true,
+        computed: false,
     }];
     let edges = build_edge_set(&inputs(&semantic, &schema, &[], &[], &unresolved));
 

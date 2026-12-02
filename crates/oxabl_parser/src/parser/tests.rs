@@ -8728,6 +8728,32 @@ fn parse_buffer_compare_no_error() {
 }
 
 #[test]
+fn parse_buffer_compare_using_and_except_with_subscript() {
+    for source in [
+        "BUFFER-COMPARE bSource USING b a[1] TO bTarget SAVE RESULT IN lResult.",
+        "BUFFER-COMPARE bSource EXCEPT a[1] b TO bTarget SAVE RESULT IN lResult.",
+    ] {
+        let tokens = tokenize(source);
+        let mut parser = Parser::new(&tokens, source);
+        let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+        match stmt.kind {
+            StatementKind::BufferCompare {
+                source: source_buffer,
+                target: target_buffer,
+                result_var,
+                no_error,
+            } => {
+                assert_eq!(parser.name(source_buffer.name), "bSource");
+                assert_eq!(parser.name(target_buffer.name), "bTarget");
+                assert_eq!(parser.name(result_var.unwrap().name), "lResult");
+                assert!(!no_error);
+            }
+            _ => panic!("Expected BufferCompare statement for {source}"),
+        }
+    }
+}
+
+#[test]
 fn parse_create_case_insensitive() {
     let source = "create customer.";
     let tokens = tokenize(source);

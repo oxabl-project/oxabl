@@ -132,6 +132,24 @@ fn write_all(planned: &[Planned]) -> Result<(), String> {
     Ok(())
 }
 
+/// Print the reasons of a refusal, and every blocking workspace file when the
+/// reasons name only the first few.
+fn print_refusal(new_name: &str, refused: oxabl_daemon::rename::RenameRefusal) {
+    eprintln!("refused: cannot rename to `{new_name}`:");
+    for reason in refused.reasons {
+        eprintln!("  - {reason}");
+    }
+    if refused.blocking_files.len() > oxabl_pipeline::MAX_SHOWN_BLOCKERS {
+        eprintln!(
+            "blocking workspace files ({}):",
+            refused.blocking_files.len()
+        );
+        for entry in refused.blocking_files {
+            eprintln!("  {entry}");
+        }
+    }
+}
+
 /// Exit codes: 0 renamed (or, with `--check`, renamable), 1 refused, 2 usage
 /// or an I/O or analysis failure.
 pub(crate) fn run(options: &Options<'_>) -> ExitCode {
@@ -164,11 +182,8 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             eprintln!("error: {reason}");
             return ExitCode::from(2);
         }
-        Ok(Err(reasons)) => {
-            eprintln!("refused: cannot rename to `{}`:", options.new_name);
-            for reason in reasons {
-                eprintln!("  - {reason}");
-            }
+        Ok(Err(refused)) => {
+            print_refusal(options.new_name, refused);
             return ExitCode::from(1);
         }
         Ok(Ok(edits)) => edits,

@@ -590,6 +590,7 @@ impl AnalysisConfig {
         LintPipeline::new(&self.pipeline, &*self.fs)
             .with_preprocess(self.preprocess)
             .with_branch_tracking(true)
+            .with_deferred_class_listing()
     }
 }
 
@@ -1536,6 +1537,31 @@ pub fn buffer_raw_unit(
     .flatten()
 }
 
+/// The file system and the include path entries that the class listing of the
+/// open `buffer` at `path` is read from, so that a caller can drop the
+/// snapshot before it waits for the listing. `None` when a write cancelled the
+/// read.
+pub fn class_listing_entries(
+    snapshot: &AnalysisDatabase,
+    buffer: Buffer,
+    path: Option<&Path>,
+) -> Option<(Arc<dyn FileSystem>, Vec<PathBuf>)> {
+    salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+        let config = snapshot.config();
+        let text = buffer.text(snapshot);
+        oxabl_common::hold_if_injected_with(
+            oxabl_common::panic_sites::LISTING_GATE,
+            text.as_str(),
+            || crate::stderr::log("oxabl-test: class listing gate held"),
+        );
+        // A write that waits for this snapshot cancels the read here.
+        salsa::Database::unwind_if_revision_cancelled(snapshot);
+        let entries = config.pipeline.class_listing_paths_for(path, text.as_str());
+        (Arc::clone(&config.fs), entries.into_owned())
+    }))
+    .ok()
+}
+
 /// Keep the results of at most `buffers` buffers in each query keyed by a buffer
 /// (the `lru` of [`expanded_text`], [`raw_unit`], [`expanded_unit`], [`effect_summaries`], [`diagnostics`] and [`navigation_model`]).
 ///
@@ -1628,6 +1654,30 @@ pub struct ContextDiagnostics {
     pub inactive_regions: Vec<oxabl_ast::Span>,
     /// The root and every include its expansion read, for the watcher.
     pub dependencies: Vec<PathBuf>,
+}
+
+impl ContextDiagnostics {
+    /// Whether a finding holds only when the workspace's class listing is
+    /// complete ([`oxabl_common::Diagnostic::needs_complete_class_listing`]).
+    pub fn needs_class_listing(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.diagnostic.needs_complete_class_listing)
+    }
+
+    /// Drop the findings that need a complete class listing.
+    pub fn drop_class_listing_findings(&mut self) {
+        self.findings
+            .retain(|finding| !finding.diagnostic.needs_complete_class_listing);
+    }
+
+    /// The text the analysis read of the file `path`.
+    pub fn text_of(&self, path: &Path) -> Option<Arc<str>> {
+        self.label_files
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(|file| file.text.clone())
+    }
 }
 
 /// Whether a path is the include that a context question is about. Each
@@ -1782,7 +1832,8 @@ fn analyse_root(
         .map_err(|error| (format!("cannot read it: {error}"), dependencies.clone()))?;
     let run = LintPipeline::new(&config.pipeline, &fs)
         .with_preprocess(config.preprocess)
-        .with_branch_tracking(true);
+        .with_branch_tracking(true)
+        .with_deferred_class_listing();
     let handle = run.with_file(root);
     let expansion = handle.expand(&source);
     dependencies.extend(expansion.dependency_paths().iter().cloned());

@@ -111,7 +111,7 @@ fn a_computed_include_name_in_the_code_gives_no_key() {
 
     let plan = workspace.plan();
 
-    assert_unkeyable(&plan, "src/a.p", &["unresolved-include: .i in src/a.p"]);
+    assert_unkeyable(&plan, "src/a.p", &["computed-name: {&prefix}.i in src/a.p"]);
 }
 
 /// A class whose name comes from a preprocessor definition.

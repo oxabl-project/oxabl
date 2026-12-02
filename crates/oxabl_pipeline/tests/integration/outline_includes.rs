@@ -166,9 +166,11 @@ fn outline_of_dir_entry(name: &str) -> String {
 
 #[test]
 fn an_encrypted_include_is_marked() {
-    let header = [0x13, 0x59, 0x2f, 0x25, 0x07, 0x09, 0x31, 0x49, 0x3b, 0x25];
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oxabl_workspace/tests/fixtures/xcode/enc-default/short.i");
+    let encrypted = std::fs::read(fixture).unwrap();
     assert_eq!(
-        outline_of_bytes(&[("secret.i", &header)], "{secret.i}\n"),
+        outline_of_bytes(&[("secret.i", &encrypted)], "{secret.i}\n"),
         "Include secret.i [encrypted]\n"
     );
 }

@@ -840,6 +840,7 @@ impl<'a> Lexer<'a> {
 
     /// Reads the string literal until its matching closing quote.
     fn read_string_literal(&mut self, quote: u8) -> Kind {
+        assert!(quote == b'"' || quote == b'\'');
         // Legacy ABL corpora occasionally embed HTML/JS with `\"` as an
         // escaped quote (e.g. `"<td style=\"x\">"`), even though ABL's
         // official escape character is tilde. We tolerate `\"` / `\'` as an
@@ -855,6 +856,22 @@ impl<'a> Lexer<'a> {
             let byte = self.bytes[at];
             self.pos = at + 1;
             if byte == quote {
+                let next = self.peek_byte();
+                if next == Some(quote) {
+                    // Doubled quote inside the string represents one literal quote.
+                    self.pos += 1;
+                    prev_was_backslash = false;
+                    continue;
+                }
+                if next == Some(b'~') {
+                    if self.bytes.get(self.pos + 1) == Some(&quote) {
+                        // A quote directly before a tilde-escaped quote acts as a doubled quote
+                        // in OpenEdge (e.g. `""~",~""` or `"~"100"~""`).
+                        self.pos += 2;
+                        prev_was_backslash = false;
+                        continue;
+                    }
+                }
                 self.consume_string_suffix();
                 return Kind::StringLiteral;
             }
@@ -2914,5 +2931,289 @@ mod aggregate_keyword_tests {
         assert_eq!(tokens[0].kind, Kind::Invalid);
         assert_eq!(tokens[1].kind, Kind::Invalid);
         assert_eq!(tokens[2].kind, Kind::Identifier);
+    }
+}
+
+#[cfg(test)]
+mod string_escape_tests {
+    use super::*;
+
+    /// The decoded runtime value of a string literal token: tilde escapes and
+    /// doubled quotes applied. Only the tests need it; no production code reads
+    /// the decoded value.
+    fn string_value(token: Token, source: &str) -> Option<Cow<'_, str>> {
+        if token.kind != Kind::StringLiteral {
+            return None;
+        }
+        let raw = source.get(token.range())?;
+        let quote = raw.as_bytes().first().copied()?;
+        let inner = string_literal_text(raw)?;
+        Some(decode_string_literal(inner, quote))
+    }
+
+    /// Decode ABL tilde escapes and doubled quotes inside a string literal's
+    /// unquoted body, borrowing when neither `quote` nor `~` appears.
+    fn decode_string_literal(inner: &str, quote: u8) -> Cow<'_, str> {
+        assert!(quote == b'"' || quote == b'\'');
+        let bytes = inner.as_bytes();
+        if memchr::memchr2(quote, b'~', bytes).is_none() {
+            return Cow::Borrowed(inner);
+        }
+        let mut out = String::with_capacity(inner.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let next = memchr::memchr2(quote, b'~', &bytes[i..]).map_or(bytes.len(), |off| i + off);
+            if next > i {
+                out.push_str(&inner[i..next]);
+                i = next;
+                if i == bytes.len() {
+                    break;
+                }
+            }
+            if bytes[i] == b'~' {
+                i = decode_tilde_escape(inner, i, &mut out);
+            } else {
+                i = decode_interior_quote(bytes, quote, i, &mut out);
+            }
+        }
+        Cow::Owned(out)
+    }
+
+    fn decode_interior_quote(bytes: &[u8], quote: u8, at: usize, out: &mut String) -> usize {
+        assert!(at < bytes.len());
+        assert_eq!(bytes[at], quote);
+        out.push(char::from(quote));
+        if bytes.get(at + 1) == Some(&quote) {
+            return at + 2;
+        }
+        if bytes.get(at + 1) == Some(&b'~') {
+            if bytes.get(at + 2) == Some(&quote) {
+                return at + 3;
+            }
+        }
+        at + 1
+    }
+
+    fn decode_tilde_escape(inner: &str, at: usize, out: &mut String) -> usize {
+        let bytes = inner.as_bytes();
+        assert!(at < bytes.len());
+        assert_eq!(bytes[at], b'~');
+        let Some(&escaped) = bytes.get(at + 1) else {
+            out.push('~');
+            return at + 1;
+        };
+        match escaped {
+            b't' => {
+                out.push('\t');
+                at + 2
+            }
+            b'r' => {
+                out.push('\r');
+                at + 2
+            }
+            b'n' => {
+                out.push('\n');
+                at + 2
+            }
+            b'E' | b'e' => {
+                out.push('\x1B');
+                at + 2
+            }
+            b'b' => {
+                out.push('\x08');
+                at + 2
+            }
+            b'f' => {
+                out.push('\x0C');
+                at + 2
+            }
+            b'0'..=b'3'
+                if bytes.get(at + 2).is_some_and(|b| (b'0'..=b'7').contains(b))
+                    && bytes.get(at + 3).is_some_and(|b| (b'0'..=b'7').contains(b)) =>
+            {
+                let code =
+                    (escaped - b'0') * 64 + (bytes[at + 2] - b'0') * 8 + (bytes[at + 3] - b'0');
+                out.push(char::from(code));
+                at + 4
+            }
+            _ => {
+                if let Some(ch) = inner[at + 1..].chars().next() {
+                    out.push(ch);
+                    at + 1 + ch.len_utf8()
+                } else {
+                    at + 1
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strings_mixing_tilde_and_doubled_quotes() {
+        // OpenEdge 12.8 compiles and runs these lines, printing `a","b`,
+        // `x("a","b","100");` and `"100"`.
+        let line1 = r#"c = "a" + ""~",~"" + "b"."#;
+        let t1 = tokenize(line1);
+        let kinds1: Vec<Kind> = t1.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds1,
+            [
+                Kind::Identifier,
+                Kind::Equals,
+                Kind::StringLiteral,
+                Kind::Add,
+                Kind::StringLiteral,
+                Kind::Add,
+                Kind::StringLiteral,
+                Kind::Period,
+                Kind::Eof,
+            ]
+        );
+        let c1 = format!(
+            "{}{}{}",
+            string_value(t1[2], line1).unwrap(),
+            string_value(t1[4], line1).unwrap(),
+            string_value(t1[6], line1).unwrap(),
+        );
+        assert_eq!(c1, r#"a","b"#);
+
+        let line2 = r#"c = "x(~"" + c + "~",~"100"~");"."#;
+        let t2 = tokenize(line2);
+        let kinds2: Vec<Kind> = t2.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds2,
+            [
+                Kind::Identifier,
+                Kind::Equals,
+                Kind::StringLiteral,
+                Kind::Add,
+                Kind::Identifier,
+                Kind::Add,
+                Kind::StringLiteral,
+                Kind::Period,
+                Kind::Eof,
+            ]
+        );
+        let c2 = format!(
+            "{}{c1}{}",
+            string_value(t2[2], line2).unwrap(),
+            string_value(t2[6], line2).unwrap(),
+        );
+        assert_eq!(c2, r#"x("a","b","100");"#);
+
+        let line3 = r#"c = "~"100"~""."#;
+        let t3 = tokenize(line3);
+        let kinds3: Vec<Kind> = t3.iter().map(|t| t.kind).collect();
+        assert_eq!(
+            kinds3,
+            [
+                Kind::Identifier,
+                Kind::Equals,
+                Kind::StringLiteral,
+                Kind::Period,
+                Kind::Eof,
+            ]
+        );
+        assert_eq!(string_value(t3[2], line3).as_deref(), Some(r#""100""#));
+    }
+
+    #[test]
+    fn single_quoted_and_escaped_tilde_strings() {
+        let cases = [
+            ("'a''~'b'", "a''b"),
+            ("'a'~'b'", "a'b"),
+            ("''~',~''", "','"),
+            ("'~'100'~''", "'100'"),
+            (r#""~~""#, "~"),
+            (r#""~~~"""#, r#"~""#),
+            (r#""~~""""#, r#"~""#),
+            (r#""~~"~"""#, r#"~""#),
+            ("'~~'", "~"),
+            ("'~~~''", "~'"),
+            ("'~~'''", "~'"),
+            ("'~~'~''", "~'"),
+            (r#""a""b":U"#, r#"a"b"#),
+            ("'a''b':U", "a'b"),
+        ];
+        for (source, expected) in cases {
+            let tokens = tokenize(source);
+            assert_eq!(
+                tokens.len(),
+                2,
+                "{source}: expected one string and EOF, got {tokens:?}"
+            );
+            assert_eq!(tokens[0].kind, Kind::StringLiteral, "{source}");
+            assert_eq!(
+                string_value(tokens[0], source).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+        }
+
+        // An empty string directly before `~~` closes at the second quote.
+        let before_tildes = r#"""~~"#;
+        let tokens = tokenize(before_tildes);
+        assert_eq!(tokens[0].kind, Kind::StringLiteral);
+        assert_eq!(tokens[0].range(), 0..2);
+        assert_eq!(string_value(tokens[0], before_tildes).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn table_of_short_escaped_and_doubled_quote_strings() {
+        fn check_alphabet(quote: char, atoms: &[(&str, &str)]) {
+            let mut stack: Vec<(String, String, usize)> = vec![(String::new(), String::new(), 0)];
+            while let Some((raw_body, decoded, depth)) = stack.pop() {
+                // Suffix with ` .` so we verify the string closes at the exact closing quote.
+                let source = format!("{quote}{raw_body}{quote}.");
+                let tokens = tokenize(&source);
+                assert_eq!(
+                    tokens.len(),
+                    3,
+                    "{source}: expected string, period, EOF; got {tokens:?}"
+                );
+                assert_eq!(tokens[0].kind, Kind::StringLiteral, "{source}");
+                assert_eq!(tokens[1].kind, Kind::Period, "{source}");
+                assert_eq!(tokens[2].kind, Kind::Eof, "{source}");
+                assert_eq!(
+                    tokens[0].text(&source),
+                    Some(raw_body.as_str()),
+                    "{source}: raw text"
+                );
+                assert_eq!(
+                    string_value(tokens[0], &source).as_deref(),
+                    Some(decoded.as_str()),
+                    "{source}: decoded value"
+                );
+                if depth < 4 {
+                    for (raw_atom, dec_atom) in atoms {
+                        let mut next_raw = raw_body.clone();
+                        next_raw.push_str(raw_atom);
+                        let mut next_dec = decoded.clone();
+                        next_dec.push_str(dec_atom);
+                        stack.push((next_raw, next_dec, depth + 1));
+                    }
+                }
+            }
+        }
+
+        check_alphabet(
+            '"',
+            &[
+                (r#"~""#, "\""),
+                (r#""""#, "\""),
+                (r#""~""#, "\""),
+                ("~~", "~"),
+                ("a", "a"),
+            ],
+        );
+        check_alphabet(
+            '\'',
+            &[
+                ("~'", "'"),
+                ("''", "'"),
+                ("'~'", "'"),
+                ("~~", "~"),
+                ("a", "a"),
+            ],
+        );
     }
 }

@@ -80,7 +80,7 @@ pub use surface::{
 };
 pub use symbol::{
     ClassLookup, RecordSource, Site, SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags,
-    SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
+    SymbolId, SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef,
 };
 pub use types::{AblType, PrimitiveTy, ResolvedType};
 
@@ -161,6 +161,13 @@ pub struct AnalysisContext<'a> {
     /// and disjoint. Empty when nothing was expanded or the source is the
     /// root's own text.
     pub include_regions: &'a [Span],
+    /// Lower-cased class name prefixes from `[build.external_packages]` that
+    /// external libraries may supply.
+    pub external_packages: &'a [String],
+    /// Whether the workspace names .NET assemblies or unlisted include path
+    /// entries (`$LIB:`, unresolved `$DLC`), so a missing class name cannot be
+    /// proved absent.
+    pub workspace_class_listing_opaque: bool,
     /// Whether the parser recovered from an error in this file. A rule that
     /// needs the file's statements to be where the author put them reads this.
     pub parse_recovered: bool,
@@ -206,6 +213,8 @@ impl<'a> AnalysisContext<'a> {
             lint_severities: LintSeverityMap::new(),
             source_context: SourceContext::CompilationUnit,
             include_regions: &[],
+            external_packages: &[],
+            workspace_class_listing_opaque: false,
             parse_recovered: false,
             tokens: &[],
             elided: &[],
@@ -259,6 +268,19 @@ impl<'a> AnalysisContext<'a> {
     /// Record which parts of the source an include file wrote (builder-style).
     pub fn with_include_regions(mut self, regions: &'a [Span]) -> Self {
         self.include_regions = regions;
+        self
+    }
+
+    /// Record lower-cased external package prefixes (builder-style).
+    pub fn with_external_packages(mut self, prefixes: &'a [String]) -> Self {
+        self.external_packages = prefixes;
+        self
+    }
+
+    /// Record whether the workspace class listing is opaque because of .NET
+    /// assemblies or unlisted include paths (builder-style).
+    pub fn with_workspace_class_listing_opaque(mut self, opaque: bool) -> Self {
+        self.workspace_class_listing_opaque = opaque;
         self
     }
 
@@ -355,6 +377,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
         soften_includer_dependent_misses(&mut references);
+        symbols.soften_fragment_type_misses();
     }
     if type_check {
         let check_diags = check_pass(program, ctx, &scope_tree, &symbols, &references, &mut types);

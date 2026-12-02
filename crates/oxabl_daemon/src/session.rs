@@ -310,7 +310,7 @@ impl ConfigStamps {
     /// disk and no closer `oxabl.toml` has appeared above `root`.
     pub(crate) fn is_current(&self, root: &Path) -> bool {
         oxabl_pipeline::ConfigInputs::discover_root(root) == self.config_root
-            && self.files.iter().all(|stamp| !stamp.changed())
+            && self.files.iter().all(|stamp| !stamp.differs())
     }
 }
 
@@ -596,6 +596,13 @@ impl FileStamp {
     /// See [`DiskState::changed`].
     pub fn changed(&self) -> bool {
         self.state.changed(&self.path)
+    }
+
+    /// [`changed`](Self::changed), except that a file that was missing when the
+    /// stamp was taken and is still missing has not changed. A configuration
+    /// reads such files (`assemblies.xml`) only to see whether they exist.
+    pub fn differs(&self) -> bool {
+        self.state.differs(&self.path)
     }
 }
 

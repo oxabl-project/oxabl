@@ -236,3 +236,132 @@ fn an_include_that_another_unit_binds_to_another_declaration_is_refused_and_writ
     assert_eq!(fs::read_to_string(root.join("b.p")).unwrap(), b);
     assert_eq!(fs::read_to_string(root.join("x.i")).unwrap(), x);
 }
+
+fn synthetic_encrypted_bytes(seed: u64) -> Vec<u8> {
+    let mut bytes = vec![0x13, 0x59, 0x2f, 0x25, 0x07, 0x09, 0x31, 0x49, 0x3b, 0x25];
+    let mut state = seed;
+    for _ in 0..512 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.push((state >> 24) as u8);
+    }
+    bytes
+}
+
+#[test]
+fn a_rename_with_a_place_in_an_include_ignores_parse_recovered_and_unmodelled_files() {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
+    let (_dir, root) = project(&[
+        ("test.p", program.as_bytes()),
+        ("broken.p", b"DO:\n  MESSAGE \"unclosed\".\n"),
+        ("unmod.p", b"UNDERLINE orders.nothere:two().\n"),
+    ]);
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/test.i"), include).unwrap();
+    let out = rename(&root, "test.p:1:17", "cNameZ", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(
+        fs::read_to_string(root.join("test.p"))
+            .unwrap()
+            .contains("cNameZ AS")
+    );
+    assert!(
+        fs::read_to_string(root.join("sub/test.i"))
+            .unwrap()
+            .contains("cNameZ = \"ok\".")
+    );
+}
+
+#[test]
+fn a_rename_refusal_names_the_blocking_files_and_prints_the_full_list_when_more_than_three() {
+    let program = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{sub/test.i}\nMESSAGE cName.\n";
+    let include = "cName = \"ok\".\n";
+    let enc_a = synthetic_encrypted_bytes(0x2545_f491_4f6c_dd1d);
+    let enc_i = synthetic_encrypted_bytes(0x9e37_79b9_7f4a_7c15);
+    let (_dir, root) = project(&[
+        ("test.p", program.as_bytes()),
+        ("a-enc.p", &enc_a),
+        ("b-dyn.p", b"{{&name}.i}\nMESSAGE \"b\".\n"),
+        ("c-bare.p", b"{test.i}\nMESSAGE \"c\".\n"),
+        ("d-loss.p", b"&IF TRUE &THEN\nMESSAGE \"d\".\n"),
+        ("e-unreadable.p", b"{enc.i}\nMESSAGE \"e\".\n"),
+        ("enc.i", &enc_i),
+    ]);
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("sub/test.i"), include).unwrap();
+    let out = rename(&root, "test.p:1:17", "cNameZ", &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    for expected in [
+        "a-enc.p: could not be analysed (encrypted)",
+        "b-dyn.p: include `{&name}.i` did not resolve",
+        "c-bare.p: include `test.i` did not resolve",
+        "and 2 more",
+        "blocking workspace files (5):",
+        "d-loss.p: preprocessing was incomplete",
+        "e-unreadable.p: include `enc.i` could not be read",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in {stderr}"
+        );
+    }
+    assert_eq!(fs::read_to_string(root.join("test.p")).unwrap(), program);
+    assert_eq!(
+        fs::read_to_string(root.join("sub/test.i")).unwrap(),
+        include
+    );
+}
+
+const HIDDEN_CONFIG: &str =
+    "[workspace]\nname = \"t\"\n[workspace.sources]\ninclude_paths = [\"src\"]\n";
+
+/// A project whose `y.p` includes `sub/mid.i`, a file outside the include
+/// paths that includes the edited `test.i`.
+fn hidden_includer(unresolved_name: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let files = [
+        ("oxabl.toml", HIDDEN_CONFIG.to_string()),
+        (
+            "src/test.p",
+            "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\nMESSAGE cName.\n".to_string(),
+        ),
+        ("src/test.i", "cName = \"x\".\n".to_string()),
+        (
+            "src/y.p",
+            format!("{{{unresolved_name}}}\nMESSAGE cName.\n"),
+        ),
+        (
+            "hidden/sub/mid.i",
+            "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{test.i}\n".to_string(),
+        ),
+    ];
+    for (name, text) in files {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    (dir, root)
+}
+
+#[test]
+fn an_unresolved_include_with_an_unrelated_name_blocks_a_rename_with_a_place_in_an_include() {
+    // `sub/mid.i` is not on the include paths, and oxabl cannot see that it
+    // includes `test.i`: the name of an unresolved include never narrows.
+    let (_dir, root) = hidden_includer("sub/mid.i");
+    let before = fs::read_to_string(root.join("src/test.i")).unwrap();
+    let out = rename(&root, "src/test.p:1:17", "cNameZ", &["--check"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("src/y.p: include `sub/mid.i` did not resolve"),
+        "{stderr}"
+    );
+    let out = rename(&root, "src/test.p:1:17", "cNameZ", &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(fs::read_to_string(root.join("src/test.i")).unwrap(), before);
+}

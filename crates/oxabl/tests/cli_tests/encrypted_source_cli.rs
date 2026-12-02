@@ -772,3 +772,95 @@ fn a_nested_encrypted_include_beside_a_fatal_preprocessor_error_is_reported_alon
     assert!(all.contains("reached through this include"), "{all}");
     assert_no_garbage_findings(&all);
 }
+
+fn xcode_fixture_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxabl_workspace/tests/fixtures/xcode")
+}
+
+/// Every real OpenEdge 12.8 XCODE fixture (each key, each length including the
+/// 25-byte file, and the `0x11` older format byte) is skipped as a root with
+/// `SOURCE001` and no `PARSE001`.
+#[test]
+fn check_skips_every_real_xcode_fixture_root_with_source001() {
+    let dir = xcode_fixture_dir();
+    let keys = ["enc-default", "enc-alpha", "enc-k2-longer-key-123", "enc-Z"];
+    let files = ["short.i", "main.p", "Sample.cls", "long.i"];
+
+    for encoding in ENCODINGS {
+        let tmp = tree(encoding);
+        for key in keys {
+            for file in files {
+                let bytes = fs::read(dir.join(key).join(file)).unwrap();
+                fs::write(tmp.path().join("fixture.p"), &bytes).unwrap();
+                let (code, report) = json_report(tmp.path(), &["fixture.p"]);
+                assert_eq!(code, Some(0), "{encoding} {key}/{file}: {report}");
+                assert_eq!(
+                    report["encrypted_files"], 1,
+                    "{encoding} {key}/{file}: {report}"
+                );
+                assert_eq!(
+                    report["files_checked"], 0,
+                    "{encoding} {key}/{file}: {report}"
+                );
+                assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+                assert_eq!(report["failures"], serde_json::json!([]), "{report}");
+                let preproc = report["preproc"].as_array().unwrap();
+                assert_eq!(preproc.len(), 1, "{report}");
+                assert_eq!(preproc[0]["code"], "SOURCE001");
+            }
+        }
+
+        let mut v11 = fs::read(dir.join("enc-alpha/short.i")).unwrap();
+        v11[0] = 0x11;
+        fs::write(tmp.path().join("v11.p"), &v11).unwrap();
+        let (code, report) = json_report(tmp.path(), &["v11.p"]);
+        assert_eq!(code, Some(0), "{encoding} v11: {report}");
+        assert_eq!(report["encrypted_files"], 1, "{encoding} v11: {report}");
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
+        assert_eq!(report["preproc"][0]["code"], "SOURCE001", "{report}");
+    }
+}
+
+/// A unit that includes a real XCODE fixture gets one `SOURCE001` at the
+/// include reference and no `PARSE001` from the include's bytes.
+#[test]
+fn check_reports_source001_at_include_reference_for_real_xcode_fixture() {
+    let dir = xcode_fixture_dir();
+    let cases = [
+        ("enc-default", "short.i", false),
+        ("enc-alpha", "short.i", false),
+        ("enc-k2-longer-key-123", "short.i", false),
+        ("enc-Z", "short.i", false),
+        ("enc-alpha", "long.i", false),
+        ("enc-k2-longer-key-123", "short.i", true),
+    ];
+
+    for encoding in ENCODINGS {
+        let tmp = tree(encoding);
+        fs::write(
+            tmp.path().join("uses_fixture.p"),
+            "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n{enc.i}\nMESSAGE cName.\n",
+        )
+        .unwrap();
+        for (key, file, as_v11) in cases {
+            let mut bytes = fs::read(dir.join(key).join(file)).unwrap();
+            if as_v11 {
+                bytes[0] = 0x11;
+            }
+            fs::write(tmp.path().join("enc.i"), &bytes).unwrap();
+            let (code, all) = check_text(tmp.path(), "uses_fixture.p");
+            assert_eq!(code, Some(0), "{encoding} {key}/{file} v11={as_v11}: {all}");
+            assert_eq!(
+                all.matches("SOURCE001").count(),
+                1,
+                "{encoding} {key}/{file} v11={as_v11}: {all}"
+            );
+            assert!(
+                all.contains("uses_fixture.p:2:1")
+                    && all.contains("include 'enc.i' is encrypted, not checked"),
+                "{encoding} {key}/{file} v11={as_v11}: {all}"
+            );
+            assert_no_garbage_findings(&all);
+        }
+    }
+}

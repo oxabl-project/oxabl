@@ -150,6 +150,7 @@ impl Server<'_> {
         let Some((root, file, offset)) = self.cursor(&req.id, &params)? else {
             return Ok(());
         };
+        let log_sender = self.connection.sender.clone();
         self.spawn_answer(
             req.id,
             root,
@@ -164,7 +165,10 @@ impl Server<'_> {
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
-                        Err(reasons) => Err(refusal("the name", &reasons)),
+                        Err(refused) => {
+                            log_blocking_files(&log_sender, &refused.blocking_files);
+                            Err(refusal("the name", &refused.reasons))
+                        }
                     }
                 }
             },
@@ -186,6 +190,7 @@ impl Server<'_> {
         let versions = self.open_versions();
         let versioned = self.document_changes;
         let sender = self.connection.sender.clone();
+        let log_sender = self.connection.sender.clone();
         self.spawn_answer(
             req.id,
             root,
@@ -200,7 +205,10 @@ impl Server<'_> {
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
-                        Err(reasons) => Err(refusal(&format!("to `{new_name}`"), &reasons)),
+                        Err(refused) => {
+                            log_blocking_files(&log_sender, &refused.blocking_files);
+                            Err(refusal(&format!("to `{new_name}`"), &refused.reasons))
+                        }
                     }
                 }
             },
@@ -240,5 +248,23 @@ fn notify_includes(sender: &crossbeam_channel::Sender<Message>, includes: &[Stri
     drop(sender.send(Message::Notification(Notification {
         method: lsp_types::notification::ShowMessage::METHOD.to_string(),
         params: serde_json::json!({"type": MessageType::INFO, "message": message}),
+    })));
+}
+
+/// Write the full list of workspace files that blocked a rename to the
+/// language server log channel, so a person can read every file when the
+/// refusal message only names the first few.
+fn log_blocking_files(sender: &crossbeam_channel::Sender<Message>, blocking: &[String]) {
+    if blocking.is_empty() {
+        return;
+    }
+    let message = format!(
+        "oxabl: rename blocked by {} workspace file(s):\n  {}",
+        blocking.len(),
+        blocking.join("\n  ")
+    );
+    drop(sender.send(Message::Notification(Notification {
+        method: lsp_types::notification::LogMessage::METHOD.to_string(),
+        params: serde_json::json!({"type": MessageType::WARNING, "message": message}),
     })));
 }
