@@ -1228,6 +1228,75 @@ fn an_include_is_judged_in_its_includers_context_not_as_a_root_k1() {
 }
 
 #[test]
+fn a_class_with_block_header_colons_is_keyable_k1() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/a.p",
+        "DEFINE VARIABLE o AS pkg.Foo NO-UNDO.\no = NEW pkg.Foo().\n",
+    );
+    workspace.write(
+        "src/pkg/Foo.cls",
+        "CLASS pkg.Foo:\n\
+        \x20 METHOD PUBLIC STATIC VOID exercise():\n\
+        \x20   DEFINE TEMP-TABLE tt NO-UNDO\n\
+        \x20     FIELD item_code AS CHARACTER\n\
+        \x20     FIELD sort_a AS CHARACTER\n\
+        \x20     FIELD sort_b AS CHARACTER\n\
+        \x20     INDEX by_code item_code\n\
+        \x20     INDEX by_sort sort_a sort_b.\n\
+        \x20   FOR EACH tt NO-LOCK BREAK BY item_code:\n\
+        \x20   END.\n\
+        \x20   FOR EACH tt NO-LOCK USE-INDEX by_code:\n\
+        \x20   END.\n\
+        \x20   FOR EACH tt NO-LOCK BY sort_a BY sort_b: /* comment */\n\
+        \x20   END.\n\
+        \x20   FOR EACH tt NO-LOCK ON ERROR UNDO loop_lbl, NEXT loop_lbl:\n\
+        \x20   END.\n\
+        \x20 END METHOD.\n\
+        END CLASS.\n",
+    );
+
+    let plan = workspace.plan();
+
+    assert!(
+        plan.key("src/pkg/Foo.cls").is_some(),
+        "{}",
+        plan.unit("src/pkg/Foo.cls")
+    );
+    assert!(plan.key("src/a.p").is_some(), "{}", plan.unit("src/a.p"));
+}
+
+#[test]
+fn a_class_with_a_real_unknown_static_call_stays_unkeyable_k1() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/a.p",
+        "DEFINE VARIABLE o AS pkg.Bar NO-UNDO.\no = NEW pkg.Bar().\n",
+    );
+    workspace.write(
+        "src/pkg/Bar.cls",
+        "CLASS pkg.Bar:\n\
+        \x20 METHOD PUBLIC STATIC VOID exercise():\n\
+        \x20   UNDERLINE UnknownType:StaticCall().\n\
+        \x20 END METHOD.\n\
+        END CLASS.\n",
+    );
+
+    let plan = workspace.plan();
+
+    assert_unkeyable(
+        &plan,
+        "src/pkg/Bar.cls",
+        &["degraded: src/pkg/Bar.cls: unmodelled-statement"],
+    );
+    assert_unkeyable(
+        &plan,
+        "src/a.p",
+        &["degraded: src/pkg/Bar.cls: unmodelled-statement"],
+    );
+}
+
+#[test]
 fn a_class_that_is_degraded_on_its_own_makes_its_users_unkeyable_k1() {
     let workspace = Keyed::simple();
     workspace.write(
