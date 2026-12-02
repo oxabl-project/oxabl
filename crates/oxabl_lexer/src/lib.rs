@@ -178,22 +178,6 @@ impl Token {
         let raw = source.get(self.range())?;
         Some(normalize_identifier(raw))
     }
-
-    /// The decoded runtime value of a [`Kind::StringLiteral`] token, applying
-    /// ABL tilde escapes and doubled quotes.
-    ///
-    /// Borrows directly from `source` when the interior holds neither a tilde
-    /// nor a delimiter quote. Returns `None` for other token kinds or invalid
-    /// spans.
-    pub fn string_value(self, source: &str) -> Option<Cow<'_, str>> {
-        if self.kind != Kind::StringLiteral {
-            return None;
-        }
-        let raw = source.get(self.range())?;
-        let quote = raw.as_bytes().first().copied()?;
-        let inner = string_literal_text(raw)?;
-        Some(decode_string_literal(inner, quote))
-    }
 }
 
 /// Strip UNIX ABL backslash escapes from an identifier spelling, borrowing
@@ -333,101 +317,6 @@ fn string_literal_text(raw: &str) -> Option<&str> {
         return None;
     }
     raw.get(1..end - 1)
-}
-
-/// Decode ABL tilde escapes and doubled quotes inside a string literal's
-/// unquoted body, borrowing when neither `quote` nor `~` appears.
-fn decode_string_literal(inner: &str, quote: u8) -> Cow<'_, str> {
-    assert!(quote == b'"' || quote == b'\'');
-    let bytes = inner.as_bytes();
-    if memchr::memchr2(quote, b'~', bytes).is_none() {
-        return Cow::Borrowed(inner);
-    }
-    let mut out = String::with_capacity(inner.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let next = memchr::memchr2(quote, b'~', &bytes[i..]).map_or(bytes.len(), |off| i + off);
-        if next > i {
-            out.push_str(&inner[i..next]);
-            i = next;
-            if i == bytes.len() {
-                break;
-            }
-        }
-        if bytes[i] == b'~' {
-            i = decode_tilde_escape(inner, i, &mut out);
-        } else {
-            i = decode_interior_quote(bytes, quote, i, &mut out);
-        }
-    }
-    Cow::Owned(out)
-}
-
-fn decode_interior_quote(bytes: &[u8], quote: u8, at: usize, out: &mut String) -> usize {
-    assert!(at < bytes.len());
-    assert_eq!(bytes[at], quote);
-    out.push(char::from(quote));
-    if bytes.get(at + 1) == Some(&quote) {
-        return at + 2;
-    }
-    if bytes.get(at + 1) == Some(&b'~') {
-        if bytes.get(at + 2) == Some(&quote) {
-            return at + 3;
-        }
-    }
-    at + 1
-}
-
-fn decode_tilde_escape(inner: &str, at: usize, out: &mut String) -> usize {
-    let bytes = inner.as_bytes();
-    assert!(at < bytes.len());
-    assert_eq!(bytes[at], b'~');
-    let Some(&escaped) = bytes.get(at + 1) else {
-        out.push('~');
-        return at + 1;
-    };
-    match escaped {
-        b't' => {
-            out.push('\t');
-            at + 2
-        }
-        b'r' => {
-            out.push('\r');
-            at + 2
-        }
-        b'n' => {
-            out.push('\n');
-            at + 2
-        }
-        b'E' | b'e' => {
-            out.push('\x1B');
-            at + 2
-        }
-        b'b' => {
-            out.push('\x08');
-            at + 2
-        }
-        b'f' => {
-            out.push('\x0C');
-            at + 2
-        }
-        b'0'..=b'3'
-            if bytes.get(at + 2).is_some_and(|b| (b'0'..=b'7').contains(b))
-                && bytes.get(at + 3).is_some_and(|b| (b'0'..=b'7').contains(b)) =>
-        {
-            let code = (escaped - b'0') * 64 + (bytes[at + 2] - b'0') * 8 + (bytes[at + 3] - b'0');
-            out.push(char::from(code));
-            at + 4
-        }
-        _ => {
-            if let Some(ch) = inner[at + 1..].chars().next() {
-                out.push(ch);
-                at + 1 + ch.len_utf8()
-            } else {
-                at + 1
-            }
-        }
-    }
 }
 
 fn include_reference_text(raw: &str) -> Option<&str> {
@@ -607,11 +496,6 @@ impl<'a> Lexer<'a> {
         if marker == b'\\' && matches!(self.bytes.get(self.pos + 1), Some(b' ' | b'\t' | b'\r')) {
             // UNIX ABL accepts backslash as a general escape character. Before
             // whitespace it contributes no token; the whitespace stays a separator.
-            self.pos += 1;
-            return true;
-        }
-        if marker == b'~' {
-            // A stray tilde outside a string contributes no token, so no token starts on it.
             self.pos += 1;
             return true;
         }
@@ -3054,6 +2938,115 @@ mod aggregate_keyword_tests {
 mod string_escape_tests {
     use super::*;
 
+    /// The decoded runtime value of a string literal token: tilde escapes and
+    /// doubled quotes applied. Only the tests need it; no production code reads
+    /// the decoded value.
+    fn string_value(token: Token, source: &str) -> Option<Cow<'_, str>> {
+        if token.kind != Kind::StringLiteral {
+            return None;
+        }
+        let raw = source.get(token.range())?;
+        let quote = raw.as_bytes().first().copied()?;
+        let inner = string_literal_text(raw)?;
+        Some(decode_string_literal(inner, quote))
+    }
+
+    /// Decode ABL tilde escapes and doubled quotes inside a string literal's
+    /// unquoted body, borrowing when neither `quote` nor `~` appears.
+    fn decode_string_literal(inner: &str, quote: u8) -> Cow<'_, str> {
+        assert!(quote == b'"' || quote == b'\'');
+        let bytes = inner.as_bytes();
+        if memchr::memchr2(quote, b'~', bytes).is_none() {
+            return Cow::Borrowed(inner);
+        }
+        let mut out = String::with_capacity(inner.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let next = memchr::memchr2(quote, b'~', &bytes[i..]).map_or(bytes.len(), |off| i + off);
+            if next > i {
+                out.push_str(&inner[i..next]);
+                i = next;
+                if i == bytes.len() {
+                    break;
+                }
+            }
+            if bytes[i] == b'~' {
+                i = decode_tilde_escape(inner, i, &mut out);
+            } else {
+                i = decode_interior_quote(bytes, quote, i, &mut out);
+            }
+        }
+        Cow::Owned(out)
+    }
+
+    fn decode_interior_quote(bytes: &[u8], quote: u8, at: usize, out: &mut String) -> usize {
+        assert!(at < bytes.len());
+        assert_eq!(bytes[at], quote);
+        out.push(char::from(quote));
+        if bytes.get(at + 1) == Some(&quote) {
+            return at + 2;
+        }
+        if bytes.get(at + 1) == Some(&b'~') {
+            if bytes.get(at + 2) == Some(&quote) {
+                return at + 3;
+            }
+        }
+        at + 1
+    }
+
+    fn decode_tilde_escape(inner: &str, at: usize, out: &mut String) -> usize {
+        let bytes = inner.as_bytes();
+        assert!(at < bytes.len());
+        assert_eq!(bytes[at], b'~');
+        let Some(&escaped) = bytes.get(at + 1) else {
+            out.push('~');
+            return at + 1;
+        };
+        match escaped {
+            b't' => {
+                out.push('\t');
+                at + 2
+            }
+            b'r' => {
+                out.push('\r');
+                at + 2
+            }
+            b'n' => {
+                out.push('\n');
+                at + 2
+            }
+            b'E' | b'e' => {
+                out.push('\x1B');
+                at + 2
+            }
+            b'b' => {
+                out.push('\x08');
+                at + 2
+            }
+            b'f' => {
+                out.push('\x0C');
+                at + 2
+            }
+            b'0'..=b'3'
+                if bytes.get(at + 2).is_some_and(|b| (b'0'..=b'7').contains(b))
+                    && bytes.get(at + 3).is_some_and(|b| (b'0'..=b'7').contains(b)) =>
+            {
+                let code =
+                    (escaped - b'0') * 64 + (bytes[at + 2] - b'0') * 8 + (bytes[at + 3] - b'0');
+                out.push(char::from(code));
+                at + 4
+            }
+            _ => {
+                if let Some(ch) = inner[at + 1..].chars().next() {
+                    out.push(ch);
+                    at + 1 + ch.len_utf8()
+                } else {
+                    at + 1
+                }
+            }
+        }
+    }
+
     #[test]
     fn strings_mixing_tilde_and_doubled_quotes() {
         // OpenEdge 12.8 compiles and runs these lines, printing `a","b`,
@@ -3077,9 +3070,9 @@ mod string_escape_tests {
         );
         let c1 = format!(
             "{}{}{}",
-            t1[2].string_value(line1).unwrap(),
-            t1[4].string_value(line1).unwrap(),
-            t1[6].string_value(line1).unwrap(),
+            string_value(t1[2], line1).unwrap(),
+            string_value(t1[4], line1).unwrap(),
+            string_value(t1[6], line1).unwrap(),
         );
         assert_eq!(c1, r#"a","b"#);
 
@@ -3102,8 +3095,8 @@ mod string_escape_tests {
         );
         let c2 = format!(
             "{}{c1}{}",
-            t2[2].string_value(line2).unwrap(),
-            t2[6].string_value(line2).unwrap(),
+            string_value(t2[2], line2).unwrap(),
+            string_value(t2[6], line2).unwrap(),
         );
         assert_eq!(c2, r#"x("a","b","100");"#);
 
@@ -3120,7 +3113,7 @@ mod string_escape_tests {
                 Kind::Eof,
             ]
         );
-        assert_eq!(t3[2].string_value(line3).as_deref(), Some(r#""100""#));
+        assert_eq!(string_value(t3[2], line3).as_deref(), Some(r#""100""#));
     }
 
     #[test]
@@ -3150,7 +3143,7 @@ mod string_escape_tests {
             );
             assert_eq!(tokens[0].kind, Kind::StringLiteral, "{source}");
             assert_eq!(
-                tokens[0].string_value(source).as_deref(),
+                string_value(tokens[0], source).as_deref(),
                 Some(expected),
                 "{source}"
             );
@@ -3161,27 +3154,7 @@ mod string_escape_tests {
         let tokens = tokenize(before_tildes);
         assert_eq!(tokens[0].kind, Kind::StringLiteral);
         assert_eq!(tokens[0].range(), 0..2);
-        assert_eq!(tokens[0].string_value(before_tildes).as_deref(), Some(""));
-    }
-
-    #[test]
-    fn stray_tilde_starts_no_token() {
-        for (source, kind) in [
-            ("~&x", Kind::Comment),
-            ("~x", Kind::Identifier),
-            ("a ~ b", Kind::Identifier),
-            (r#"~"a""#, Kind::StringLiteral),
-        ] {
-            let tokens = tokenize(source);
-            let token = tokens.iter().find(|t| t.kind == kind).unwrap();
-            assert!(
-                !source[token.start as usize..].starts_with('~'),
-                "{source}: token starts on tilde: {token:?}"
-            );
-            if kind == Kind::StringLiteral {
-                assert_eq!(token.text(source), Some("a"));
-            }
-        }
+        assert_eq!(string_value(tokens[0], before_tildes).as_deref(), Some(""));
     }
 
     #[test]
@@ -3206,7 +3179,7 @@ mod string_escape_tests {
                     "{source}: raw text"
                 );
                 assert_eq!(
-                    tokens[0].string_value(&source).as_deref(),
+                    string_value(tokens[0], &source).as_deref(),
                     Some(decoded.as_str()),
                     "{source}: decoded value"
                 );
