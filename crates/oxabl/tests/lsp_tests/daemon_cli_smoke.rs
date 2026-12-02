@@ -1203,10 +1203,17 @@ struct StandIn(ChildGuard);
 
 impl StandIn {
     fn start(socket: &std::path::Path, mode: StandInMode) -> Self {
+        // The test name without the crate of the test binary: `--exact` needs the module path.
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let test = if module.is_empty() {
+            "stand_in_daemon".to_owned()
+        } else {
+            format!("{module}::stand_in_daemon")
+        };
         let mut command = Command::new(std::env::current_exe().expect("this test binary"));
         command
             .args([
-                "stand_in_daemon",
+                test.as_str(),
                 "--exact",
                 "--ignored",
                 "--test-threads=1",

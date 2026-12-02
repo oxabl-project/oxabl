@@ -934,6 +934,9 @@ fn vscode_e2e(context: &Context) -> Job {
         steps.push(build_oxabl);
     }
     steps.push(pnpm("install", &["install", "--frozen-lockfile"]));
+    // The update scenarios package a newer VSIX from the tree, which needs the bundle, also when
+    // the VSIX under test was built by another job.
+    steps.push(pnpm("build", &["run", "build"]));
     // The packaged VSIX in a real VS Code. The suite downloads the pinned VS Code.
     steps.push(
         step("end-to-end suite", run)
