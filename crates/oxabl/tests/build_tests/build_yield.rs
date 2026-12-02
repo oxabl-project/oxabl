@@ -1,5 +1,5 @@
-//! `oxabl build --yield`: a build that steps aside for a newer one. The worker
-//! is the fake AVM.
+//! `oxabl build --yield`: a build that steps aside for a newer build that does
+//! not yield. The worker is the fake AVM.
 
 use crate::common;
 
@@ -31,12 +31,27 @@ fn wait_for_compile(workspace: &Built) {
     assert!(!workspace.compiled().is_empty(), "the build never compiled");
 }
 
-fn exit_code(child: Child) -> (Option<i32>, String) {
+fn exit_output(child: Child) -> (Option<i32>, String, String) {
     let output = child.wait_with_output().unwrap();
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+fn events(stdout: &str) -> Vec<serde_json::Value> {
+    stdout
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect()
+}
+
+fn summary(stdout: &str) -> serde_json::Value {
+    events(stdout)
+        .into_iter()
+        .find(|event| event["event"] == "summary")
+        .expect("a summary event")
 }
 
 #[test]
@@ -49,14 +64,9 @@ fn a_plain_build_stops_a_yielding_one_and_then_succeeds() {
 
     plain.succeeded();
     assert!(plain.stderr.contains(STOPPING), "{}", plain.stderr);
-    let (code, stdout) = exit_code(yielding);
+    let (code, stdout, _) = exit_output(yielding);
     assert_eq!(code, Some(130));
-    let summary = stdout
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|event| event["event"] == "summary")
-        .expect("a summary event");
-    assert_eq!(summary["exit"], 130);
+    assert_eq!(summary(&stdout)["exit"], 130);
 }
 
 #[test]
@@ -69,20 +79,69 @@ fn a_yielding_build_does_not_stop_a_plain_one() {
 
     assert_eq!(newcomer.code, 3, "{}", newcomer.stderr);
     assert!(!newcomer.stderr.contains(STOPPING), "{}", newcomer.stderr);
-    assert_eq!(exit_code(plain).0, Some(0));
+    assert_eq!(exit_output(plain).0, Some(0));
 }
 
 #[test]
-fn a_yielding_build_stops_an_older_yielding_one() {
+fn a_yielding_build_does_not_stop_an_older_yielding_one() {
     let workspace = slow_workspace();
     let older = workspace.spawn(&["--events", "--yield"]);
     wait_for_compile(&workspace);
 
     let newer = workspace.build_with(&["--yield"]);
 
-    newer.succeeded();
-    assert!(newer.stderr.contains(STOPPING), "{}", newer.stderr);
-    assert_eq!(exit_code(older).0, Some(130));
+    assert_eq!(newer.code, 3, "{}", newer.stderr);
+    assert!(!newer.stderr.contains(STOPPING), "{}", newer.stderr);
+    let (code, stdout, stderr) = exit_output(older);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(summary(&stdout)["exit"], 0);
+}
+
+#[test]
+fn a_yielding_build_waits_for_an_older_yielding_one() {
+    let workspace = slow_workspace();
+    let older = workspace.spawn(&["--events", "--yield", "--wait-lock", "30"]);
+    wait_for_compile(&workspace);
+
+    let newer = workspace.spawn(&["--events", "--yield", "--wait-lock", "30"]);
+    let (newer_code, newer_stdout, newer_stderr) = exit_output(newer);
+    let (older_code, older_stdout, older_stderr) = exit_output(older);
+
+    assert_eq!(older_code, Some(0), "{older_stderr}");
+    assert!(!older_stderr.contains(STOPPING), "{older_stderr}");
+    assert_eq!(summary(&older_stdout)["exit"], 0);
+
+    assert_eq!(newer_code, Some(0), "{newer_stderr}");
+    assert!(!newer_stderr.contains(STOPPING), "{newer_stderr}");
+    let newer_summary = summary(&newer_stdout);
+    assert_eq!(newer_summary["exit"], 0);
+    assert_eq!(newer_summary["compiled"], 0);
+    assert_eq!(newer_summary["failed"], 0);
+    assert_eq!(workspace.compiled().len(), 3, "{:?}", workspace.compiled());
+}
+
+#[test]
+fn a_waiting_yielding_build_sees_the_errors_of_the_first() {
+    let workspace = Built::new();
+    workspace.workers("count = 1");
+    workspace.write("src/bad.p", "/* FAKE-FAIL */\nMESSAGE \"bad\".\n");
+    workspace.write("src/slow.p", "/* FAKE-SLOW */\nMESSAGE \"slow\".\n");
+    let older = workspace.spawn(&["--events", "--yield", "--wait-lock", "30"]);
+    wait_for_compile(&workspace);
+
+    let newer = workspace.spawn(&["--events", "--yield", "--wait-lock", "30"]);
+    let (newer_code, newer_stdout, newer_stderr) = exit_output(newer);
+    let (older_code, older_stdout, older_stderr) = exit_output(older);
+
+    assert_eq!(older_code, Some(1), "{older_stderr}");
+    assert_eq!(summary(&older_stdout)["failed"], 1);
+    assert_eq!(newer_code, Some(1), "{newer_stderr}");
+    let message = events(&newer_stdout)
+        .into_iter()
+        .find(|event| event["event"] == "message" && event["path"] == "src/bad.p")
+        .expect("the failed unit's message");
+    assert_eq!(message["type"], "error");
+    assert_eq!(summary(&newer_stdout)["failed"], 1);
 }
 
 #[test]
