@@ -446,8 +446,8 @@ fn check_job() -> Job {
         "check",
         vec![
             step(
-                "cargo check --workspace",
-                Command::cargo(&["check", "--workspace"]),
+                "cargo check --workspace --locked",
+                Command::cargo(&["check", "--workspace", "--locked"]),
             ),
             check(
                 "workflows use only allowed actions",

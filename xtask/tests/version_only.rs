@@ -46,7 +46,11 @@ impl Repo {
     }
 
     fn write(&self, file: &str, text: &str) {
-        std::fs::write(self.0.join(file), text).expect("write file");
+        let path = self.0.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create directory");
+        }
+        std::fs::write(path, text).expect("write file");
     }
 
     fn edit(&self, file: &str, from: &str, to: &str) {
@@ -103,6 +107,26 @@ fn a_release_bump_is_version_only() {
     let repo = Repo::new("vo-release");
     repo.bump();
     assert!(repo.is_version_only());
+}
+
+#[test]
+fn a_first_release_that_adds_a_changelog_is_version_only() {
+    let repo = Repo::new("vo-first-changelog");
+    repo.bump();
+    repo.write("crates/beta/CHANGELOG.md", "# Changelog\n\n## 0.1.0\n");
+    assert!(repo.is_version_only());
+}
+
+#[test]
+fn a_new_crate_with_its_changelog_is_not_version_only() {
+    let repo = Repo::new("vo-new-crate");
+    repo.bump();
+    repo.write("crates/beta/CHANGELOG.md", "# Changelog\n");
+    repo.write(
+        "crates/beta/Cargo.toml",
+        "[package]\nname = \"beta\"\nversion = \"0.1.0\"\n",
+    );
+    assert!(!repo.is_version_only());
 }
 
 #[test]

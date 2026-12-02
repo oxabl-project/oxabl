@@ -6,8 +6,10 @@
 //!
 //! A diff is version-only when every changed file is a `CHANGELOG.md`, the Release Please
 //! manifest, a `Cargo.toml`, `Cargo.lock` or `package.json`, and every changed line of the last
-//! three is a version line (see `Kind`). An empty diff, a file that is added, deleted, renamed,
-//! binary or has a mode change, an untracked file and any git error are not version-only.
+//! three is a version line (see `Kind`). Release Please adds the `CHANGELOG.md` of a crate at
+//! its first release, so a new changelog is allowed. An empty diff, any other file that is added,
+//! a file that is deleted, renamed, binary or has a mode change, an untracked file and any git
+//! error are not version-only.
 
 use std::path::Path;
 use std::process::Command;
@@ -87,6 +89,7 @@ pub fn is_version_only(root: &Path, base: &str) -> Result<bool, String> {
 fn judge(diff: &str, read: impl Fn(&str) -> Option<String>) -> bool {
     let mut files = 0_usize;
     let mut path = String::new();
+    let mut new_changelog = false;
     let mut in_hunk = false;
     let mut hunk = Hunk::default();
     for (count, line) in diff.lines().enumerate() {
@@ -105,6 +108,7 @@ fn judge(diff: &str, read: impl Fn(&str) -> Option<String>) -> bool {
                 return false;
             }
             path = same.to_owned();
+            new_changelog = false;
             files += 1;
         } else if let Some(header) = line.strip_prefix("@@ ") {
             if in_hunk && !hunk.ok(&path, &read) {
@@ -126,8 +130,11 @@ fn judge(diff: &str, read: impl Fn(&str) -> Option<String>) -> bool {
             } else {
                 return false;
             }
+        } else if line == "new file mode 100644" && is_changelog(&path) {
+            new_changelog = true;
         } else if !(line.starts_with("index ")
             || line.starts_with("--- a/")
+            || (new_changelog && line == "--- /dev/null")
             || line.starts_with("+++ b/"))
         {
             // A new or deleted file, a mode change, a binary file, a rename.
@@ -138,6 +145,10 @@ fn judge(diff: &str, read: impl Fn(&str) -> Option<String>) -> bool {
         return false;
     }
     files > 0
+}
+
+fn is_changelog(path: &str) -> bool {
+    path.rsplit('/').next() == Some("CHANGELOG.md")
 }
 
 /// `X b/X` is the rest of a `diff --git a/X b/X` line; a rename or a copy differs.
