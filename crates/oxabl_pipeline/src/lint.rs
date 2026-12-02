@@ -1465,6 +1465,7 @@ impl<'a> LintPipeline<'a> {
                 name: include.name.as_str(),
                 site: include.site.span,
                 unterminated: include.unterminated,
+                computed: include.computed,
             })
             .collect();
         // The chain's first site is the one coordinate in the root's own bytes.
@@ -1479,6 +1480,7 @@ impl<'a> LintPipeline<'a> {
             .map(|include| NestedUnresolvedIncludeInput {
                 name: include.name.as_str(),
                 include_site: chain_site(&include.via),
+                unknowable: include.unterminated || include.computed,
             })
             .collect();
         // An unreadable include written at the root has a site in the root's

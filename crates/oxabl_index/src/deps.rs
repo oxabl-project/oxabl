@@ -641,6 +641,9 @@ pub struct UnresolvedIncludeInput<'a> {
     /// text after it. The row says the reference is unknowable rather than that
     /// the workspace lacks the file.
     pub unterminated: bool,
+    /// The name held an undefined, absent or uncertain `{&name}` or `{N}`
+    /// reference, so the target file cannot be known.
+    pub computed: bool,
 }
 
 /// An include reference written in an *included* file that resolved to no file.
@@ -651,6 +654,8 @@ pub struct NestedUnresolvedIncludeInput<'a> {
     /// include chain that reached it, when the chain starts in the dependent
     /// file.
     pub include_site: Option<Span>,
+    /// True when the reference is unterminated or its name is computed.
+    pub unknowable: bool,
 }
 
 /// An include that resolved to a path whose content could not be read.
@@ -925,9 +930,10 @@ fn unresolved_include_rows(
             name: include.name.to_string(),
             // The preprocessor searched the configured paths and no file supplied
             // the name — the same fact about the workspace this reason names for a
-            // class, reached by a different question. An unterminated reference
-            // names nothing for certain, so nothing is claimed of the workspace.
-            reason: if include.unterminated {
+            // class, reached by a different question. An unterminated or computed
+            // reference names nothing for certain, so nothing is claimed of the
+            // workspace.
+            reason: if include.unterminated || include.computed {
                 UnresolvedReason::Unknowable
             } else {
                 UnresolvedReason::AbsentFromWorkspace
@@ -940,7 +946,11 @@ fn unresolved_include_rows(
         out.push(UnresolvedReference {
             kind: EdgeKind::TransitiveInclude,
             name: include.name.to_string(),
-            reason: UnresolvedReason::AbsentFromWorkspace,
+            reason: if include.unknowable {
+                UnresolvedReason::Unknowable
+            } else {
+                UnresolvedReason::AbsentFromWorkspace
+            },
             span: None,
             include_site: include.include_site,
         });

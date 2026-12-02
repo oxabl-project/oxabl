@@ -2169,3 +2169,43 @@ fn the_gaps_of_many_files_fold_into_one_line_for_each_kind() {
         );
     }
 }
+
+#[test]
+fn include_variable_references_ignore_unrelated_degradations_while_program_references_keep_them() {
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("vars.i", VARS),
+        ("uses-vars.p", USES_VARS),
+        ("lib/util.p", UTIL),
+        ("main.p", MAIN),
+        ("defs.i", DEFS),
+        ("broken.p", "DO:\n  MESSAGE \"unclosed\".\n"),
+        ("unmod.p", "UNDERLINE orders.nothere:two().\n"),
+        ("other.p", "{nowhere.i}\n"),
+    ]);
+    let uses = ws.path("uses-vars.p");
+    let main = ws.path("main.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&uses, USES_VARS);
+    session.open(&main, MAIN);
+
+    // Include-only search: parse-recovered, unmodelled and unrelated unresolved
+    // includes cannot hide an include edge to `vars.i`.
+    let (found, shown, logged) = references_logged(&mut session, &uses, USES_VARS, "gcName", 0);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(shown, Vec::<String>::new());
+    assert_eq!(logged, Vec::<String>::new());
+
+    // Program search: non-include questions still report workspace degradations
+    // and name the first files.
+    let (_, shown, logged) = references_logged(&mut session, &main, MAIN, "lib/util.p", 0);
+    assert_eq!(shown, Vec::<String>::new());
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(
+        logged[0].contains("3 file(s) of the workspace have an incomplete dependency set")
+            && logged[0].contains("broken.p: parse error")
+            && logged[0].contains("other.p: include `nowhere.i` did not resolve")
+            && logged[0].contains("unmod.p: unmodelled statement"),
+        "{logged:?}"
+    );
+}

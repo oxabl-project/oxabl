@@ -31,12 +31,16 @@ answers:
 
 - `contexts` are the roots in the workspace index (`ReverseGraph`) with a
   direct or transitive include edge to the file, sorted by path, each once.
-- `complete` is false when the list can miss a root: an unresolved include
-  reference that may name the file, a file that could not be analysed, or one
-  with an incomplete dependency set. `reason` then says which. With no include
-  path configured, the list is empty, `complete` is false and `reason` names
-  the remedy, the same refusal as `oxabl/impact`. With no root at all, `reason`
-  says so.
+- `complete` is false when the list can miss a root: a file of the workspace
+  that can hide an include edge to this file (`ReverseGraph::include_blockers`:
+  an unanalysed file, an unreadable include, a preprocessor loss, or an
+  unresolved include whose name is computed, unknown or matches this file by
+  file name or path suffix; files degraded only by `ParseRecovered` or
+  `UnmodelledStatement` do not count). `reason` then names the first three
+  blocking files with their plain-words reason and `and N more`. With no
+  include path configured, the list is empty, `complete` is false and `reason`
+  names the remedy, the same refusal as `oxabl/impact`. With no root at all,
+  `reason` says so.
 
 `oxabl/selectIncluderContext` takes `{ textDocument: { uri }, root }`. `root`
 is a path from the list, or `null` for fragment mode. The server checks the

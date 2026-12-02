@@ -315,3 +315,37 @@ fn a_later_selection_wins_over_an_earlier_one() {
         unused(d, "spare-v")
     });
 }
+
+#[test]
+fn parse_recovered_unmodelled_and_unrelated_includes_leave_contexts_complete() {
+    let dir = tree(CONFIG);
+    std::fs::write(dir.path().join("broken.p"), "DO:\n  MESSAGE \"x\".\n").unwrap();
+    std::fs::write(
+        dir.path().join("unmod.p"),
+        "UNDERLINE orders.nothere:two().\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("other.p"), "{nowhere.i}\n").unwrap();
+    let mut session = Session::start(dir.path());
+    let shared = dir.path().join("shared.i");
+    session.open(&shared, SHARED);
+
+    let answer = contexts(&mut session, &shared);
+    assert_eq!(answer["complete"], json!(true), "{answer}");
+    assert_eq!(answer["reason"], Value::Null, "{answer}");
+    drop(session);
+
+    // A computed unresolved include can hide an includer and names the file.
+    std::fs::write(dir.path().join("dyn.p"), "{{&name}.i}\n").unwrap();
+    let mut session = Session::start(dir.path());
+    session.open(&shared, SHARED);
+    let answer = contexts(&mut session, &shared);
+    assert_eq!(answer["complete"], json!(false), "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap()
+            .contains("dyn.p: include `{&name}.i` did not resolve"),
+        "{answer}"
+    );
+}
