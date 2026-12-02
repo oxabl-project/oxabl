@@ -1024,17 +1024,20 @@ workers finish their unit and stops them (`docs/build-wrapper.md`).
 #### Yield
 
 The extension runs `oxabl build --events --yield --wait-lock 3600`. `--yield`
-marks the lock so that any newer `oxabl build` (a terminal, an agent, another
-VS Code window) may stop this build with one `SIGINT` instead of waiting for
-it or failing with exit code 3. The editor's build is always the one to give
-way: it is a background job and the person or the agent that started another
-build wants that result. The build never stops a build that did not ask for
-it. The preempted build exits 130, and nothing tells it from a cancel, so the
-extension knows whether it sent the signal. An exit 130 that it did not cause
-means another process took over: the status bar says so and one more build is
-scheduled. That build waits for the lock (`--wait-lock`) and finds little to
-do. When two windows keep stopping each other, the pause before the next
-attempt doubles from 1 s to 30 s.
+marks the lock so that a newer `oxabl build` without `--yield` (a terminal or
+an agent) may stop this build with one `SIGINT` instead of waiting for it or
+failing with exit code 3. The editor's build is always the one to give way: it
+is a background job and the person or the agent that started another build
+wants that result. The build never stops a build that did not ask for it, and
+a `--yield` build never stops another `--yield` build. Two windows on one root
+therefore do not stop each other in turn: the second build waits for the lock
+(`--wait-lock 3600`) and then finds the work of the first up to date. The
+preempted build exits 130, and nothing tells it from a cancel, so the extension
+knows whether it sent the signal. An exit 130 that it did not cause means
+another process took over: the status bar says so and one more build is
+scheduled. That build waits for the lock and finds little to do. When builds
+keep being preempted, the pause before the next attempt doubles from 1 s to
+30 s.
 
 #### What it shows
 

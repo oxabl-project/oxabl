@@ -810,10 +810,11 @@ enum Cli {
         #[arg(long, value_name = "SECONDS", conflicts_with_all = ["plan", "probe"])]
         wait_lock: Option<u64>,
 
-        /// Step aside for any newer build: mark the workspace lock so another
-        /// `oxabl build` stops this one (exit 130) instead of failing on the
-        /// lock. For an editor or a wrapper; a terminal or agent build
-        /// preempts it.
+        /// Step aside for a newer build that does not yield: mark the workspace
+        /// lock so another `oxabl build` without `--yield` stops this one
+        /// (exit 130) instead of failing on the lock. A newer `--yield` build
+        /// waits for the lock. For an editor or a wrapper; a terminal or
+        /// agent build preempts it.
         #[arg(long = "yield", conflicts_with_all = ["plan", "probe"])]
         yield_to_newer: bool,
 

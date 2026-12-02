@@ -385,7 +385,10 @@ holds for a deleted include, a new class file and a renamed directory.
   possible. A build that ends unlocks the file before it closes it: a child that another
   thread forked meanwhile holds a copy of the descriptor until it execs, and a close alone
   would leave the lock taken for that long. A second `oxabl build` stops at once with exit code 3: `another oxabl build
-  (pid 4711) holds .oxabl/build/build.lock`. `--wait-lock <seconds>` waits instead.
+  (pid 4711) holds .oxabl/build/build.lock`. `--wait-lock <seconds>` waits instead. A first build that runs
+  with `--yield` is the exception: a second build without `--yield` stops it, and a second build with
+  `--yield` waits for it with `--wait-lock`, or stops with exit code 3 without it
+  ([The lock and `--yield`](../../build-output.md#the-lock-and---yield)).
 - **Readers.** `oxabl build --plan` tries the lock without waiting. With the lock, it runs the
   refresh and commits it, and the next build starts from there. Without the lock, it runs
   the refresh in memory on a read snapshot and commits nothing. Its output is correct for

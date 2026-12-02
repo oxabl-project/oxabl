@@ -604,7 +604,9 @@ few compiles.
 - The extension starts `oxabl build` with `--yield`. If you start `oxabl
   build` in a terminal while the extension builds, your build stops the
   extension's build and the extension builds again after yours. A build that
-  you start without `--yield` is never stopped.
+  you start without `--yield` is never stopped. Two windows on one folder do
+  not stop each other: the build of the second window waits for the first, then
+  finds its work up to date.
 - A folder builds only when `oxabl build --print-config --json` shows
   `build.workers.command` and a place for the r-code: `build.output`, or
   `build.rcode = "beside-source"`. The extension reads this again when
