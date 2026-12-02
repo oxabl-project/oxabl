@@ -8230,6 +8230,46 @@ fn generic_new_arguments(
     (depth == 0 && tokens.get(next)?.kind == Kind::LeftParen).then_some((arguments, next))
 }
 
+/// Whether the `:` at `tokens[colon]` opens a member access or a method call
+/// (`receiver:member`), rather than ending a block header (`FOR EACH ... BY
+/// field:`), a block label (`lbl: DO:`), or a literal suffix (`"x":U`).
+///
+/// A block header's colon is the last token of the header, so there is no
+/// member after it. A label's colon is followed by the block statement, on the
+/// same line or the next. A member name starts with a letter or `_`; it may be
+/// an ABL keyword, and it may follow the colon on a later line.
+fn colon_starts_member(text: &str, tokens: &[oxabl_lexer::Token], colon: usize) -> bool {
+    use oxabl_lexer::Kind;
+    let Some(colon_token) = tokens.get(colon) else {
+        return false;
+    };
+    if colon_token.kind != Kind::Colon {
+        return false;
+    }
+    let mut next = colon + 1;
+    while tokens.get(next).is_some_and(|t| t.kind == Kind::Comment) {
+        next += 1;
+    }
+    let Some(member) = tokens.get(next) else {
+        return false;
+    };
+    if member.kind == Kind::Eof {
+        return false;
+    }
+    let starts_name = member
+        .slice(text)
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    if !starts_name {
+        return false;
+    }
+    // A label's block statement follows with a gap; a member call touches the
+    // colon (`lbl: DO:` against `MyClass:Do()`).
+    !(member.start > colon_token.end
+        && matches!(member.kind, Kind::Do | Kind::KwFor | Kind::Repeat))
+}
+
 /// The `NEW name(...)` constructors and `name:` member-access receivers in the
 /// text of one statement, and the class names a generic constructor takes as
 /// type arguments. Only a name the lexer reads as an identifier is offered: a
@@ -8276,7 +8316,8 @@ fn class_shaped_runs(text: &str) -> Vec<ClassShapedRun> {
         let after_new = i > 0 && tokens[i - 1].kind == Kind::New;
         let is_receiver = tokens
             .get(next)
-            .is_some_and(|t| t.kind == Kind::Colon && t.start == end);
+            .is_some_and(|t| t.kind == Kind::Colon && t.start == end)
+            && colon_starts_member(text, &tokens, next);
         let is_constructor =
             after_new && tokens.get(next).is_some_and(|t| t.kind == Kind::LeftParen);
         if !after_member && !in_path && (is_constructor || is_receiver) {
@@ -13828,6 +13869,56 @@ mod block_definition_tests {
                 ("src".to_string(), ScopeKind::File),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod class_shaped_run_tests {
+    use super::class_shaped_runs;
+
+    fn runs(text: &str) -> Vec<(&str, bool)> {
+        class_shaped_runs(text)
+            .into_iter()
+            .map(|run| (&text[run.name], run.is_constructor))
+            .collect()
+    }
+
+    #[test]
+    fn a_trailing_block_header_colon_is_not_a_receiver() {
+        for text in [
+            "FOR EACH item NO-LOCK BREAK BY item_code:",
+            "FOR EACH item NO-LOCK USE-INDEX by_code:",
+            "FOR EACH item NO-LOCK BY sort_a BY sort_b: /* comment */",
+            "FOR EACH item NO-LOCK ON ERROR UNDO outer_lbl, NEXT outer_lbl:",
+            "BREAK BY a.b + \" \" + c.d:",
+            "outer_lbl: DO:",
+            "outer_lbl: FOR EACH item:",
+            "outer_lbl: REPEAT:",
+        ] {
+            assert_eq!(runs(text), Vec::<(&str, bool)>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_member_after_the_colon_is_a_receiver() {
+        for text in [
+            "UnknownClass:StaticMethod()",
+            "UnknownClass:\n  StaticMethod()",
+            "MyClass:Do()",
+            "obj:attr",
+            "pkg.Unknown:Member",
+            "Foo: /* comment */ Bar()",
+        ] {
+            let found = runs(text);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert!(!found[0].1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_literal_suffix_is_not_a_receiver() {
+        assert!(runs("\"abc\":U").is_empty());
+        assert!(runs("02/01/2026:FORMAT").is_empty());
     }
 }
 
