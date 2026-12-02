@@ -177,7 +177,12 @@ fn answer(
     encoding: &PositionEncodingKind,
 ) -> Answer {
     let unit = match unit {
-        Ok(unit) => unit,
+        Ok(mut unit) => {
+            // The view has no class listing to check: it shows no finding that
+            // needs one.
+            unit.diagnostics.drop_class_listing_findings();
+            unit
+        }
         Err(reason) => {
             return Answer {
                 root: root.to_path_buf(),

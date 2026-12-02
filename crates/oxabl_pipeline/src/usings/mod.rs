@@ -196,9 +196,12 @@ fn package_names(listed: &ListedClasses, package: &str) -> HashSet<String> {
 /// words in `wants`.
 fn analyse(request: &OrganizeRequest<'_>, wants: &HashSet<String>) -> Result<Analysis, Refused> {
     let text = request.unit.text();
+    // The judgement below asks the request's catalog whether its listing is
+    // whole before it adds a `USING`, so the findings are kept here.
     let run = LintPipeline::new(request.config, request.fs)
         .with_preprocess(request.preprocess)
-        .with_branch_tracking(true);
+        .with_branch_tracking(true)
+        .with_deferred_class_listing();
     let in_file = request.path.map(|path| run.with_file(path));
     let handle = in_file.as_ref().unwrap_or(&run);
     let outcome = catch_panic(|| {

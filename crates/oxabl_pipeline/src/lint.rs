@@ -633,6 +633,8 @@ pub struct LintPipeline<'a> {
     closures: Option<&'a ClosureCache>,
     /// See [`LintPipeline::with_class_catalog`].
     class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
+    /// See [`LintPipeline::with_deferred_class_listing`].
+    defer_class_listing: bool,
 }
 
 /// What the run handles of one walk share across threads: one cross-file index
@@ -719,6 +721,7 @@ impl<'a> SharedRun<'a> {
             known_files: self.known_files,
             closures: Some(&self.closures),
             class_catalog: None,
+            defer_class_listing: false,
         }
     }
 
@@ -914,6 +917,7 @@ impl<'a> LintPipeline<'a> {
             known_files: &[],
             closures: None,
             class_catalog: None,
+            defer_class_listing: false,
         }
     }
 
@@ -938,16 +942,35 @@ impl<'a> LintPipeline<'a> {
     }
 
     /// Fill the `USING` fixes of the findings from the classes that `catalog`
-    /// lists under the include paths of the file. Off by default: without a
-    /// catalog the fix is left for the client to fill, or dropped when none
-    /// does. The catalog may be asked once for each file with such a finding,
-    /// so it should keep its listing.
+    /// lists under the include paths of the file, and keep a finding that needs
+    /// a whole class listing only when `catalog` says its listing is whole. The
+    /// catalog may be asked once for each file with such a finding, so it
+    /// should keep its listing.
+    ///
+    /// A pipeline with no catalog drops those findings, as it cannot know that
+    /// a class is missing: see also
+    /// [`with_deferred_class_listing`](Self::with_deferred_class_listing).
     #[must_use]
     pub fn with_class_catalog(
         mut self,
         catalog: &'a (dyn crate::completion::ClassCatalog + Sync),
     ) -> Self {
         self.class_catalog = Some(catalog);
+        self
+    }
+
+    /// Keep the findings that need a whole class listing
+    /// ([`oxabl_common::Diagnostic::needs_complete_class_listing`]) and leave the check of
+    /// the listing to the caller, which must drop them
+    /// ([`oxabl_analyze::CollectedDiagnostics::drop_class_listing_findings`]) when its listing
+    /// is not whole. Only a client that has a listing it cannot hand over as a
+    /// [`ClassCatalog`](crate::completion::ClassCatalog) (the language server
+    /// keeps one that walks on other threads) turns this on. Off by default: a
+    /// pipeline with no catalog and no gate drops these findings, so that no
+    /// client reports a missing class from the path search alone.
+    #[must_use]
+    pub fn with_deferred_class_listing(mut self) -> Self {
+        self.defer_class_listing = true;
         self
     }
 
@@ -1180,6 +1203,7 @@ impl<'a> LintPipeline<'a> {
             known_files: self.known_files,
             closures: self.closures,
             class_catalog: self.class_catalog,
+            defer_class_listing: self.defer_class_listing,
         }
     }
 
@@ -1942,20 +1966,23 @@ impl<'a> LintPipeline<'a> {
     }
 
     /// Drop the findings that hold only when the class listing is complete,
-    /// when the catalog says it is not. Then write
-    /// the keyword case and line breaks of the fixes of `diagnostics`, fill
-    /// their `USING` edits from the class catalog, and drop each fix that fails
-    /// the token guard.
+    /// unless the caller gates them itself or the catalog says it is whole.
+    /// Then write the keyword case and line breaks of the fixes of
+    /// `diagnostics`, fill their `USING` edits from the class catalog, and drop
+    /// each fix that fails the token guard.
     fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
         let entries = self.class_catalog.map(|_| {
             self.config
                 .include_paths_for(self.file(), expansion.source())
         });
-        if let (Some(catalog), Some(entries)) = (self.class_catalog, entries.as_deref())
-            && diagnostics.needs_class_listing()
-            && !catalog.classes(entries).complete
-        {
-            diagnostics.drop_class_listing_findings();
+        if diagnostics.needs_class_listing() {
+            let keep = match (self.class_catalog, entries.as_deref()) {
+                (Some(catalog), Some(entries)) => catalog.classes(entries).complete,
+                _ => self.defer_class_listing,
+            };
+            if !keep {
+                diagnostics.drop_class_listing_findings();
+            }
         }
         let using = self
             .class_catalog
@@ -2627,7 +2654,8 @@ mod tests {
                       value = NEW pkg.Missing().\n\
                       RUN missing-program.p.\n\
                       outside = value.\n";
-        let run = LintPipeline::new(&config, &fs);
+        // A client with a whole class listing: the class misses are reported.
+        let run = LintPipeline::new(&config, &fs).with_deferred_class_listing();
         let fragment = run.with_file("/workspace/fragment.I").run(source);
         let undefined: Vec<_> = fragment
             .all()
@@ -2649,6 +2677,19 @@ mod tests {
                 > undefined.len(),
             "the compilation-unit control must retain local and unqualified misses"
         );
+
+        // With no class catalog the class misses need a listing that nothing
+        // gave, so only the program miss stays.
+        let closed = LintPipeline::new(&config, &fs)
+            .with_file("/workspace/fragment.I")
+            .run(source);
+        let closed: Vec<_> = closed
+            .all()
+            .filter(|d| d.diagnostic.code.0 == "LINT0001")
+            .map(|d| d.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(closed.len(), 1, "got {closed:?}");
+        assert!(closed[0].contains("missing-program.p"));
     }
 
     // The loud unresolvable-include warning must be reachable by source, not

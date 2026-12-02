@@ -209,10 +209,14 @@ fn cycle(
     // A file that many roots reach is indexed once for the pass, not once
     // for each thread. Made again every pass, so the next pass sees the edit.
     let facts = oxabl_pipeline::SharedFacts::default();
+    // The classes of the include paths, walked again for each pass and only
+    // when a finding asks for them, as `check` does.
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
     let lint = LintPipeline::new(&config, &fs)
         .with_preprocess(opts.preprocess)
         .with_deferred_producers(&producers)
-        .with_shared_facts(&facts);
+        .with_shared_facts(&facts)
+        .with_class_catalog(&classes);
     // TX004 asks for the summaries of its callees. Build them once for the
     // whole walk and share them, as each handle would otherwise build its own
     // from the one file it happens to see first. Rebuilt every pass, so the
@@ -317,7 +321,8 @@ fn cycle(
             let handle = LintPipeline::new(&config, &fs)
                 .with_preprocess(opts.preprocess)
                 .with_deferred_producers(&producers)
-                .with_shared_facts(&facts);
+                .with_shared_facts(&facts)
+                .with_class_catalog(&classes);
             match &summaries {
                 Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                 None => handle,

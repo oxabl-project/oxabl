@@ -2501,6 +2501,7 @@ fn run_check(
                 .with_preprocess(preprocess)
                 .with_deferred_producers(&producers)
                 .with_shared_facts(&facts)
+                .with_class_catalog(&classes)
         });
     pools.prepare();
     let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
@@ -4162,7 +4163,12 @@ fn run_analyze(
     // failure, not an unwind out of the subcommand with a raw backtrace. Aborting
     // is right here — there is exactly one file — which is why `check`'s
     // continue-the-walk rule (R24) is `check`'s alone.
-    let run = LintPipeline::new(&config, &fs).with_preprocess(preprocess);
+    // The classes of the include paths, walked when a finding asks for them,
+    // so that `analyze` reports what `check` reports.
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
+    let run = LintPipeline::new(&config, &fs)
+        .with_preprocess(preprocess)
+        .with_class_catalog(&classes);
     // The analysed file's identity, absolutized for the same reason `check`'s is:
     // it must be spelled the way a name lookup spells a candidate, or the file
     // fails to exclude itself.
