@@ -1,0 +1,12 @@
+# Changelog
+
+## [0.2.0](https://github.com/oxabl-project/oxabl/compare/oxabl_debug-v0.1.0...oxabl_debug-v0.2.0) (2026-12-02)
+
+
+### Features
+
+* **dap:** debug include files and map paths between the editor and the AVM ([#744](https://github.com/oxabl-project/oxabl/issues/744)) ([e2a94f6](https://github.com/oxabl-project/oxabl/commit/e2a94f62c2bd19bf22b3113188d81165c6d290a1))
+* **dap:** debug PASOE code, conditions and logpoints, set a variable, and read members by their plain name ([#817](https://github.com/oxabl-project/oxabl/issues/817)) ([78b654a](https://github.com/oxabl-project/oxabl/commit/78b654a0c72dcba7c8b355ad4c516e78937fa08f))
+* **dap:** show the variables of a stopped program and evaluate references ([#738](https://github.com/oxabl-project/oxabl/issues/738)) ([05d1b8f](https://github.com/oxabl-project/oxabl/commit/05d1b8faeb5cd8323969d7c85abe803270c19339))
+* **debug:** add oxabl debug-adapter for classic AVM sessions ([#733](https://github.com/oxabl-project/oxabl/issues/733)) ([fc04ee2](https://github.com/oxabl-project/oxabl/commit/fc04ee28ecbdfc70985c726168e567d4b7224ee0))
+* **debug:** add the classic AVM debug protocol client ([#721](https://github.com/oxabl-project/oxabl/issues/721)) ([8c04ef1](https://github.com/oxabl-project/oxabl/commit/8c04ef1b184bceb0ca86f10fca57f4b28b051574))

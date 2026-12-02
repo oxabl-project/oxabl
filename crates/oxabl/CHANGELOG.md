@@ -1,5 +1,110 @@
 # Changelog
 
+## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v8.0.0...oxabl-v9.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834))
+* **vscode:** language model tools for agents ([#708](https://github.com/oxabl-project/oxabl/issues/708))
+* **ast:** the fields named above changed type, so every consumer of the AST must read them through the pools.
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639))
+
+### Features
+
+* **build:** compile views (listing, debug list, XREF, preprocess) and check syntax ([#691](https://github.com/oxabl-project/oxabl/issues/691)) ([da52980](https://github.com/oxabl-project/oxabl/commit/da5298038b0788db7254a09787351b624426d065))
+* **build:** key encrypted units by the files they could read ([#719](https://github.com/oxabl-project/oxabl/issues/719)) ([4a02a38](https://github.com/oxabl-project/oxabl/commit/4a02a38e42a0dfc023b01ea328ab06959f617b39))
+* **build:** run an optional startup program in each build worker ([#730](https://github.com/oxabl-project/oxabl/issues/730)) ([8954534](https://github.com/oxabl-project/oxabl/commit/895453431630d89c450bd842e167dcf4e3cc7b43))
+* **dap:** debug include files and map paths between the editor and the AVM ([#744](https://github.com/oxabl-project/oxabl/issues/744)) ([e2a94f6](https://github.com/oxabl-project/oxabl/commit/e2a94f62c2bd19bf22b3113188d81165c6d290a1))
+* **dap:** debug PASOE code, conditions and logpoints, set a variable, and read members by their plain name ([#817](https://github.com/oxabl-project/oxabl/issues/817)) ([78b654a](https://github.com/oxabl-project/oxabl/commit/78b654a0c72dcba7c8b355ad4c516e78937fa08f))
+* **dap:** show the variables of a stopped program and evaluate references ([#738](https://github.com/oxabl-project/oxabl/issues/738)) ([05d1b8f](https://github.com/oxabl-project/oxabl/commit/05d1b8faeb5cd8323969d7c85abe803270c19339))
+* **debug:** add oxabl debug-adapter for classic AVM sessions ([#733](https://github.com/oxabl-project/oxabl/issues/733)) ([fc04ee2](https://github.com/oxabl-project/oxabl/commit/fc04ee28ecbdfc70985c726168e567d4b7224ee0))
+* **lint:** quick fixes for diagnostics and oxabl check --fix ([#697](https://github.com/oxabl-project/oxabl/issues/697)) ([97129b4](https://github.com/oxabl-project/oxabl/commit/97129b4468feef2f6f50af19014aedd6f322a38a))
+* **lint:** report a method or function that can end without RETURN ([#674](https://github.com/oxabl-project/oxabl/issues/674)) ([e2f0381](https://github.com/oxabl-project/oxabl/commit/e2f03817122d3468cdfec7fe005a03f3755e83ce))
+* **lsp:** close out code completion: first base on open, budget and match tests ([#729](https://github.com/oxabl-project/oxabl/issues/729)) ([de20fd3](https://github.com/oxabl-project/oxabl/commit/de20fd3b321d261091a4f3ad93033e84e1952947))
+* **lsp:** complete the attributes and methods of handles, system handles and built-in classes ([#684](https://github.com/oxabl-project/oxabl/issues/684)) ([6aabc24](https://github.com/oxabl-project/oxabl/commit/6aabc24d9901d62cf50984e4b78ea84eced71a36))
+* **lsp:** complete types after AS, NEW and INHERITS with the USING edit ([#678](https://github.com/oxabl-project/oxabl/issues/678)) ([109172e](https://github.com/oxabl-project/oxabl/commit/109172e10b6a683babc6b8bc6a1a8ff2b38465c5))
+* **lsp:** fill the arguments of a call chosen from completion ([#621](https://github.com/oxabl-project/oxabl/issues/621)) ([e05a849](https://github.com/oxabl-project/oxabl/commit/e05a84915752a68d79b2a92a46e4dc0edf5fc7fc))
+* **lsp:** fill the arguments of method and constructor calls ([#687](https://github.com/oxabl-project/oxabl/issues/687)) ([b456d74](https://github.com/oxabl-project/oxabl/commit/b456d74127980d89402f4a17b0f7ccbc1ab1fec6))
+* **lsp:** offer the record phrase options after a WHERE condition ([#680](https://github.com/oxabl-project/oxabl/issues/680)) ([afbfefb](https://github.com/oxabl-project/oxabl/commit/afbfefba2b7c75c125c66577fa25ce896400e6f5))
+* **lsp:** rename symbol ([#724](https://github.com/oxabl-project/oxabl/issues/724)) ([2c59298](https://github.com/oxabl-project/oxabl/commit/2c59298e6b879509748f700fd07411c79144b3e5))
+* **lsp:** source actions to fix keyword case and expand abbreviations ([#690](https://github.com/oxabl-project/oxabl/issues/690)) ([55e75ca](https://github.com/oxabl-project/oxabl/commit/55e75cadc42fdb34008fc268f4f481a462a5b31d))
+* **lsp:** source actions to organize USINGs and strip AppBuilder markup ([#709](https://github.com/oxabl-project/oxabl/issues/709)) ([f8701a4](https://github.com/oxabl-project/oxabl/commit/f8701a4636fc649274ea7e375256be57a2cf77f5))
+* **mcp:** an MCP server over the daemon for coding agents ([#683](https://github.com/oxabl-project/oxabl/issues/683)) ([09d5165](https://github.com/oxabl-project/oxabl/commit/09d5165443dbb0b5c87ba8556ca4d0b06c91ed3b))
+* **release:** a Windows x86_64 binary and a PowerShell installer ([#689](https://github.com/oxabl-project/oxabl/issues/689)) ([b52fbc6](https://github.com/oxabl-project/oxabl/commit/b52fbc69778f66cf7ac841c1e39563f47f7bb3b8))
+* **tools:** let agents build and read compile views ([#720](https://github.com/oxabl-project/oxabl/issues/720)) ([7264dab](https://github.com/oxabl-project/oxabl/commit/7264daba07b20037a50b65ca3d58d87a43f57e13))
+* **vscode:** add a documentation view with the page at the cursor ([#734](https://github.com/oxabl-project/oxabl/issues/734)) ([e2b6ce2](https://github.com/oxabl-project/oxabl/commit/e2b6ce24ed0100e44dc29ae6f5ae5d077dd82ea2))
+* **vscode:** debug ABL programs with oxabl debug-adapter ([#739](https://github.com/oxabl-project/oxabl/issues/739)) ([72faa4f](https://github.com/oxabl-project/oxabl/commit/72faa4f35f1c2295700e917e55a8cabd213b9344))
+* **vscode:** highlight the read-only side of a diff ([#725](https://github.com/oxabl-project/oxabl/issues/725)) ([e3d91bf](https://github.com/oxabl-project/oxabl/commit/e3d91bf70555e7875062127c65c0bb4f53b17ff4))
+* **vscode:** language model tools for agents ([#708](https://github.com/oxabl-project/oxabl/issues/708)) ([09c0908](https://github.com/oxabl-project/oxabl/commit/09c090804493e4792acd2066de13173c1aa376db))
+* **vscode:** run a program and open the OpenEdge tools ([#726](https://github.com/oxabl-project/oxabl/issues/726)) ([d3bb0f2](https://github.com/oxabl-project/oxabl/commit/d3bb0f23fbc684ba469b2ff17a4198266d83bbdc))
+* **vscode:** start one language server for each workspace folder ([#646](https://github.com/oxabl-project/oxabl/issues/646)) ([264452c](https://github.com/oxabl-project/oxabl/commit/264452c61ca124bdd8724a5f3787087df3d9be60)), closes [#633](https://github.com/oxabl-project/oxabl/issues/633)
+
+
+### Bug Fixes
+
+* **build:** plan a unit that no build compiled as new in every plan ([#732](https://github.com/oxabl-project/oxabl/issues/732)) ([1208f7b](https://github.com/oxabl-project/oxabl/commit/1208f7bb7db1a946a754edf43e07fdab93f5f83c))
+* **index:** count references in strings and split definitions, and document the unresolved include cost ([#679](https://github.com/oxabl-project/oxabl/issues/679)) ([262d6ff](https://github.com/oxabl-project/oxabl/commit/262d6ff274c351b45191e185befc4cf47c35fb2a))
+* **lsp:** bound the wait for the daemon's initialize answer ([#661](https://github.com/oxabl-project/oxabl/issues/661)) ([fee5462](https://github.com/oxabl-project/oxabl/commit/fee5462fbdb0f5e9598b3c9b7a34d5edc6b1ebb9))
+* **parser:** read the access mode, STATIC and serialization of VAR ([#659](https://github.com/oxabl-project/oxabl/issues/659)) ([7dedb69](https://github.com/oxabl-project/oxabl/commit/7dedb698f87a6d78b8f05379ef3b293ae56ab615))
+* **parser:** read the record phrase options as the compiler does ([#675](https://github.com/oxabl-project/oxabl/issues/675)) ([6687ea3](https://github.com/oxabl-project/oxabl/commit/6687ea3d2501cade4e27be793cf9490447acf765))
+* **parser:** refuse VAR LIKE and keep the parameters of PUBLISH ... FROM ([#676](https://github.com/oxabl-project/oxabl/issues/676)) ([8cea2ef](https://github.com/oxabl-project/oxabl/commit/8cea2ef736eb1a556a833ed7c3d78339bd637a67))
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834)) ([d885c62](https://github.com/oxabl-project/oxabl/commit/d885c62ecbd85029656dc92afaeab54f5dce9e3d))
+* **self-update:** retry the check of a new binary that another thread holds open ([#698](https://github.com/oxabl-project/oxabl/issues/698)) ([3b8e2b3](https://github.com/oxabl-project/oxabl/commit/3b8e2b352a19965e10a7116de851e540ae371f35))
+* **semantic:** resolve members of a class variable defined in a DO block ([#669](https://github.com/oxabl-project/oxabl/issues/669)) ([7f2ec7a](https://github.com/oxabl-project/oxabl/commit/7f2ec7ab422f5afdbef5e488b4ee441aedbe144b))
+* v0.16.0 follow-ups, and rename skips files that oxabl cannot read ([#838](https://github.com/oxabl-project/oxabl/issues/838)) ([2be3cc5](https://github.com/oxabl-project/oxabl/commit/2be3cc588f86da7a40de8febc14c11f5f0ebce52))
+
+
+### Performance Improvements
+
+* **ast:** keep statements in a per-program pool ([#656](https://github.com/oxabl-project/oxabl/issues/656)) ([9d3190f](https://github.com/oxabl-project/oxabl/commit/9d3190f7a5e32ccadb30c4ce92a093a04472b385))
+* **ast:** shrink statements and pool assign pairs and run arguments ([#663](https://github.com/oxabl-project/oxabl/issues/663)) ([168ae8f](https://github.com/oxabl-project/oxabl/commit/168ae8ff2d86775ade175d042529211057edd815))
+* **check:** lex and parse an unexpanded root once for the format check and the analysis ([#648](https://github.com/oxabl-project/oxabl/issues/648)) ([d9981f8](https://github.com/oxabl-project/oxabl/commit/d9981f8b7112cac7becd879647466617f37156d6))
+* **daemon:** lex and parse a buffer once for each revision ([#650](https://github.com/oxabl-project/oxabl/issues/650)) ([2f77c39](https://github.com/oxabl-project/oxabl/commit/2f77c3978c1edc904aba71fa37814986fa737098))
+* **daemon:** share the facts of a workspace pass across its threads and keep the file list ([#647](https://github.com/oxabl-project/oxabl/issues/647)) ([c44af58](https://github.com/oxabl-project/oxabl/commit/c44af589f375ce9e1ab9b9ad3ca6ca89ca8ce792))
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639)) ([f4e468c](https://github.com/oxabl-project/oxabl/commit/f4e468ca780c3c4cde278ad19ef34ee7af19855d)), closes [#503](https://github.com/oxabl-project/oxabl/issues/503)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_parser bumped from 7.0.0 to 8.0.0
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_ast bumped from 8.0.0 to 9.0.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+    * oxabl_preprocessor bumped from 0.11.0 to 0.12.0
+    * oxabl_semantic bumped from 8.0.0 to 9.0.0
+    * oxabl_schema bumped from 0.7.0 to 0.8.0
+    * oxabl_analyze bumped from 6.0.0 to 7.0.0
+    * oxabl_pipeline bumped from 6.0.0 to 7.0.0
+    * oxabl_lint bumped from 8.0.0 to 9.0.0
+    * oxabl_lsp bumped from 4.0.0 to 5.0.0
+    * oxabl_daemon bumped from 0.11.0 to 0.12.0
+    * oxabl_daemon_protocol bumped from 0.5.0 to 0.6.0
+    * oxabl_dap bumped from 0.1.0 to 0.2.0
+    * oxabl_formatter bumped from 4.0.0 to 5.0.0
+    * oxabl_build bumped from 0.10.0 to 0.11.0
+    * oxabl_build_remote bumped from 0.3.0 to 0.3.1
+  * dev-dependencies
+    * oxabl_daemon_protocol bumped from 0.5.0 to 0.6.0
+    * oxabl_analyze bumped from 6.0.0 to 7.0.0
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_semantic bumped from 8.0.0 to 9.0.0
+    * oxabl_parser bumped from 7.0.0 to 8.0.0
+    * oxabl_schema bumped from 0.7.0 to 0.8.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+    * oxabl_pipeline bumped from 6.0.0 to 7.0.0
+    * oxabl_flow bumped from 0.6.0 to 0.7.0
+    * oxabl_handles bumped from 0.4.0 to 0.5.0
+    * oxabl_scope bumped from 0.4.0 to 0.5.0
+    * oxabl_effects bumped from 0.4.0 to 0.5.0
+    * oxabl_nulls bumped from 0.4.0 to 0.5.0
+    * oxabl_index bumped from 8.0.0 to 9.0.0
+
 ## [8.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v7.0.0...oxabl-v8.0.0) (2026-11-27)
 
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.12.0](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.11.0...oxabl_preprocessor-v0.12.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834))
+
+### Bug Fixes
+
+* **index:** count references in strings and split definitions, and document the unresolved include cost ([#679](https://github.com/oxabl-project/oxabl/issues/679)) ([262d6ff](https://github.com/oxabl-project/oxabl/commit/262d6ff274c351b45191e185befc4cf47c35fb2a))
+* **preprocessor:** keep a known include argument after a global define below it ([#660](https://github.com/oxabl-project/oxabl/issues/660)) ([55e3e3a](https://github.com/oxabl-project/oxabl/commit/55e3e3a6ab93acecadd5bef86fdaa5f38192e5f3))
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834)) ([d885c62](https://github.com/oxabl-project/oxabl/commit/d885c62ecbd85029656dc92afaeab54f5dce9e3d))
+
+
+### Performance Improvements
+
+* **preprocessor:** find the trigger bytes with memchr ([#641](https://github.com/oxabl-project/oxabl/issues/641)) ([e3576dc](https://github.com/oxabl-project/oxabl/commit/e3576dcac4a9d885903b28e0284850918352dae3))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_ast bumped from 8.0.0 to 9.0.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+
 ## [0.11.0](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.10.0...oxabl_preprocessor-v0.11.0) (2026-11-27)
 
 
