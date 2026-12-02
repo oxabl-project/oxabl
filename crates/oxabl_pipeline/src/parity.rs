@@ -63,7 +63,7 @@ fn observed(result: &LintResult) -> Vec<ObservedDiagnostic> {
 /// identity — which is how a walk and an editor both drive it, and what keeps a
 /// file from resolving a name to its own copy on disk.
 fn run(fixture: &ParityFixture, config: &PipelineConfig, fs: &dyn FileSystem) -> LintResult {
-    let pipeline = LintPipeline::new(config, fs);
+    let pipeline = LintPipeline::new(config, fs).with_deferred_class_listing();
     pipeline
         .with_file(fixture.root_path(root()))
         .run(fixture.source)
@@ -243,7 +243,7 @@ fn two_phase_and_composed_run_agree_on_every_fixture() {
     for fixture in FIXTURES {
         let fs = fs(fixture);
         let config = fixture.config_under(root());
-        let run = LintPipeline::new(&config, &fs);
+        let run = LintPipeline::new(&config, &fs).with_deferred_class_listing();
         let pipeline = run.with_file(fixture.root_path(root()));
 
         let expansion = pipeline.expand(fixture.source);
@@ -338,7 +338,11 @@ fn the_include_fixture_is_inert_without_include_resolution() {
     // And loud with the capability present.
     fixture.assert_diagnostics(
         "pipeline run",
-        observed(&LintPipeline::new(&config, &fs).run(fixture.source)),
+        observed(
+            &LintPipeline::new(&config, &fs)
+                .with_deferred_class_listing()
+                .run(fixture.source),
+        ),
     );
 }
 
@@ -422,6 +426,7 @@ fn withholding_a_fixtures_siblings_changes_the_answer_exactly_as_declared() {
                     | CrossFileEffect::ResolvedFromWorkspaceMiss(_)
                     | CrossFileEffect::ResolvedSilently
                     | CrossFileEffect::Unresolvable
+                    | CrossFileEffect::UnresolvableSearched(_)
                     | CrossFileEffect::Unknowable => None,
                 })
                 .collect();
@@ -480,7 +485,7 @@ fn the_two_entry_points_agree_on_cross_file_rows_with_and_without_siblings() {
             ("siblings supplied", fixture.filesystem_under(root())),
             ("siblings withheld", empty_fs()),
         ] {
-            let run = LintPipeline::new(&config, &fs);
+            let run = LintPipeline::new(&config, &fs).with_deferred_class_listing();
             let pipeline = run.with_file(fixture.root_path(root()));
 
             let two_phase = pipeline.collect(&pipeline.expand(fixture.source));
@@ -527,13 +532,48 @@ fn cross_file_rows_do_not_depend_on_the_analysed_files_identity() {
     for fixture in FIXTURES.iter().filter(|f| f.is_cross_file()) {
         let fs = fs(fixture);
         let config = fixture.config_under(root());
-        let anonymous = LintPipeline::new(&config, &fs);
+        let anonymous = LintPipeline::new(&config, &fs).with_deferred_class_listing();
         assert_eq!(anonymous.file(), None);
         fixture.assert_diagnostics(
             "pipeline run (no identity)",
             observed(&anonymous.run(fixture.source)),
         );
     }
+}
+
+/// The table says what a client with a whole class listing reports, and a
+/// pipeline built with `with_deferred_class_listing` (this suite's legs) is one.
+/// A pipeline with no class catalog and no caller that checks the listing cannot
+/// know that a class is missing: it answers the same minus the findings that need
+/// a whole listing, and it keeps every other. Two rows show that the drop is real.
+#[test]
+fn a_pipeline_with_no_class_catalog_drops_the_findings_that_need_a_listing() {
+    let mut dropped_somewhere = 0;
+    for fixture in FIXTURES.iter().filter(|f| f.is_cross_file()) {
+        let config = fixture.config_under(root());
+        for files in [fs(fixture), empty_fs()] {
+            let closed_run = LintPipeline::new(&config, &files);
+            let handle = closed_run.with_file(fixture.root_path(root()));
+            let closed = fixtures::normalize(observed(&handle.run(fixture.source)));
+            let whole = run(fixture, &config, &files);
+            let mut kept = whole.into_diagnostics();
+            let before = fixtures::observed(&kept).len();
+            kept.drop_class_listing_findings();
+            assert_eq!(
+                closed,
+                fixtures::normalize(fixtures::observed(&kept)),
+                "fixture `{}` with no class catalog",
+                fixture.name
+            );
+            if closed.len() < before {
+                dropped_somewhere += 1;
+            }
+        }
+    }
+    assert!(
+        dropped_somewhere > 0,
+        "no row has a finding that needs a class listing: the test shows nothing"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -715,7 +755,8 @@ fn expected_spans_are_inside_their_source_and_land_on_real_text() {
         let resolved = fixture.resolutions.iter().filter_map(|r| match r.effect {
             CrossFileEffect::Resolved(finding)
             | CrossFileEffect::ResolvedFromWorkspaceMiss(finding)
-            | CrossFileEffect::Judged(finding) => Some(finding),
+            | CrossFileEffect::Judged(finding)
+            | CrossFileEffect::UnresolvableSearched(finding) => Some(finding),
             CrossFileEffect::ResolvedSilently
             | CrossFileEffect::Unresolvable
             | CrossFileEffect::Unknowable => None,

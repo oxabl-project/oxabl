@@ -1080,13 +1080,18 @@ impl ProcessContext<'_> {
                                     // names another include, or passes it other text.
                                     self.missed_expansion = true;
                                 }
-                                let expanded = self.expand_include(
-                                    &include_name,
-                                    include_site,
+                                let written_name = written_include_name(raw_inner);
+                                let written_computed = self
+                                    .include_name_is_computed(&written_name, args)
+                                    .then_some(written_name.as_str());
+                                let expanded = self.expand_include(IncludeCall {
+                                    name: &include_name,
+                                    written_computed,
+                                    site: include_site,
                                     inner,
                                     depth,
                                     site_unknown,
-                                );
+                                });
                                 if expanded.is_none() {
                                     // Text the run never read may define any name.
                                     self.knowledge.all_uncertain = true;
@@ -1853,6 +1858,7 @@ impl ProcessContext<'_> {
             site,
             via: self.site_stack.clone(),
             unterminated: true,
+            computed: false,
         });
     }
 
@@ -2371,20 +2377,77 @@ impl ProcessContext<'_> {
         if changed { Some(out) } else { None }
     }
 
+    /// Whether `name` has a defined value in the current preprocessor state
+    /// without mutating `{&SEQUENCE}`.
+    fn has_defined_ref(&self, name: &str) -> bool {
+        let name = name.trim_ascii_end();
+        if self.vars.get(name).is_some() {
+            return true;
+        }
+        match ComputedName::from_name(name) {
+            Some(ComputedName::FileName) => self.file_names.last().is_some(),
+            Some(ComputedName::LineNumber | ComputedName::Sequence) => true,
+            None => false,
+        }
+    }
+
+    /// Whether the written include name `written` depends on a `{&name}` or
+    /// `{N}` whose value is undefined, absent or uncertain.
+    fn include_name_is_computed(&self, written: &str, args: &[String]) -> bool {
+        if !written.contains('{') {
+            return false;
+        }
+        if self.reads_unknown(written) {
+            return true;
+        }
+        let bytes = written.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'~' {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if bytes[i] != b'{' {
+                i += 1;
+                continue;
+            }
+            let Some(close_rel) = written[i + 1..].find('}') else {
+                return true;
+            };
+            let end = i + 1 + close_rel;
+            let inner = &written[i + 1..end];
+            if let Some(var) = inner.strip_prefix('&') {
+                if !self.has_defined_ref(var) {
+                    return true;
+                }
+            } else if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
+                let index = inner.parse::<usize>().unwrap_or(usize::MAX);
+                if index >= args.len() {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+            i = end + 1;
+        }
+        false
+    }
+
     /// Expand one `{file.i}` include site.
     ///
     /// Returns the resolved path and the included content's span tree, or `None`
     /// when there is nothing to splice: the include could not be resolved, could
     /// not be read, or would close a cycle. The path is returned so the caller can
     /// record *which* file this node included; nothing else in the tree carries it.
-    fn expand_include(
-        &mut self,
-        include_name: &str,
-        site: FileSpan,
-        inner: &str,
-        depth: usize,
-        site_unknown: bool,
-    ) -> Option<(PathBuf, Vec<SpanNode>)> {
+    fn expand_include(&mut self, call: IncludeCall<'_>) -> Option<(PathBuf, Vec<SpanNode>)> {
+        let IncludeCall {
+            name: include_name,
+            written_computed,
+            site,
+            inner,
+            depth,
+            site_unknown,
+        } = call;
         // Parse include arguments
         let args = parse_include_args(inner, include_name);
 
@@ -2393,6 +2456,7 @@ impl ProcessContext<'_> {
         let path = match resolved {
             Some(p) => p,
             None => {
+                let reported_name = written_computed.unwrap_or(include_name);
                 // Recoverable: the include is elided and processing continues.
                 // Severity stays Warning (not Error) because system-level
                 // includes (e.g. Progress runtime `src/web2/wrap-cgi.i`) often
@@ -2407,7 +2471,7 @@ impl ProcessContext<'_> {
                     Diagnostic::warning(
                         "PREPROC007",
                         format!(
-                            "unresolvable include '{include_name}' — symbols it declares cannot be checked"
+                            "unresolvable include '{reported_name}' — symbols it declares cannot be checked"
                         ),
                         site,
                     )
@@ -2417,10 +2481,11 @@ impl ProcessContext<'_> {
                     ),
                 );
                 self.unresolved_includes.push(UnresolvedInclude {
-                    name: include_name.to_string(),
+                    name: reported_name.to_string(),
                     site,
                     via: self.site_stack.clone(),
                     unterminated: false,
+                    computed: written_computed.is_some(),
                 });
                 return None;
             }
@@ -3355,6 +3420,18 @@ fn in_list_position(bytes: &[u8], start: usize, end: usize) -> bool {
 struct Expansion<'a> {
     depth: usize,
     args: &'a [String],
+}
+
+/// Inputs to [`PreprocessorCtx::expand_include`].
+struct IncludeCall<'a> {
+    name: &'a str,
+    /// The written name when an undefined, absent or uncertain reference made
+    /// the target unknowable.
+    written_computed: Option<&'a str>,
+    site: FileSpan,
+    inner: &'a str,
+    depth: usize,
+    site_unknown: bool,
 }
 
 /// Whether the `{` at `open` starts a file include reference: optional

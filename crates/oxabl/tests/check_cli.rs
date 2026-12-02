@@ -1490,3 +1490,27 @@ fn a_preprocessor_reference_in_a_class_keeps_the_type_of_its_inherited_method() 
         run.stderr
     );
 }
+
+#[test]
+fn strings_mixing_tilde_and_doubled_quotes_have_no_parse_error() {
+    let source = concat!(
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n",
+        "c = \"a\" + \"\"~\",~\"\" + \"b\".\n",
+        "c = \"x(~\"\" + c + \"~\",~\"100\"~\");\".\n",
+        "c = \"~\"100\"~\"\".\n",
+        "MESSAGE c.\n",
+    );
+    let (_tmp, file) = project("mixed_quotes.p", source);
+
+    let run = check([
+        Path::new("--json").as_os_str(),
+        Path::new("--no-format").as_os_str(),
+        file.as_os_str(),
+    ]);
+
+    assert!(
+        parse_error_starts(&run.json()).is_empty(),
+        "expected no PARSE001, got diagnostics: {}",
+        run.json()["diagnostics"]
+    );
+}

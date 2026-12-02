@@ -282,3 +282,35 @@ fn a_root_that_cannot_be_read_fails_and_says_why() {
         "{answer}"
     );
 }
+
+// The view has no class listing to check, so it shows no finding that needs one:
+// the editor's diagnostics for the same file report the unknown class type.
+#[test]
+fn the_view_shows_no_finding_that_needs_a_class_listing() {
+    let dir = tree();
+    let path = dir.path().join("types.p");
+    let text = "DEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n).\n";
+    std::fs::write(&path, text).unwrap();
+    let mut session = Session::start(dir.path());
+    session.open(&path, text);
+    let uri = file_uri(&path);
+    session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "LINT0001")
+    });
+    let answer = expanded(&mut session, &canonical(&path));
+    assert_eq!(answer["status"], json!("complete"), "{answer}");
+    assert!(
+        !answer["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "LINT0001"),
+        "{answer}"
+    );
+}

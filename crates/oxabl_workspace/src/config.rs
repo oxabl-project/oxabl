@@ -41,6 +41,11 @@ pub struct WorkspaceSection {
     #[serde(default)]
     pub sources: SourcesConfig,
 
+    /// Package declarations for `$LIB:<name>` procedure libraries
+    /// (`[workspace.libraries]`).
+    #[serde(default)]
+    pub libraries: BTreeMap<String, LibraryConfig>,
+
     /// Optional schema (`.df`) file declarations.
     #[serde(default)]
     pub schema: SchemaConfig,
@@ -461,6 +466,21 @@ impl Default for PreprocessorConfig {
     }
 }
 
+/// The packages a `$LIB:<name>` procedure library supplies
+/// (`[workspace.libraries]`).
+///
+/// Declaring a library here states that every class in the library lives
+/// under one of `packages`, with no root-level classes. A procedure-only
+/// library declares `packages = []`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LibraryConfig {
+    /// Class package prefixes held by this library (for example `["acme"]`
+    /// or `["OpenEdge.Net"]`). A trailing `.` is optional. An empty or
+    /// blank entry keeps the library unlisted (fail closed).
+    pub packages: Vec<String>,
+}
+
 /// The `[workspace.sources]` section.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -477,6 +497,7 @@ pub struct SourcesConfig {
     /// An entry that starts with `$DLC/` (or is `$DLC`) names a directory under
     /// [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of
     /// `[build.libraries]`; it holds r-code, so the analysis does not search it.
+    /// `[workspace.libraries]` declares the class packages such a library holds.
     #[serde(default)]
     pub include_paths: Vec<PathBuf>,
 
@@ -682,6 +703,7 @@ impl WorkspaceConfig {
             workspace: WorkspaceSection {
                 name: String::new(),
                 sources: SourcesConfig::default(),
+                libraries: BTreeMap::new(),
                 schema: SchemaConfig::default(),
                 lint: LintConfig::default(),
                 style: StyleGuide::default_base(),
@@ -765,6 +787,38 @@ files = ["schema/sports2000.df"]
             config.workspace.schema.files[0],
             PathBuf::from("schema/sports2000.df")
         );
+    }
+
+    #[test]
+    fn libraries_declare_the_packages_of_each_lib_entry() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[workspace.libraries]
+vendor = { packages = ["vendor", "Vendor.Extra."] }
+"OpenEdge.Net" = { packages = ["OpenEdge.Net."] }
+procs = { packages = [] }
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        let libraries = &config.workspace.libraries;
+        assert_eq!(libraries.len(), 3);
+        assert_eq!(libraries["vendor"].packages, ["vendor", "Vendor.Extra."]);
+        assert_eq!(libraries["OpenEdge.Net"].packages, ["OpenEdge.Net."]);
+        assert!(libraries["procs"].packages.is_empty());
+    }
+
+    #[test]
+    fn libraries_default_to_an_empty_map() {
+        let config = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        assert!(config.workspace.libraries.is_empty());
+    }
+
+    #[test]
+    fn a_library_entry_rejects_an_unknown_key() {
+        let toml = "[workspace]\nname = \"p\"\n[workspace.libraries]\n\
+                    vendor = { packages = [], path = \"x\" }\n";
+        assert!(WorkspaceConfig::from_toml(toml).is_err());
     }
 
     #[test]

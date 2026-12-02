@@ -332,22 +332,15 @@ pub fn includer_contexts(
         }
     }
     roots.sort();
+    let blockers = workspace.graph.include_blockers();
     let mut gaps = Vec::new();
-    let unresolved = dependents.unresolved().len();
-    if unresolved > 0 {
-        gaps.push(format!(
-            "{unresolved} include reference(s) that may name this file did not resolve"
-        ));
-    }
-    let unanalysed = workspace.graph.unanalysed().len();
-    if unanalysed > 0 {
-        gaps.push(format!("{unanalysed} file(s) could not be analysed"));
-    }
-    let degraded = workspace.graph.degraded().len();
-    if degraded > 0 {
-        gaps.push(format!(
-            "{degraded} file(s) have an incomplete dependency set"
-        ));
+    if !blockers.is_empty() {
+        let header = format!(
+            "{} file(s) of the workspace can hide an includer",
+            blockers.len()
+        );
+        let (summary, _) = oxabl_pipeline::format_blocking_files(&header, &blockers, Some(root));
+        gaps.push(summary);
     }
     Ok(Ok(IncluderContexts { roots, gaps }))
 }

@@ -213,6 +213,11 @@ pub mod panic_sites {
     /// The language server's semantic tokens while the analysis holds its
     /// snapshot, for [`hold_if_injected`](super::hold_if_injected).
     pub const SEMANTIC_SNAPSHOT: &str = "lsp.semantic-snapshot";
+    /// The class listing gate of an analysis, while it holds its snapshot and
+    /// before it reads the include path entries, for
+    /// [`hold_if_injected_with`](super::hold_if_injected_with). A write that waits
+    /// meanwhile cancels the read.
+    pub const LISTING_GATE: &str = "lsp.listing-gate";
     /// The language server's handling of `didOpen`, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the opened
     /// text. The server reads nothing from its client meanwhile.
@@ -280,6 +285,14 @@ pub mod panic_sites {
     pub const FIX_CONFLICT: &str = "fix.conflict";
     /// The fault of `--fix` that adds a token to the fixed text.
     pub const FIX_GUARD: &str = "fix.guard";
+    /// The file limit of the class listing walk, for
+    /// [`injected_bound`](super::injected_bound). The marker is in the entry
+    /// path.
+    pub const DAEMON_CLASS_LISTING_FILES: &str = "daemon.class-listing-files";
+    /// The hold of a class listing walk before it reads the entry, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
+    /// entry path.
+    pub const DAEMON_CLASS_LISTING_WALK: &str = "daemon.class-listing-walk";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a

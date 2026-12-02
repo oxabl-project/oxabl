@@ -59,7 +59,7 @@ A `path` is absolute, or relative to the workspace root, and the file it names (
 
 | Tool | Arguments | Answer |
 | --- | --- | --- |
-| `check` | `path?` | The findings of one file, or of each program of the workspace. One line each: `file:line:column: severity CODE: message`, and `help:` below it. A finding in an include names the include. |
+| `check` | `path?` | The findings of one file, or of each program of the workspace. One line each: `file:line:column: severity CODE: message`, and `help:` below it. A finding in an include names the include. A finding that needs a whole class listing (an unknown class type) is reported only when the walk of the include paths that the call makes is whole (`quick-fixes.md`, "Add a `USING`"). |
 | `definition` | `path`, `line`, `column` | Where the name is declared: `file:line:column` and the line of source. |
 | `references` | `path`, `line`, `column`, `include_declaration?` | The uses of the name across the workspace, and one `incomplete:` line for each reason the list can miss one. |
 | `hover` | `path`, `line`, `column` | The Markdown of the hover, with the effects of a routine. |

@@ -27,7 +27,10 @@ use oxabl_semantic::{SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
-use crate::{GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject, Target};
+use crate::{
+    GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject, Target,
+    format_blocking_files,
+};
 
 /// What a references or call hierarchy request is about: every declaration,
 /// file or undeclared procedure the name at the cursor refers to.
@@ -381,6 +384,10 @@ pub struct Search {
     /// must count it: a rename that left such a place unchanged would break
     /// it. Wider than [`counts`](Self::counts) for a routine.
     pub hidden: Vec<String>,
+    /// Workspace files that can hide a dependency edge of this search, in full,
+    /// formatted as `<path>: <reason>` for logging when the concise summary is
+    /// truncated.
+    pub blocking_files: Vec<String>,
 }
 
 impl Referent {
@@ -414,6 +421,18 @@ impl Referent {
     /// workspace dependency graph, at most `limit` of them. The units that
     /// declare it come first, so a cut at `limit` keeps them.
     pub fn search(&self, graph: &ReverseGraph, origin: &Path, limit: usize) -> Search {
+        self.search_in(graph, origin, None, limit)
+    }
+
+    /// [`search`](Self::search), displaying blocking workspace file paths
+    /// relative to `workspace_root` when given.
+    pub fn search_in(
+        &self,
+        graph: &ReverseGraph,
+        origin: &Path,
+        workspace_root: Option<&Path>,
+        limit: usize,
+    ) -> Search {
         let origin = search::normalize_lexically(origin);
         let origin_id = graph.file_id(&origin);
         let mut own: Vec<PathBuf> = Vec::new();
@@ -642,27 +661,12 @@ impl Referent {
                 self.name
             )));
         }
-        if unresolved > 0 {
-            gaps.push(Gap::of_referent(format!(
-                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
-                self.name
-            )));
-        }
         if handles {
             gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
-        let unanalysed = graph.unanalysed().len();
-        if unanalysed > 0 {
-            gaps.push(Gap::standing(format!(
-                "{unanalysed} file(s) of the workspace could not be analysed"
-            )));
-        }
-        let degraded = graph.degraded().len();
-        if degraded > 0 {
-            gaps.push(Gap::standing(format!(
-                "{degraded} file(s) of the workspace have an incomplete dependency set"
-            )));
-        }
+        let (workspace_gaps, blocking_files) =
+            self.workspace_search_gaps(graph, &done, unresolved, workspace_root);
+        gaps.extend(workspace_gaps);
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
@@ -676,7 +680,74 @@ impl Referent {
             gaps,
             counts,
             hidden,
+            blocking_files,
         }
+    }
+
+    /// Workspace-level graph gaps for `done` and the full formatted list of
+    /// blocking workspace files for logging.
+    ///
+    /// When the search asked only which units include include files (no
+    /// program, routine, class, member or table edges), only files that can
+    /// hide an include edge count (`ReverseGraph::include_blockers`). Other
+    /// queries keep the whole-workspace counts.
+    fn workspace_search_gaps(
+        &self,
+        graph: &ReverseGraph,
+        done: &[Reach],
+        unresolved: usize,
+        workspace_root: Option<&Path>,
+    ) -> (Vec<Gap>, Vec<String>) {
+        let mut gaps = Vec::new();
+        // A derived reach (a routine of a program, a member of a class) is in
+        // `done` too, so this holds only when every edge the search read is an
+        // include edge.
+        let include_only = !done.is_empty()
+            && done
+                .iter()
+                .all(|reach| matches!(reach, Reach::Included { .. }));
+        if include_only {
+            let blockers = graph.include_blockers();
+            if blockers.is_empty() {
+                return (gaps, Vec::new());
+            }
+            let header = format!(
+                "{} file(s) of the workspace can hide an includer",
+                blockers.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &blockers, workspace_root);
+            gaps.push(Gap::standing(summary));
+            return (gaps, full);
+        }
+
+        if unresolved > 0 {
+            gaps.push(Gap::of_referent(format!(
+                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                self.name
+            )));
+        }
+        let mut blocking_files = Vec::new();
+        let unanalysed = graph.unanalysed_blockers();
+        if !unanalysed.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace could not be analysed",
+                unanalysed.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        let degraded = graph.degraded_blockers();
+        if !degraded.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace have an incomplete dependency set",
+                degraded.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        (gaps, blocking_files)
     }
 }
 

@@ -6,3 +6,6 @@ resources/*.abl linguist-vendored
 # diff visible, because a regeneration is exactly the change a human should
 # be able to read.
 crates/oxabl_schema/resources/*.df linguist-vendored
+
+# XCODE output: keep the bytes exact on every checkout
+crates/oxabl_workspace/tests/fixtures/xcode/enc-*/** binary

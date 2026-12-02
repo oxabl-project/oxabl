@@ -17,8 +17,8 @@ pub use build_config::{
 };
 pub use cached::CachedFileSystem;
 pub use config::{
-    FeaturesConfig, LintConfig, LintOverride, LintRuleSettings, LintSeverity, PreprocessorConfig,
-    RejectedLintPattern, RunExtensions, StatedEnvironment, WorkspaceConfig,
+    FeaturesConfig, LibraryConfig, LintConfig, LintOverride, LintRuleSettings, LintSeverity,
+    PreprocessorConfig, RejectedLintPattern, RunExtensions, StatedEnvironment, WorkspaceConfig,
     default_root_extensions, default_run_extensions, normalize_root_extensions,
     normalize_run_extension, normalize_run_extensions,
 };

@@ -176,6 +176,33 @@ impl CollectedDiagnostics {
         }
     }
 
+    /// Whether a finding holds only when the workspace's class listing is
+    /// complete ([`Diagnostic::needs_complete_class_listing`]).
+    pub fn needs_class_listing(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|d| d.diagnostic.needs_complete_class_listing)
+            || self
+                .include_origin
+                .iter()
+                .any(|d| d.diagnostic.needs_complete_class_listing)
+            || self
+                .include_findings
+                .iter()
+                .any(|d| d.diagnostic.needs_complete_class_listing)
+    }
+
+    /// Drop every finding that holds only when the workspace's class listing is
+    /// complete.
+    pub fn drop_class_listing_findings(&mut self) {
+        self.diagnostics
+            .retain(|d| !d.diagnostic.needs_complete_class_listing);
+        self.include_origin
+            .retain(|d| !d.diagnostic.needs_complete_class_listing);
+        self.include_findings
+            .retain(|d| !d.diagnostic.needs_complete_class_listing);
+    }
+
     /// Every diagnostic (all stages), in pipeline order.
     pub fn all(&self) -> impl Iterator<Item = &CollectedDiagnostic> {
         self.diagnostics.iter()
@@ -1961,15 +1988,8 @@ pub fn collect_from_expanded_with_summaries(
     selection: RuleSelection,
     summaries: Option<&dyn oxabl_lint::CalleeSummaries>,
 ) -> (Option<Semantic>, CollectedDiagnostics) {
-    let tokens = tokenize(&expanded.text);
-    index.checkpoint();
-    let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
-    let program = parser.parse_program_between(|| index.checkpoint());
-    index.checkpoint();
-    collect_from_parsed(
+    collect_from_expanded_with_settings(
         expanded,
-        &tokens,
-        &program,
         index,
         &CollectSettings {
             schema,
@@ -1978,8 +1998,25 @@ pub fn collect_from_expanded_with_summaries(
             source_context,
             selection,
             summaries,
+            external_packages: &[],
+            workspace_class_listing_opaque: false,
         },
     )
+}
+
+/// [`collect_from_parsed`] when the caller has not lexed or parsed `expanded`
+/// yet.
+pub fn collect_from_expanded_with_settings(
+    expanded: &ExpandedFile,
+    index: &dyn WorkspaceIndex,
+    settings: &CollectSettings<'_>,
+) -> (Option<Semantic>, CollectedDiagnostics) {
+    let tokens = tokenize(&expanded.text);
+    index.checkpoint();
+    let mut parser = Parser::new(&tokens, &expanded.text).without_comments();
+    let program = parser.parse_program_between(|| index.checkpoint());
+    index.checkpoint();
+    collect_from_parsed(expanded, &tokens, &program, index, settings)
 }
 
 /// What a collection reads besides the expansion, the tokens, the tree and the
@@ -1992,6 +2029,10 @@ pub struct CollectSettings<'a> {
     pub source_context: SourceContext,
     pub selection: RuleSelection,
     pub summaries: Option<&'a dyn oxabl_lint::CalleeSummaries>,
+    /// Lower-cased class name prefixes from `[build.external_packages]`.
+    pub external_packages: &'a [String],
+    /// Whether the workspace names .NET assemblies or unlisted include paths.
+    pub workspace_class_listing_opaque: bool,
 }
 
 /// [`collect_from_expanded_with_summaries`] for a caller that holds the tokens
@@ -2016,6 +2057,8 @@ pub fn collect_from_parsed(
         source_context,
         selection,
         summaries,
+        external_packages,
+        workspace_class_listing_opaque,
     } = *settings;
     assert_tokens_end(tokens, expanded);
     let root = expanded.root;
@@ -2078,6 +2121,8 @@ pub fn collect_from_parsed(
         schema_loaded,
         source_context,
     )
+    .with_external_packages(external_packages)
+    .with_workspace_class_listing_opaque(workspace_class_listing_opaque)
     .with_parse_recovered(out.parse_recovered)
     .with_lint_severities(lint_severities.clone())
     .with_index(index);
