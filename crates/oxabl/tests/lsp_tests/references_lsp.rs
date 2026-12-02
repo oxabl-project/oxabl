@@ -1252,6 +1252,10 @@ fn heavy_workspace() -> Workspace {
 /// A workspace whose pass is long: many heavy files that do not name the
 /// program, and a few callers, so a search after the pass is short.
 fn long_pass_workspace() -> Workspace {
+    long_pass_workspace_with(&[])
+}
+
+fn long_pass_workspace_with(extra: &[(&str, &str)]) -> Workspace {
     let mut other = String::from("DEFINE VARIABLE iWork AS INTEGER NO-UNDO.\n");
     for _ in 0..400 {
         other.push_str("iWork = iWork + 1.\n");
@@ -1261,6 +1265,7 @@ fn long_pass_workspace() -> Workspace {
     let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG), ("lib/util.p", WIDE_UTIL)];
     files.extend(callers.iter().map(|name| (name.as_str(), WIDE_CALLER)));
     files.extend(names.iter().map(|name| (name.as_str(), other.as_str())));
+    files.extend_from_slice(extra);
     Workspace::new(&files)
 }
 
@@ -1331,7 +1336,11 @@ fn requests_on_a_stale_index_share_one_pass() {
 
 #[test]
 fn a_cancel_stops_the_wait_for_the_workspace_pass() {
-    let ws = long_pass_workspace();
+    // The file count alone makes a short pass in a release build, so the pass waits 1.5 s at
+    // one file, in test builds only.
+    let held =
+        "/* OXABL-TEST-HOLD:daemon.pass-file@1500 */\nDEFINE VARIABLE iHeld AS INTEGER NO-UNDO.\n";
+    let ws = long_pass_workspace_with(&[("held.p", held)]);
     let caller = ws.path("a0000.p");
     let text = std::fs::read_to_string(&caller).unwrap();
     let mut session = Session::start(&ws.root);
