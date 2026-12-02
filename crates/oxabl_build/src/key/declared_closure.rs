@@ -29,7 +29,7 @@ enum Place<'a> {
 fn place(entry: &str) -> Place<'_> {
     match entry {
         "$OUT" => Place::Output,
-        _ if entry.starts_with(['$', '/']) => Place::Elsewhere,
+        _ if crate::paths::windows::is_library_or_absolute(entry) => Place::Elsewhere,
         _ => Place::Directory(entry),
     }
 }

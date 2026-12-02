@@ -817,7 +817,7 @@ fn in_place_rcode(outcome: &Outcome, layout: &Layout) -> FxHashMap<String, InPla
     let mut by_unit: FxHashMap<&str, InPlace> = FxHashMap::default();
     for (id, placed) in outcome.units.iter().zip(&layout.units) {
         let path = outcome.name(*id);
-        if path.starts_with(['$', '/']) {
+        if crate::paths::windows::is_library_or_absolute(path) {
             continue;
         }
         if let Placement::Compiles { .. } = placed.placement {
@@ -831,7 +831,7 @@ fn in_place_rcode(outcome: &Outcome, layout: &Layout) -> FxHashMap<String, InPla
     let mut in_place = FxHashMap::default();
     for (id, placed) in outcome.units.iter().zip(&layout.units) {
         let path = outcome.name(*id);
-        if path.starts_with(['$', '/']) {
+        if crate::paths::windows::is_library_or_absolute(path) {
             continue;
         }
         let found = match &placed.placement {

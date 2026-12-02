@@ -34,6 +34,13 @@ pub fn is_absolute(text: &str) -> bool {
     is_absolute_on(text, cfg!(windows))
 }
 
+/// Whether `text` is a path with no portable form: a library or `$DLC` entry (`$` first), or a
+/// path that starts at a root (`/` first, and on Windows a drive or a share). A unit or an entry
+/// like that is outside the workspace root.
+pub fn is_library_or_absolute(text: &str) -> bool {
+    text.starts_with('$') || is_absolute(text)
+}
+
 /// `text` with each backslash turned into a slash. Call it for text that is
 /// known to be a Windows path or to come from a Windows worker.
 pub fn forward(text: &str) -> Cow<'_, str> {
@@ -103,6 +110,19 @@ pub fn same_place(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_or_a_root_path_is_outside_the_workspace_and_a_relative_one_is_not() {
+        for text in ["$LIB:acme", "$DLC/tty", "/w/ext/a.p"] {
+            assert!(is_library_or_absolute(text), "{text}");
+        }
+        for text in ["src/a.p", "../ext/a.p", "a.p", ""] {
+            assert!(!is_library_or_absolute(text), "{text}");
+        }
+        // A drive is a root only where the system has drives.
+        assert_eq!(is_library_or_absolute("C:/w/ext/a.p"), cfg!(windows));
+        assert!(is_library_or_absolute("//server/share/a.p"));
+    }
 
     #[test]
     fn a_drive_or_a_share_is_a_windows_path() {

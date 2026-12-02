@@ -64,7 +64,7 @@ pub fn clear(root: &Path, clear: &Clear<'_>) -> Result<usize, Vec<String>> {
     let skipped = clear
         .skipped
         .iter()
-        .filter(|unit| !unit.starts_with(['$', '/']))
+        .filter(|unit| !crate::paths::windows::is_library_or_absolute(unit))
         .map(|unit| rcode_path(unit))
         .filter(|path| identity(path).is_some_and(|id| !kept.contains(&id)));
     let mut deleted = 0;

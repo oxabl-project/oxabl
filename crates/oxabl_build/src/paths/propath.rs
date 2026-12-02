@@ -209,7 +209,7 @@ pub fn is_class_unit(unit: &str) -> bool {
 /// The part of `unit` below the directory `entry`, when the entry holds it.
 fn below<'a>(entry: &str, unit: &'a str) -> Option<&'a str> {
     if entry == "." {
-        return (!unit.starts_with(['$', '/'])).then_some(unit);
+        return (!crate::paths::windows::is_library_or_absolute(unit)).then_some(unit);
     }
     unit.strip_prefix(entry)?.strip_prefix('/')
 }

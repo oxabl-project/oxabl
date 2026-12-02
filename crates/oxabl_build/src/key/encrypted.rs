@@ -191,7 +191,9 @@ fn owned_rcode(workspace: &BuildWorkspace, units: &[&str]) -> std::collections::
 fn local_directories(propath: &[(String, EntryDigest)]) -> Vec<&str> {
     propath
         .iter()
-        .filter(|(entry, digest)| *digest == EntryDigest::Dir && !entry.starts_with(['$', '/']))
+        .filter(|(entry, digest)| {
+            *digest == EntryDigest::Dir && !crate::paths::windows::is_library_or_absolute(entry)
+        })
         .map(|(entry, _)| entry.as_str())
         .collect()
 }
