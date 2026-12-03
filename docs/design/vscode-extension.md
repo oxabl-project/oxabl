@@ -939,7 +939,11 @@ new field with no row fails the test. `wrapperPath` must be an absolute file nam
 closed to the group and to others, so another user cannot replace the wrapper before the AVM reads it
 (the adapter checks; `checkConfig` refuses a relative name). The adapter removes an existing file at
 `wrapperPath` only when it is an old wrapper of its own (one `open` with `O_NOFOLLOW`, a regular file,
-at most the size of the wrapper read), and refuses any other file, a link or a FIFO. The kind
+at most the size of the wrapper read), and refuses any other file, a link or a FIFO. For a Windows AVM (the
+wrapper as the AVM sees it has a drive or is a share, or a temporary wrapper on Windows) with a PROPATH, the
+question names the ini file that the adapter writes beside the wrapper and the `-basekey INI -ininame <file>`
+that it adds (`propathIniOf`): the AVM reads the PROPATH from that file. The ini file follows from fields of the
+key, so the key does not change. The kind
 `debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
 debug session. The answers are in the workspace state like those of a run;
 **oxabl: Forget Approved Run Commands** forgets both. An attach starts no command. An attach to a `host` that is not loopback asks first (the host and the

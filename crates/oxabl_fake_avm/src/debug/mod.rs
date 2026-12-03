@@ -13,8 +13,10 @@
 //! `cont` that comes before it with error 11823. It moves a breakpoint on a line with no
 //! statement to the next statement, and drops one in a file that does not exist; the real AVM
 //! moves lines by a rule that D0 did not find. A program with the text `FAKE-COMPILE-ERROR` does
-//! not compile: the fake prints an error and the first stop is in the wrapper. `PROPATH` (entries split at `,`, `;` and `:`, but not at the colon of a drive letter) is where
-//! it looks for the program, when it is a name and not a file, and for the files that it runs.
+//! not compile: the fake prints an error and the first stop is in the wrapper. The PROPATH (entries split at `,`, `;` and `:`, but not at the colon of a drive letter) is where
+//! it looks for the program, when it is a name and not a file, and for the files that it runs. As
+//! the AVM, it reads it from the `PROPATH` variable, and on Windows only from the
+//! `[WinChar Startup]` section of the file of `-basekey INI -ininame <file>`.
 //!
 //! The fake expands includes (`{name}`, `{name 5}`, `{name &key=value}`, alone on a line, nested)
 //! as the listing of the AVM has them: the lines of the include sit between two blank lines, so
@@ -52,11 +54,10 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         .map_err(|_| format!("-debugReady needs a port, not {port}"))?;
     let target = value_of(args, "-param").ok_or("-param <program> is missing")?;
     let wrapper = value_of(args, "-p").ok_or("-p <wrapper> is missing")?;
-    let propath: Vec<PathBuf> =
-        crate::propath::entries(&std::env::var("PROPATH").unwrap_or_default())
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
+    let propath: Vec<PathBuf> = crate::propath::entries(&session_propath(args)?)
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     // The paths that the AVM is given are in the form that it shows, so a test can name a file
     // as a container or Windows would.
     let propath: Vec<PathBuf> = propath
@@ -69,6 +70,39 @@ fn start(args: &[String], port: &str) -> Result<(), String> {
         wrapper: present::inn(wrapper),
         propath,
     })
+}
+
+/// The PROPATH of the session. `_progres.exe` on Windows ignores the `PROPATH` variable: it reads
+/// the `[WinChar Startup]` section of the file that the last `-basekey INI -ininame <file>` names,
+/// and the registry without it, which the fake has not. Elsewhere the AVM reads the variable.
+fn session_propath(args: &[String]) -> Result<String, String> {
+    if !cfg!(windows) {
+        return Ok(std::env::var("PROPATH").unwrap_or_default());
+    }
+    let ini = last_value_of(args, "-basekey")
+        .filter(|key| key.eq_ignore_ascii_case("INI"))
+        .and_then(|_| last_value_of(args, "-ininame"));
+    let Some(ini) = ini else {
+        return Ok(String::new());
+    };
+    let text =
+        std::fs::read_to_string(ini).map_err(|error| format!("cannot read {ini}: {error}"))?;
+    let mut section = "";
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name;
+        } else if section.eq_ignore_ascii_case("WinChar Startup")
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("PROPATH")
+        {
+            return Ok(value.to_string());
+        }
+    }
+    Ok(String::new())
 }
 
 /// The AVM runs a program by its name, and finds it on the PROPATH, as an absolute path. A name
@@ -85,6 +119,13 @@ fn on_propath(target: &str, propath: &[PathBuf]) -> String {
             || target.to_string(),
             |found| found.to_string_lossy().into_owned(),
         )
+}
+
+fn last_value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args
+        .iter()
+        .rposition(|arg| arg.eq_ignore_ascii_case(flag))?;
+    args.get(at + 1).map(String::as_str)
 }
 
 fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {

@@ -78,6 +78,52 @@ pub struct Plan {
     pub port_reservation: Option<Arc<PortReservation>>,
     /// The command that kills the AVM by its process id, with `{pid}` in it.
     pub terminate_command: Option<Vec<String>>,
+    /// The ini file that gives a Windows AVM the PROPATH, beside the wrapper.
+    pub propath_ini: Option<PropathIni>,
+}
+
+/// The ini file that gives a Windows AVM its PROPATH. `_progres.exe` on Windows reads the PROPATH
+/// from the registry and ignores the `PROPATH` variable, unless `-basekey INI -ininame <file>`
+/// names an ini file. `oxabl run` gives a Windows client its PROPATH the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropathIni {
+    /// Where the file is written, on this machine: the wrapper file with `.ini` added.
+    pub file: PathBuf,
+    /// The file as the AVM sees it: the wrapper as the AVM sees it, with `.ini` added.
+    pub avm_path: String,
+    pub text: String,
+}
+
+/// The first line of every ini file of this adapter, by which an old one is known.
+const INI_HEADER: &str = "[Startup]\r\nPROPATH=";
+
+/// The most bytes that an old ini file of this adapter may have.
+const INI_BYTES_MAX: u64 = 1024 * 1024;
+
+/// The ini file for a launch: `None` when the AVM is not a Windows AVM (the path of the wrapper as
+/// the AVM sees it has no drive and is no share) or there is no PROPATH to give. The client of
+/// the console and of batch reads the `[WinChar Startup]` section, and the graphical client the
+/// `[Startup]` section, so the file holds both, with the lines ended by CR LF.
+fn propath_ini(wrapper_file: &Path, wrapper_avm: &str, propath: &str) -> Option<PropathIni> {
+    if propath.is_empty() || !is_windows_path(wrapper_avm) {
+        return None;
+    }
+    let mut file = wrapper_file.as_os_str().to_owned();
+    file.push(".ini");
+    Some(PropathIni {
+        file: PathBuf::from(file),
+        avm_path: format!("{wrapper_avm}.ini"),
+        text: format!("{INI_HEADER}{propath}\r\n[WinChar Startup]\r\nPROPATH={propath}\r\n"),
+    })
+}
+
+/// Whether `path` starts with a drive (`C:\` or `C:/`) or is a share (`\\server\share`).
+fn is_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'/' | b'\\'));
+    drive || path.starts_with("\\\\")
 }
 
 /// The file name of a wrapper path, for the frames to hide.
@@ -145,6 +191,10 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         .clone()
         .or_else(|| default_terminate_command(&argv));
     argv.extend(startup.iter().cloned());
+    let propath_ini = propath_ini(&wrapper_file, &wrapper_avm, &propath);
+    if let Some(ini) = &propath_ini {
+        argv.extend(["-basekey", "INI", "-ininame", &ini.avm_path].map(str::to_string));
+    }
     argv.extend([
         "-p".to_string(),
         wrapper_avm.clone(),
@@ -164,6 +214,7 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         port,
         port_reservation,
         terminate_command,
+        propath_ini,
     })
 }
 
@@ -700,6 +751,16 @@ fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
         }
         lock = hold_wrapper_path(&plan.wrapper_file)?;
         remove_old_wrapper(&plan.wrapper_file)?;
+        if let Some(ini) = &plan.propath_ini {
+            remove_old_ini(&ini.file)?;
+        }
+    }
+    if let Some(ini) = &plan.propath_ini {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&ini.file)?;
+        file.write_all(ini.text.as_bytes())?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -710,6 +771,42 @@ fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
     lock_own(&file)?;
     file.write_all(WRAPPER_SOURCE.as_bytes())?;
     Ok(held_by(file, lock))
+}
+
+// Removes the file at the ini path of a wrapper path that the caller named, only when it is an old
+// ini file of this adapter: a regular file (not a link) that starts with `INI_HEADER` and is not
+// larger than `INI_BYTES_MAX`. Any other file is not ours, so the launch is refused and the file
+// stays as it was. The session holds the wrapper path already, so no running session uses it.
+fn remove_old_ini(path: &Path) -> io::Result<()> {
+    let refuse = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} exists and is not a PROPATH ini file of this adapter: it is left as it is",
+                path.display()
+            ),
+        )
+    };
+    let file = match open_for_check(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(refuse()),
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(refuse());
+    }
+    let mut content = Vec::new();
+    if (&file)
+        .take(INI_BYTES_MAX + 1)
+        .read_to_end(&mut content)
+        .is_err()
+        || content.len() as u64 > INI_BYTES_MAX
+        || !content.starts_with(INI_HEADER.as_bytes())
+    {
+        return Err(refuse());
+    }
+    drop(file);
+    std::fs::remove_file(path)
 }
 
 /// What a try to end the AVM can say.
@@ -727,6 +824,8 @@ pub struct Debuggee {
     child: Child,
     wrapper_file: PathBuf,
     wrapper_dir_made: Option<PathBuf>,
+    /// The ini file that gives the AVM its PROPATH, written beside the wrapper.
+    propath_ini: Option<PathBuf>,
     /// The process id of the AVM as the AVM sees it, from the first line of the wrapper.
     avm_pid: Option<u32>,
     terminate_command: Option<Vec<String>>,
@@ -794,6 +893,7 @@ fn start_process(
         child,
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
+        propath_ini: plan.propath_ini.as_ref().map(|ini| ini.file.clone()),
         avm_pid: None,
         terminate_command: plan.terminate_command.clone(),
         wrapper_lock,
@@ -931,10 +1031,15 @@ impl Debuggee {
         )
     }
 
-    /// Removes the wrapper and the directory that was made for it.
+    /// Removes the wrapper, its ini file and the directory that was made for them.
     pub fn remove_wrapper(&mut self) {
         if std::fs::remove_file(&self.wrapper_file).is_err() {
             // Not written, or removed already.
+        }
+        if let Some(ini) = self.propath_ini.take() {
+            if std::fs::remove_file(ini).is_err() {
+                // Not written, or removed already.
+            }
         }
         // The path is free for another session as soon as the wrapper is gone.
         self.wrapper_lock = None;
@@ -1306,6 +1411,85 @@ mod tests {
             vec![("PROPATH".to_string(), "C:\\w,D:/lib".to_string())]
         );
         assert_eq!(plan.wrapper_name, WRAPPER_FILE_NAME);
+    }
+
+    /// `_progres.exe` on Windows ignores the `PROPATH` variable: a Windows AVM gets the PROPATH
+    /// in an ini file beside the wrapper, named just before the wrapper. A Unix AVM gets none.
+    #[test]
+    fn a_windows_avm_gets_the_propath_in_an_ini_file_beside_the_wrapper() {
+        let mut arguments = launch();
+        arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+        arguments.propath = vec!["C:\\w".into(), "D:/lib".into()];
+        let plan = plan(&arguments).unwrap();
+        let at = plan.argv.len() - 6;
+        assert_eq!(
+            plan.argv[at - 4..at],
+            [
+                "-basekey",
+                "INI",
+                "-ininame",
+                "C:/w/oxabl_debug_wrapper.p.ini"
+            ]
+        );
+        assert_eq!(plan.argv[at], "-p");
+        let ini = plan.propath_ini.as_ref().expect("an ini file");
+        assert_eq!(
+            ini.file,
+            Path::new(HOST_DIR).join("oxabl_debug_wrapper.p.ini")
+        );
+        assert_eq!(
+            ini.text,
+            "[Startup]\r\nPROPATH=C:\\w,D:/lib\r\n[WinChar Startup]\r\nPROPATH=C:\\w,D:/lib\r\n"
+        );
+        // The variable stays, for a command that passes it on.
+        assert_eq!(
+            plan.env,
+            [("PROPATH".to_string(), "C:\\w,D:/lib".to_string())]
+        );
+
+        let unix = super::plan(&launch()).unwrap();
+        assert!(unix.propath_ini.is_none());
+        assert!(
+            !unix.argv.iter().any(|word| word == "-ininame"),
+            "{:?}",
+            unix.argv
+        );
+        arguments.propath.clear();
+        let empty = super::plan(&arguments).unwrap();
+        assert!(empty.propath_ini.is_none());
+        assert!(!empty.argv.iter().any(|word| word == "-ininame"));
+    }
+
+    #[test]
+    fn the_ini_file_is_written_beside_the_wrapper_and_goes_with_it() {
+        let directory = scratch("ini");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let ini = directory.join("oxabl_debug_wrapper.p.ini");
+        let mut arguments = launch();
+        arguments.command = quick_command();
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+        let plan = plan(&arguments).unwrap();
+        let text = plan.propath_ini.as_ref().expect("an ini file").text.clone();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        assert!(!ini.exists());
+
+        // An old ini file of this adapter is replaced; any other file is left, and the launch
+        // is refused.
+        std::fs::write(&ini, "[Startup]\r\nPROPATH=old\r\n").unwrap();
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        std::fs::write(&ini, "not ours").unwrap();
+        assert!(spawn(&plan, Encoding::Utf8, &sender).is_err());
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "not ours");
+        assert!(!wrapper.exists(), "nothing is written for a refused launch");
+        std::fs::remove_file(&ini).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
     }
 
     #[cfg(windows)]
