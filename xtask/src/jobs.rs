@@ -1788,6 +1788,68 @@ mod tests {
         );
     }
 
+    /// The jobs that build or publish the assets of a release check out the release tag, on a
+    /// push too, and stop before any other step when its commit is not on `master`. The
+    /// environment rule of `stores` sees only the branch of the run, never `inputs.tag`, so a
+    /// manual run with a tag on any commit would otherwise publish that commit.
+    #[test]
+    fn the_release_jobs_build_only_a_tag_on_master() {
+        let workflow = workflow("release.yml");
+        let jobs: Vec<&str> = workflow
+            .lines()
+            .skip_while(|line| *line != "jobs:")
+            .filter_map(|line| line.strip_prefix("  ")?.strip_suffix(':'))
+            .filter(|name| !name.starts_with(' ') && !name.contains(' '))
+            .collect();
+        let mut tagged = Vec::new();
+        for job in jobs {
+            let code: Vec<&str> = job_block(&workflow, job)
+                .into_iter()
+                .map(str::trim)
+                .filter(|line| !line.starts_with('#'))
+                .collect();
+            let Some(reference) = code.iter().find(|line| line.starts_with("ref:")) else {
+                continue;
+            };
+            tagged.push(job);
+            let output = if job.contains("binary") {
+                "oxabl_tag"
+            } else {
+                "vscode_tag"
+            };
+            assert_eq!(
+                *reference,
+                format!(
+                    "ref: refs/tags/${{{{ inputs.tag || needs.release-please.outputs.{output} }}}}"
+                ),
+                "job {job} must check out the release tag, also on a push"
+            );
+            assert!(
+                code.contains(&"fetch-depth: 0"),
+                "job {job} needs the history of master to check the tag"
+            );
+            let check = "if ! git merge-base --is-ancestor HEAD origin/master; then";
+            let at = code.iter().position(|line| *line == check);
+            let at =
+                at.unwrap_or_else(|| panic!("job {job} does not check that the tag is on master"));
+            // A step's `run:` follows a `- ` or a `name:` line; `defaults: run:` has no value.
+            let first_run = code.iter().position(|line| {
+                let line = line.strip_prefix("- ").unwrap_or(line);
+                line.starts_with("run: ")
+            });
+            assert_eq!(
+                first_run.map(|run| run + 1),
+                Some(at),
+                "in job {job} the check of the tag must be the first run step"
+            );
+        }
+        assert_eq!(
+            tagged,
+            ["binary", "windows-binary", "vsix", "stores"],
+            "the jobs that check out a release tag"
+        );
+    }
+
     /// The self-update of extension 0.16.0 and older installs the release asset
     /// `oxabl-vscode-<version>.vsix` of the newest `oxabl_vscode-v*` tag. Those installs must
     /// find no update on GitHub, so no workflow names an asset of that form.

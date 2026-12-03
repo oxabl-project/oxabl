@@ -611,6 +611,17 @@ run without `tag` publishes nothing. The job downloads the eight assets of the
 release and checks each VSIX against its `.sha256` file, so the stores get the
 files of the release.
 
+**Only a tag on `master`.** The jobs `binary`, `windows-binary`, `vsix` and
+`stores` check out `refs/tags/<tag>` with the whole history, also on a push
+(the tag then comes from the outputs of the job `release-please`). Their first
+step stops when the commit of the tag is not an ancestor of `origin/master`. A
+person with write access can tag any commit and start the workflow by hand
+from `master`. The deployment branch rule of the environment `stores` sees only
+the branch of the run, never the tag, and the OIDC token then names `master`,
+so both registrations accept it. This check, not the environment, keeps an
+unreviewed commit out of the release and the stores. A test in `xtask`
+(`jobs.rs`) fails without it.
+
 - **Marketplace.** `vsce publish --oidc --skip-duplicate --packagePath <file>`
   for each VSIX. A platform VSIX carries its target in its manifest, and
   `vsce` reads it from there. `--oidc` came in `@vscode/vsce` 4.0.0; the
@@ -683,7 +694,8 @@ in the same workflow run. If the `stores` job fails, re-run it: a store that
 already has a VSIX skips it. If the jobs did not run at all (Release Please
 failed after it created the release), run the workflow by hand from `master`
 with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the jobs
-then build that tag, upload and publish. A manual run without `tag` uploads
+then build that tag, upload and publish. A tag whose commit is not on `master`
+stops each job. A manual run without `tag` uploads
 and publishes nothing, and a new push does not create the release again. A
 manual run for a tag before 0.17.0 fails: its scripts write the old names and
 its lockfile has no `ovsx`.
