@@ -206,15 +206,16 @@ fn xref_text_unusual_names() {
     let mut workspace = compile_workspace(&target);
     workspace.set_outputs("xref = \"build/xref\"\nxref_format = \"text\"");
     let segment = match workspace.rule().is_windows() {
-        // `<worker>/src/` + three segments and two `/` + `/deep.i`.
-        true => {
-            259_usize.saturating_sub(workspace.worker.len() + "/src/".len() + 2 + "/deep.i".len())
-                / 3
-        }
+        // `<worker>/src/` + three segments and two `/` + `/deep.i`. A short workspace path leaves
+        // room for more than 65 characters, and the compiler refuses an include name that long.
+        true => (259_usize
+            .saturating_sub(workspace.worker.len() + "/src/".len() + 2 + "/deep.i".len())
+            / 3)
+        .min(65),
         false => 65,
     };
     assert!(
-        (20..=65).contains(&segment),
+        segment >= 20,
         "the workspace path is too long for an include path of three long directories: {}",
         workspace.worker
     );
