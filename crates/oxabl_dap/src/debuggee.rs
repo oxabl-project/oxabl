@@ -804,7 +804,9 @@ fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
         .and_then(|()| file.write_all(WRAPPER_SOURCE.as_bytes()));
     if let Err(error) = written {
         // This session made these files and holds the path, so it removes what it wrote. A
-        // foreign ini file that the launch refused stays.
+        // foreign ini file that the launch refused stays. The handle closes first: Windows
+        // keeps a file that is open after it is removed.
+        drop(file);
         if wrote_ini {
             if let Some(ini) = &plan.propath_ini {
                 if std::fs::remove_file(&ini.file).is_err() {
