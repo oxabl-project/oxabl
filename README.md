@@ -32,9 +32,11 @@ oxabl check path/to/src     # lint and report formatting drift
 oxabl format path/to/src    # format in place
 ```
 
-### VSCode (VSIX) Extension
+### VSCode Extension
 
-Download the latest VSIX file from the [releases page](https://github.com/oxabl-project/oxabl/releases) and install in VSCode via *Extensions -> Three dot menu -> Install from VSIX -> Select the file*. You will be prompted to install the latest version of the CLI as well, if you don't already have it.
+Install **oxabl — ABL tooling** (`oxabl-project.oxabl`) from the Extensions view. VS Code installs it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=oxabl-project.oxabl), and VSCodium, Cursor and other VSCode forks install it from [Open VSX](https://open-vsx.org/extension/oxabl-project/oxabl). The store picks the package of your platform, which carries the CLI, and updates the extension.
+
+Each release on the [releases page](https://github.com/oxabl-project/oxabl/releases) also has the VSIX files, for a machine with no access to a store (*Extensions -> Three dot menu -> Install from VSIX*). An extension that you install from a VSIX never updates itself: install the next VSIX yourself, or install from a store. The universal VSIX has no CLI, so the extension offers to install it.
 
 The extension runs natively on Windows x86_64. In a WSL, SSH or container window it runs where the folder is, so install it in that window.
 
@@ -151,7 +153,7 @@ Future versions will support line wrapping and rewriting comment text.
 
 oxabl's core is available in several clients, including a CLI, LSP, and WebAssembly. Each client must create the same results before release for each supported feature, to ensure they are consistent, and they all share the same engine to accomplish this. The clients are purposefully thin, leaving most of the work to the shared oxabl engine.
 
-### Language Server (LSP) and VSCode Extension (VSIX)
+### Language Server (LSP) and VSCode Extension
 
 The language server provides many language features with no OpenEdge runtime requirement, meaning it's leaner, faster, and runs on developer PCs without an OpenEdge install. The same checks run in CI through `oxabl check`.
 
@@ -178,12 +180,12 @@ VSCode Extension Only:
 - Syntax highlighting (TextMate grammar)
 - Language setup (file type, comment toggling, brackets, folding markers)
 - Build integration (runs oxabl build on open, save and file changes, relies on the CLI, not the LSP)
-- Automatic updates of the extension from GitHub Releases
+- Updates of the extension through the Visual Studio Marketplace and Open VSX (an install from a VSIX does not update)
 - Offers to install the CLI, then keeps it updated
 
 In VSCode, you will receive in-line diagnostics for enabled lint rule groups, compile errors after a build, and any syntax errors you make while typing. Syntax can be checked on key-stroke as we don't require the OpenEdge runtime to check for correctness.
 
-Other editors, such as Zed, Helix, or Neovim, can make use of the LSP as well, but don't have extensions yet. Cursor and other VSCode forks can install the VSIX.
+Other editors, such as Zed, Helix, or Neovim, can make use of the LSP as well, but don't have extensions yet. Cursor and other VSCode forks install the extension from Open VSX.
 
 ## Example `oxabl.toml`
 
