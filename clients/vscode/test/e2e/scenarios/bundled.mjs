@@ -53,7 +53,7 @@ async function prepare(ctx, tag, { mode = "off", settings = {}, real, setup }) {
   installVsix(ctx.exe, profile, ctx.platformVsix);
   const made = setup?.(profile) ?? {};
   if (made.settings) addSettings(profile, made.settings);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: ctx.installed });
+  const server = await startFakeGitHub();
   const runtime = path.join(runtimeRoot(), tag);
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const logFile = path.join(profile.root, "fake-oxabl.log");

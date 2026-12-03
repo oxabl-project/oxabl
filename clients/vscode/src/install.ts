@@ -12,9 +12,18 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { parseVersionOutput, runCli } from "./cli";
-import { REPO_PATH, UpdateError, getJson, listTags, request, type UpdateEnv } from "./net";
+import {
+  REPO_PATH,
+  UpdateError,
+  compareVersions,
+  getJson,
+  listTags,
+  parseVersion,
+  request,
+  type UpdateEnv,
+  type Version,
+} from "./net";
 import { executableName } from "./server";
-import { newestVersion, parseChecksum } from "./update";
 import { readZipEntry } from "./zip";
 
 const TAG_PREFIX = "oxabl-v";
@@ -33,6 +42,37 @@ export function binaryAsset(platform: NodeJS.Platform = process.platform): strin
     return WINDOWS_ASSET;
   }
   throw new UpdateError(`no oxabl release is built for ${platform}`);
+}
+
+/** The highest `<prefix>X.Y.Z` release version among Git refs, if any. */
+export function newestVersion(refs: unknown, prefix = TAG_PREFIX): string | undefined {
+  if (!Array.isArray(refs)) {
+    throw new UpdateError("unexpected tag list from the release API");
+  }
+  let best: Version | undefined;
+  for (const entry of refs) {
+    const ref = (entry as { ref?: unknown } | null)?.ref;
+    if (typeof ref !== "string" || !ref.startsWith(`refs/tags/${prefix}`)) {
+      continue;
+    }
+    const v = parseVersion(ref.slice(`refs/tags/${prefix}`.length));
+    if (v && (!best || compareVersions(v, best) > 0)) {
+      best = v;
+    }
+  }
+  return best?.join(".");
+}
+
+/** Parse `sha256sum` output: a 64-hex digest, then optionally the file name, which must be `asset`. */
+export function parseChecksum(text: string, asset: string): string {
+  const m = /^([0-9a-f]{64})(?:\s+\*?(\S.*?))?$/i.exec(text.trim());
+  if (!m) {
+    throw new UpdateError("malformed checksum file");
+  }
+  if (m[2] !== undefined && m[2] !== asset) {
+    throw new UpdateError("checksum file is for a different file");
+  }
+  return m[1].toLowerCase();
 }
 
 /** The newest release of the CLI, with both assets present. */
@@ -54,7 +94,7 @@ export async function findCliRelease(
   platform: NodeJS.Platform = process.platform,
 ): Promise<CliRelease> {
   const asset = binaryAsset(platform);
-  const newest = newestVersion(await listTags(TAG_PREFIX, env), TAG_PREFIX);
+  const newest = newestVersion(await listTags(TAG_PREFIX, env));
   if (!newest) {
     throw new UpdateError("no oxabl releases found");
   }

@@ -28,7 +28,6 @@ import { SchemaBrowser } from "./schemaView";
 import { registerSnippets } from "./snippetCompletion";
 import { installSkill } from "./skill";
 import { goToSuperMethod } from "./superMethod";
-import { registerUpdates } from "./updates";
 
 let clients: Clients;
 let context: vscode.ExtensionContext;
@@ -177,7 +176,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
   );
 
   // Not awaited: an update check never delays the language client.
-  registerUpdates(context, log, cli);
+  void cli.startUpdateChecks();
   applyBuildEnabled();
   const snippets = await registerSnippets(
     context.extensionPath,

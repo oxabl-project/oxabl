@@ -99,19 +99,19 @@ async function missingServerQuiet(profile, file, vs) {
   check(`${name} shows no other message`, others.length === 0, others.join(" | "));
 }
 
-// The updater is off here and points at a fake API that counts requests: the
-// scenario must not depend on, or reach, the network.
+// The CLI update check is off here and the API is a fake that counts requests:
+// the scenario must not depend on, or reach, the network.
 // `activate` is an ABL file opened first so the extension starts (it does not for a Markdown file alone).
 async function run(ctx, { name, file, language, checks, missingServer = false, activate = null }) {
   const files = activate ? [activate, file] : [file];
   const profile = makeProfile(name, { settings: { "oxabl.updates": "off" }, files });
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const env = { OXABL_UPDATE_API_URL: server.url };
   try {
     const vs = await launch(ctx.exe, profile, { open: files, env });
     try {
-      // The log line comes after the updater's start-up decision, so it shows the extension ran.
+      // The log line shows that the extension ran.
       if (activate) {
         await waitForLog(profile, NO_SERVER_LOG);
         await vs.page.locator(".tabs-container .tab", { hasText: file }).first().click();
@@ -126,7 +126,7 @@ async function run(ctx, { name, file, language, checks, missingServer = false, a
       await vs.close();
     }
     const paths = server.requests.map((r) => r.path);
-    check(`${name}: oxabl.updates is off, so no request reaches the update API`, paths.length === 0, paths.join(" "));
+    check(`${name}: no request reaches the GitHub API`, paths.length === 0, paths.join(" "));
   } finally {
     await server.close();
   }
@@ -137,4 +137,4 @@ export const highlightP = (ctx) =>
 export const highlightCls = (ctx) =>
   run(ctx, { name: "highlight-cls", file: "Greeter.cls", language: "ABL", checks: CLS_CHECKS });
 export const markdown = (ctx) =>
-  run(ctx, { name: "markdown", file: "notes.md", language: "Markdown", checks: MD_CHECKS, activate: "update.p" });
+  run(ctx, { name: "markdown", file: "notes.md", language: "Markdown", checks: MD_CHECKS, activate: "sample.p" });

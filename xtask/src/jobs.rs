@@ -1074,8 +1074,7 @@ fn vscode_client() -> Job {
 /// (`clients/vscode/test/e2e/README.md`). The scenario `bundled` runs there without its sessions
 /// that use a fake `oxabl` (a script with a shebang line).
 const WINDOWS_E2E_SCENARIOS: &str = "highlight,markdown,outline,definition,references,hierarchy,\
-folding,document-highlight,inactive-regions,semantic-tokens,snippets,schema,update-platform,\
-bundled";
+folding,document-highlight,inactive-regions,semantic-tokens,snippets,schema,bundled";
 
 /// The VS Code extension packaged and run on Windows, in a real VS Code. Windows needs no
 /// display server, so the suite runs as it is.

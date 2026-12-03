@@ -15,6 +15,8 @@ import {
   installCli,
   installRecordPath,
   managedBinaryPath,
+  newestVersion,
+  parseChecksum,
   replaceBinary,
   type CliRelease,
 } from "./install";
@@ -55,6 +57,39 @@ function zipOf(name: string, body: Buffer): Buffer {
 }
 
 const sha = (b: Buffer) => crypto.createHash("sha256").update(b).digest("hex");
+
+describe("newestVersion", () => {
+  it("takes the highest numeric version and ignores other tags", () => {
+    const refs = [
+      "oxabl-v0.9.0",
+      "oxabl-v0.10.0",
+      "oxabl-v1.0.0-rc.1",
+      "oxabl-v0.10.0-beta",
+      "oxabl-v9.9",
+      "oxabl_vscode-v5.0.0",
+    ].map((t) => ({ ref: `refs/tags/${t}` }));
+    expect(newestVersion(refs)).toBe("0.10.0");
+  });
+
+  it("rejects a non-array answer", () => {
+    expect(() => newestVersion({ message: "x" })).toThrow(UpdateError);
+  });
+});
+
+describe("parseChecksum", () => {
+  const digest = sha(Buffer.from("asset"));
+
+  it("accepts sha256sum output and a bare digest", () => {
+    expect(parseChecksum(`${digest.toUpperCase()}  a.bin\n`, "a.bin")).toBe(digest);
+    expect(parseChecksum(`${digest} *a.bin`, "a.bin")).toBe(digest);
+    expect(parseChecksum(digest, "a.bin")).toBe(digest);
+  });
+
+  it("rejects another file name and junk", () => {
+    expect(() => parseChecksum(`${digest}  b.bin`, "a.bin")).toThrow("different file");
+    expect(() => parseChecksum("deadbeef  a.bin", "a.bin")).toThrow("malformed");
+  });
+});
 
 describe("binaryAsset", () => {
   it("is the musl binary on Linux and the zip on Windows", () => {

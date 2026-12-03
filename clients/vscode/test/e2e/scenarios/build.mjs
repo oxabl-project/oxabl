@@ -27,7 +27,7 @@ const QUICK_BUILD = { script: [{ event: { ...started, rebuild: 0, units: 5 } }] 
  * workspace state stays), and `again` gets the same arguments as `body`.
  */
 async function session(ctx, name, opts, body, again) {
-  const { config = {}, settings = {}, files = ["sample.p", "oxabl.toml"], fake = true, launchOptions = {}, cli, before, newest = "99.0.0" } = opts;
+  const { config = {}, settings = {}, files = ["sample.p", "oxabl.toml"], fake = true, launchOptions = {}, cli, before } = opts;
   const profile = makeProfile(name, { files });
   const logFile = path.join(profile.root, "fake-oxabl.log");
   const configFile = path.join(profile.root, "fake-oxabl.json");
@@ -42,7 +42,7 @@ async function session(ctx, name, opts, body, again) {
   });
   installVsix(ctx.exe, profile, ctx.vsix);
   before?.(profile);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest, cli });
+  const server = await startFakeGitHub({ cli });
   let vs;
   try {
     const start = () =>
@@ -589,7 +589,7 @@ function manageFake(profile) {
   fs.writeFileSync(path.join(data, "install.json"), JSON.stringify({ format: 1, installer: "install.sh", path: target, version: "9.9.9" }));
 }
 
-/** A session whose extension is current, so only the CLI can have an update. */
+/** A session for the update check of the CLI. */
 const cliSession = (ctx, name, { mode, selfUpdate, managed = true }, body) =>
   session(
     ctx,
@@ -597,7 +597,6 @@ const cliSession = (ctx, name, { mode, selfUpdate, managed = true }, body) =>
     {
       config: { builds: [QUICK_BUILD], selfUpdate },
       settings: { "oxabl.updates": mode },
-      newest: ctx.installed,
       before: managed ? manageFake : undefined,
     },
     body,
@@ -661,12 +660,12 @@ export async function cliUpdateCheckFails(ctx) {
 
 export async function cliUpdateManualCurrent(ctx) {
   const name = "cli-update-manual-current";
-  await cliSession(ctx, name, { mode: "off", selfUpdate: { latest: "9.9.9" } }, async ({ page, log }) => {
+  await cliSession(ctx, name, { mode: "off", selfUpdate: { latest: "9.9.9" } }, async ({ page, profile, log }) => {
     await waitForBuilds(`${name}: the first build`, log, 1);
     check(`${name}: mode off asks the binary nothing by itself`, selfUpdates(log()).length === 0);
-    await runCommand(page, "oxabl: Check for Updates");
-    await waitForText(page, "oxabl CLI is up to date (v9.9.9).", 30_000);
-    check(`${name}: the manual check says the CLI is up to date`, true);
-    check(`${name}: nothing is installed`, plainSelfUpdates(log()).length === 0);
+    await runCommand(page, "oxabl: Install or Update the CLI");
+    await waitForText(page, "oxabl is up to date (9.9.9)", 30_000);
+    check(`${name}: the command runs oxabl self-update, which says the CLI is up to date`, true);
+    check(`${name}: the binary is unchanged`, fakeVersion(profile) === "9.9.9", fakeVersion(profile));
   });
 }

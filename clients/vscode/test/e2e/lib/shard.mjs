@@ -11,18 +11,15 @@ export const SCENARIO_WEIGHTS = {
   "multi-root-order-restart": 13,
   outline: 25,
   "build-open": 18,
-  "update-skip": 17,
   debug: 17,
   "diff-view": 16,
-  "update-throttle": 15,
   "highlight-p": 15,
   "compile-views": 15,
   folding: 15,
   run: 15,
   schema: 14,
-  // Seconds on the Windows VM (the two ran once, there): no Linux run was timed.
+  // Seconds on the Windows VM (it ran once, there): no Linux run was timed.
   bundled: 32,
-  "update-platform": 28,
 };
 
 const DEFAULT_WEIGHT = 10;

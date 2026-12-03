@@ -83,7 +83,7 @@ export function cliAction(input: CliActionInput): CliAction {
 
 export type UpdateMode = "auto" | "notify" | "off";
 
-/** The `oxabl.updates` mode as `updates.ts` reads it: without VS Code's own extension auto-update, `auto` becomes `notify`. */
+/** The `oxabl.updates` mode of the CLI update check: without VS Code's own extension auto-update, `auto` becomes `notify`. */
 export function effectiveMode(configured: string | undefined, extensionsAutoUpdate: unknown): UpdateMode {
   const mode: UpdateMode = configured === "notify" || configured === "off" ? configured : "auto";
   return mode === "auto" && extensionsAutoUpdate === false ? "notify" : mode;

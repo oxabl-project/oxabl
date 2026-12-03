@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   commands: [] as unknown[][],
   settingWrites: 0,
   memory: new Map<string, unknown>(),
+  subscriptions: [] as { dispose(): void }[],
+  extensionMode: 1,
 }));
 
 vi.mock("vscode", () => ({
@@ -57,6 +59,7 @@ vi.mock("vscode", () => ({
   env: { remoteName: undefined, openExternal: async () => true },
   Uri: { parse: (value: string) => ({ value }) },
   ProgressLocation: { Notification: 15 },
+  ExtensionMode: { Production: 1, Development: 2, Test: 3 },
 }));
 
 type Binary = typeof import("./binary");
@@ -75,9 +78,10 @@ describe("the binary of the editor, its updates and its notices", () => {
 
   /**
    * A stand-in program that is a binary of version `version` (a file next to it holds the version, so
-   * `self-update` can change it). `version` "junk" makes `--version` print nothing useful.
+   * `self-update` can change it). `version` "junk" makes `--version` print nothing useful, and `badCheck`
+   * does the same for `self-update --check --json`.
    */
-  function script(file: string, version: string, latest = "9.9.9"): string {
+  function script(file: string, version: string, latest = "9.9.9", badCheck = false): string {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(`${file}.version`, version);
     writeStandIn(
@@ -91,7 +95,7 @@ const say = (text) => process.stdout.write(text + "\\n");
 if (args[0] === "--version") {
   say(version === "junk" ? "garbage" : "oxabl " + version);
 } else if (args[0] === "self-update" && args[1] === "--check") {
-  say(JSON.stringify({ installed: version, latest: ${JSON.stringify(latest)}, update: true, managed: true }));
+  say(${badCheck} ? "garbage" : JSON.stringify({ installed: version, latest: ${JSON.stringify(latest)}, update: true, managed: true }));
 } else if (args[0] === "self-update" && args[1] !== "--help") {
   fs.writeFileSync(self + ".version", ${JSON.stringify(latest)} + "\\n");
   say("updated to " + ${JSON.stringify(latest)});
@@ -123,6 +127,8 @@ if (args[0] === "--version") {
         },
         extensionUri: { fsPath: state.extensionPath },
         extension: { packageJSON: { version: "1.0.0" } },
+        extensionMode: state.extensionMode,
+        subscriptions: state.subscriptions,
       } as never,
       { info() {}, warn() {}, error() {}, debug() {} } as never,
       async () => {
@@ -148,6 +154,8 @@ if (args[0] === "--version") {
     state.commands = [];
     state.settingWrites = 0;
     state.memory = new Map();
+    state.subscriptions = [];
+    state.extensionMode = 1;
     changes = 0;
     process.env.XDG_DATA_HOME = path.join(root, "data");
     process.env.OXABL_INSTALL_DIR = installDir();
@@ -156,6 +164,9 @@ if (args[0] === "--version") {
   });
 
   afterEach(() => {
+    for (const subscription of state.subscriptions) {
+      subscription.dispose();
+    }
     process.env = { ...saved };
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -229,7 +240,7 @@ if (args[0] === "--version") {
       await start();
       await manager.measure();
       expect(chosen()?.source).toBe("bundled");
-      await manager.checkForUpdate("auto", false);
+      await manager.startUpdateChecks();
       expect(chosen()).toEqual({ command: managedFile(), source: "managed" });
       expect(changes).toBe(1);
     });
@@ -243,7 +254,7 @@ if (args[0] === "--version") {
       record(managedFile());
       await start();
       await manager.measure();
-      await manager.checkForUpdate("auto", false);
+      await manager.startUpdateChecks();
       expect(updatesOf(managedFile()).map((l) => l.split(" ").slice(1).join(" "))).toEqual([
         "self-update --check --json",
         "self-update",
@@ -259,7 +270,7 @@ if (args[0] === "--version") {
       script(cargoFile(), "7.0.0");
       await start();
       await manager.measure();
-      await manager.checkForUpdate("auto", true);
+      await manager.startUpdateChecks();
       await manager.installOrUpdate();
       for (const file of [bundledFile(), managedFile(), cargoFile()]) {
         expect(updatesOf(file)).toEqual([]);
@@ -275,7 +286,7 @@ if (args[0] === "--version") {
       state.serverPath = cargoFile();
       await start();
       await manager.measure();
-      await manager.checkForUpdate("auto", false);
+      await manager.startUpdateChecks();
       expect(updatesOf(managedFile())).toEqual([]);
       expect(updatesOf(cargoFile())).toEqual([]);
     });
@@ -285,10 +296,48 @@ if (args[0] === "--version") {
       script(managedFile(), "8.0.0");
       record(managedFile());
       state.answer = () => undefined;
+      state.updates = "notify";
       await start();
       await manager.measure();
-      await manager.checkForUpdate("notify", false);
+      await manager.startUpdateChecks();
       expect(updatesOf(managedFile()).map((l) => l.split(" ").slice(1).join(" "))).toEqual(["self-update --check --json"]);
+    });
+
+    it("asks nothing by itself with off, in a window that is not a production one, or a second time in a day", async () => {
+      script(managedFile(), "8.0.0");
+      record(managedFile());
+      state.updates = "off";
+      await start();
+      await manager.measure();
+      await manager.startUpdateChecks();
+      expect(updatesOf(managedFile())).toEqual([]);
+
+      state.updates = "auto";
+      state.extensionMode = 2;
+      await start();
+      await manager.measure();
+      await manager.startUpdateChecks();
+      expect(updatesOf(managedFile())).toEqual([]);
+
+      state.extensionMode = 1;
+      await start();
+      await manager.measure();
+      await manager.startUpdateChecks();
+      expect(updatesOf(managedFile())).toHaveLength(2);
+      await start();
+      await manager.measure();
+      await manager.startUpdateChecks();
+      expect(updatesOf(managedFile())).toHaveLength(2);
+    });
+
+    it("logs a check that fails and shows no error", async () => {
+      script(managedFile(), "8.0.0", "9.9.9", true);
+      record(managedFile());
+      await start();
+      await manager.measure();
+      await expect(manager.startUpdateChecks()).resolves.toBeUndefined();
+      expect(updatesOf(managedFile()).map((l) => l.split(" ").slice(1).join(" "))).toEqual(["self-update --check --json"]);
+      expect(state.shown).toEqual([]);
     });
 
     it("Install or Update the CLI updates the managed binary beside a bundled one", async () => {

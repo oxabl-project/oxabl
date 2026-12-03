@@ -39,6 +39,9 @@ const CLI_RELEASE_URL = "https://github.com/oxabl-project/oxabl/releases/tag/oxa
 const CHECK_TIMEOUT_MS = 60_000;
 const REOPEN_IN_WSL = "remote-wsl.reopenInWSL";
 const SELF_UPDATE_TIMEOUT_MS = 180_000;
+const LAST_CHECK_KEY = "oxabl.updates.lastCheck";
+const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const TIMER_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 const EXTENSION_ID = "oxabl-project.oxabl";
 
@@ -125,6 +128,9 @@ function currentHost(): HostClass {
 }
 
 export class CliManager {
+  /** An automatic update check runs; the next one waits for its turn. */
+  private checking = false;
+
   /**
    * `onChanged` runs after the binary was installed or updated on request, so the
    * language server and the build pick it up. The versions are measured again
@@ -359,20 +365,56 @@ export class CliManager {
   }
 
   /**
-   * The CLI half of the extension's update check. Only the managed binary (the
-   * one that the install record names) is asked, also when the editor runs a
-   * bundled binary (`oxabl self-update --check --json`); `auto` installs a newer release
-   * and says so in the status bar, any other mode asks first. A manual check
-   * also reports "up to date". Throws when the check gives no answer, so
-   * nothing is installed on a guess.
+   * Start the automatic update check of the managed binary without awaiting
+   * it. A timer repeats the check; the 24-hour stamp keeps it to one a day.
+   * `oxabl.updates` and the extension mode are read at each check. The
+   * promise is the first check; it never rejects.
    */
-  async checkForUpdate(mode: "auto" | "notify" | "off", manual: boolean): Promise<void> {
+  startUpdateChecks(): Promise<void> {
+    const timer = setInterval(() => void this.automaticCheck(), TIMER_INTERVAL_MS);
+    this.context.subscriptions.push({ dispose: () => clearInterval(timer) });
+    return this.automaticCheck();
+  }
+
+  /** One automatic check. Logs its own failure and shows no error: nobody asked for it. */
+  private async automaticCheck(): Promise<void> {
+    const configuration = vscode.workspace.getConfiguration();
+    const mode = effectiveMode(configuration.get<string>("oxabl.updates"), configuration.get<unknown>("extensions.autoUpdate"));
+    if (this.context.extensionMode !== vscode.ExtensionMode.Production || mode === "off" || this.checking) {
+      return;
+    }
+    const last = this.context.globalState.get<number>(LAST_CHECK_KEY);
+    const now = Date.now();
+    // A stamp in the future (clock change) does not count as a recent check.
+    if (typeof last === "number" && last <= now && now - last < CHECK_INTERVAL_MS) {
+      return;
+    }
+    this.checking = true;
+    try {
+      // Written before the check: a failing check is not retried at once.
+      await this.context.globalState.update(LAST_CHECK_KEY, now);
+      await this.checkForUpdate(mode);
+    } catch (err) {
+      this.log.error(`CLI update check failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  /**
+   * Ask the managed binary (the one that the install record names, also when
+   * the editor runs a bundled binary) with `oxabl self-update --check --json`.
+   * `auto` installs a newer release and says so in the status bar; `notify`
+   * asks first. Throws when the check gives no answer, so nothing is installed
+   * on a guess.
+   */
+  private async checkForUpdate(mode: "auto" | "notify"): Promise<void> {
     const binary = cliUpdateTarget(await this.updateInput());
     if (!binary) {
       this.log.info("CLI update check: no oxabl binary that an oxabl installer manages; the extension does not update another");
       return;
     }
-    if (!manual && process.env.OXABL_NO_SELF_UPDATE) {
+    if (process.env.OXABL_NO_SELF_UPDATE) {
       this.log.info("CLI update check: OXABL_NO_SELF_UPDATE is set");
       return;
     }
@@ -387,12 +429,9 @@ export class CliManager {
     }
     if (!check.update) {
       this.log.info(`CLI update check: up to date (v${check.installed})`);
-      if (manual) {
-        void vscode.window.showInformationMessage(`oxabl CLI is up to date (v${check.installed}).`);
-      }
       return;
     }
-    if (!manual && this.context.globalState.get<string>(CLI_SKIPPED_KEY) === check.latest) {
+    if (this.context.globalState.get<string>(CLI_SKIPPED_KEY) === check.latest) {
       this.log.info(`CLI update check: v${check.latest} was skipped`);
       return;
     }
