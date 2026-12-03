@@ -588,7 +588,7 @@ fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
     let mut name = wrapper.as_os_str().to_owned();
     name.push(".lock");
     let beside = PathBuf::from(name);
-    for _ in 0..HOLD_TRIES_MAX {
+    for attempt in 0..HOLD_TRIES_MAX {
         let file = match OpenOptions::new()
             .read(true)
             .write(true)
@@ -598,8 +598,12 @@ fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
         {
             Ok(file) => file,
             // A session that ends has deleted the file, which another process cannot open until
-            // the last handle of it is closed.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            // the last handle of it is closed. On the last try the error is a real one (a
+            // directory or a read-only file at the name), and the caller gets it.
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    && attempt + 1 < HOLD_TRIES_MAX =>
+            {
                 thread::sleep(Duration::from_millis(10));
                 continue;
             }
@@ -1573,6 +1577,22 @@ mod tests {
             Attempt::Busy
         ));
         drop(first);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    // A name that cannot be opened for a lasting reason gives its own error, not the one of a
+    // file that keeps going away.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_name_that_is_a_directory_gives_the_open_error() {
+        let directory = scratch("lock-directory");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let beside = directory.join("oxabl_debug_wrapper.p.lock");
+        std::fs::create_dir(&beside).unwrap();
+        let error = hold_wrapper_path(&wrapper).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(!error.to_string().contains("went away"), "{error}");
+        std::fs::remove_dir(&beside).unwrap();
         std::fs::remove_dir(&directory).unwrap();
     }
 
