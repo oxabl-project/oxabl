@@ -19,6 +19,7 @@ mod issue128_skipped_statement_reads;
 mod issue79_block_recovery;
 mod lint0001_builtin_audit;
 mod lint0001_class_names;
+mod lint0001_except_fields;
 mod lint0001_residual_gaps;
 mod lint0002_output_argument;
 mod lint0002_table_parameter;

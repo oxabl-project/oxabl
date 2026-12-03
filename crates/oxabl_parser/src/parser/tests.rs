@@ -5167,12 +5167,72 @@ fn parse_display_except_with_frame() {
         } => {
             assert_eq!(items.len(), 1);
             assert_eq!(except.len(), 1);
-            assert_eq!(parser.name(except[0].name), "CustNum");
+            let ExpressionKind::Identifier(field) = parser.expr_node(except[0]).kind else {
+                panic!("Expected an identifier");
+            };
+            assert_eq!(parser.name(field.name), "CustNum");
             assert!(frame.is_some());
             assert_eq!(parser.name(frame.unwrap().name), "cust-frame");
         }
         _ => panic!("Expected Display statement"),
     }
+}
+
+/// A name after `EXCEPT` may be qualified by its table and subscripted; the
+/// period of a qualifier does not end the statement.
+#[test]
+fn parse_display_except_qualified_and_subscripted_fields() {
+    let source = "DISPLAY lobt EXCEPT lobt.cl b lobt.arr[2] FRAME f1.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).expect("Expected a statement");
+    let StatementKind::Display {
+        items,
+        except,
+        frame,
+        ..
+    } = stmt.kind
+    else {
+        panic!("Expected Display statement");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(except.len(), 3);
+    let ExpressionKind::FieldAccess { qualifier, field } = parser.expr_node(except[0]).kind else {
+        panic!("Expected table.field");
+    };
+    let ExpressionKind::Identifier(table) = parser.expr_node(qualifier).kind else {
+        panic!("Expected a table name");
+    };
+    assert_eq!(parser.name(table.name), "lobt");
+    assert_eq!(parser.name(field.name), "cl");
+    assert!(matches!(
+        parser.expr_node(except[1]).kind,
+        ExpressionKind::Identifier(_)
+    ));
+    let ExpressionKind::ArrayAccess { array, .. } = parser.expr_node(except[2]).kind else {
+        panic!("Expected a subscripted field");
+    };
+    assert!(matches!(
+        parser.expr_node(array).kind,
+        ExpressionKind::FieldAccess { .. }
+    ));
+    assert_eq!(parser.name(frame.expect("a frame").name), "f1");
+    assert!(parser.errors.is_empty());
+}
+
+/// The statement after a qualified `EXCEPT` list starts where the list ends.
+#[test]
+fn parse_display_except_qualified_list_ends_at_the_period() {
+    let source = "DISPLAY lobt EXCEPT lobt.cl lobt.b.\nDISPLAY x.";
+    let tokens = tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let kinds: Vec<_> = program
+        .pools
+        .stmt_iter(program.statements)
+        .map(|s| matches!(s.kind, StatementKind::Display { .. }))
+        .collect();
+    assert_eq!(kinds, [true, true]);
 }
 
 #[test]

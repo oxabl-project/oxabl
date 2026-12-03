@@ -199,8 +199,10 @@ pub enum StatementKind {
         stream_name: Option<Identifier>,
         /// Expressions to display, each with an optional WHEN condition.
         items: Vec<DisplayItem>,
-        /// Fields to exclude (`DISPLAY Customer EXCEPT CustNum`).
-        except: Vec<Identifier>,
+        /// Fields to exclude (`DISPLAY Customer EXCEPT CustNum Customer.Name`):
+        /// each is an identifier, a `table.field` access, or either with a
+        /// subscript. A bare name is a field of a record in `items`.
+        except: Vec<ExprId>,
         /// Optional frame name (`WITH FRAME f1`).
         frame: Option<Identifier>,
     },

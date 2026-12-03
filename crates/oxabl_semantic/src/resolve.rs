@@ -27,9 +27,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, ExprId, ExprList, Expression,
-    ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier, NodeId,
-    OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, RunTarget, Span,
+    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DisplayItem, ExprId, ExprList,
+    Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier,
+    NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, RunTarget, Span,
     Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TypeArguments,
     TypeSource, UsingSource,
 };
@@ -4095,7 +4095,7 @@ impl<'a> ResolveWalker<'a> {
             StatementKind::Display {
                 stream_name,
                 items,
-                except: _,
+                except,
                 frame,
             } => {
                 if let Some(s) = stream_name {
@@ -4112,6 +4112,7 @@ impl<'a> ResolveWalker<'a> {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
                 }
+                self.walk_except_fields(items, except, scope);
                 if let Some(fr) = frame {
                     self.resolve_statement_ident(
                         fr,
@@ -6732,6 +6733,60 @@ impl<'a> ResolveWalker<'a> {
             );
             self.symbols.get_mut(implicit).table_id = self.symbols.get(member).table_id;
         }
+    }
+
+    /// Resolve the fields that follow `EXCEPT` in a `DISPLAY`. A qualified name
+    /// (`table.field`) and a subscripted one resolve as in an expression. A bare
+    /// name is a field of the record that the items name, found whatever record
+    /// the scope holds, so the first record of `items` that has the field takes
+    /// it. When no item resolved to a record, a bare name stays unrecorded: no
+    /// finding is better than a guess about a table nobody found.
+    fn walk_except_fields(&mut self, items: &[DisplayItem], except: &[ExprId], scope: ScopeId) {
+        let records: Vec<SymbolId> = items
+            .iter()
+            .filter_map(|item| {
+                let id = self.ctx.pools.expr(item.expression).id;
+                match self.references.get(id) {
+                    Some(Resolution::Resolved(sym)) if self.is_record(*sym) => Some(*sym),
+                    _ => None,
+                }
+            })
+            .collect();
+        for &field in except {
+            let mut inner = field;
+            while let ExpressionKind::ArrayAccess { array, index } = self.ctx.pools.expr(inner).kind
+            {
+                self.walk_expression(index, scope, AccessMode::Read);
+                inner = array;
+            }
+            let expr = self.ctx.pools.expr(inner);
+            let ExpressionKind::Identifier(name) = &expr.kind else {
+                self.walk_expression(inner, scope, AccessMode::Read);
+                continue;
+            };
+            if records.is_empty() {
+                continue;
+            }
+            let (node, name) = (expr.id, *name);
+            self.note_site_as(name.span, SiteTarget::Reference(node), AccessMode::Read);
+            let hit = records
+                .iter()
+                .map(|&rec| self.record_field_resolution(rec, &name, AccessMode::Read))
+                .find(|r| matches!(r, Resolution::Resolved(_)));
+            let resolution = match hit {
+                Some(hit) => hit,
+                None => self.record_field_resolution(records[0], &name, AccessMode::Read),
+            };
+            self.references.insert(node, resolution);
+        }
+    }
+
+    /// Whether `sym` is a buffer or a table: a symbol that has fields.
+    fn is_record(&self, sym: SymbolId) -> bool {
+        matches!(
+            self.symbols.get(sym).kind,
+            SymbolKind::Buffer | SymbolKind::TempTable
+        )
     }
 
     /// Resolve a name the statement uses as a record: `FIND`, `CREATE`,

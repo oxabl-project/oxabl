@@ -5491,8 +5491,12 @@ impl Parser<'_> {
         // Parse optional EXCEPT clause
         if self.check(Kind::Except) {
             self.advance();
-            while !self.check(Kind::With) && !self.check(Kind::Period) && !self.at_end() {
-                except.push(self.parse_identifier()?);
+            while !self.check(Kind::With)
+                && !self.check(Kind::Frame)
+                && !self.check(Kind::Period)
+                && !self.at_end()
+            {
+                except.push(self.parse_except_field()?);
             }
         }
 
@@ -5531,6 +5535,39 @@ impl Parser<'_> {
             except,
             frame,
         }))
+    }
+
+    /// One entry of an `EXCEPT` field list: `field`, `table.field` or either with
+    /// a subscript (`table.field[2]`).
+    fn parse_except_field(&mut self) -> ParseResult<ExprId> {
+        let name = self.parse_identifier()?;
+        let mut field = self.spanned_expr(
+            name.span.start,
+            name.span.end,
+            ExpressionKind::Identifier(name),
+        );
+        while self.is_field_access_ahead() {
+            field = self.parse_field_access(field)?;
+        }
+        if self.check(Kind::LeftBracket) {
+            let lo = self.exprs.get(field).span.start;
+            self.advance(); // consume '['
+            let index = self.parse_expression()?;
+            self.expect_kind(
+                Kind::RightBracket,
+                "Expected ']' after field subscript in EXCEPT list",
+            )?;
+            let hi = self.prev_end();
+            field = self.spanned_expr(
+                lo,
+                hi,
+                ExpressionKind::ArrayAccess {
+                    array: field,
+                    index,
+                },
+            );
+        }
+        Ok(field)
     }
 
     /// Parse display items until `WITH`, `EXCEPT`, `FRAME`, or `.`.
