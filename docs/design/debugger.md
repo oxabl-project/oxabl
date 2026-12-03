@@ -912,7 +912,7 @@ The VS Code extension runs the same adapter and the same fake in its end-to-end 
 - Why the private member of a base class in an array item of the base type came as `**Unavailable**`.
 - A path that holds `;`.
 - Windows, the PASOE agent process (`_mproapsv`) and programs that wait for events (GUI and `WAIT-FOR`). The observations are from a batch AVM on Linux.
-- Whether `stop` also works on a Windows AVM.
+- Whether `stop` works on a Windows AVM. In one run on OpenEdge 12.8 the AVM did not answer `stop` at a stop in a class (the `disconnect` of `a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set`); the kill of the process ended it, and the process id of the wrapper confirmed the end.
 - Whether a `-debugReady` AVM that was not started through the wrapper stops at its next statement when a client connects: `attach` relies on it, and the test only shows it for the fake.
 - The stop of `interrupt` in a loop is on the `END` line of the loop in the one run of D2. The line of the statement that a stop in a `PAUSE` shows was not studied.
 - Whether a list says that a variable or a field is `CASE-SENSITIVE`. None of the lists was seen to, and the adapter treats two texts that differ only in case as not decided ("Conditions, hit counts and log messages").
