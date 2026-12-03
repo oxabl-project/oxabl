@@ -28,6 +28,8 @@
   "crates/oxabl_build_remote": "0.3.1",
   "crates/oxabl_debug": "0.2.0",
   "crates/oxabl_dap": "0.2.0",
+  "crates/oxabl_dotnet": "0.1.0",
+  "crates/oxabl_sys": "0.1.0",
   "clients/vscode": "0.16.0",
   "crates/oxabl_bench": "0.1.3"
 }

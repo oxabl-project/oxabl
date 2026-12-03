@@ -39,7 +39,7 @@ fn resolved(path: &Path) -> PathBuf {
             break;
         }
     }
-    let mut real = std::fs::canonicalize(&existing).unwrap_or(existing);
+    let mut real = oxabl_common::canonical_path(&existing).unwrap_or(existing);
     real.extend(tail.iter().rev());
     real
 }

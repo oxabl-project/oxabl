@@ -1,4 +1,4 @@
-// HTTP access to GitHub for the extension update and the CLI install.
+// HTTP access to GitHub for the CLI install, and to the documentation site.
 //
 // `http` and `https` carry no `node:` prefix: VS Code's proxy support
 // intercepts the plain names in every version.
@@ -55,15 +55,6 @@ export function compareVersions(a: Version, b: Version): number {
     }
   }
   return 0;
-}
-
-/**
- * The leading `X.Y.Z` of an installed version, which may carry a suffix: a
- * build such as `0.3.0-dev` counts as `0.3.0`.
- */
-export function installedVersion(text: string): Version | undefined {
-  const m = /^(\d+\.\d+\.\d+)/.exec(text);
-  return m ? parseVersion(m[1]) : undefined;
 }
 
 export interface Response {

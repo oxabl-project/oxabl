@@ -11,7 +11,9 @@ use crate::session;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,8 +21,6 @@ use std::time::{Duration, Instant};
 use common::built::Built;
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
 use serde_json::{Value, json};
-
-const OXABL_BIN: &str = env!("CARGO_BIN_EXE_oxabl");
 
 const CONFIG: &str = "[workspace]\nname = \"shop\"\n\
     [workspace.sources]\ninclude_paths = [\".\", \"lib\"]\n\
@@ -95,7 +95,9 @@ impl Workspace {
     /// limits of `oxabl mcp` from it (`OXABL-TEST-LIMIT:<site>@<ms>`).
     fn marked(marker: &str) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap().join(marker);
+        let root = oxabl_common::canonical_path(dir.path())
+            .unwrap()
+            .join(marker);
         std::fs::create_dir_all(&root).unwrap();
         let files: &[(&str, &str)] = &[
             ("oxabl.toml", CONFIG),
@@ -137,6 +139,7 @@ struct Mcp {
     stderr: PathBuf,
     next_id: u64,
     base: tempfile::TempDir,
+    _cleanup: session::Cleanup,
 }
 
 impl Mcp {
@@ -152,22 +155,17 @@ impl Mcp {
     /// Like [`Mcp::start_in`], with more environment variables for the server.
     fn start_with(root: &Path, args: &[&str], cwd: &Path, envs: &[(&str, &str)]) -> Mcp {
         let base = tempfile::tempdir().unwrap();
+        let runtime = oxabl_common::canonical_path(base.path()).unwrap();
         let registration = registration_path_in(
-            &base.path().join("oxabl").join("daemon"),
+            &runtime.join("oxabl").join("daemon"),
             &canonical_root(root).unwrap(),
         );
         let stderr = base.path().join("mcp.stderr");
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(r#"ulimit -c 0 && exec "$@""#)
-            .arg("sh")
-            .arg(OXABL_BIN)
-            .arg("mcp")
+        let mut command = session::oxabl_command("mcp");
+        session::isolate(&mut command, &runtime);
+        let mut child = command
             .args(args)
             .current_dir(cwd)
-            .env("XDG_RUNTIME_DIR", base.path())
-            .env("XDG_CACHE_HOME", base.path())
-            .env("HOME", base.path())
             .env("OXABL_DAEMON_IDLE_TIMEOUT", "2m")
             .env_remove("OXABL_SCHEMA_CACHE_DIR")
             .envs(envs.iter().copied())
@@ -176,6 +174,7 @@ impl Mcp {
             .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()))
             .spawn()
             .unwrap();
+        let cleanup = session::cleanup_for(&child);
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let (tx, messages) = mpsc::channel();
@@ -198,6 +197,7 @@ impl Mcp {
             stderr,
             next_id: 1,
             base,
+            _cleanup: cleanup,
         }
     }
 
@@ -427,14 +427,15 @@ fn unknown_type_workspace(dir: &str) -> tempfile::TempDir {
 #[test]
 fn check_reports_an_unknown_class_type_only_for_a_whole_class_listing() {
     let whole = unknown_type_workspace("src");
-    let root = std::fs::canonicalize(whole.path()).unwrap();
+    let root = oxabl_common::canonical_path(whole.path()).unwrap();
     let mut mcp = Mcp::start(&root);
     mcp.initialize();
     let text = mcp.text("check", json!({"path": "main.p"}));
     assert!(text.contains("LINT0001"), "got {text}");
 
-    let cut = unknown_type_workspace("OXABL-TEST-BOUND:daemon.class-listing-files@1");
-    let root = std::fs::canonicalize(cut.path()).unwrap();
+    // `=` and not `:`: a directory name on Windows has no colon.
+    let cut = unknown_type_workspace("OXABL-TEST-BOUND=daemon.class-listing-files@1");
+    let root = oxabl_common::canonical_path(cut.path()).unwrap();
     let mut mcp = Mcp::start(&root);
     mcp.initialize();
     let text = mcp.text("check", json!({"path": "main.p"}));
@@ -831,7 +832,9 @@ fn a_path_outside_the_workspace_is_a_tool_error() {
         "../{}/x.p",
         outside.path().file_name().unwrap().to_string_lossy()
     );
-    let temporary = std::fs::canonicalize(outside.path()).unwrap().join("x.p");
+    let temporary = oxabl_common::canonical_path(outside.path())
+        .unwrap()
+        .join("x.p");
     for path in [
         "/etc/passwd".to_string(),
         "../x.p".to_string(),
@@ -920,7 +923,7 @@ fn the_server_ends_at_the_end_of_its_input_while_a_call_waits() {
 
 #[test]
 fn a_call_that_waits_sends_progress_when_the_client_gave_a_token() {
-    let workspace = Workspace::marked("OXABL-TEST-LIMIT:mcp.progress@200");
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT=mcp.progress@200");
     let mut mcp = Mcp::start(&workspace.root);
     mcp.initialize();
     let (answer, notifications) = mcp.request_with_progress(
@@ -953,7 +956,7 @@ fn a_call_that_waits_sends_progress_when_the_client_gave_a_token() {
 
 #[test]
 fn a_call_that_timed_out_is_not_sent_again() {
-    let workspace = Workspace::marked("OXABL-TEST-LIMIT:mcp.answer@1000");
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT=mcp.answer@1000");
     let mut mcp = Mcp::start(&workspace.root);
     mcp.initialize();
     let (answer, _) = mcp.request_with_progress(
@@ -1044,7 +1047,7 @@ fn project(marker: &str) -> Project {
 }
 
 fn builder(built: &Built) -> Mcp {
-    let root = std::fs::canonicalize(built.root()).unwrap();
+    let root = oxabl_common::canonical_path(built.root()).unwrap();
     // The build cache is off, as in the `oxabl build` tests: a unit then compiles.
     let args = ["--root", &root.to_string_lossy(), "--allow-build"];
     let mut mcp = Mcp::start_with(&root, &args, &root, &[("OXABL_CACHE_MODE", "ci")]);
@@ -1067,7 +1070,7 @@ fn listed(mcp: &mut Mcp) -> Vec<String> {
 #[test]
 fn the_worker_tools_are_off_without_the_option_and_listed_with_it() {
     let built = project("");
-    let root = std::fs::canonicalize(built.root()).unwrap();
+    let root = oxabl_common::canonical_path(built.root()).unwrap();
     let mut plain = Mcp::start(&root);
     plain.initialize();
     let names = listed(&mut plain);
@@ -1153,17 +1156,28 @@ fn a_worker_tool_refuses_a_path_outside_the_root_before_it_starts_a_worker() {
     let built = project("");
     let outside = tempfile::tempdir().unwrap();
     std::fs::write(outside.path().join("secret.p"), "MESSAGE \"x\".\n").unwrap();
+    // A link needs no privilege on Unix; on Windows a symbolic link does, so the
+    // cases of a link run on Unix only.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path().join("secret.p"), built.path("src/link.p")).unwrap();
     let mut mcp = builder(&built);
-    let cases = [
+    let mut cases = vec![
         ("build", json!({"files": ["/etc/passwd"]})),
         ("build", json!({"files": ["../outside.p"]})),
-        ("build", json!({"files": ["src/link.p"]})),
         ("build", json!({"files": ["src/gone/../../../x.p"]})),
         ("xref", json!({"path": "/etc/passwd"})),
         ("listing", json!({"path": "../secret.p"})),
-        ("debug_listing", json!({"path": "src/link.p"})),
     ];
+    #[cfg(unix)]
+    cases.extend([
+        ("build", json!({"files": ["src/link.p"]})),
+        ("debug_listing", json!({"path": "src/link.p"})),
+    ]);
+    #[cfg(windows)]
+    cases.extend([
+        ("build", json!({"files": [r"..\outside.p"]})),
+        ("debug_listing", json!({"path": r"C:\Windows\win.ini"})),
+    ]);
     for (tool, arguments) in cases {
         let answer = mcp.request("tools/call", json!({"name": tool, "arguments": arguments}));
         assert_eq!(
@@ -1258,7 +1272,7 @@ fn the_end_of_the_input_stops_a_running_build_and_its_workers() {
 fn a_cancel_that_outlasts_the_grace_of_the_server_stops_the_workers_with_a_second_sigint() {
     // The grace of the project is far longer than the server's wait, so the build
     // is still stopping its workers the soft way when the wait ends.
-    let built = project("-OXABL-TEST-LIMIT:mcp.stop-grace@1500");
+    let built = project("-OXABL-TEST-LIMIT=mcp.stop-grace@1500");
     built.workers("count = 1\ncancel_grace = \"120s\"");
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
     let mut mcp = builder(&built);
@@ -1329,10 +1343,14 @@ fn a_build_with_the_stdin_flag_stops_as_a_sigint_does_when_its_stdin_ends() {
         .spawn()
         .unwrap();
     let worker = hung_worker(&built);
-    // The workers get a stdin of their own, not the pipe of the build.
-    let own = std::fs::read_link(format!("/proc/{}/fd/0", child.id())).unwrap();
-    let theirs = std::fs::read_link(format!("/proc/{worker}/fd/0")).unwrap();
-    assert_ne!(own, theirs, "the worker holds the stdin of the build");
+    // The workers get a stdin of their own, not the pipe of the build. Only Linux
+    // shows the descriptors of another process.
+    #[cfg(target_os = "linux")]
+    {
+        let own = std::fs::read_link(format!("/proc/{}/fd/0", child.id())).unwrap();
+        let theirs = std::fs::read_link(format!("/proc/{worker}/fd/0")).unwrap();
+        assert_ne!(own, theirs, "the worker holds the stdin of the build");
+    }
     thread::sleep(Duration::from_millis(500));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -1360,29 +1378,46 @@ fn a_plain_build_with_stdin_at_its_end_does_not_stop() {
 }
 
 /// A build that the test started and that a failed assertion must not leave
-/// behind: on drop it gets a `SIGINT`, and the workers it named are killed when
-/// they outlive it.
+/// behind: on drop it gets the stop of a `SIGINT`, and the workers it named are
+/// killed when they outlive it. It runs with `--stop-on-stdin-eof` and a pipe on
+/// its stdin: Windows cannot send it a `SIGINT`, and the end of that pipe is the
+/// same stop.
 struct StopOnDrop {
     child: Child,
     workers: Vec<u32>,
 }
 
 impl StopOnDrop {
-    fn new(child: Child) -> Self {
+    fn new(built: &Built) -> Self {
+        let child = built
+            .command(&["--stop-on-stdin-eof"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("oxabl starts");
         Self {
             child,
             workers: Vec::new(),
         }
+    }
+
+    /// Stop the build as a `SIGINT` does: it lets its workers end and exits 130.
+    fn interrupt(&mut self) {
+        #[cfg(unix)]
+        Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        #[cfg(windows)]
+        drop(self.child.stdin.take());
     }
 }
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            Command::new("kill")
-                .args(["-INT", &self.child.id().to_string()])
-                .status()
-                .ok();
+            self.interrupt();
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.child.try_wait().ok().flatten().is_none() {
@@ -1394,13 +1429,8 @@ impl Drop for StopOnDrop {
             thread::sleep(Duration::from_millis(50));
         }
         for pid in &self.workers {
-            let fake = std::fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains("oxabl_fake_avm"));
-            if fake {
-                Command::new("kill")
-                    .args(["-9", &pid.to_string()])
-                    .status()
-                    .ok();
+            if common::is_fake_worker(*pid) {
+                oxabl_sys::process::terminate_process(*pid, true).ok();
             }
         }
     }
@@ -1408,10 +1438,10 @@ impl Drop for StopOnDrop {
 
 #[test]
 fn a_build_that_another_process_runs_is_not_started_a_second_time() {
-    let built = project("-OXABL-TEST-LIMIT:mcp.lock-wait@0");
+    let built = project("-OXABL-TEST-LIMIT=mcp.lock-wait@0");
     built.workers("count = 1\ncancel_grace = \"1s\"");
     built.write("src/slow.p", "/* FAKE-HANG */\nMESSAGE \"slow\".\n");
-    let mut holder = StopOnDrop::new(built.spawn(&[]));
+    let mut holder = StopOnDrop::new(&built);
     // The worker logs a unit when it starts it, and `slow.p` never ends. Once the
     // log names it, the build holds the lock and its worker compiles nothing else,
     // so the log stays quiet after it is cleared. Any other unit may come before.
@@ -1428,11 +1458,8 @@ fn a_build_that_another_process_runs_is_not_started_a_second_time() {
 
     let answer = mcp.call("build", json!({}));
 
-    // `SIGINT` lets the build stop its workers; a kill would leave them running.
-    Command::new("kill")
-        .args(["-INT", &holder.child.id().to_string()])
-        .status()
-        .unwrap();
+    // A `SIGINT` lets the build stop its workers; a kill would leave them running.
+    holder.interrupt();
     holder.child.wait().unwrap();
     common::assert_gone(&workers, Duration::from_secs(15));
     assert_eq!(answer["isError"], true, "{answer}");

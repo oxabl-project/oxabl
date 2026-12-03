@@ -23,6 +23,8 @@ unit_timeout = "10m"
 
 Never put passwords in `oxabl.toml`; use the project's existing `.pf`.
 
+On Windows the command starts `_progres.exe`, and `[workspace.preprocessor]` must set `opsys = "WIN32"`: the default is `UNIX`, and the build stops with `the analysis and the worker disagree on predefined names` while the two differ.
+
 A program that uses a database alias made at run time (`CREATE ALIAS`) compiles only when the alias exists, and a `.pf` cannot make one. Set `[build.workers].startup = "tools/startup.p"`: each worker runs that program once before its first compile. The path is relative to the root. A program that fails, or prints an error message (also one it handles itself), stops the build with exit 2 and its messages; use `NO-ERROR` for an error it must ignore. The worker runs a private copy of the program, made in `<state>/startup` (mode 0700), never a `.r` beside it; the copy has the extension of the file, so a `.r` program runs as r-code. A change of the program, or of a file it includes, rebuilds every unit. A program that the startup program `RUN`s is not in the key and its `.r` may run, so a `.p` startup program with a `RUN` of a program file, or one that oxabl cannot read whole, gives no key (`startup-untracked`). A program that changes after the worker read it gives no key in that build (`startup-changed`).
 
 ## No OpenEdge available
@@ -116,5 +118,5 @@ oxabl run --mode character src/orders/post.p
 ```
 
 - `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool`, `propath`, `program_at`, `parameter_files` and `warnings`. Use it to see what a run would do. A warning says that the r-code which the PROPATH reaches first is older than its source: run `oxabl build` first.
-- `--tool dictionary|editor|proenv` opens an OpenEdge tool. The graphical client (`gui` mode) and the AppBuilder are not available.
+- `--tool dictionary|editor|proenv|appbuilder` opens an OpenEdge tool. On Windows the Data Dictionary and the Procedure Editor are the graphical tools and `[run].mode = "gui"` starts `prowin.exe`; the AppBuilder runs only on Windows. On Windows the PROPATH is comma-separated and a generated ini file passes it to the client.
 - `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).

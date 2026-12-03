@@ -1,9 +1,9 @@
 //! The wire contract for the oxabl daemon's `oxabl/*` methods.
 //!
-//! One crate defines the wire, and it depends on serde and nothing else. The
-//! desktop client needs to name a request type; it must not pull salsa, the
-//! pipeline, and the whole analysis stack in to do so. Any `oxabl_*` dependency
-//! added here defeats the point of the crate existing.
+//! One crate defines the wire, and it depends on serde and `dunce` (the canonical form
+//! of a path on Windows) and nothing else. The desktop client needs to name a request
+//! type; it must not pull salsa, the pipeline, and the whole analysis stack in to do so.
+//! Any `oxabl_*` dependency added here defeats the point of the crate existing.
 //!
 //! # Transport
 //!
@@ -741,8 +741,12 @@ pub fn registration_dir() -> Result<ResolvedRegistrationDir, BaseDirRefused> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseDirSource {
     /// `$XDG_RUNTIME_DIR`: private, local, lock-capable, and session-scoped by
-    /// specification. The only link with guarantees.
+    /// specification. The first link with guarantees.
     RuntimeDir,
+    /// `%LOCALAPPDATA%`, read on Windows only: the per-user, local profile
+    /// directory, which a user's own access rules protect and which never roams.
+    /// It is the guaranteed location there, so it is not a fallback.
+    LocalAppData,
     /// `$XDG_CACHE_HOME`.
     CacheHome,
     /// `$HOME/.cache`.
@@ -757,6 +761,7 @@ impl BaseDirSource {
     pub fn variable(self) -> Option<&'static str> {
         match self {
             Self::RuntimeDir => Some("XDG_RUNTIME_DIR"),
+            Self::LocalAppData => Some("LOCALAPPDATA"),
             Self::CacheHome => Some("XDG_CACHE_HOME"),
             Self::Home => Some("HOME"),
             Self::TempDir => None,
@@ -765,7 +770,7 @@ impl BaseDirSource {
 
     /// Whether this link is a fallback rather than the guaranteed location.
     pub fn is_fallback(self) -> bool {
-        self != Self::RuntimeDir
+        !matches!(self, Self::RuntimeDir | Self::LocalAppData)
     }
 
     /// The warning the XDG specification requires when the runtime directory is
@@ -777,7 +782,7 @@ impl BaseDirSource {
     /// latches it to once per process.
     pub fn fallback_warning(self) -> Option<&'static str> {
         match self {
-            Self::RuntimeDir => None,
+            Self::RuntimeDir | Self::LocalAppData => None,
             Self::CacheHome => Some(
                 "XDG_RUNTIME_DIR is not set, so the daemon socket and lock are under \
                  XDG_CACHE_HOME instead. That location is not guaranteed to be local, \
@@ -844,6 +849,9 @@ impl std::error::Error for BaseDirRefused {}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BaseDirEnv {
     pub runtime_dir: Option<std::ffi::OsString>,
+    /// `%LOCALAPPDATA%`. [`from_env`](Self::from_env) reads it on Windows only, so
+    /// a Unix process never takes this link; a test may set it on any system.
+    pub local_app_data: Option<std::ffi::OsString>,
     pub cache_home: Option<std::ffi::OsString>,
     pub home: Option<std::ffi::OsString>,
     /// The system temp directory. `None` means the last link is unavailable, which
@@ -856,6 +864,11 @@ impl BaseDirEnv {
     pub fn from_env() -> Self {
         Self {
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR"),
+            local_app_data: if cfg!(windows) {
+                std::env::var_os("LOCALAPPDATA")
+            } else {
+                None
+            },
             cache_home: std::env::var_os("XDG_CACHE_HOME"),
             home: std::env::var_os("HOME"),
             temp_dir: Some(std::env::temp_dir()),
@@ -869,9 +882,18 @@ impl BaseDirEnv {
 /// home link, which adds the `.cache` the XDG default spells out — `oxabl_daemon`'s
 /// registry owns the last two components of whatever comes back, so the shape must
 /// not gain a level without that constant gaining one too.
+///
+/// `XDG_RUNTIME_DIR` stays first on every system, so a test on Windows can
+/// redirect the registry with it. The `LOCALAPPDATA` link comes next; only
+/// Windows fills it, so on Unix the chain is the one it always was.
 pub fn registration_dir_from(env: &BaseDirEnv) -> Result<ResolvedRegistrationDir, BaseDirRefused> {
-    let links: [(BaseDirSource, &Option<std::ffi::OsString>, &Path); 3] = [
+    let links: [(BaseDirSource, &Option<std::ffi::OsString>, &Path); 4] = [
         (BaseDirSource::RuntimeDir, &env.runtime_dir, Path::new("")),
+        (
+            BaseDirSource::LocalAppData,
+            &env.local_app_data,
+            Path::new(""),
+        ),
         (BaseDirSource::CacheHome, &env.cache_home, Path::new("")),
         (BaseDirSource::Home, &env.home, Path::new(".cache")),
     ];
@@ -953,10 +975,13 @@ pub fn registration_path_in(dir: &Path, workspace_root: &Path) -> PathBuf {
 /// The spelling of a workspace root that the naming rule keys on.
 ///
 /// One tree is one daemon, so the key has to be a property of the tree rather than
-/// of how a client typed it. `fs::canonicalize` resolves every symlink and removes
+/// of how a client typed it. `dunce::canonicalize` resolves every symlink and removes
 /// `.`, `..` and trailing separators, so `/home/dev/proj`, `/home/dev/proj/`,
 /// `/home/dev/./proj` and a symlink pointing at it all produce one name — and
-/// therefore one socket, one lock and one registration.
+/// therefore one socket, one lock and one registration. It is `fs::canonicalize`
+/// except on Windows, where it gives `C:\work\x` and not the verbatim
+/// `\\?\C:\work\x`: the two spellings of one tree would key two daemons. It is the
+/// function that `oxabl_common::canonical_path` calls, which this crate cannot depend on.
 ///
 /// The handshake already resolves the root the same way before it opens a session
 /// (R2, R26). This is the discovery half of that: without it, a client agrees with
@@ -967,7 +992,7 @@ pub fn registration_path_in(dir: &Path, workspace_root: &Path) -> PathBuf {
 /// canonical name for a tree that is not there — and it is the same refusal the
 /// handshake gives.
 pub fn canonical_root(workspace_root: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(workspace_root).map_err(|error| {
+    dunce::canonicalize(workspace_root).map_err(|error| {
         std::io::Error::new(
             error.kind(),
             format!(
@@ -983,12 +1008,7 @@ pub fn canonical_root(workspace_root: &Path) -> std::io::Result<PathBuf> {
 fn registration_stem(dir: &Path, workspace_root: &Path) -> String {
     let flattened = flatten_root(workspace_root);
 
-    // Budgeted against the socket path, which is the tighter limit and is derived
-    // from this name: `<dir>/<stem>.sock`.
-    let fixed = dir.as_os_str().len() + 1 + ".sock".len();
-    let budget = MAX_SOCKET_PATH
-        .saturating_sub(fixed)
-        .min(MAX_FILE_NAME - ".json".len());
+    let budget = stem_budget(dir);
 
     if flattened.len() <= budget {
         return flattened;
@@ -1014,6 +1034,22 @@ fn registration_stem(dir: &Path, workspace_root: &Path) -> String {
     }
     stem.push_str(&suffix);
     stem
+}
+
+/// The bytes a stem may use. On Unix the socket path is the tighter limit and is
+/// derived from this name: `<dir>/<stem>.sock`. Windows binds no socket file; a
+/// named pipe has its own name, see [`pipe_name_for`].
+#[cfg(unix)]
+fn stem_budget(dir: &Path) -> usize {
+    let fixed = dir.as_os_str().len() + 1 + ".sock".len();
+    MAX_SOCKET_PATH
+        .saturating_sub(fixed)
+        .min(MAX_FILE_NAME - ".json".len())
+}
+
+#[cfg(not(unix))]
+fn stem_budget(_dir: &Path) -> usize {
+    MAX_FILE_NAME - ".json".len()
 }
 
 /// FNV-1a, 64-bit, vendored.
@@ -1122,6 +1158,7 @@ pub fn check_socket_path_fits(path: &Path) -> Result<(), PathTooLong> {
 ///
 /// Separators become `%`, and a literal `%` is doubled so the encoding cannot
 /// collide: `/a/b` and `%a%b` must not be the same registration.
+#[cfg(unix)]
 fn flatten_root(root: &Path) -> String {
     let mut out = String::new();
     for byte in root.to_string_lossy().chars() {
@@ -1137,6 +1174,88 @@ fn flatten_root(root: &Path) -> String {
     out
 }
 
+/// The Windows form of the flattened root: 16 hex digits of the FNV-1a hash of
+/// [`windows_root_key`]. A readable name is not possible there: `:` and `?` are
+/// not legal in a file name, and the case of a drive letter is not part of the
+/// identity of a tree. `C:\Work`, `c:\work`, `\\?\C:\work` and `C:/work/` give one
+/// name.
+#[cfg(not(unix))]
+fn flatten_root(root: &Path) -> String {
+    flatten_root_windows(&root.to_string_lossy())
+}
+
+/// [`flatten_root`] for a Windows canonical root, as a function of its text so a
+/// test runs on every system.
+pub fn flatten_root_windows(canonical_root: &str) -> String {
+    let name = format!(
+        "{:016x}",
+        fnv1a64(windows_root_key(canonical_root).as_bytes())
+    );
+    assert_eq!(name.len(), 16);
+    assert!(name.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    name
+}
+
+/// The name of the named pipe of one user's daemon for one workspace root:
+/// `\\.\pipe\oxabl-<user hash>-<directory hash>-<root hash>`.
+///
+/// The user hash is FNV-1a of the user's SID text, so two users on one machine
+/// never share a pipe name. The directory hash is FNV-1a of the registration
+/// directory's [`windows_root_key`]: on Unix the socket sits inside that
+/// directory, so two registration directories (a test that sets
+/// `XDG_RUNTIME_DIR`) have two sockets for one root, and the pipe must keep that
+/// rule. The root hash is FNV-1a of the root's [`windows_root_key`], so the
+/// spelling of a drive letter or a verbatim prefix does not make a second daemon
+/// for one tree. The name has a fixed length well under the 256 characters that a
+/// pipe name may have.
+pub fn pipe_name_for(user_sid: &str, registration_dir: &Path, canonical_root: &Path) -> String {
+    let user = fnv1a64(user_sid.as_bytes());
+    let dir = fnv1a64(windows_root_key(&registration_dir.to_string_lossy()).as_bytes());
+    let root = fnv1a64(windows_root_key(&canonical_root.to_string_lossy()).as_bytes());
+    let name = format!(r"\\.\pipe\oxabl-{user:016x}-{dir:016x}-{root:016x}");
+    assert!(name.len() < PIPE_NAME_MAX);
+    name
+}
+
+/// The longest name of a named pipe, with its `\\.\pipe\` prefix.
+const PIPE_NAME_MAX: usize = 256;
+
+/// The identity of a Windows root, as text: no verbatim prefix, `\` for every
+/// separator, no trailing separator (a drive root keeps one: `c:\`), and ASCII
+/// lower case. Windows compares a path in this way, so two spellings with one key
+/// are one tree.
+///
+/// The case folding is ASCII-only. A non-ASCII name keeps its case here, so two
+/// spellings of one such name are one tree only when the canonical on-disk spelling
+/// from `oxabl_common::canonical_path` gives both.
+///
+/// This crate cannot use `oxabl_common`, which has the same rule for a path
+/// prefix test (`strip_verbatim_prefix_str`); a test here pins the cases.
+fn windows_root_key(root: &str) -> String {
+    let mut key = root.replace('/', "\\").to_ascii_lowercase();
+    let simple = if let Some(unc) = key.strip_prefix(r"\\?\unc\") {
+        (!unc.is_empty() && !unc.starts_with('\\')).then(|| format!(r"\\{unc}"))
+    } else if let Some(local) = key.strip_prefix(r"\\?\") {
+        let bytes = local.as_bytes();
+        let drive = bytes.first().is_some_and(u8::is_ascii_lowercase)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), None | Some(b'\\'));
+        drive.then(|| local.to_string())
+    } else {
+        None
+    };
+    if let Some(simple) = simple {
+        key = simple;
+    }
+    while key.ends_with('\\') {
+        key.pop();
+    }
+    if key.len() == 2 && key.ends_with(':') {
+        key.push('\\');
+    }
+    key
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1147,6 +1266,19 @@ mod tests {
     {
         let json = serde_json::to_string(value).expect("serialises");
         serde_json::from_str(&json).expect("deserialises")
+    }
+
+    /// An absolute path on this system: `/x` on Unix, `C:\x` on Windows, where
+    /// a path with no drive is not absolute.
+    fn abs(path: &str) -> PathBuf {
+        match cfg!(windows) {
+            true => PathBuf::from(format!("C:{}", path.replace('/', "\\"))),
+            false => PathBuf::from(path),
+        }
+    }
+
+    fn abs_os(path: &str) -> std::ffi::OsString {
+        abs(path).into_os_string()
     }
 
     fn freshness() -> Freshness {
@@ -1447,6 +1579,7 @@ mod tests {
     // A short root keeps the readable name it always had. Pinned so a later
     // refactor cannot start hashing everything and cost the debuggability the
     // flattening exists for.
+    #[cfg(unix)]
     #[test]
     fn a_short_root_keeps_its_readable_name() {
         let dir = Path::new("/home/dev/.cache/oxabl/daemon");
@@ -1580,16 +1713,17 @@ mod tests {
     #[test]
     fn the_runtime_directory_is_preferred_over_every_other_link() {
         let resolved = registration_dir_from(&BaseDirEnv {
-            runtime_dir: Some("/run/user/1000".into()),
-            cache_home: Some("/home/dev/.cache".into()),
-            home: Some("/home/dev".into()),
-            temp_dir: Some(PathBuf::from("/tmp")),
+            runtime_dir: Some(abs_os("/run/user/1000")),
+            local_app_data: Some(abs_os("/home/dev/AppData/Local")),
+            cache_home: Some(abs_os("/home/dev/.cache")),
+            home: Some(abs_os("/home/dev")),
+            temp_dir: Some(abs("/tmp")),
         })
         .expect("an absolute runtime directory is usable");
 
         assert_eq!(
             resolved.path,
-            PathBuf::from("/run/user/1000/oxabl/daemon"),
+            abs("/run/user/1000/oxabl/daemon"),
             "the socket and lock must live under the runtime directory"
         );
         assert_eq!(resolved.source, BaseDirSource::RuntimeDir);
@@ -1609,9 +1743,9 @@ mod tests {
         let cases = [
             (
                 BaseDirEnv {
-                    cache_home: Some("/home/dev/.cache".into()),
-                    home: Some("/home/dev".into()),
-                    temp_dir: Some(PathBuf::from("/tmp")),
+                    cache_home: Some(abs_os("/home/dev/.cache")),
+                    home: Some(abs_os("/home/dev")),
+                    temp_dir: Some(abs("/tmp")),
                     ..BaseDirEnv::default()
                 },
                 "/home/dev/.cache/oxabl/daemon",
@@ -1619,8 +1753,8 @@ mod tests {
             ),
             (
                 BaseDirEnv {
-                    home: Some("/home/dev".into()),
-                    temp_dir: Some(PathBuf::from("/tmp")),
+                    home: Some(abs_os("/home/dev")),
+                    temp_dir: Some(abs("/tmp")),
                     ..BaseDirEnv::default()
                 },
                 "/home/dev/.cache/oxabl/daemon",
@@ -1628,7 +1762,7 @@ mod tests {
             ),
             (
                 BaseDirEnv {
-                    temp_dir: Some(PathBuf::from("/tmp")),
+                    temp_dir: Some(abs("/tmp")),
                     ..BaseDirEnv::default()
                 },
                 "/tmp/oxabl/daemon",
@@ -1638,7 +1772,7 @@ mod tests {
 
         for (env, expected, source) in cases {
             let resolved = registration_dir_from(&env).expect("a usable fallback");
-            assert_eq!(resolved.path, PathBuf::from(expected));
+            assert_eq!(resolved.path, abs(expected));
             assert_eq!(resolved.source, source);
             assert!(resolved.source.is_fallback());
             let warning = resolved
@@ -1658,7 +1792,7 @@ mod tests {
     fn an_empty_variable_is_the_same_as_an_unset_one() {
         let resolved = registration_dir_from(&BaseDirEnv {
             runtime_dir: Some("".into()),
-            cache_home: Some("/home/dev/.cache".into()),
+            cache_home: Some(abs_os("/home/dev/.cache")),
             ..BaseDirEnv::default()
         })
         .expect("an empty runtime directory names nothing");
@@ -1675,6 +1809,7 @@ mod tests {
         for relative in ["cache", ".cache", "sub/dir", "./cache", "../cache"] {
             let refused = registration_dir_from(&BaseDirEnv {
                 runtime_dir: Some(relative.into()),
+                local_app_data: Some("/home/dev/AppData/Local".into()),
                 cache_home: Some("/home/dev/.cache".into()),
                 home: Some("/home/dev".into()),
                 temp_dir: Some(PathBuf::from("/tmp")),
@@ -1724,6 +1859,7 @@ mod tests {
     // One tree is one name, however a client spelled it. This is the discovery half
     // of one-session-per-root: without it a client reaching the tree through a
     // symlink derives a different socket path and starts a second daemon on it.
+    #[cfg(unix)]
     #[test]
     fn one_tree_canonicalises_to_one_registration_name_however_it_is_spelled() {
         let dir = Path::new("/run/user/1000/oxabl/daemon");
@@ -1760,5 +1896,174 @@ mod tests {
             error.to_string().contains("nonexistent-oxabl-root-b9f1c2"),
             "the refusal must name the root, got {error}"
         );
+    }
+
+    // On Windows the per-user local profile directory is the guaranteed location,
+    // below the runtime override that tests use and above every cache link.
+    #[test]
+    fn the_local_app_data_link_comes_after_the_runtime_directory_and_does_not_warn() {
+        let local = BaseDirEnv {
+            local_app_data: Some(abs_os("/Users/dev/AppData/Local")),
+            cache_home: Some(abs_os("/home/dev/.cache")),
+            home: Some(abs_os("/home/dev")),
+            temp_dir: Some(abs("/tmp")),
+            ..BaseDirEnv::default()
+        };
+        let resolved = registration_dir_from(&local).expect("an absolute LOCALAPPDATA is usable");
+        assert_eq!(resolved.path, abs("/Users/dev/AppData/Local/oxabl/daemon"));
+        assert_eq!(resolved.source, BaseDirSource::LocalAppData);
+        assert_eq!(resolved.source.variable(), Some("LOCALAPPDATA"));
+        assert!(!resolved.source.is_fallback());
+        assert_eq!(resolved.source.fallback_warning(), None);
+
+        let redirected = registration_dir_from(&BaseDirEnv {
+            runtime_dir: Some(abs_os("/run/user/1000")),
+            ..local
+        })
+        .expect("a runtime override is usable");
+        assert_eq!(redirected.source, BaseDirSource::RuntimeDir);
+    }
+
+    // The process environment fills the LOCALAPPDATA link on Windows only, so a
+    // Unix process that has the variable set keeps its chain.
+    #[test]
+    fn only_windows_reads_local_app_data_from_the_environment() {
+        let env = BaseDirEnv::from_env();
+        if cfg!(windows) {
+            assert!(env.local_app_data.is_some(), "Windows sets LOCALAPPDATA");
+        } else {
+            assert_eq!(env.local_app_data, None);
+        }
+    }
+
+    // A relative LOCALAPPDATA is refused like every other base directory.
+    #[test]
+    fn a_relative_local_app_data_is_refused_naming_the_variable() {
+        let refused = registration_dir_from(&BaseDirEnv {
+            local_app_data: Some("AppData".into()),
+            temp_dir: Some(PathBuf::from("/tmp")),
+            ..BaseDirEnv::default()
+        })
+        .expect_err("a relative base directory must be refused");
+        assert_eq!(refused.variable, "LOCALAPPDATA");
+    }
+
+    // One tree is one registration stem, whatever the case of its drive letter, the
+    // separators, a trailing separator or a verbatim prefix.
+    #[test]
+    fn spellings_of_one_windows_root_flatten_to_one_stem() {
+        let one = flatten_root_windows(r"C:\Work\App");
+        for spelling in [
+            r"c:\work\app",
+            r"C:/Work/App",
+            r"C:\Work\App\",
+            r"\\?\C:\Work\App",
+            r"\\?\c:\WORK\app\",
+        ] {
+            assert_eq!(flatten_root_windows(spelling), one, "{spelling}");
+        }
+        assert_ne!(flatten_root_windows(r"C:\Work\App2"), one);
+        assert_ne!(flatten_root_windows(r"D:\Work\App"), one);
+        assert_ne!(flatten_root_windows(r"C:\Work"), one);
+    }
+
+    #[test]
+    fn a_windows_stem_is_16_hex_digits_that_a_file_name_can_hold() {
+        for root in [
+            r"C:\Work\App",
+            r"\\?\UNC\server\share\app",
+            r"\\server\share\app",
+            &format!(r"C:\{}", "d".repeat(400)),
+            "\u{c4}\u{e4} 100%",
+            "",
+        ] {
+            let stem = flatten_root_windows(root);
+            assert_eq!(stem.len(), 16, "{root}");
+            assert!(stem.bytes().all(|byte| byte.is_ascii_hexdigit()), "{stem}");
+        }
+    }
+
+    // A verbatim UNC path and its simple spelling are one tree; a verbatim path
+    // that is neither a drive nor a share keeps its prefix, as it names another
+    // place.
+    #[test]
+    fn a_verbatim_prefix_does_not_make_a_second_windows_root() {
+        assert_eq!(
+            flatten_root_windows(r"\\?\UNC\Server\Share\a"),
+            flatten_root_windows(r"\\server\share\a")
+        );
+        assert_ne!(
+            flatten_root_windows(r"\\?\Volume{1}\a"),
+            flatten_root_windows(r"Volume{1}\a")
+        );
+        assert_ne!(
+            flatten_root_windows(r"\\server\share"),
+            flatten_root_windows(r"C:\server\share")
+        );
+    }
+
+    const DIR: &str = r"C:\Users\x\AppData\Local\oxabl\daemon";
+
+    #[test]
+    fn a_pipe_name_has_a_fixed_shape_and_a_length_under_the_limit() {
+        let sid = "S-1-5-21-1004336348-1177238915-682003330-1000";
+        let dir = Path::new(DIR);
+        let name = pipe_name_for(sid, dir, Path::new(r"C:\Work\App"));
+        let hashes = name
+            .strip_prefix(r"\\.\pipe\oxabl-")
+            .expect("the pipe name starts with the pipe namespace");
+        let parts: Vec<&str> = hashes.split('-').collect();
+        assert_eq!(parts.len(), 3, "{name}");
+        assert_eq!(parts[0], format!("{:016x}", fnv1a64(sid.as_bytes())));
+        assert_eq!(parts[1], flatten_root_windows(DIR));
+        assert_eq!(parts[2], flatten_root_windows(r"C:\Work\App"));
+        assert!(name.len() < 256, "{name}");
+
+        let long = format!(r"C:\{}", "d\\".repeat(500));
+        assert_eq!(pipe_name_for(sid, dir, Path::new(&long)).len(), name.len());
+        assert_eq!(pipe_name_for(sid, Path::new(&long), dir).len(), name.len());
+    }
+
+    #[test]
+    fn a_pipe_name_tells_users_apart_and_ignores_the_spelling_of_the_root() {
+        let dir = Path::new(DIR);
+        let one = pipe_name_for("S-1-5-21-1", dir, Path::new(r"C:\Work\App"));
+        assert_ne!(
+            one,
+            pipe_name_for("S-1-5-21-2", dir, Path::new(r"C:\Work\App"))
+        );
+        assert_ne!(
+            one,
+            pipe_name_for("S-1-5-21-1", dir, Path::new(r"C:\Work\Other"))
+        );
+        for spelling in [r"c:\work\app", r"\\?\C:\WORK\APP", r"C:\Work\App\"] {
+            assert_eq!(
+                one,
+                pipe_name_for("S-1-5-21-1", dir, Path::new(spelling)),
+                "{spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pipe_name_tells_registration_directories_apart() {
+        let root = Path::new(r"C:\Work\App");
+        let one = pipe_name_for("S-1-5-21-1", Path::new(DIR), root);
+        let other = pipe_name_for(
+            "S-1-5-21-1",
+            Path::new(r"C:\Temp\.tmpAb\oxabl\daemon"),
+            root,
+        );
+        assert_ne!(one, other, "two directories are two pipes for one root");
+        for spelling in [
+            r"c:\users\X\appdata\local\oxabl\daemon\",
+            r"\\?\C:\Users\x\AppData\Local\oxabl\daemon",
+        ] {
+            assert_eq!(
+                one,
+                pipe_name_for("S-1-5-21-1", Path::new(spelling), root),
+                "{spelling}"
+            );
+        }
     }
 }

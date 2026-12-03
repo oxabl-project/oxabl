@@ -431,7 +431,7 @@ fn order(mut placed: Vec<Placed<'static>>) -> Vec<InlayHint> {
 
 /// A path compared as a file: canonical when it exists, else absolute.
 fn same_file_key(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
+    oxabl_common::canonical_path(path).unwrap_or_else(|_| {
         oxabl_index::search::normalize_lexically(
             &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
         )

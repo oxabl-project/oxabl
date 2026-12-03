@@ -21,7 +21,8 @@ export async function stopDaemons(name, runtimeDir) {
         .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")).pid)
     : [];
   check(`${name}: the daemon registered itself`, pids.length > 0, `no registration under ${dir}`);
-  for (const pid of pids.filter(alive)) process.kill(pid, "SIGTERM");
+  // Windows has no SIGTERM: kill() ends the process there.
+  for (const pid of pids.filter(alive)) process.kill(pid, process.platform === "win32" ? undefined : "SIGTERM");
   await waitFor("the daemon to exit", async () => !pids.some(alive), { timeout: 10_000, interval: 200 }).catch(() => {});
   check(`${name}: the daemon exits on SIGTERM`, !pids.some(alive), `still running: ${pids.filter(alive).join(", ")}`);
 }

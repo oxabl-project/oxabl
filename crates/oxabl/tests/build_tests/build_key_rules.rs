@@ -338,6 +338,24 @@ fn with_root_relative_include_paths_a_derived_class_name_keeps_the_reason() {
     );
 }
 
+// On a file system that ignores case the unit `src/q.p` is keyed, and an edit of the workspace
+// class moves its key: the class is part of what the unit compiles against.
+fn assert_the_workspace_class_supplies_the_name(workspace: &Keyed, plan: &common::keyed::Plan) {
+    assert!(!plan.stderr.contains("warning"), "{}", plan.stderr);
+    let before = plan.key_of("src/q.p");
+    workspace.write(
+        "src/Acme/Util/X.cls",
+        &format!("{}\n/* edited */\n", defined_class("Acme.Util.X")),
+    );
+    let after = workspace.plan();
+    assert_eq!(after.unkeyable("src/q.p"), Vec::<String>::new());
+    assert_ne!(after.key_of("src/q.p"), before);
+}
+
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows, macOS by default) finds the workspace class for that name, so the
+// library never supplies it and there is no conflict to find: the unit has a key that holds the
+// class, and the build says nothing.
 #[test]
 fn a_derived_class_name_that_collides_with_an_external_class_is_a_class_conflict_k8() {
     let workspace = acme_workspace(false);
@@ -345,6 +363,10 @@ fn a_derived_class_name_that_collides_with_an_external_class_is_a_class_conflict
 
     let plan = workspace.plan();
 
+    if common::ignores_case(workspace.root()) {
+        assert_the_workspace_class_supplies_the_name(&workspace, &plan);
+        return;
+    }
     assert_unkeyable(&plan, "src/q.p", &["class-conflict: Acme.Util.X"]);
 }
 
@@ -442,10 +464,14 @@ fn a_closure_file_outside_the_workspace_gives_no_key_k5() {
     assert_unkeyable(
         &plan,
         "src/a.p",
-        &[&format!("outside-workspace: {}", external.display())],
+        &[&format!(
+            "outside-workspace: {}",
+            external.display().to_string().replace('\\', "/")
+        )],
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_unit_that_cannot_be_read_gives_no_key_k5() {
     use std::os::unix::fs::PermissionsExt;
@@ -967,12 +993,21 @@ fn acme_workspace(with_class: bool) -> Keyed {
     workspace
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows, macOS by default) finds the workspace class for that name, so the
+// library never supplies it and there is no conflict to find: the unit has a key that holds the
+// class, and the build says nothing.
 #[test]
 fn an_external_name_that_a_workspace_class_also_has_is_a_class_conflict_k8() {
     let workspace = acme_workspace(true);
 
     let plan = workspace.plan();
 
+    if common::ignores_case(workspace.root()) {
+        assert!(plan.key("src/Acme/Util/X.cls").is_some());
+        assert_the_workspace_class_supplies_the_name(&workspace, &plan);
+        return;
+    }
     assert_unkeyable(&plan, "src/q.p", &["class-conflict: Acme.Util.X"]);
     assert!(plan.key("src/Acme/Util/X.cls").is_some());
     assert!(
@@ -992,6 +1027,10 @@ fn without_the_workspace_class_the_external_name_is_keyable() {
     assert!(!plan.stderr.contains("warning"), "{}", plan.stderr);
 }
 
+// The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
+// case-insensitive one (Windows, macOS by default) finds the workspace class for that name, so the
+// library never supplies it and there is no conflict to find: the unit has a key that holds the
+// class, and the build says nothing.
 #[test]
 fn a_class_conflict_stays_when_only_the_user_changes() {
     let workspace = acme_workspace(true);
@@ -1003,6 +1042,11 @@ fn a_class_conflict_stays_when_only_the_user_changes() {
 
     let plan = workspace.plan();
 
+    if common::ignores_case(workspace.root()) {
+        assert_eq!(plan.unkeyable("src/q.p"), Vec::<String>::new());
+        assert!(plan.key("src/q.p").is_some(), "{}", plan.unit("src/q.p"));
+        return;
+    }
     assert_unkeyable(&plan, "src/q.p", &["class-conflict: Acme.Util.X"]);
 }
 

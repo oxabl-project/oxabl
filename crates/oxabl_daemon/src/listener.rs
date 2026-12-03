@@ -1,4 +1,5 @@
-//! The Unix socket listener and its own accept loop (KTD17, KTD18).
+//! The local listener (a Unix socket, or a named pipe on Windows) and its own accept loop
+//! (KTD17, KTD18).
 //!
 //! # Why the daemon owns the loop
 //!
@@ -8,13 +9,11 @@
 //! `receiver` fields. So the daemon keeps the LSP framing and the request ids and
 //! owns the listener, one reader/writer thread pair per accepted client.
 //!
-//! # Why a Unix socket
+//! # Why a local endpoint
 //!
-//! No port to allocate, and filesystem permissions do the access control: the
-//! socket is bound inside the 0700 registration directory and chmodded 0600, so it
-//! is reachable only by the uid that owns it. See `registry` for why the directory
-//! rather than the file mode is the load-bearing half. Windows named pipes are
-//! deferred; the desktop app targets Linux first.
+//! No port to allocate, and the operating system does the access control. The kind of
+//! endpoint, and every call that depends on it, is in [`crate::ipc`]: this loop names no
+//! socket. See `registry` for why the registration directory is the load-bearing half.
 //!
 //! # One client's slowness is one client's slowness
 //!
@@ -24,19 +23,18 @@
 //! the rule is stated on [`SessionHost`] rather than left to habit.
 
 use std::io;
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crossbeam_channel::bounded;
 use lsp_server::Connection;
 
 use crate::dispatch::Dispatch;
 use crate::idle::Activity;
+use crate::ipc::{self, Endpoint};
 use crate::registry;
 use crate::root_watch::{self, RootState, RootWatch};
 use crate::server;
@@ -51,8 +49,8 @@ pub type ConnectionService = dyn Fn(&Connection, &SessionHost) + Send + Sync;
 
 /// A bound listener for one workspace root, with its registration written.
 pub struct Listener {
-    listener: UnixListener,
-    socket_path: PathBuf,
+    listener: ipc::Listener,
+    endpoint: Endpoint,
     workspace_root: PathBuf,
     /// Set when the loop should stop accepting, so a test — or a shutdown request —
     /// can end the loop without killing the process.
@@ -66,6 +64,22 @@ pub struct Listener {
     /// us if this process is killed. An `Option` only so `Drop` can remove its file
     /// before the release.
     lock: Option<registry::RootLock>,
+    /// The registration file of this daemon. A named pipe is not a file beside it, so the
+    /// path is kept from the start, while the root is still on disk, and removed on drop.
+    #[cfg(windows)]
+    registration: PathBuf,
+    /// The event that ends this daemon: `oxabl_daemon::stop_daemon` of a client opens it
+    /// by name and signals it. It exists from before the registration, so a client that
+    /// finds the registration finds the event too.
+    #[cfg(windows)]
+    stop_event: Arc<oxabl_sys::named_event::NamedEvent>,
+}
+
+/// The name of the event that stops the daemon with process id `pid`
+/// (`registry::stop_daemon` opens the same name).
+#[cfg(windows)]
+pub fn stop_event_name(pid: u32) -> String {
+    format!("Local\\oxabl-daemon-stop-{pid}")
 }
 
 impl Listener {
@@ -180,8 +194,7 @@ impl Listener {
                     ),
                 ));
             }
-            registry::SocketOwner::Unprobeable(errno) => {
-                let cause = io::Error::from(errno);
+            registry::SocketOwner::Unprobeable(cause) => {
                 return Err(io::Error::new(
                     cause.kind(),
                     format!(
@@ -208,22 +221,27 @@ impl Listener {
         // unlink a socket rather than steal a live one, so the failure was sticky and
         // the fix was a manual `rm`. Now the `?` on the last step drops the guard,
         // which removes the socket, releases the lock and clears a stale registration.
+        let endpoint = Endpoint::from_path(&socket_path);
+        #[cfg(windows)]
+        let registration = registry::registration_path_for(&workspace_root)?;
+        // A name that exists was made by another process, so it is not ours: the pid is
+        // ours alone, and a daemon that cannot take its own event does not start.
+        #[cfg(windows)]
+        let stop_event = Arc::new(oxabl_sys::named_event::NamedEvent::create(
+            &stop_event_name(std::process::id()),
+        )?);
         let listener = Listener {
-            listener: UnixListener::bind(&socket_path)?,
-            socket_path,
+            listener: ipc::Listener::bind(&endpoint)?,
+            endpoint,
             workspace_root,
             stopping: Arc::new(AtomicBool::new(false)),
             idle_timeout: None,
             lock: Some(lock),
+            #[cfg(windows)]
+            registration,
+            #[cfg(windows)]
+            stop_event,
         };
-        // Belt and braces. On Linux the connect permission is the socket's write
-        // bit, and `bind` takes the ambient umask — so this is the control that
-        // still holds if the directory's mode is ever loosened from outside.
-        #[cfg(unix)]
-        let _ = std::fs::set_permissions(
-            listener.socket_path(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o600),
-        );
         // Test builds only: a root whose path names the site makes the start slow, or
         // ends it, at the moment before the daemon becomes ready.
         let root_text = listener.workspace_root().to_string_lossy();
@@ -239,7 +257,7 @@ impl Listener {
     }
 
     pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+        self.endpoint.as_path()
     }
 
     pub fn workspace_root(&self) -> &Path {
@@ -256,7 +274,7 @@ impl Listener {
     pub fn stopper(&self) -> Stopper {
         Stopper {
             stopping: Arc::clone(&self.stopping),
-            socket_path: self.socket_path.clone(),
+            endpoint: self.endpoint.clone(),
         }
     }
 
@@ -299,13 +317,20 @@ impl Listener {
         // the directory and not a link to it.
         let root = host.bound_root().unwrap_or(&self.workspace_root);
         let root_watch = RootWatch::new(root)?;
-        self.listener.set_nonblocking(true)?;
+        // Set when the daemon must end without waiting for its clients: its root is
+        // gone, or a client asked it to stop.
         let root_gone = Arc::new(AtomicBool::new(false));
         // Declared before the idle watcher, so a failed spawn of the watcher still
         // ends the thread.
         let _root_thread = RootThread::spawn(
             root_watch,
             Arc::clone(&activity),
+            self.stopper(),
+            Arc::clone(&root_gone),
+        )?;
+        #[cfg(windows)]
+        let _stop_thread = StopThread::spawn(
+            Arc::clone(&self.stop_event),
             self.stopper(),
             Arc::clone(&root_gone),
         )?;
@@ -331,15 +356,12 @@ impl Listener {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            let stream = match self.listener.accept() {
-                Ok((stream, _)) => stream,
+            let stream = match self.listener.accept_timeout(root_watch::CHECK_INTERVAL) {
+                Ok(Some(stream)) => stream,
                 // Nothing to accept. The wait ends after one interval, so a stop is seen
                 // even when its throwaway connection cannot reach a socket file that
                 // was removed.
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    wait_for_client(&self.listener, Instant::now() + root_watch::CHECK_INTERVAL);
-                    continue;
-                }
+                Ok(None) => continue,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 // One failed accept is not a reason to stop serving the clients
                 // already connected. The pause keeps a lasting failure from spinning.
@@ -348,10 +370,6 @@ impl Listener {
                     continue;
                 }
             };
-            // A socket of a non-blocking listener can inherit the mode.
-            if stream.set_nonblocking(false).is_err() {
-                continue;
-            }
             // The daemon has decided to exit. The stream closes unread, which its
             // client reads as "no daemon here" and looks again.
             let Some(busy) = activity.admit() else {
@@ -391,14 +409,12 @@ impl Listener {
                     // would be the flood the daemon is already under.
                     if !reported_spawn_failure {
                         reported_spawn_failure = true;
-                        use std::io::Write as _;
-                        let _ = writeln!(
-                            std::io::stderr(),
+                        crate::stderr::log(&format!(
                             "oxabl daemon: refusing a client on {} because a thread \
                              could not be started ({error}). Still serving the clients \
                              already connected; raise the process or thread limit.",
-                            self.socket_path.display()
-                        );
+                            self.endpoint.display()
+                        ));
                     }
                 }
             }
@@ -408,7 +424,8 @@ impl Listener {
             let _ = watcher.join();
         }
         // Let every client finish in flight rather than cutting responses off. A root
-        // that is gone has no client worth waiting for: the process ends them.
+        // that is gone has no client worth waiting for, and a client that asked the
+        // daemon to stop is not waited for either: the process ends them.
         if !root_gone.load(Ordering::SeqCst) {
             for client in clients {
                 let _ = client.join();
@@ -451,12 +468,10 @@ impl RootThread {
                         RootState::Replaced(reason) if activity.close_if_no_client() => reason,
                         RootState::Replaced(reason) => {
                             if !std::mem::replace(&mut reported_replaced, true) {
-                                use std::io::Write as _;
-                                let _ = writeln!(
-                                    std::io::stderr(),
+                                crate::stderr::log(&format!(
                                     "oxabl daemon: {reason}; the daemon keeps running \
                                      because a client is connected"
-                                );
+                                ));
                             }
                             continue;
                         }
@@ -470,11 +485,7 @@ impl RootThread {
                     if flag.load(Ordering::SeqCst) {
                         break;
                     }
-                    use std::io::Write as _;
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "oxabl daemon: {reason}, so this daemon exits"
-                    );
+                    crate::stderr::log(&format!("oxabl daemon: {reason}, so this daemon exits"));
                     root_gone.store(true, Ordering::SeqCst);
                     stopper.stop();
                     break;
@@ -487,24 +498,70 @@ impl RootThread {
     }
 }
 
+/// The thread that waits for the stop event of the daemon (Windows). A client that
+/// stops the daemon signals the event by name, and this thread then ends the accept loop
+/// at once: the loop would otherwise see the stop only at its next poll, and the client
+/// waits for the exit only for `registry::STOP_GRACE`. The daemon ends without waiting
+/// for its clients, as it does when its root is gone.
+#[cfg(windows)]
+struct StopThread {
+    done: Arc<AtomicBool>,
+    event: Arc<oxabl_sys::named_event::NamedEvent>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl StopThread {
+    fn spawn(
+        event: Arc<oxabl_sys::named_event::NamedEvent>,
+        stopper: Stopper,
+        abandon_clients: Arc<AtomicBool>,
+    ) -> io::Result<StopThread> {
+        let done = Arc::new(AtomicBool::new(false));
+        let thread = thread::Builder::new()
+            .name("oxabl-stop-event".to_string())
+            .spawn({
+                let (done, event) = (Arc::clone(&done), Arc::clone(&event));
+                move || match event.wait(None) {
+                    // The guard signals the event itself when the accept loop ended.
+                    Ok(true) if done.load(Ordering::SeqCst) => {}
+                    Ok(true) => {
+                        crate::stderr::log("oxabl daemon: asked to stop, so this daemon exits");
+                        abandon_clients.store(true, Ordering::SeqCst);
+                        stopper.stop();
+                    }
+                    Ok(false) => {}
+                    Err(error) => crate::stderr::log(&format!(
+                        "oxabl daemon: the stop event cannot be waited for ({error}); a \
+                         client can still end this daemon with TerminateProcess"
+                    )),
+                }
+            })?;
+        Ok(StopThread {
+            done,
+            event,
+            thread: Some(thread),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for StopThread {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        // The event is ours, and it stays set: nobody waits on it after this.
+        let _ = self.event.signal();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Drop for RootThread {
     fn drop(&mut self) {
         self.done.store(true, Ordering::SeqCst);
         self.thread.unpark();
     }
-}
-
-/// Block until `listener` has a client to accept, or until `deadline`.
-fn wait_for_client(listener: &UnixListener, deadline: Instant) {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let left = deadline.saturating_duration_since(Instant::now());
-    let timeout = Timespec {
-        tv_sec: left.as_secs() as _,
-        tv_nsec: left.subsec_nanos() as _,
-    };
-    let mut fds = [PollFd::new(listener, PollFlags::IN)];
-    // An interrupted or failed wait only makes the loop look again.
-    let _ = poll(&mut fds, Some(&timeout));
 }
 
 impl Drop for Listener {
@@ -521,8 +578,11 @@ impl Drop for Listener {
     /// The lock file goes last and the lock is released after it, so no other daemon
     /// can register for this root before the registration here is gone.
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.socket_path);
-        let _ = registry::unregister_beside_socket(&self.socket_path);
+        ipc::unlink(&self.endpoint);
+        #[cfg(unix)]
+        let _ = registry::unregister_beside_socket(self.endpoint.as_path());
+        #[cfg(windows)]
+        registry::unregister_at(&self.registration).ok();
         if let Some(lock) = self.lock.take() {
             lock.remove();
         }
@@ -556,7 +616,7 @@ pub fn is_start_lock_held(error: &io::Error) -> bool {
 /// Ends an accept loop from another thread.
 pub struct Stopper {
     stopping: Arc<AtomicBool>,
-    socket_path: PathBuf,
+    endpoint: Endpoint,
 }
 
 impl Stopper {
@@ -568,14 +628,14 @@ impl Stopper {
     /// the flag within [`root_watch::CHECK_INTERVAL`].
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.socket_path);
+        let _ = ipc::Stream::connect(&self.endpoint);
     }
 }
 
 /// Handles for one client's framing threads.
 pub struct ClientThreads {
     threads: transport::Threads,
-    control: Option<UnixStream>,
+    control: Option<ipc::Stream>,
 }
 
 impl ClientThreads {
@@ -599,7 +659,7 @@ impl ClientThreads {
     pub fn shutdown(mut self) {
         self.threads.finish();
         if let Some(stream) = self.control.take() {
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = stream.shutdown_both();
         }
         self.join();
     }
@@ -611,7 +671,7 @@ impl ClientThreads {
 /// `Message::write` are public, and `Connection`'s channel fields are public, so the
 /// framing is reused rather than reimplemented — only the socket type differs.
 /// Neither a read nor a send waits on the other side; see [`transport`].
-pub fn connection_over(stream: UnixStream) -> (Connection, ClientThreads) {
+pub fn connection_over(stream: ipc::Stream) -> (Connection, ClientThreads) {
     let (write_half, control, overflow) =
         match (stream.try_clone(), stream.try_clone(), stream.try_clone()) {
             (Ok(write_half), Ok(control), Ok(overflow)) => (write_half, control, overflow),
@@ -622,7 +682,7 @@ pub fn connection_over(stream: UnixStream) -> (Connection, ClientThreads) {
         };
     let peer = peer_name(&stream);
     let close: transport::Close = Arc::new(move || {
-        let _ = overflow.shutdown(Shutdown::Both);
+        let _ = overflow.shutdown_both();
     });
     match transport::spawn(stream, write_half, transport::Outbound::Queued, close, peer) {
         Ok((connection, threads)) => (
@@ -637,13 +697,11 @@ pub fn connection_over(stream: UnixStream) -> (Connection, ClientThreads) {
 }
 
 /// The process at the other end of `stream`, for a log line.
-fn peer_name(stream: &UnixStream) -> String {
-    #[cfg(target_os = "linux")]
-    if let Ok(credentials) = rustix::net::sockopt::socket_peercred(stream) {
-        return format!("the peer with pid {}", credentials.pid.as_raw_nonzero());
+fn peer_name(stream: &ipc::Stream) -> String {
+    match stream.peer_pid() {
+        Some(pid) => format!("the peer with pid {pid}"),
+        None => "a peer whose pid is not known".to_string(),
     }
-    let _ = stream;
-    "a peer whose pid is not known".to_string()
 }
 
 /// A connection whose channels are already closed, for the unserveable stream above.

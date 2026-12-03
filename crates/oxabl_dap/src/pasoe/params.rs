@@ -169,7 +169,10 @@ impl Reading<'_> {
 
 // The text of a `-pf` file and its hash, or why this machine does not read it.
 fn read_file(path: &str, map: Option<HostMap<'_>>) -> Result<(String, String), String> {
-    if !Path::new(path).is_absolute() {
+    // With a map the path is the AVM's, and an AVM of a container writes `/` paths even when this
+    // machine is a Windows one.
+    let absolute = Path::new(path).is_absolute() || (map.is_some() && path.starts_with('/'));
+    if !absolute {
         return Err("a relative path: the AVM reads it from its own directory".to_string());
     }
     let host = match map {

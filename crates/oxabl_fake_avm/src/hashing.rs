@@ -1,6 +1,5 @@
 //! Answers to `HASH` and `HASHSET`.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -98,7 +97,7 @@ pub fn list_tree(path: &str, limit: usize, depth: usize, dlc: &Path) -> Listed {
         };
         for item in read.flatten() {
             let mut name = prefix.clone();
-            name.extend_from_slice(item.file_name().as_bytes());
+            name.extend_from_slice(item.file_name().as_encoded_bytes());
             let Ok(meta) = std::fs::metadata(item.path()) else {
                 continue;
             };

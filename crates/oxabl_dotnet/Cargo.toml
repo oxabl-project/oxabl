@@ -1,0 +1,26 @@
+[package]
+name = "oxabl_dotnet"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A catalog of .NET types read from ECMA-335 assemblies, in safe Rust, for the Oxabl ABL tooling suite"
+repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_dotnet"
+
+# No .NET runtime and no OpenEdge: the reader parses the PE and CLI metadata
+# bytes itself. `serde` and `serde_json` carry the catalog file the workspace
+# already uses for other JSON, and nothing else is linked.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+# Exposes `synth`, which builds a small valid assembly in memory, so the tests
+# of other crates can make a `.dll` with no .NET toolchain.
+test-support = []
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+
+[lints]
+workspace = true

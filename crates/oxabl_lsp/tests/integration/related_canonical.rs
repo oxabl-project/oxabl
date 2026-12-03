@@ -17,6 +17,7 @@ use oxabl_daemon::db::{
     AnalysisConfig, AnalysisDatabase, SchemaHandle, compute_context_diagnostics,
 };
 use oxabl_lsp::diagnostics::context_to_lsp_diagnostics;
+use oxabl_lsp::uri::ClientUriMap;
 use oxabl_pipeline::PipelineConfig;
 use ropey::Rope;
 
@@ -53,7 +54,7 @@ fn placed(label: &str, count: usize) -> (usize, usize) {
     )
     .expect("no write cancelled the read");
     assert_eq!(context.findings.len(), count, "{context:?}");
-    let uri: Uri = format!("file://{}", root.join("inc.i").display())
+    let uri: Uri = crate::support::file_uri_text(&root.join("inc.i"))
         .parse()
         .unwrap();
     let rope = Rope::from_str(&include_text);
@@ -65,7 +66,7 @@ fn placed(label: &str, count: usize) -> (usize, usize) {
                 &root.join("prog.p"),
                 &rope,
                 &PositionEncodingKind::UTF16,
-                Some(&uri),
+                Some((&uri, &ClientUriMap::new())),
             )
         },
     );

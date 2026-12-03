@@ -7,12 +7,11 @@
 //! and hold the unbound in-process server to the opposite one, because there the
 //! client and the server are the same program.
 
-use std::str::FromStr;
 use std::time::Duration;
 use std::{path::Path, thread};
 
 use lsp_server::{Connection, Message, Request, RequestId};
-use lsp_types::{InitializeParams, Uri};
+use lsp_types::InitializeParams;
 use oxabl_daemon::SessionHost;
 
 const WINDOW: Duration = Duration::from_millis(20);
@@ -20,7 +19,7 @@ const WINDOW: Duration = Duration::from_millis(20);
 fn initialize_naming(root: &Path) -> Request {
     #[allow(deprecated)] // `root_uri` is how a large share of clients still speak.
     let params = InitializeParams {
-        root_uri: Some(Uri::from_str(&format!("file://{}", root.display())).unwrap()),
+        root_uri: Some(crate::file_uri::file_uri(root)),
         ..Default::default()
     };
     Request {

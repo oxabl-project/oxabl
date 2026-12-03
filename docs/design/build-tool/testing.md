@@ -381,6 +381,7 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
   resolve (the case differs) and K3 accepts. `src/q.p` is unkeyable with
   `class-conflict: Acme.Util.X`, the warning names `src/Acme/Util/X.cls` and `$LIB:acme`, and
   nothing is cached for `src/q.p`. Without `src/Acme/Util/X.cls`, `src/q.p` is keyable.
+  This is the outcome on a file system with case-sensitive names. On a file system that ignores case (Windows, and macOS by default), the lookup finds the workspace class, so there is no class conflict and `src/q.p` is keyed with the class.
 - Class conflict, incremental: after that build, touch only `src/q.p`: still
   `class-conflict`, although `src/Acme/Util/X.cls` is up to date.
 - Uniform resolution (`build_class_resolution.rs`), the `class_resolution` of

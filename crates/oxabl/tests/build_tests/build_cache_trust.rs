@@ -2,6 +2,7 @@
 
 use crate::common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -97,6 +98,7 @@ fn a_mode_that_is_not_exactly_one_of_the_three_is_a_usage_error() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_cache_directory_is_created_private_to_the_user() {
     let parent = TempDir::new().unwrap();

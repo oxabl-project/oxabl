@@ -4,6 +4,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::yielding::{self, Watch};
 use super::{BuildRequest, Setup, ms};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
@@ -29,6 +30,8 @@ pub struct Prepared {
     /// The workspace lock and the lock of the r-code directory, held to the
     /// end.
     pub _locks: (WorkspaceLock, Option<WorkspaceLock>),
+    /// The wait for a newer build that asks this one to yield.
+    pub _yield: Option<Watch>,
 }
 
 /// How long past the cancel grace a build waits for the one it stopped.
@@ -75,8 +78,9 @@ fn acquire_by(
 
 /// Stops the holder of the workspace lock once, when the caller does not
 /// yield, the holder marked itself as a build that yields and its process is
-/// one: a reused pid is left alone.
-/// Returns the longest the caller waits for the lock to go free.
+/// one: a reused pid is left alone (on Unix by its command line, on Windows
+/// because no other process owns the event of a yielding build). Returns the
+/// longest the caller waits for the lock to go free.
 fn stop_yielding_holder(
     state_dir: &std::path::Path,
     grace: Duration,
@@ -86,28 +90,15 @@ fn stop_yielding_holder(
         return None;
     }
     let holder = holder(state_dir).filter(|holder| holder.yielding)?;
-    if holder.pid == std::process::id() || !is_yielding_build(holder.pid) {
+    if holder.pid == std::process::id() || !yielding::stop_build(holder.pid) {
         return None;
     }
-    let pid = rustix::process::Pid::from_raw(holder.pid as i32)?;
-    rustix::process::kill_process(pid, rustix::process::Signal::INT).ok()?;
     *sent = true;
     eprintln!(
         "stopping the build (pid {}) that yields to a newer one",
         holder.pid
     );
     Some(grace + YIELD_MARGIN)
-}
-
-/// Whether `pid` runs `oxabl build --yield`, by its command line.
-fn is_yielding_build(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|bytes| {
-        let args: Vec<&[u8]> = bytes.split(|b| *b == 0).collect();
-        let program = args.first().and_then(|a| a.rsplit(|b| *b == b'/').next());
-        program.is_some_and(|name| name.starts_with(b"oxabl"))
-            && args.contains(&&b"build"[..])
-            && args.contains(&&b"--yield"[..])
-    })
 }
 
 fn lock(outcome: LockOutcome, what: &str) -> Result<WorkspaceLock, BuildError> {
@@ -138,6 +129,9 @@ pub fn prepare(
     let grace = workspace.config.build.workers.cancel_grace.0;
     let mut stopped = false;
     let yield_to_newer = request.yield_to_newer;
+    // Before the lock: the holder file says `yield` as soon as it is taken,
+    // and a newer build that reads it must find the event.
+    let yield_watch = Watch::start(&request.cancel, yield_to_newer);
     // A build that yields does not stop another build that yields: two editors
     // on one root would stop each other in turn. It waits for the lock when
     // `--wait-lock` is set, and exits with 3 without it.
@@ -265,5 +259,6 @@ pub fn prepare(
         notes,
         setup,
         _locks: (workspace_lock, output_lock),
+        _yield: yield_watch,
     })
 }

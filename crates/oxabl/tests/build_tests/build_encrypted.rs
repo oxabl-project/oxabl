@@ -5,6 +5,7 @@
 
 use crate::common;
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -275,13 +276,7 @@ fn the_same_workspace_at_another_path_gets_the_same_key() {
     let first = workspace();
     let before = key_of(&first.plan(), "src/enc.p");
     let copy = TempDir::new().unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(format!("{}/.", first.root().display()))
-        .arg(copy.path())
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    common::dap::copy_tree(first.root(), copy.path());
     let mut command = first.command(&["--plan", "--probe", "--json", "--all"]);
     command.current_dir(copy.path());
     let output = command.output().unwrap();
@@ -434,13 +429,7 @@ fn a_hash_of_a_settled_dlc_file_is_kept_by_its_size_and_time() {
 /// was never built in has, and the plan that `built` makes for it.
 fn plan_in_copy(built: &Built) -> Value {
     let copy = TempDir::new().unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-a")
-        .arg(format!("{}/.", built.root().display()))
-        .arg(copy.path())
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    common::dap::copy_tree(built.root(), copy.path());
     std::fs::remove_dir_all(copy.path().join(".oxabl")).ok();
     let mut command = built.command(&["--plan", "--probe", "--json", "--all"]);
     command.current_dir(copy.path());
@@ -532,6 +521,7 @@ fn a_plan_that_lists_other_directories_keeps_the_rows_of_the_first() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -553,6 +543,7 @@ fn a_file_of_a_dlc_directory_that_the_worker_cannot_read_gives_no_key_and_says_w
     assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_startup_library_that_the_worker_cannot_read_gives_no_key_and_is_not_an_absent_entry() {
     if rustix::process::geteuid().is_root() {
@@ -583,6 +574,7 @@ fn a_startup_library_that_the_worker_cannot_read_gives_no_key_and_is_not_an_abse
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and_not_the_build() {
     use std::os::unix::ffi::OsStrExt;
@@ -605,7 +597,7 @@ fn a_dlc_file_name_that_the_code_page_cannot_give_takes_the_key_of_its_users_and
 #[test]
 fn a_dlc_directory_with_more_files_than_the_limit_gives_no_key_and_says_why() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@50");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@50");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     workspace.write("src/enc.p", &encrypted("inc/seen.i"));
@@ -629,6 +621,7 @@ fn a_dlc_directory_with_more_files_than_the_limit_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_loop_under_a_dlc_directory_is_bounded_by_depth_and_gives_no_key() {
     let (workspace, dlc) = with_dlc();
@@ -644,10 +637,11 @@ fn a_link_loop_under_a_dlc_directory_is_bounded_by_depth_and_gives_no_key() {
     assert!(unit(&plan, "src/other.p")["key"].is_string(), "{plan}");
 }
 
+#[cfg(unix)]
 #[test]
 fn links_that_branch_back_under_a_dlc_directory_are_bounded_by_the_count() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@50");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@50");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     workspace.write("src/enc.p", &encrypted("inc/seen.i"));
@@ -749,7 +743,7 @@ fn a_library_file_on_the_propath_is_covered_by_its_bytes_in_the_key() {
 #[test]
 fn a_walk_that_a_limit_cuts_gives_no_key_and_says_why() {
     let parent = TempDir::new().unwrap();
-    let marked = parent.path().join("OXABL-TEST-BOUND:build.tree-files@3");
+    let marked = parent.path().join("OXABL-TEST-BOUND=build.tree-files@3");
     std::fs::create_dir_all(&marked).unwrap();
     let workspace = quiet(Built::new_in(&marked));
     for name in ["a", "b", "c", "d"] {
@@ -767,6 +761,7 @@ fn a_walk_that_a_limit_cuts_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_directory_the_build_cannot_list_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -790,6 +785,7 @@ fn a_directory_the_build_cannot_list_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_the_build_cannot_read_gives_no_key_and_says_why() {
     if rustix::process::geteuid().is_root() {
@@ -812,6 +808,7 @@ fn a_file_the_build_cannot_read_gives_no_key_and_says_why() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_link_is_no_file_and_does_not_take_the_key_away() {
     let workspace = workspace();
@@ -1125,6 +1122,41 @@ fn a_declared_read_set_is_not_a_setting_for_an_overlay_or_a_path_outside_the_roo
     let run = workspace.build_with(&["--plan"]);
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("encrypted_reads"), "{}", run.stderr);
+}
+
+#[test]
+fn a_declared_read_set_names_no_absolute_path() {
+    let workspace = declared();
+    let absolute: &[&str] = match cfg!(windows) {
+        true => &["/vendor/x.i", "C:/vendor/x.i", "c:/vendor/x.i"],
+        false => &["/vendor/x.i"],
+    };
+    // A drive-relative path and a name with a colon are refused on every system: on Windows
+    // `C:foo/x.i` leaves the root, and `:` is never part of a path below it.
+    let absolute: Vec<&str> = absolute
+        .iter()
+        .copied()
+        .chain(["C:foo/x.i", "a:b.i"])
+        .collect();
+    for path in absolute {
+        for body in [
+            format!("\"src/enc.p\" = [{path:?}]\n"),
+            format!("{path:?} = []\n"),
+        ] {
+            workspace.reconfigure(
+                "include_paths = [\"src\"]",
+                &format!("[build.encrypted_reads]\n{body}"),
+            );
+            let run = workspace.build_with(&["--plan"]);
+            assert_eq!(run.code, 2, "{path}: {}", run.stderr);
+            assert!(
+                run.stderr
+                    .contains("must be a file path below the workspace root"),
+                "{path}: {}",
+                run.stderr
+            );
+        }
+    }
 }
 
 #[test]

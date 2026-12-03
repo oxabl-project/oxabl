@@ -11,6 +11,7 @@ use super::place::{open_no_follow, place};
 use crate::cache::seam::{
     ArtifactSetRef, ArtifactUploader, CompileKey, NotStoredReason, RemoteOrigin, StoreOutcome,
 };
+use crate::files::{flush_batch, rename_replacing};
 use crate::refresh::parallel;
 use crate::worker::random;
 
@@ -93,19 +94,21 @@ fn fill(
     Ok(manifest.bytes())
 }
 
-/// Renames the built entries into `entries/` after one `syncfs`. An entry that
-/// another process installed first is dropped.
+/// Renames the built entries into `entries/` after one flush of their bytes (`syncfs` on
+/// Unix, a flush of each file on Windows). An entry that another process installed first
+/// is dropped.
 fn install(layout: &Layout, built: Vec<Built>) -> Vec<(CompileKey, StoreOutcome, u64)> {
-    if let Ok(base) = fs::File::open(layout.base()) {
-        let _ = rustix::fs::syncfs(&base);
-    }
+    let _ = flush_batch(
+        layout.base(),
+        built.iter().map(|entry| entry.directory.clone()),
+    );
     built
         .into_iter()
         .map(|entry| {
             let target = layout.entry(&entry.key);
             let outcome = match target.parent().map(fs::create_dir_all) {
                 Some(Err(_)) | None => StoreOutcome::NotStored(NotStoredReason::Unavailable),
-                Some(Ok(())) => match fs::rename(&entry.directory, &target) {
+                Some(Ok(())) => match rename_replacing(&entry.directory, &target) {
                     Ok(()) => StoreOutcome::Stored,
                     Err(_) if target.join(MANIFEST).is_file() => StoreOutcome::AlreadyPresent,
                     Err(_) => StoreOutcome::NotStored(NotStoredReason::Unavailable),
@@ -180,7 +183,7 @@ impl ArtifactUploader for Uploader {
     }
 }
 
-/// Stores the sets of a remote tier, with their origin, after one `syncfs`.
+/// Stores the sets of a remote tier, with their origin, after one flush of their bytes.
 /// The entries are built on several threads.
 pub fn store_remote(layout: &Layout, sets: Vec<(ArtifactSetRef, RemoteOrigin)>, limit: u64) {
     let built: Vec<Built> = parallel::map(&sets, |(set, remote)| {

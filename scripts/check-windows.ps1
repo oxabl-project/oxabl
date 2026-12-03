@@ -1,7 +1,8 @@
 # Unpacks a zip from build-windows.ps1 and runs the binary in it: it must start,
 # must not need the Visual C++ runtime, must find the self-update command, must
-# check and format ABL files by Windows paths, and must say that the commands
-# that need a Unix system do not run here.
+# check, format and explain ABL files by Windows paths, and must expose the
+# native Windows commands (build, run, daemon, lsp, mcp, debug-adapter,
+# dotnet-catalog).
 #
 #   pwsh -NoProfile -File scripts/check-windows.ps1 dist/oxabl-x86_64-pc-windows-msvc.zip
 param([Parameter(Mandatory = $true)][string]$Zip)
@@ -81,12 +82,16 @@ try {
     Expect 'explain of a file with a database read' $explained 0
     if ($explained.Out -notmatch 'read \?:customer no-lock') { Fail "explain did not report the read:`n$($explained.Out)" }
 
-    foreach ($arguments in @(@('build'), @('daemon', $project), @('mcp', '--root', $project), @('lsp'))) {
-        $refused = Invoke-Oxabl $arguments
-        if ($refused.Code -eq 0 -or $refused.Err -notmatch 'WSL') {
-            Fail "oxabl $arguments did not say that it needs WSL:`n$($refused.Out)`n$($refused.Err)"
+    # Every command except the Unix-only remote-cache feature runs natively on Windows.
+    foreach ($subcommand in @('build', 'run', 'daemon', 'lsp', 'mcp', 'debug-adapter', 'dotnet-catalog')) {
+        $subHelp = Invoke-Oxabl @($subcommand, '--help')
+        Expect "$subcommand --help" $subHelp 0
+        if ($subHelp.Err -match 'WSL' -or $subHelp.Out -match 'needs WSL') {
+            Fail "oxabl $subcommand --help still claims it needs WSL:`n$($subHelp.Out)`n$($subHelp.Err)"
         }
     }
+    # MCP server starts natively and exits cleanly on immediate stdin EOF.
+    Expect 'mcp EOF exit' (Invoke-Oxabl @('mcp', '--root', $project)) 0
     Write-Output "ok: $($version.Out.Trim())"
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

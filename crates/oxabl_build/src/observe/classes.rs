@@ -4,6 +4,7 @@ use oxabl_workspace::Excludes;
 
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, is_class_unit};
+use crate::paths::windows::is_absolute;
 
 /// Every class source (`.cls`) below the workspace entries of `propath`, and
 /// every class unit of the workspace, whose r-code lands in `$OUT`: sorted
@@ -23,7 +24,7 @@ pub fn class_listing<'a>(
     let mut entries: Vec<&str> = propath
         .iter()
         .map(String::as_str)
-        .filter(|entry| *entry != OUT && !entry.starts_with('$') && !entry.starts_with('/'))
+        .filter(|entry| *entry != OUT && !entry.starts_with('$') && !is_absolute(entry))
         .collect();
     entries.sort_unstable();
     entries.dedup();
@@ -55,7 +56,7 @@ pub fn class_listing<'a>(
                 continue;
             }
             let canonical = paths.canonical(item.path());
-            if canonical.starts_with('/') || canonical.starts_with('$') {
+            if is_absolute(&canonical) || canonical.starts_with('$') {
                 return Err(format!("{name} has no canonical path"));
             }
             if excluded.excludes(&canonical) {

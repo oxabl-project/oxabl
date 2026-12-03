@@ -141,7 +141,7 @@ The worker to oxabl:
 | `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir`, `none` or `unreadable` (a file that exists and that the worker cannot read); `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
 | `HASHSET-DONE` | `id` `sha256` | The digest of a `HASHSET` list. |
 | `OK` | `id` | A `PROPATH` or `OPTIONS` is defined. |
-| `MSG` | `req` `compile-name` `type` `number` `file` `row` `column` `text` | One compiler message. `type` is `error` or `warning`. `number`, `row` and `column` are `0` when the compiler gives none (warning 214, for example, has no position). `file` is empty when the compiler names no file; oxabl then uses the unit's path. |
+| `MSG` | `req` `compile-name` `type` `number` `file` `row` `column` `text` | One compiler message. `type` is `error` or `warning`. `number`, `row` and `column` are `0` when the compiler gives none (warning 214, for example, has no position). `file` is empty when the compiler names no file; oxabl then uses the unit's path. A Windows worker writes `\` in `file`, and oxabl turns it into `/` (`paths::windows::worker_name`), so the build report, the events and the views name a file with the `/` of a unit path. |
 | `DONE` | `req` `compile-name` `status` `ms` `messages` | One unit is complete. `status` is `ok` or `fail`. `messages` is the number of `MSG` lines sent for the unit. |
 | `END` | `req` | The request is complete. |
 | `PONG` | `n` | Answer to `PING`. |

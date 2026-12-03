@@ -225,7 +225,7 @@ async function setupMultiRoot(name, ctx, folders, { checkHoldable = false } = {}
   const wsFile = path.join(root, "two.code-workspace");
   fs.writeFileSync(wsFile, workspaceFile(...folders));
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   // A short idle time: the daemon of a folder that left the window exits soon after its client.
   const env = { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, OXABL_DAEMON_IDLE_TIMEOUT: "8s" };
   const logged = (text, timeout) =>

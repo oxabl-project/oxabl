@@ -12,6 +12,7 @@ use super::ignore;
 use super::manifest::{Installed, Manifest};
 use super::ownership::{LOCK, MARKER};
 use super::promote::TEMP_INFIX;
+use crate::files::remove_file_retrying;
 use crate::store::OutputRow;
 
 /// What a sweep did.
@@ -27,7 +28,7 @@ pub struct Swept {
 impl Swept {
     fn delete(&mut self, root: &Path, path: &str, emptied: &mut BTreeSet<PathBuf>) -> bool {
         let file = root.join(path);
-        match fs::remove_file(&file) {
+        match remove_file_retrying(&file) {
             Ok(()) => {
                 self.deleted += 1;
                 emptied.extend(file.parent().map(Path::to_path_buf));
@@ -72,7 +73,7 @@ pub fn remove_temporaries<'a>(root: &Path, paths: impl IntoIterator<Item = &'a s
                 "" => name,
                 _ => format!("{directory}/{name}"),
             };
-            match fs::remove_file(entry.path()) {
+            match remove_file_retrying(&entry.path()) {
                 Ok(()) => swept.deleted += 1,
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => swept.failed.push(format!("{shown}: {error}")),
@@ -181,7 +182,7 @@ fn remove_emptied(root: &Path, directories: BTreeSet<PathBuf>, keep: &HashSet<Pa
                     break;
                 }
             }
-            if other || ours.iter().any(|file| fs::remove_file(file).is_err()) {
+            if other || ours.iter().any(|file| remove_file_retrying(file).is_err()) {
                 break;
             }
             if fs::remove_dir(&directory).is_err() {

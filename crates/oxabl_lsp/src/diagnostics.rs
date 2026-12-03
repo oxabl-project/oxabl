@@ -24,8 +24,8 @@ use oxabl_daemon::canonical_path;
 use oxabl_daemon::db::ContextDiagnostics;
 use ropey::Rope;
 
-use crate::path_to_uri;
 use crate::position::byte_to_position;
+use crate::uri::ClientUriMap;
 
 /// The `source` field stamped on every published diagnostic.
 const SOURCE: &str = "oxabl";
@@ -37,6 +37,8 @@ struct Related<'a> {
     /// The document the diagnostics are published for.
     uri: &'a Uri,
     files: &'a [LabelFile],
+    /// How the client spells the path of a file other than the document.
+    uris: &'a ClientUriMap,
 }
 
 /// Places labels, building the rope and resolving the path of each other file
@@ -92,7 +94,7 @@ impl<'a> Placer<'a> {
             .or_insert_with(|| known.text.as_deref().map(Rope::from_str))
             .as_ref()?;
         Some(Location {
-            uri: path_to_uri(canonical)?,
+            uri: self.related.uris.uri_for_path(canonical)?,
             range: range(other, label, encoding),
         })
     }
@@ -108,16 +110,17 @@ fn range(rope: &Rope, at: &FileSpan, encoding: &lsp_types::PositionEncodingKind)
 /// Convert a collected diagnostic set to LSP diagnostics, positioning each span
 /// against `rope` in the negotiated `encoding`. Labels become related
 /// information in the document at `uri` and the label files of `collected`,
-/// when `uri` is given.
+/// when `related` is given; a label in another file is placed by the map in it.
 pub fn to_lsp_diagnostics(
     collected: &CollectedDiagnostics,
     rope: &Rope,
     encoding: &lsp_types::PositionEncodingKind,
-    uri: Option<&Uri>,
+    related: Option<(&Uri, &ClientUriMap)>,
 ) -> Vec<LspDiagnostic> {
-    let related = uri.map(|uri| Related {
+    let related = related.map(|(uri, uris)| Related {
         uri,
         files: &collected.label_files,
+        uris,
     });
     let mut placer = related.as_ref().map(Placer::new);
     collected
@@ -129,13 +132,14 @@ pub fn to_lsp_diagnostics(
 /// Convert the answer of an include's selected root, positioning each span
 /// against the include's `rope`. A root that gives no answer gives one warning
 /// at the start of the file that says why. Labels become related information
-/// in the document at `uri` and the files of the answer, when `uri` is given.
+/// in the document at `uri` and the files of the answer, when `related` is given;
+/// a label in another file is placed by the map in it.
 pub fn context_to_lsp_diagnostics(
     context: &ContextDiagnostics,
     root: &Path,
     rope: &Rope,
     encoding: &lsp_types::PositionEncodingKind,
-    uri: Option<&Uri>,
+    related: Option<(&Uri, &ClientUriMap)>,
 ) -> Vec<LspDiagnostic> {
     if let Some(reason) = &context.failure {
         return vec![LspDiagnostic {
@@ -150,9 +154,10 @@ pub fn context_to_lsp_diagnostics(
             ..Default::default()
         }];
     }
-    let related = uri.map(|uri| Related {
+    let related = related.map(|(uri, uris)| Related {
         uri,
         files: &context.label_files,
+        uris,
     });
     let mut placer = related.as_ref().map(Placer::new);
     context

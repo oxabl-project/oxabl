@@ -8,7 +8,6 @@
 //! `cross_file_invalidation.rs` covers what the new ones do.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
@@ -76,7 +75,7 @@ fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnos
 }
 
 fn file_uri(path: &Path) -> Uri {
-    Uri::from_str(&format!("file://{}", path.display())).unwrap()
+    crate::file_uri::file_uri(path)
 }
 
 fn watched_change(client: &Connection, path: &Path) {

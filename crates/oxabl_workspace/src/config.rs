@@ -9,6 +9,7 @@ use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde::{Deserialize, Serialize};
 
 use crate::build_config::BuildConfig;
+use crate::dotnet_config::DotnetConfig;
 use crate::run_config::RunConfig;
 
 /// Top-level configuration deserialized from `oxabl.toml`.
@@ -28,6 +29,10 @@ pub struct WorkspaceConfig {
     /// (`[run]`).
     #[serde(default)]
     pub run: RunConfig,
+
+    /// Where the catalog of .NET types comes from (`[dotnet]`).
+    #[serde(default)]
+    pub dotnet: DotnetConfig,
 }
 
 /// The `[workspace]` section of `oxabl.toml`.
@@ -726,6 +731,7 @@ impl WorkspaceConfig {
             },
             build: BuildConfig::default(),
             run: RunConfig::default(),
+            dotnet: DotnetConfig::default(),
         }
     }
 
@@ -765,6 +771,57 @@ impl WorkspaceConfig {
 mod tests {
     use super::*;
     use oxabl_common::LintRuleRef;
+
+    #[test]
+    fn dotnet_table_is_optional_and_absent_means_nothing_is_configured() {
+        let config = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        assert_eq!(config.dotnet, DotnetConfig::default());
+        assert_eq!(config.dotnet.catalog, None);
+        assert_eq!(config.dotnet.assemblies, None);
+        assert!(config.dotnet.assembly_dirs.is_empty());
+        assert_eq!(WorkspaceConfig::defaults().dotnet, DotnetConfig::default());
+    }
+
+    #[test]
+    fn dotnet_table_reads_its_three_keys() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[dotnet]
+catalog = ".oxabl/dotnet-catalog.json"
+assemblies = "assemblies.xml"
+assembly_dirs = ["lib/assemblies", "/opt/vendor"]
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        assert_eq!(
+            config.dotnet.catalog,
+            Some(PathBuf::from(".oxabl/dotnet-catalog.json"))
+        );
+        assert_eq!(
+            config.dotnet.assemblies,
+            Some(PathBuf::from("assemblies.xml"))
+        );
+        assert_eq!(
+            config.dotnet.assembly_dirs,
+            [
+                PathBuf::from("lib/assemblies"),
+                PathBuf::from("/opt/vendor")
+            ]
+        );
+    }
+
+    #[test]
+    fn dotnet_table_refuses_an_unknown_key_and_leaves_other_sections_alone() {
+        let misspelled = "[workspace]\nname = \"p\"\n[dotnet]\ncatalogue = \"x\"\n";
+        let error = WorkspaceConfig::from_toml(misspelled).unwrap_err();
+        assert!(error.contains("catalogue"), "{error}");
+        let without = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n[build]\n").unwrap();
+        let with_empty =
+            WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n[build]\n[dotnet]\n").unwrap();
+        assert_eq!(without.dotnet, with_empty.dotnet);
+        assert_eq!(without.workspace.name, with_empty.workspace.name);
+    }
 
     #[test]
     fn parse_minimal_config() {

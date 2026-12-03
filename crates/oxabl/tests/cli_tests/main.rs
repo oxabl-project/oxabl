@@ -10,6 +10,8 @@ mod project;
 #[cfg(unix)]
 #[path = "../lsp/session.rs"]
 mod session;
+// Only `class_members_cli` reads it, and that module is for Unix.
+#[cfg(unix)]
 #[path = "../class_members_ws/mod.rs"]
 mod ws;
 
@@ -38,6 +40,7 @@ mod debug_sessions_cli;
 mod debug_variables_cli;
 #[cfg(unix)]
 mod deep_nesting;
+mod dotnet_catalog_cli;
 mod encrypted_source_cli;
 mod exit_codes;
 mod explain_cli;
@@ -78,6 +81,9 @@ mod quick_fix_unused_cli;
 mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
 mod related_cli;
+// The scripts need a POSIX shell.
+#[cfg(unix)]
+mod release_vsix_script;
 mod rename_cli;
 mod schema_cache;
 mod schema_named_twice_cli;

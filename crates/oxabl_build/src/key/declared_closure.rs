@@ -29,7 +29,7 @@ enum Place<'a> {
 fn place(entry: &str) -> Place<'_> {
     match entry {
         "$OUT" => Place::Output,
-        _ if entry.starts_with(['$', '/']) => Place::Elsewhere,
+        _ if crate::paths::windows::is_library_or_absolute(entry) => Place::Elsewhere,
         _ => Place::Directory(entry),
     }
 }
@@ -74,7 +74,7 @@ fn references(text: &[u8]) -> Result<Vec<String>, String> {
 /// The workspace file that the include name `name` reaches first on `propath`
 /// (root-relative), or why oxabl cannot say.
 fn resolve(paths: &PathMap, propath: &[String], name: &str) -> Result<String, String> {
-    if name.starts_with('/') || name.split('/').any(|part| part == "..") {
+    if crate::paths::windows::is_absolute(name) || name.split('/').any(|part| part == "..") {
         return Err(format!("the include name {name} can leave the workspace"));
     }
     for entry in propath {

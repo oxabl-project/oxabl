@@ -129,7 +129,7 @@ async function session(ctx, name, { config, settings = {}, launchOptions = {}, o
   installVsix(ctx.exe, profile, ctx.vsix);
   const requests = path.join(profile.root, "lm-requests");
   fs.mkdirSync(requests, { recursive: true });
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, OXABL_E2E_REQUESTS: requests },

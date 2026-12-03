@@ -3,14 +3,13 @@
 //! (here, turning `unused-variable` off), and a *malformed* file reaches the
 //! client's log instead of being swallowed.
 
-use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, GeneralClientCapabilities, InitializeParams,
-    NumberOrString, PositionEncodingKind, PublishDiagnosticsParams, TextDocumentItem, Uri,
+    NumberOrString, PositionEncodingKind, PublishDiagnosticsParams, TextDocumentItem,
 };
 use tempfile::TempDir;
 
@@ -92,7 +91,7 @@ fn malformed_oxabl_toml_is_logged_once_to_the_client() {
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, Duration::from_millis(50)));
     handshake(&client);
 
-    let uri = Uri::from_str(&format!("file://{}", file.display())).unwrap();
+    let uri = crate::file_uri::file_uri(&file);
     client
         .sender
         .send(Message::Notification(Notification {
@@ -137,7 +136,7 @@ fn a_valid_config_logs_nothing() {
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, Duration::from_millis(50)));
     handshake(&client);
 
-    let uri = Uri::from_str(&format!("file://{}", file.display())).unwrap();
+    let uri = crate::file_uri::file_uri(&file);
     client
         .sender
         .send(Message::Notification(Notification {
@@ -200,7 +199,7 @@ fn lint_table_turns_off_unused_variable() {
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, Duration::from_millis(50)));
     handshake(&client);
 
-    let uri = Uri::from_str(&format!("file://{}", file.display())).unwrap();
+    let uri = crate::file_uri::file_uri(&file);
     client
         .sender
         .send(Message::Notification(Notification {

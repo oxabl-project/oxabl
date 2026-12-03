@@ -8,6 +8,7 @@ import { DOC_VERSIONS } from "./docsModel";
 import { DocsService } from "./docsService";
 import { DocsStub } from "./docsStub";
 import { ProversionCache } from "./docsConfig";
+import { native } from "./testPaths";
 import { describeFromCache, descriptionOf, docPageOf, escapeMarkdown, versionForHover, withDescription } from "./docsHover";
 
 const HOVER =
@@ -144,29 +145,29 @@ describe("the hover with the cache of the documentation view", () => {
 
 describe("the version of a hover", () => {
   const files: Record<string, string> = {
-    "/work/a/oxabl.toml": '[workspace.preprocessor]\nproversion = "12.8"\n',
-    "/work/b/oxabl.toml": '[workspace.preprocessor]\nproversion = "12.2"\n',
+    [native("/work/a/oxabl.toml")]: '[workspace.preprocessor]\nproversion = "12.8"\n',
+    [native("/work/b/oxabl.toml")]: '[workspace.preprocessor]\nproversion = "12.2"\n',
   };
   const proversions = () => new ProversionCache(async (file) => files[file]);
   const base = { override: undefined, setting: "auto" };
 
   it("is the version of the project of the hovered document, not of the active editor", async () => {
     const cache = proversions();
-    const hovered = (docDir: string) => versionForHover({ ...base, docDir, fallbackDir: "/work/a/src", proversions: cache });
-    expect((await hovered("/work/b/src")).id).toBe("12.2");
-    expect((await hovered("/work/a/src")).id).toBe("12.8");
+    const hovered = (docDir: string) => versionForHover({ ...base, docDir, fallbackDir: native("/work/a/src"), proversions: cache });
+    expect((await hovered(native("/work/b/src"))).id).toBe("12.2");
+    expect((await hovered(native("/work/a/src"))).id).toBe("12.8");
   });
 
   it("falls back to the active editor for a document with no directory", async () => {
-    const version = await versionForHover({ ...base, docDir: undefined, fallbackDir: "/work/b/src", proversions: proversions() });
+    const version = await versionForHover({ ...base, docDir: undefined, fallbackDir: native("/work/b/src"), proversions: proversions() });
     expect(version.id).toBe("12.2");
   });
 
   it("is the person's choice over the project, and the setting over auto", async () => {
     const cache = proversions();
     const choice = DOC_VERSIONS[2];
-    expect((await versionForHover({ ...base, override: choice, docDir: "/work/b/src", fallbackDir: undefined, proversions: cache })).id).toBe("13");
-    expect((await versionForHover({ override: undefined, setting: "13", docDir: "/work/b/src", fallbackDir: undefined, proversions: cache })).id).toBe("13");
+    expect((await versionForHover({ ...base, override: choice, docDir: native("/work/b/src"), fallbackDir: undefined, proversions: cache })).id).toBe("13");
+    expect((await versionForHover({ override: undefined, setting: "13", docDir: native("/work/b/src"), fallbackDir: undefined, proversions: cache })).id).toBe("13");
   });
 
   it("reads no file for a second hover in the same directory", async () => {
@@ -175,7 +176,7 @@ describe("the version of a hover", () => {
       reads++;
       return files[file];
     });
-    const hover = () => versionForHover({ ...base, docDir: "/work/a/src", fallbackDir: undefined, proversions: cache });
+    const hover = () => versionForHover({ ...base, docDir: native("/work/a/src"), fallbackDir: undefined, proversions: cache });
     await hover();
     const first = reads;
     await hover();

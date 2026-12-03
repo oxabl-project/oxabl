@@ -55,14 +55,14 @@ pub fn walk_units(
             if settings.excludes.excludes(&canonical) {
                 continue;
             }
-            let Ok(metadata) = entry.metadata() else {
+            let Ok(stat) = Stat::of_path(entry.path()) else {
                 continue;
             };
             units.push(Unit {
                 canonical,
                 path: entry.into_path(),
                 probe: Probe::Present {
-                    stat: Stat::of(&metadata),
+                    stat,
                     is_dir: false,
                 },
             });
@@ -77,13 +77,13 @@ pub fn walk_units(
 /// Remove a unit that is the same real file as an earlier one, reached through
 /// a linked directory. Two hard links are two files and stay.
 fn drop_second_spellings(units: &mut Vec<Unit>) {
-    let mut first: HashMap<(u64, u64), (usize, Option<PathBuf>)> = HashMap::new();
+    let mut first: HashMap<(u64, u64, u64), (usize, Option<PathBuf>)> = HashMap::new();
     let mut drop = vec![false; units.len()];
     for (i, unit) in units.iter().enumerate() {
         let Probe::Present { stat, .. } = unit.probe else {
             continue;
         };
-        match first.entry((stat.dev, stat.ino)) {
+        match first.entry((stat.dev, stat.ino_high, stat.ino)) {
             Entry::Vacant(slot) => {
                 slot.insert((i, None));
             }
@@ -102,5 +102,5 @@ fn drop_second_spellings(units: &mut Vec<Unit>) {
 }
 
 fn real_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf())
 }

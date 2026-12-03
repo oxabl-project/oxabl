@@ -211,6 +211,7 @@ fn a_file_that_is_not_what_the_build_verified_is_not_stored() {
     assert!(entries(cache_dir.path()).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symbolic_link_in_the_final_component_and_a_missing_file_are_unreadable() {
     let (cache_dir, source) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -246,6 +247,7 @@ fn a_symbolic_link_in_the_final_component_and_a_missing_file_are_unreadable() {
     assert!(entries(cache_dir.path()).is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_in_a_directory_above_the_file_is_allowed() {
     let (cache_dir, source) = (TempDir::new().unwrap(), TempDir::new().unwrap());

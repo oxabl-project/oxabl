@@ -5,13 +5,15 @@ It covers Progress ABL files (`.p`, `.w`, `.cls`, `.i`, `.v`).
 
 ## Getting started
 
-1. Install the extension (see [Install](#install)). It updates itself.
+1. Install the extension from the Visual Studio Marketplace or Open VSX (see
+   [Install](#install)). The store updates it.
 2. Open the folder that holds your `oxabl.toml`: the root of the ABL sources.
    Without one, you get highlighting only. The
    [build wrapper guide](https://github.com/oxabl-project/oxabl/blob/master/docs/build-wrapper.md)
    explains the settings.
-3. Click **Install** when the extension offers the oxabl CLI. It updates
-   itself too.
+3. Click **Install** when the extension offers the oxabl CLI (only the
+   universal package and a machine with no binary need it). The extension
+   updates the CLI it installed.
 4. Trust the folder. A build runs the worker command of `oxabl.toml`, so
    nothing builds in a folder you did not trust.
 5. Wait for the first build. With an empty cache it compiles every unit, which
@@ -23,19 +25,31 @@ It covers Progress ABL files (`.p`, `.w`, `.cls`, `.i`, `.v`).
 
 ## Install
 
-The extension is not on the Marketplace. Install it from a GitHub release:
+Install **oxabl — ABL tooling** (`oxabl-project.oxabl`) from the Extensions
+view. VS Code installs it from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=oxabl-project.oxabl).
+VSCodium, Cursor and other editors that use
+[Open VSX](https://open-vsx.org/extension/oxabl-project/oxabl) install the same
+extension from there. The store picks the package of your platform, which
+carries the `oxabl` CLI, and updates the extension.
 
-1. Open the newest release whose tag starts with `oxabl_vscode-v` on the
-   [releases page](https://github.com/oxabl-project/oxabl/releases).
-2. Download `oxabl-vscode-<version>.vsix`.
-3. Run `code --install-extension oxabl-vscode-<version>.vsix`. Or open the
-   Extensions view, choose `…` and **Install from VSIX…**.
+In a WSL window, the extension runs in WSL, so install it there: the
+Extensions view offers **Install in WSL**. See [Windows and WSL](#windows-and-wsl).
 
-In a WSL window, the extension runs in WSL, so install it there: run the
-`code` command in the WSL terminal, or use **Install from VSIX…** while the
-WSL window is open. See [Windows and WSL](#windows-and-wsl).
+Each release on the
+[releases page](https://github.com/oxabl-project/oxabl/releases) (tags
+`oxabl_vscode-v<version>`) also has the VSIX files, for a machine with no
+access to a store:
 
-After this, the extension updates itself.
+- Linux x86_64: `oxabl-vscode-<version>-linux-x64.vsix`
+- Alpine Linux x86_64 (for example an Alpine container): `oxabl-vscode-<version>-alpine-x64.vsix`
+- Windows x86_64: `oxabl-vscode-<version>-win32-x64.vsix`
+- Any other platform: `oxabl-vscode-<version>-universal.vsix`. It has no
+  binary; see [Install the oxabl CLI](#install-the-oxabl-cli).
+
+Run `code --install-extension <file>`, or open the Extensions view, choose `…`
+and **Install from VSIX…**. **An extension that you install from a VSIX never
+updates.** Install the next VSIX yourself, or install from a store.
 
 The extension needs VS Code 1.95 or newer.
 
@@ -472,9 +486,18 @@ Without an `oxabl.toml`, the language server does not format and does not
 report diagnostics, and it shows no message about it. Add an `oxabl.toml` to
 turn them on.
 
-The extension does not bundle the `oxabl` binary. It looks for it in this
-order: the `oxabl.server.path` setting, `~/.local/bin/oxabl` (the directory in
-`OXABL_INSTALL_DIR` when that is set), then your `PATH`. To get the binary, see
+It looks for the `oxabl` binary in this order: the `oxabl.server.path` setting,
+then the CLI that the extension installed (the install record names it), when
+its version is the same as the bundled binary or newer, then the binary bundled
+in a platform-specific VSIX (`server/oxabl` in the extension folder,
+`server/oxabl.exe` on Windows), then `~/.local/bin/oxabl` (on Windows
+`%LOCALAPPDATA%\oxabl\bin\oxabl.exe`; the directory in `OXABL_INSTALL_DIR`
+when that is set), then your `PATH`. The last two apply only when the bundled
+binary cannot run. The bundled binary is a minimum: the editor never runs an
+older oxabl than the one in its extension, unless you set `oxabl.server.path`.
+The universal VSIX has no bundled binary and starts at `~/.local/bin/oxabl`.
+The `oxabl` output channel names the binary that the editor runs, its version
+and the reason. To get the binary, see
 [Install the oxabl CLI](#install-the-oxabl-cli). The `oxabl` output channel
 (**Output** panel) says when the binary was not found. Install the binary later,
 then run **oxabl: Restart Server**.
@@ -503,9 +526,11 @@ outline, breadcrumbs and Go to Symbol in ABL files." The buttons are
 **Install**, **Not Now** and **Don't Ask Again**. The prompt shows with or
 without an `oxabl.toml`.
 
-**Install** downloads the newest release from GitHub, checks its SHA-256, runs
-`oxabl --version` on the downloaded file, and only then replaces
-`~/.local/bin/oxabl` (the directory in `OXABL_INSTALL_DIR`, when set). It writes
+**Install** downloads the newest release from GitHub (on Windows the zip
+`oxabl-x86_64-pc-windows-msvc.zip`, from which it takes `oxabl.exe`), checks its
+SHA-256, runs `oxabl --version` on the downloaded file, and only then replaces
+`~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`; the
+directory in `OXABL_INSTALL_DIR`, when set). It writes
 `~/.local/share/oxabl/install.json`, which tells `oxabl self-update` that this
 binary is its own. Then it starts the language server, and in a project the
 build. Any
@@ -517,7 +542,30 @@ never changes a binary that it did not install. A binary that is too old for
 the build (it has no `oxabl build --yield`) is updated the same way when it is
 managed. Otherwise one message says that it needs a newer oxabl.
 
-Only Linux x86_64 binaries are released.
+A platform-specific VSIX already carries a binary for the editor, so it needs
+no install for the language server. The command still installs the CLI for
+your terminal and for agents, and keeps it up to date. When that CLI is not
+older than the bundled binary, the editor runs it, so the editor, the terminal
+and agents run one version. If a file that the installer did not write is at
+the install path, the command does not replace it.
+
+With a bundled binary the extension shows these notices. Each shows once for
+each extensions folder and has **Don't Show Again**:
+
+- Your CLI is older than the bundled binary, and `oxabl.updates` is `notify`
+  or `off`. The editor runs the bundled binary. **Update** updates the CLI.
+- An `oxabl` that the installer did not write (for example from
+  `cargo install`, or on `PATH`) has another version than the bundled binary.
+  The editor does not run it. **Use <path> in the Editor** opens the
+  `oxabl.server.path` setting; the extension never writes this setting itself.
+  Two oxabl versions that work on one folder stop each other's daemon, so run
+  one version.
+- You declined the install earlier. The extension now carries the CLI, and
+  language features are on. `oxabl.enable` and `oxabl.build.enable` turn them
+  off.
+
+Released binaries: Linux x86_64 (a static binary, also for Alpine) and Windows
+x86_64. A platform-specific VSIX carries one of them.
 
 ## Documentation view
 
@@ -563,18 +611,19 @@ A `path` is absolute or relative to the workspace folder. When a tool reads the 
 
 ## Windows and WSL
 
-The language server needs Unix sockets, so it does not run on Windows. The
-extension runs where the folder is: in a WSL window, it runs in WSL, so the
-CLI is the Linux binary there. In a local Windows window, no binary can be
-installed. When you open an ABL file there, the extension says "oxabl does
-not run on Windows. Open this file in a window connected to WSL for ABL
-language features." It offers **Reopen Folder in WSL** (with the WSL extension; else
-**Open Docs**) and **Don't Ask Again**, and does not download a Windows
-binary. Highlighting still works in the Windows window. The release has a
-Windows binary of the command line (`scripts/install.ps1`): `oxabl check` and
-`oxabl format` run natively in a terminal, but the extension does not use it
-until the daemon has a named-pipe transport. On macOS and on other CPUs, run
-`cargo install oxabl`.
+oxabl runs natively on Windows x86_64 (`win32-x64`) and on Linux x86_64. In a
+local Windows window the extension installs the Windows binary
+(`oxabl.exe`, in `%LOCALAPPDATA%\oxabl\bin`), or uses the one bundled in the
+`win32-x64` VSIX. The extension runs where the folder is: in a WSL window, it
+runs in WSL, so the CLI is the Linux binary there.
+
+A local Windows window of another architecture (for example `arm64`) has no
+binary. When you open an ABL file there, the extension says "Released oxabl
+binaries exist only for Linux x86_64 and Windows x86_64 (this is win32 arm64).
+Open this file in a window connected to WSL for ABL language features." It
+offers **Reopen Folder in WSL** (with the WSL extension; else **Open Docs**) and
+**Don't Ask Again**. Highlighting still works there. On macOS and on other
+CPUs, run `cargo install oxabl`.
 
 ## Build on open and on save
 
@@ -678,10 +727,13 @@ so the databases must accept that many more connections.
 **oxabl: Run Program** (also the play button in the title bar of a `.p` or `.w`
 file) runs the active program in a new OpenEdge session in a terminal. **oxabl:
 Run Startup Procedure** runs the `startup` of the `[run]` table. **oxabl: Open
-Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** open the
-OpenEdge tools with the same settings. The terminal keeps the output and says
-the exit code, then waits for Enter. `oxabl run` is for Linux, macOS and WSL. The
-graphical client (`gui` mode) and the AppBuilder are not available.
+Data Dictionary**, **Open Procedure Editor**, **Open ProEnv** and **Open
+AppBuilder (Windows)** open the OpenEdge tools with the same settings. The
+terminal keeps the output and says the exit code, then waits for Enter. `oxabl
+run` works in a Linux, macOS, WSL or native Windows window. On Windows the
+terminal is PowerShell, `gui` mode starts `prowin.exe`, the Data Dictionary and
+the Procedure Editor are the graphical tools, and the AppBuilder (`_ab.p`) is
+available. The AppBuilder needs Windows: elsewhere the command says so.
 
 The session uses the settings of the workers: the command of
 `[build.workers]` (its `.pf` connects the databases), its `env`, and a PROPATH
@@ -850,74 +902,52 @@ refused too.
 
 ## Updates
 
-VS Code does not update an extension that you installed from a VSIX. So this
-extension reads GitHub Releases itself. The `oxabl.updates` setting controls
-what it does:
+The Marketplace and Open VSX update an extension that you installed from
+them, as VS Code's `extensions.autoUpdate` setting says. An extension that you
+installed from a VSIX never updates.
 
-| Value | Behaviour |
-| --- | --- |
-| `auto` (default) | Checks, then downloads, verifies and installs a newer version. A message asks you to reload the window. |
-| `notify` | Checks, then asks before it installs. You can update, read the release notes, or skip that version. |
-| `off` | Never checks by itself. |
-
-When VS Code's `extensions.autoUpdate` setting is `false`, `auto` acts as
-`notify`.
-
-How the check works:
-
-- It asks `api.github.com` at most once a day, while VS Code runs. It checks
-  when the extension starts and again every 6 hours, and the 24-hour limit
-  applies to both. It never delays the editor. A check does nothing when
-  `oxabl.updates` is `off` at that moment.
-- It looks only at releases of the extension (tags `oxabl_vscode-v<major>.<minor>.<patch>`).
-  It ignores drafts and pre-releases.
-- It checks the SHA-256 of the VSIX against the checksum file of the release.
-  On a mismatch it installs nothing.
-- Each download goes to its own temporary folder, which is removed after the
-  install. Two windows that check at the same time do not share a file.
-- After an install, the extension keeps a note for the current VS Code
-  profile. While the note is valid and the installed folder still exists, it
-  reports the version that waits for a reload and downloads nothing. Another
-  profile does not see the note, so it gets the update too: VS Code adds the
-  version that is already on disk to that profile.
-- Any failure installs nothing. An automatic check stays silent and writes the
-  reason to the **oxabl** output channel.
-- It never installs a version older than the one that runs.
-- It talks to GitHub with Node's `http` and `https` modules, which VS Code's
-  proxy support covers.
-
-To check by hand, run **oxabl: Check for Updates** from the Command Palette.
-It always checks, in every mode, and tells you the result. A manual check also
-offers a version that you skipped, and it says so when it cannot find a
-complete release (no extension release, or the newest one is not finished
-yet). It says "up to date" only when the newest release is not newer than the
-version that runs. When the newest version is already in the extensions folder,
-it asks you to reload the window.
+Version 0.16.0 and older updated itself from GitHub Releases. Those versions
+find no update in a newer release, so they stay where they are: install the
+extension from a store once, and the store updates it from then on.
 
 ### The CLI
 
-The same check also updates the `oxabl` binary, but only one that the
-installer or this extension installed (the install record names it). It asks
-the binary (`oxabl self-update --check --json`) whether a newer release
-exists. With `auto` it runs `oxabl self-update`, shows "oxabl CLI updated to
-vX.Y.Z" in the status bar and restarts the language server on the new binary.
-With `notify` it asks first, with the same three buttons. A manual check also
-says when the CLI is up to date. A binary from somewhere else (`cargo install`,
-a path in `oxabl.server.path` that the installer did not write) is never
-touched; the output channel says so. `OXABL_NO_SELF_UPDATE` stops the
-automatic CLI check too. Outside VS Code, a managed binary still checks by
-itself once a day when you run it.
+The extension updates the `oxabl` binary, but only one that the installer or
+this extension installed (the install record names it). It asks the binary
+(`oxabl self-update --check --json`) whether a newer release exists. The
+`oxabl.updates` setting controls what it does:
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | Runs `oxabl self-update`, shows "oxabl CLI updated to vX.Y.Z" in the status bar and restarts the language server on the new binary. |
+| `notify` | Asks first. You can update, read the release notes, or skip that version. |
+| `off` | Never checks by itself. |
+
+When VS Code's `extensions.autoUpdate` setting is `false`, `auto` acts as
+`notify`. The check runs when the extension starts and again every 6 hours, at
+most once a day, and it never delays the editor. A check that fails installs
+nothing, stays silent and writes the reason to the **oxabl** output channel.
+**oxabl: Install or Update the CLI** updates the managed binary at once, in
+every mode.
+
+A binary from somewhere else (`cargo install`, a path in `oxabl.server.path`
+that the installer did not write) is never touched; the output channel says
+so. The binary bundled in a platform-specific VSIX is never updated on its
+own: it updates with the extension. The check still updates a managed CLI
+beside it, and the editor runs that CLI when it is not older than the bundled
+binary. `OXABL_NO_SELF_UPDATE` stops the automatic CLI check too. Outside VS
+Code, a managed binary still checks by itself once a day when you run it.
 
 ## Settings
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `oxabl.enable` | `true` | Enable the language server. A change applies at once. |
-| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means `~/.local/bin/oxabl`, then `PATH`. |
+| `oxabl.server.path` | `""` | Absolute path to `oxabl`. Empty means: the CLI that the extension installed, when it is not older than the bundled binary; the binary bundled in the extension; then `~/.local/bin/oxabl` (on Windows `%LOCALAPPDATA%\oxabl\bin\oxabl.exe`), then `PATH`. |
 | `oxabl.build.enable` | `true` | Build when the folder opens and when files change. The commands work in either case. A change applies at once. |
 | `oxabl.build.debounce` | `500` | Milliseconds of quiet before a build starts. |
 | `oxabl.build.args` | `[]` | Arguments added to `oxabl build`, for example `["--config-overlay", "/path/overlay.toml"]`. They also go to the call that reads the build setup. |
-| `oxabl.updates` | `auto` | `auto`, `notify` or `off`. See [Updates](#updates). |
+| `oxabl.updates` | `auto` | `auto`, `notify` or `off`: how the extension updates a managed oxabl CLI. See [The CLI](#the-cli). |
 | `oxabl.trace.server` | `off` | Trace the JSON-RPC traffic with the server, for debugging. |
 | `oxabl.semanticTokens.enable` | `true` | Colour names by what they are, from the language server. The grammar colours everything else. A change applies at once. |
 | `oxabl.referenceLenses.enable` | `false` | Show the number of references above each declaration. Each lens runs a search when it comes into view. A change applies at once. |
@@ -958,3 +988,15 @@ bash clients/vscode/scripts/build-vsix.sh --install
 
 This script regenerates the `oxabl.toml` schema, bundles the extension with
 esbuild, packages a `.vsix` with `vsce`, and installs it into VS Code.
+
+To package a VSIX that carries a binary, name its target and the binary (and
+the checksum file, which the script checks before it packages):
+
+```bash
+bash clients/vscode/scripts/package-vsix.sh dist \
+  --target linux-x64 --binary path/to/oxabl --sha256 path/to/oxabl.sha256
+```
+
+The result is `dist/oxabl-vscode-<version>-linux-x64.vsix`. `--target win32-x64`
+takes `oxabl.exe` or the release zip. With no option the script writes the
+universal VSIX, `dist/oxabl-vscode-<version>-universal.vsix`.

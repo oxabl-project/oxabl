@@ -197,8 +197,8 @@ fn an_include_under_the_dlc_directory_is_found_through_the_dlc_key() {
     )
     .unwrap();
     let workspace = Workspace::with_sources(&format!(
-        "include_paths = [\"$DLC/src\", \"src\"]\ndlc = \"{}\"",
-        dlc.path().display()
+        "include_paths = [\"$DLC/src\", \"src\"]\ndlc = {:?}",
+        dlc.path()
     ));
     workspace.write("src/uses.p", "{vendor.i}\n");
     workspace

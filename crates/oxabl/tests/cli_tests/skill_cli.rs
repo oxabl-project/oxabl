@@ -2,6 +2,7 @@
 //! install runs with its own `HOME` and `XDG_DATA_HOME`.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -291,6 +292,7 @@ fn a_file_the_skill_does_not_have_is_stale_and_goes_with_the_next_install() {
     assert_installed(&env);
 }
 
+#[cfg(unix)]
 /// Puts something foreign at `link` (the entry is made by `make`) and checks
 /// that an install refuses it, exit 2, with nothing written anywhere.
 fn refused(name: &str, make: impl Fn(&Env, &Path)) {
@@ -318,6 +320,7 @@ fn refused(name: &str, make: impl Fn(&Env, &Path)) {
     assert!(text(&check.stdout).contains("foreign"), "{name}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_foreign_directory_file_or_symlink_is_refused_and_nothing_is_written() {
     refused("a directory without SKILL.md", |_, link| {
@@ -351,6 +354,7 @@ fn a_foreign_directory_file_or_symlink_is_refused_and_nothing_is_written() {
     });
 }
 
+#[cfg(unix)]
 #[test]
 fn check_fails_for_a_link_that_points_elsewhere_while_the_store_is_current() {
     let env = Env::new();
@@ -397,6 +401,7 @@ fn a_foreign_store_is_refused_too() {
     assert!(!env.claude().exists() && !env.agents().exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn force_moves_the_foreign_entry_out_of_the_skills_folders_and_links() {
     let env = Env::new();
@@ -476,6 +481,7 @@ fn force_moves_a_foreign_store_out_too() {
     assert_eq!(names(env.store().parent().unwrap()), ["oxabl"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_move_that_fails_exits_two_names_the_entry_and_writes_nothing_else() {
     let env = Env::new();
@@ -625,6 +631,7 @@ fn dir_and_user_are_gone() {
     assert!(env.everything().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_store_write_keeps_the_old_store_whole() {
     let env = Env::new();
@@ -657,6 +664,7 @@ fn a_failed_store_write_keeps_the_old_store_whole() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unwritable_link_directory_fails_with_two_before_the_store_is_written() {
     let env = Env::new();
@@ -743,6 +751,7 @@ fn refresh_and_install_replace_a_stale_copy_whole() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_relative_symlink_to_the_store_counts_as_linked() {
     let env = Env::new();
@@ -757,6 +766,7 @@ fn a_relative_symlink_to_the_store_counts_as_linked() {
     assert_eq!(code(&check), 0, "{}", text(&check.stdout));
 }
 
+#[cfg(unix)]
 /// `target` relative to the directory `from`; both absolute and without `..`.
 fn pathdiff(target: &Path, from: &Path) -> PathBuf {
     let target: Vec<_> = target.components().collect();

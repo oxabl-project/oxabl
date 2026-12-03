@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use oxabl_common::VirtualSpan;
+use oxabl_dotnet::{DotnetMemberKind, DotnetTypeId};
 use oxabl_lexer::Kind;
 use oxabl_semantic::{
     BuiltinClass, BuiltinMember, BuiltinMemberKind, ClassKind, NamespaceId, PrimitiveTy,
@@ -48,6 +49,9 @@ enum Special {
         class: &'static BuiltinClass,
         statics: bool,
     },
+    /// A value of a type of the catalog of .NET types (`statics: false`), or
+    /// its type name.
+    Dotnet { id: DotnetTypeId, statics: bool },
 }
 
 /// The attributes and methods whose value is a handle of a known type, for
@@ -303,20 +307,37 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
                 statics: false,
             });
         }
+        if let Some(id) = self.symbols().dotnet_type(sym) {
+            return Some(Special::Dotnet { id, statics: false });
+        }
         match symbol.data_type {
             Some(ResolvedType::Primitive(PrimitiveTy::Handle)) => Some(self.inferred(sym, 0)),
             _ => None,
         }
     }
 
-    /// A built-in type name as a receiver of static members.
+    /// A built-in type name, or a name of the catalog of .NET types, as a
+    /// receiver of static members.
     fn builtin_type_name(&self, raw: &str) -> Option<Special> {
         let imports = self.symbols().imports().cloned().unwrap_or_default();
-        let class = builtin_class_named(&imports, raw)?;
-        Some(Special::Builtin {
-            class,
-            statics: true,
-        })
+        if let Some(class) = builtin_class_named(&imports, raw) {
+            return Some(Special::Builtin {
+                class,
+                statics: true,
+            });
+        }
+        let catalog = self.engine.request.config.dotnet.as_ref()?.catalog();
+        let id = imports.dotnet_type(catalog, raw)?;
+        Some(Special::Dotnet { id, statics: true })
+    }
+
+    /// `recv:member` where `recv` is a value or a type name of the catalog: a
+    /// value of the type the member gives, when the catalog holds it.
+    fn dotnet_link(&self, id: DotnetTypeId, member: usize) -> Option<Special> {
+        let catalog = self.engine.request.config.dotnet.as_ref()?.catalog();
+        let found = catalog.find_members(id, self.text(member));
+        let id = found.result_type(catalog)?;
+        Some(Special::Dotnet { id, statics: false })
     }
 
     /// `recv:member(...)` as a receiver.
@@ -354,6 +375,7 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
         let owner = match self.receiver(recv, depth + 1)? {
             Special::Handle(handle) => members_type(handle),
             Special::AnyHandle => None,
+            Special::Dotnet { id, .. } => return self.dotnet_link(id, member),
             Special::Builtin { .. } => return None,
         };
         let name = self.text(member).to_ascii_uppercase();
@@ -581,7 +603,9 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
                 }
                 match self.inferred(other, depth + 1) {
                     Special::Handle(handle) => Stored::Type(handle),
-                    Special::AnyHandle | Special::Builtin { .. } => Stored::Unknown,
+                    Special::AnyHandle | Special::Builtin { .. } | Special::Dotnet { .. } => {
+                        Stored::Unknown
+                    }
                 }
             }
             _ => system_handle(e.text(at), token.kind).map_or(Stored::Unknown, Stored::Type),
@@ -684,7 +708,62 @@ impl Engine<'_, '_, '_, '_> {
                 let (items, complete) = self.builtin_items(class, statics);
                 Some((items, incomplete || !complete))
             }
+            Special::Dotnet { id, statics } => {
+                let (items, complete) = self.dotnet_items(id, statics)?;
+                Some((items, incomplete || !complete))
+            }
         }
+    }
+
+    /// The members of the type `id` of the catalog of .NET types that a value
+    /// reaches (`statics` false) or that its type name reaches (`statics` true),
+    /// one item for each name and kind, nearest type first, and whether the
+    /// catalog holds every base type and interface of the type.
+    fn dotnet_items(&self, id: DotnetTypeId, statics: bool) -> Option<(Vec<Candidate>, bool)> {
+        let catalog = self.request.config.dotnet.as_ref()?.catalog();
+        let hierarchy = catalog.hierarchy_of(id);
+        let reached: Vec<_> = hierarchy
+            .members
+            .iter()
+            .filter(|found| {
+                found.member.kind != DotnetMemberKind::Constructor
+                    && found.member.is_static == statics
+            })
+            .collect();
+        let mut seen: std::collections::HashSet<(ItemKind, String)> = Default::default();
+        let mut items = Vec::new();
+        for found in &reached {
+            let kind = match found.member.kind {
+                DotnetMemberKind::Method => ItemKind::Method,
+                DotnetMemberKind::Property => ItemKind::Property,
+                DotnetMemberKind::Field => ItemKind::Field,
+                DotnetMemberKind::Event => ItemKind::Event,
+                DotnetMemberKind::EnumValue => ItemKind::EnumMember,
+                DotnetMemberKind::Constructor => continue,
+            };
+            let name = &found.member.name;
+            if !seen.insert((kind, name.to_ascii_lowercase())) {
+                continue;
+            }
+            let overloads = reached
+                .iter()
+                .filter(|other| {
+                    other.member.kind == found.member.kind
+                        && other.member.name.eq_ignore_ascii_case(name)
+                })
+                .count();
+            items.push(Candidate {
+                insert: name.clone(),
+                label: name.clone(),
+                kind,
+                detail: Some(crate::dotnet::member_detail(found.member, overloads)),
+                snippet: false,
+                data: ItemData::None,
+                fit: fit::OTHER,
+                nearness: nearness::SCOPE,
+            });
+        }
+        Some((items, hierarchy.complete))
     }
 
     /// The attributes and methods of the handle type `owner`.

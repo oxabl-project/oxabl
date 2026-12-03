@@ -23,7 +23,7 @@ fn expand(files: &[(&str, &str)]) -> (String, Value) {
         std::fs::write(dir.path().join(name), text).unwrap();
     }
     let mut session = Session::start(dir.path());
-    let main = std::fs::canonicalize(dir.path().join("main.p")).unwrap();
+    let main = oxabl_common::canonical_path(dir.path().join("main.p")).unwrap();
     let answer = answer_for(&mut session, &main);
     let text = answer["text"].as_str().unwrap();
     let lines: Vec<&str> = text.lines().collect();

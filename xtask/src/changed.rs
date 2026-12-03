@@ -24,7 +24,14 @@ const CLIENT_READS_RUST: [&str; 1] = ["crates/oxabl_dap/src/args.rs"];
 const CLIENT_ABL_EXTENSIONS: [&str; 6] = ["p", "w", "cls", "i", "v", "abl"];
 
 /// The jobs that a local run leaves to CI.
-pub const HEAVY_JOBS: [&str; 3] = ["musl-binary", "windows-binary", "vscode-e2e"];
+pub const HEAVY_JOBS: [&str; 6] = [
+    "musl-binary",
+    "windows-binary",
+    "windows-lsp",
+    "windows-build",
+    "vscode-e2e",
+    "vscode-e2e-windows",
+];
 
 const UMBRELLA: &str = "oxabl";
 const TESTS_DIRECTORY: &str = "crates/oxabl/tests";
@@ -41,7 +48,9 @@ const NODE_JOBS: [(&str, &str); 3] = [
 
 /// Crates with code that differs by platform, or that the Windows binary needs a `cfg` for:
 /// a change builds the Windows binary. The umbrella crate selects it through the release area.
-const WINDOWS_CRATES: [&str; 11] = [
+const WINDOWS_CRATES: [&str; 13] = [
+    "oxabl_sys",
+    "oxabl_dotnet",
     "oxabl_common",
     "oxabl_build",
     "oxabl_build_remote",
@@ -57,7 +66,32 @@ const WINDOWS_CRATES: [&str; 11] = [
 
 /// Tests of other areas that the Windows job also runs: a file has one area, so
 /// the selection names them here.
-const WINDOWS_TESTS: [&str; 1] = ["check_cli"];
+const WINDOWS_TESTS: [&str; 2] = ["check_cli", "check_parity_cli"];
+
+/// Crates whose code the `windows-lsp` job tests: the daemon and the language server with the
+/// system layer and the paths under them. A change builds the job and runs its tests.
+const WINDOWS_LSP_CRATES: [&str; 6] = [
+    "oxabl_sys",
+    "oxabl_common",
+    "oxabl_daemon",
+    "oxabl_daemon_protocol",
+    "oxabl_lsp",
+    "oxabl_pipeline",
+];
+
+/// Crates whose code the `windows-build` job tests: the build tool, the debug adapter and the
+/// fake AVM that stands in for the runtime.
+const WINDOWS_BUILD_CRATES: [&str; 6] = [
+    "oxabl_sys",
+    "oxabl_common",
+    "oxabl_build",
+    "oxabl_dap",
+    "oxabl_debug",
+    "oxabl_fake_avm",
+];
+
+/// The consolidated test target of the command line tests.
+pub const CLI_TARGET: &str = "cli_tests";
 
 /// Crates that derive the schema of `oxabl.toml`, and the crates that feed its rule list.
 const SCHEMA_CRATES: [&str; 5] = [
@@ -129,6 +163,7 @@ pub const AREAS: [Area; 4] = [
             "include_path_config",
             "vscode_snippets",
             "vscode_lm_tools",
+            "release_vsix_script",
         ],
         jobs: &[],
     },
@@ -547,6 +582,12 @@ fn load_target_modules(
 }
 
 impl UmbrellaTests {
+    /// A module of `cli_tests` that the `windows-build` job runs: the debug adapter on the fake
+    /// AVM (`debug_*`). The job and the selection both use this rule, so they cannot drift.
+    pub fn is_windows_debug_module(&self, name: &str) -> bool {
+        name.starts_with("debug_") && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
+    }
+
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
         let directory = root.join(TESTS_DIRECTORY);
         let listing = std::fs::read_dir(&directory)
@@ -695,6 +736,12 @@ impl Accumulator {
         if WINDOWS_CRATES.contains(&name) {
             self.job("windows-binary");
         }
+        if name == UMBRELLA || WINDOWS_LSP_CRATES.contains(&name) {
+            self.job("windows-lsp");
+        }
+        if name == UMBRELLA || WINDOWS_BUILD_CRATES.contains(&name) {
+            self.job("windows-build");
+        }
         if name == GRAMMAR_CRATE {
             self.job("grammar-drift");
         }
@@ -706,6 +753,9 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
+        if tests.is_windows_debug_module(entry) {
+            self.job("windows-build");
+        }
         let target = tests.modules.get(entry).map_or(entry, String::as_str);
         let homes = homes_of(target);
         if homes.is_empty() {
@@ -714,9 +764,18 @@ impl Accumulator {
         }
         for home in homes {
             match home {
-                Home::Shared => self.every_area(),
+                Home::Shared => {
+                    self.every_area();
+                    self.job("windows-lsp");
+                    self.job("windows-build");
+                }
                 Home::Area(index) => {
                     self.area_jobs(index);
+                    match AREAS[index].name {
+                        "lsp" => self.job("windows-lsp"),
+                        "build" => self.job("windows-build"),
+                        _ => {}
+                    }
                     if tests.files.contains(target) || !tests.directories.contains(target) {
                         self.umbrella_targets.insert(target.to_owned());
                     } else {
@@ -731,9 +790,20 @@ impl Accumulator {
     /// A path of the umbrella crate: its tests by file, anything else as a whole.
     fn umbrella_path(&mut self, workspace: &Workspace, tests: &UmbrellaTests, rest: &str) {
         if let Some(entry) = rest.strip_prefix("tests/") {
-            let first = entry.split('/').next().unwrap_or(entry);
+            let mut parts = entry.split('/');
+            let first = parts.next().unwrap_or(entry);
             let stem = first.strip_suffix(".rs").unwrap_or(first);
-            self.umbrella_test(tests, stem);
+            // A module of a consolidated target goes by its own name, so that a job that names
+            // modules (`UmbrellaTests::is_windows_debug_module`) sees it. `umbrella_test` finds its target.
+            let file = parts.next();
+            let module = file
+                .and_then(|file| file.strip_suffix(".rs"))
+                .filter(|module| tests.modules.get(*module).map(String::as_str) == Some(stem));
+            self.umbrella_test(tests, module.unwrap_or(stem));
+            // The `mod` lines of `cli_tests/main.rs` say which `debug_*` modules build on Windows.
+            if stem == CLI_TARGET && file == Some("main.rs") {
+                self.job("windows-build");
+            }
         } else {
             self.krate(workspace, UMBRELLA);
             self.umbrella_all = true;
@@ -769,6 +839,7 @@ impl Accumulator {
     fn vscode_path(&mut self, tests: &UmbrellaTests, rest: &str) {
         self.job("vscode-client");
         self.job("vscode-e2e");
+        self.job("vscode-e2e-windows");
         if rest.starts_with("syntaxes/") || rest.starts_with("snippets/") {
             self.job("grammar-drift");
         }
@@ -777,6 +848,9 @@ impl Accumulator {
         }
         if rest.starts_with("snippets/") || rest == "test/keyword-case.json" {
             self.umbrella_test(tests, "vscode_snippets");
+        }
+        if rest == "scripts/package-vsix.sh" || rest == "scripts/release-vsix.sh" {
+            self.umbrella_test(tests, "release_vsix_script");
         }
         if rest == "package.json" {
             self.umbrella_test(tests, "semantic_tokens_lsp");
@@ -1012,10 +1086,17 @@ mod tests {
     fn a_daemon_change_selects_the_daemon_its_dependents_and_the_lsp_tests() {
         let (_, tests) = setup();
         let selection = select_paths(&["crates/oxabl_daemon/src/lib.rs"]);
-        // The daemon has code of its own for Windows, so the Windows binary builds too.
+        // The daemon has code of its own for Windows, so the Windows jobs run too.
         assert_eq!(
             selected(&selection),
-            sorted(&["check", "clippy", "fmt", "test", "windows-binary"])
+            sorted(&[
+                "check",
+                "clippy",
+                "fmt",
+                "test",
+                "windows-binary",
+                "windows-lsp"
+            ])
         );
         assert_eq!(packages(&selection), ["oxabl_daemon", "oxabl_lsp"]);
         assert_eq!(umbrella_targets(&selection), files_of("lsp", &tests));
@@ -1043,7 +1124,7 @@ mod tests {
         let selection = select_paths(&["clients/vscode/src/extension.ts"]);
         assert_eq!(
             selected(&selection),
-            sorted(&["fmt", "vscode-client", "vscode-e2e"])
+            sorted(&["fmt", "vscode-client", "vscode-e2e", "vscode-e2e-windows"])
         );
         assert_eq!(selection.tests, Tests::Nothing);
     }
@@ -1092,6 +1173,18 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_a_vsix_script_selects_the_test_that_runs_it() {
+        for script in ["package-vsix.sh", "release-vsix.sh"] {
+            let selection = select_paths(&[&format!("clients/vscode/scripts/{script}")]);
+            assert_eq!(
+                umbrella_targets(&selection),
+                BTreeSet::from(["cli_tests".to_owned()]),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
     fn a_manifest_change_selects_the_tests_that_read_the_manifest() {
         let selection = select_paths(&["clients/vscode/package.json"]);
         assert_eq!(
@@ -1124,6 +1217,17 @@ mod tests {
             let selection = select_paths(&[path]);
             assert_eq!(selection.tests, Tests::Full, "{path}");
         }
+    }
+
+    #[test]
+    fn a_file_of_a_test_suite_selects_the_suite_binary() {
+        let selection = select_paths(&["crates/oxabl/tests/lsp_tests/hover_lsp.rs"]);
+        assert_eq!(
+            umbrella_targets(&selection),
+            BTreeSet::from(["lsp_tests".to_owned()])
+        );
+        let selection = select_paths(&["crates/oxabl/tests/lsp/session.rs"]);
+        assert!(umbrella_targets(&selection).contains("lsp_tests"));
     }
 
     #[test]
@@ -1268,6 +1372,115 @@ mod tests {
         ] {
             assert!(
                 !select_paths(&[path]).jobs.contains("windows-binary"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_windows_lsp_job_follows_the_daemon_the_server_and_their_tests() {
+        for path in [
+            "crates/oxabl_sys/src/process.rs",
+            "crates/oxabl_common/src/lock.rs",
+            "crates/oxabl_daemon/src/registry.rs",
+            "crates/oxabl_daemon_protocol/src/lib.rs",
+            "crates/oxabl_lsp/src/uri.rs",
+            "crates/oxabl_pipeline/src/lib.rs",
+            "crates/oxabl/src/mcp.rs",
+            "crates/oxabl/tests/lsp_tests/mcp_stdio.rs",
+            "crates/oxabl/tests/lsp_tests/daemon_cli_smoke.rs",
+            "crates/oxabl/tests/lsp_tests/definition_lsp.rs",
+            "crates/oxabl/tests/lsp/session.rs",
+            "crates/oxabl/tests/common/mod.rs",
+        ] {
+            assert!(select_paths(&[path]).jobs.contains("windows-lsp"), "{path}");
+        }
+        for path in [
+            "crates/oxabl_lexer/src/lib.rs",
+            "crates/oxabl_build/src/lib.rs",
+            "crates/oxabl/tests/build_tests/build_compile_basic.rs",
+            "crates/oxabl/tests/cli_tests/debug_adapter_cli.rs",
+            "scripts/install.sh",
+            "docs/overview.md",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("windows-lsp"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_windows_build_job_follows_the_build_tool_the_adapter_and_their_tests() {
+        for path in [
+            "crates/oxabl_sys/src/job.rs",
+            "crates/oxabl_build/src/lib.rs",
+            "crates/oxabl_dap/src/book.rs",
+            "crates/oxabl_debug/src/lib.rs",
+            "crates/oxabl_fake_avm/src/main.rs",
+            "crates/oxabl/src/build_cmd.rs",
+            "crates/oxabl/tests/build_tests/build_compile_basic.rs",
+            "crates/oxabl/tests/cli_tests/debug_adapter_cli.rs",
+            "crates/oxabl/tests/cli_tests/debug_variables_cli.rs",
+            "crates/oxabl/tests/common/built.rs",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("windows-build"),
+                "{path}"
+            );
+        }
+        for path in [
+            "crates/oxabl_lexer/src/lib.rs",
+            "crates/oxabl_daemon/src/lib.rs",
+            "crates/oxabl/tests/lsp_tests/definition_lsp.rs",
+            "crates/oxabl/tests/cli_tests/format_cli.rs",
+            "docs/overview.md",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("windows-build"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_any_module_that_the_windows_build_job_runs_selects_it() {
+        let (_, tests) = setup();
+        let mut modules = jobs::windows_debug_tests(&tests);
+        modules.extend(jobs::windows_build_tests(&tests));
+        assert!(
+            modules.len() >= 6,
+            "the job runs the six debug modules and the build modules: {modules:?}"
+        );
+        for module in &modules {
+            let target = &tests.modules[module];
+            let path = format!("crates/oxabl/tests/{target}/{module}.rs");
+            assert!(
+                select_paths(&[&path]).jobs.contains("windows-build"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_module_list_of_the_cli_tests_selects_the_windows_build_job() {
+        let selection = select_paths(&["crates/oxabl/tests/cli_tests/main.rs"]);
+        assert!(
+            selection.jobs.contains("windows-build"),
+            "{:?}",
+            selection.jobs
+        );
+    }
+
+    #[test]
+    fn the_system_layer_and_the_dotnet_catalog_build_the_windows_binary() {
+        for path in [
+            "crates/oxabl_sys/src/lib.rs",
+            "crates/oxabl_dotnet/src/lib.rs",
+            "crates/oxabl/tests/check_parity_cli.rs",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("windows-binary"),
                 "{path}"
             );
         }

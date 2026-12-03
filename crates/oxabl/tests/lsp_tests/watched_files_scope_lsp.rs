@@ -47,7 +47,7 @@ struct Folders {
 impl Folders {
     fn new() -> Folders {
         let dir = tempfile::tempdir().unwrap();
-        let parent = dir.path().canonicalize().unwrap();
+        let parent = oxabl_common::canonical_path(dir.path()).unwrap();
         let folders = Folders { _dir: dir, parent };
         folders.write("beta/oxabl.toml", "[workspace]\nname = \"beta\"\n");
         folders.write("beta/x.p", "MESSAGE \"x\".\n");

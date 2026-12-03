@@ -70,7 +70,7 @@ export async function expandedUnit(ctx) {
   });
   for (const [file, text] of Object.entries(FILES)) fs.writeFileSync(path.join(profile.workspace, file), text);
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["nested.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },

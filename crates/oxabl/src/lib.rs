@@ -506,7 +506,7 @@ pub mod workspace {
 /// The ABL build tool: the persisted graph store, the incremental refresh and
 /// the planner behind `oxabl build`.
 ///
-/// Gated on the `cli` feature and a Unix target: it needs SQLite and process
-/// control, which do not build for `wasm32`, and Unix file identities.
-#[cfg(all(feature = "cli", unix))]
+/// Gated on the `cli` feature: it needs SQLite and process control, which do
+/// not build for `wasm32`. It builds for Unix and Windows.
+#[cfg(feature = "cli")]
 pub use oxabl_build as build;

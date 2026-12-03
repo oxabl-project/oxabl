@@ -32,6 +32,7 @@ fn stat_of(row: &BinaryRow) -> Stat {
         mtime_ns: row.mtime_ns,
         ctime_ns: row.ctime_ns,
         ino: row.ino,
+        ino_high: row.ino_high,
         dev: row.dev,
     }
 }
@@ -56,10 +57,9 @@ pub fn executable_hash(
     let Ok(mut file) = open_executable() else {
         return (unique_hash(), None);
     };
-    let Ok(metadata) = file.metadata() else {
+    let Ok(stat) = Stat::of_file(&file) else {
         return (unique_hash(), None);
     };
-    let stat = Stat::of(&metadata);
     if let Some(row) = stored
         && stat_of(row) == stat
         && row.observed_ns - row.mtime_ns >= RACY_NS
@@ -78,6 +78,7 @@ pub fn executable_hash(
         mtime_ns: stat.mtime_ns,
         ctime_ns: stat.ctime_ns,
         ino: stat.ino,
+        ino_high: stat.ino_high,
         dev: stat.dev,
         observed_ns,
         hash,

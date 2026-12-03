@@ -68,7 +68,7 @@ struct Workspace {
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -89,8 +89,12 @@ impl Workspace {
         ])
     }
 
+    /// The path of `name`, written with `/` between its components: each one is
+    /// joined on its own, so the separators are the system's and never mixed
+    /// (`C:\root\lib/util.p` is not the path that the server names).
     fn path(&self, name: &str) -> PathBuf {
-        self.root.join(name)
+        name.split('/')
+            .fold(self.root.clone(), |path, part| path.join(part))
     }
 }
 
@@ -2156,7 +2160,7 @@ fn a_panic_for_one_lens_in_a_file_costs_only_that_lens() {
 /// marker in the name of the root acts.
 fn workspace_named(name: &str, files: &[(String, String)]) -> Workspace {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join(name);
+    let root = oxabl_common::canonical_path(dir.path()).unwrap().join(name);
     let mut all: Vec<(&str, &str)> = vec![("oxabl.toml", CONFIG)];
     all.extend(
         files
@@ -2172,7 +2176,7 @@ fn workspace_named(name: &str, files: &[(String, String)]) -> Workspace {
 }
 
 /// A root whose client has one runner for its lens batches.
-const ONE_RUNNER: &str = "ws-OXABL-TEST-BOUND:lsp.reference-lens-runners@1";
+const ONE_RUNNER: &str = "ws-OXABL-TEST-BOUND=lsp.reference-lens-runners@1";
 
 /// The index in `seen` of the answer to `id`.
 fn answer_at(seen: &[Value], id: u64) -> Option<usize> {

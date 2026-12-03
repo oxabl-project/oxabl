@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use super::kill;
+use super::kill::Group;
 
 #[derive(Default)]
 struct Inner {
     cancelled: AtomicBool,
     at: OnceLock<Instant>,
-    groups: Mutex<Vec<u32>>,
+    groups: Mutex<Vec<Group>>,
 }
 
 impl std::fmt::Debug for Cancel {
@@ -19,7 +19,7 @@ impl std::fmt::Debug for Cancel {
     }
 }
 
-/// A cancel flag plus the process groups of every live worker.
+/// A cancel flag plus the process group (a job on Windows) of every live worker.
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<Inner>);
 
@@ -43,19 +43,23 @@ impl Cancel {
         self.0.cancelled.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn register(&self, pgid: u32) {
-        self.0.groups.lock().unwrap().push(pgid);
+    pub(crate) fn register(&self, group: Group) {
+        self.0.groups.lock().unwrap().push(group);
     }
 
-    pub(crate) fn unregister(&self, pgid: u32) {
-        self.0.groups.lock().unwrap().retain(|group| *group != pgid);
+    pub(crate) fn unregister(&self, pid: u32) {
+        self.0
+            .groups
+            .lock()
+            .unwrap()
+            .retain(|group| group.pid() != pid);
     }
 
     /// Kills every live worker at once, for a second signal.
     pub fn kill_all_now(&self) {
         self.cancel();
         for group in self.0.groups.lock().unwrap().iter() {
-            kill::signal_group(*group, kill::Signal::Kill);
+            group.force();
         }
     }
 }

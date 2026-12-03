@@ -7,10 +7,12 @@ use crate::common::openedge::worker::Session;
 use crate::common::openedge::{is_hex64, probe};
 use crate::{list, setup};
 
-/// Echoes every line of stdin, after a `READY` line, until `QUIT`.
+/// Echoes every line of stdin, after a `READY` line, until `QUIT`. Unix reads
+/// stdin as the file `/dev/stdin`. Windows has no such file: a batch session
+/// there reads stdin as its unnamed input stream, as the worker program does.
 const ECHO: &str = "DEFINE VARIABLE line AS CHARACTER NO-UNDO.
 PUT UNFORMATTED \"READY\" SKIP.
-INPUT FROM VALUE(\"/dev/stdin\").
+IF OPSYS <> \"WIN32\" THEN INPUT FROM VALUE(\"/dev/stdin\").
 REPEAT:
     IMPORT UNFORMATTED line.
     IF line = \"QUIT\" THEN LEAVE.
@@ -121,8 +123,15 @@ fn probe_fields() {
     }
     assert_eq!(text("batch_mode"), "yes");
     assert!(text("proversion").starts_with(&target.proversion));
-    assert!(text("dlc").starts_with('/') && !text("dlc").ends_with('/'));
-    assert!(text("dlc_real").starts_with('/') && !text("dlc_real").ends_with('/'));
+    // An absolute path of the AVM's system, with no separator at its end.
+    let rule = target.rule();
+    for name in ["dlc", "dlc_real"] {
+        assert!(
+            rule.is_absolute(text(name)) && !rule.ends_with_separator(text(name)),
+            "{name}: {}",
+            text(name)
+        );
+    }
     assert!(text("dlc_version").starts_with("OpenEdge Release"));
     assert!(["UNIX", "WIN32"].contains(&text("opsys")));
     assert!(["32", "64"].contains(&text("process_architecture")));
@@ -135,7 +144,11 @@ fn probe_fields() {
     assert_eq!(text("numeric_decimal_point").chars().count(), 1);
     assert_eq!(text("numeric_separator").chars().count(), 1);
     assert!(text("propath").split(',').count() >= 1);
-    assert!(text("cwd").starts_with('/'), "cwd is a path");
+    assert!(
+        rule.is_absolute(text("cwd")),
+        "cwd is a path: {}",
+        text("cwd")
+    );
 
     let databases = environment["databases"].as_array().unwrap();
     assert_eq!(databases.len(), target.databases.len());

@@ -147,6 +147,8 @@ startup = "tools/startup.p"
 | `env` | `{}` | Extra environment variables for the command. Never a secret; values are logged. |
 | `startup` | none | An ABL program that each worker runs once, after it starts and before its first compile ([The startup program](#the-startup-program)). |
 
+A Windows worker (`_progres.exe`) needs `opsys = "WIN32"` in `[workspace.preprocessor]`. That key defaults to `UNIX` on every system, and the handshake stops the build when the analysis and the worker disagree on a predefined name ([worker-protocol.md](worker-protocol.md)).
+
 #### The startup program
 
 A program that refers to a database through an alias made at run time compiles only when the
@@ -245,7 +247,7 @@ what differs.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `mode` | `batch` | `batch` (`-b`) or `character` (the character client, which needs a terminal). The graphical client (`gui`) is not available: `oxabl run` is for Unix systems and WSL, and any other value is a configuration error. `--mode` overrides it. |
+| `mode` | `batch` | `batch` (`-b`), `character` (the character client, which needs a terminal) or `gui` (the graphical client, `prowin.exe`, on Windows only: on another system it is a usage error, exit code 2). Any other value is a configuration error. `--mode` overrides it. |
 | `startup` | none | The procedure that `oxabl run` starts when no program is named: a file below the root or a name on the PROPATH. |
 | `parameters` | `[]` | Startup parameters that follow the program. |
 | `command` | `[]` | The whole command, when the worker command cannot serve (a container exec that needs `-it`, for one). Placeholders: `{root}`, `{propath}` and `{program}`. `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`. |
@@ -282,10 +284,32 @@ its source <source>, and the session runs the r-code. Run `oxabl build` first.` 
 error (in `--json` it is also in `warnings`). It does not stop the run, and it does not look at
 include files or at other programs that the program runs.
 
-**Tools.** `--tool dictionary|editor|proenv` opens an OpenEdge tool in place of a program, with
-the same command, `PROPATH` and parameters: the character Data Dictionary (`_dict.p`) and
-Procedure Editor (`_edit.p`) and the `proenv` script of `$DLC/bin`. The graphical tools, the
-AppBuilder among them, are not available.
+**Tools.** `--tool dictionary|editor|proenv|appbuilder` opens an OpenEdge tool in place of a
+program, with the same command, `PROPATH` and parameters: the Data Dictionary (`_dict.p`) and
+Procedure Editor (`_edit.p`) and the `proenv` script of `$DLC/bin`. On Unix the Dictionary and
+the Editor are the character tools. On Windows they are the graphical tools, started with
+`prowin.exe` (`gui` mode), the AppBuilder (`_ab.p`) is too, and `proenv` is `$DLC\bin\proenv.bat`
+in a `cmd.exe /k` that stays open. The AppBuilder is graphical, so on Unix `--tool appbuilder`
+is a usage error (exit code 2): `AppBuilder requires Windows`.
+
+**On Windows.** The AVM there takes a comma-separated PROPATH, so the `PROPATH` variable, the
+`{propath}` placeholder and the `propath` of `--json` are comma-separated, and an entry that has
+a comma is a usage error. `_progres.exe` and `prowin.exe` ignore the `PROPATH` variable and read
+the registry, unless they are told to read an ini file. So a derived command that starts one of
+them (`_progres`, `prowin` or `prowin32`) gets `-basekey INI -ininame <file>` after the program,
+unless it names an `-ininame` already. The file is `<state>/run/oxabl-run-<hash>.ini`, with the
+PROPATH in the `[Startup]` section of the graphical client and in the `[WinChar Startup]` section
+of the character and batch client. The name holds a hash of the text, so a second run with the
+same PROPATH writes nothing, and `--print-command` writes the file too, because the command that
+it shows must start. It is the only thing that a run writes. A `[run].command` is the command's
+own business: it gets no ini file, and `{propath}` gives it the text. A derived command in `gui`
+mode takes `_progres.exe` of the worker command out and puts `prowin.exe` in its place, without
+`-b`; with no worker command the program is `prowin.exe` (or `prowin32.exe` of a 32-bit
+installation) and `_progres.exe` of `$DLC\bin`. Unix replaces the `oxabl` process with the
+session. Windows cannot, so `oxabl run` starts the session as its child in a job that ends when
+`oxabl run` ends, waits for the process (not for its standard handles: `prowin.exe` has a
+window of its own), and exits with its code. Ctrl+C reaches the session and does not end
+`oxabl run` first.
 
 **A missing installation.** When the program of the command is not an executable file (on
 the `PATH`, in `$DLC/bin`, or at the path given), the command stops with exit code 3 and one

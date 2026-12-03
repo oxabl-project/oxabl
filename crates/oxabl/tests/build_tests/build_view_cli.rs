@@ -386,8 +386,13 @@ fn a_file_that_no_propath_entry_holds_compiles_by_its_path_with_a_note() {
 #[test]
 fn a_file_outside_the_root_is_a_usage_error() {
     let workspace = workspace();
+    // A real file in a directory of its own, so that the path is outside the root on every
+    // system and the check is the one for a file that exists.
+    let elsewhere = tempfile::tempdir().expect("a directory outside the root");
+    let outside = elsewhere.path().join("outside.p");
+    std::fs::write(&outside, "MESSAGE \"outside\".\n").expect("a file outside the root");
 
-    let run = workspace.build_with(&["--check-syntax", "/etc/hostname"]);
+    let run = workspace.build_with(&["--check-syntax", &outside.to_string_lossy()]);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
@@ -545,6 +550,9 @@ fn the_bytes_of_standard_input_reach_the_compiler_unchanged() {
 #[test]
 fn each_view_has_its_own_build_id_and_log_directory() {
     let workspace = workspace();
+    // The fake appends the `{build}` id that it gets to this file, one line for each worker.
+    let ids_file = workspace.path("builds.txt");
+    workspace.worker_env("FAKE_AVM_BUILD_ID_LOG", &ids_file.to_string_lossy());
     let config = workspace.read("oxabl.toml");
     let command = config
         .lines()
@@ -552,7 +560,7 @@ fn each_view_has_its_own_build_id_and_log_directory() {
         .unwrap();
     let fake = common::fake_avm().to_string_lossy().into_owned();
     let wrapper = format!(
-        "command = [\"/bin/sh\", \"-c\", \"echo \\\"$0\\\" >> \\\"$1/builds.txt\\\"; exec \\\"$2\\\" \\\"$3\\\" --env \\\"$4\\\"\", \"{{build}}\", \"{{root}}\", {fake:?}, \"{{program}}\", \"{{root}}/env.json\"]"
+        "command = [{fake:?}, \"{{program}}\", \"--env\", \"{{root}}/env.json\", \"--build-id\", \"{{build}}\"]"
     );
     workspace.write("oxabl.toml", &config.replace(command, &wrapper));
 

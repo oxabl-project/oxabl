@@ -615,6 +615,9 @@ struct SymbolSideMaps {
     /// `data_type` stays `Unknown`: the type lattice does not know built-in
     /// classes.
     builtin_types: FxHashMap<SymbolId, &'static crate::BuiltinClass>,
+    /// What the resolve pass found out about .NET types of the catalog: the
+    /// declarations, expressions and members that name one.
+    dotnet: crate::dotnet::DotnetFacts,
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
@@ -1142,6 +1145,29 @@ impl SymbolTable {
     /// its type, for code completion. `None` for any other type.
     pub fn builtin_type(&self, sym: SymbolId) -> Option<&'static crate::BuiltinClass> {
         self.side.as_deref()?.builtin_types.get(&sym).copied()
+    }
+
+    pub(crate) fn dotnet_facts_mut(&mut self) -> &mut crate::dotnet::DotnetFacts {
+        &mut self.side_mut().dotnet
+    }
+
+    /// The type of the catalog that the declaration of `sym` names (a variable,
+    /// a parameter, a property, or a routine's return type). `None` for any
+    /// other declaration, and always `None` with no catalog attached.
+    pub fn dotnet_type(&self, sym: SymbolId) -> Option<oxabl_dotnet::DotnetTypeId> {
+        self.side.as_deref()?.dotnet.declared(sym)
+    }
+
+    /// The type of the catalog that the expression `node` evaluates to or
+    /// names: a `NEW`, a type-name receiver, or a member that returns one.
+    pub fn dotnet_expr(&self, node: NodeId) -> Option<crate::DotnetExpr> {
+        self.side.as_deref()?.dotnet.expr(node)
+    }
+
+    /// The member of the catalog that the member access or call `node`
+    /// resolved to. With several overloads, the first of the nearest type.
+    pub fn dotnet_member(&self, node: NodeId) -> Option<crate::DotnetMemberRef> {
+        self.side.as_deref()?.dotnet.member(node)
     }
 
     /// The qualified name under which the synthesized class symbol `sym` was

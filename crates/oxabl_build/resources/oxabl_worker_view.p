@@ -7,6 +7,28 @@
 
 DEFINE STREAM sView.
 
+/* Path helpers for the parts that follow. oxabl sends only forward slashes.
+   The AVM on Windows gives backslashes (FILE-INFO:FULL-PATHNAME, the DLC
+   variable), so the paths that go back to oxabl and the paths that are
+   compared with one oxabl sent are written with forward slashes first. Another
+   system keeps its text: a backslash is a file name character there, and the
+   escape character of a literal, so it is written with CHR(92). */
+FUNCTION slashed RETURNS CHARACTER (INPUT pcPath AS CHARACTER):
+    IF pcPath = ? THEN RETURN ?.
+    IF OPSYS = "WIN32" THEN RETURN REPLACE(pcPath, CHR(92), "/").
+    RETURN pcPath.
+END FUNCTION.
+
+/* Whether a path starts at a root: a slash, and on Windows a drive (C:/ or
+   C:\) or a share (\\server\share). A relative name given to FILE-INFO is
+   searched on the PROPATH, so the callers write such a name out first. */
+FUNCTION isAbsPath RETURNS LOGICAL (INPUT pcPath AS CHARACTER):
+    IF pcPath BEGINS "/" THEN RETURN TRUE.
+    IF OPSYS <> "WIN32" THEN RETURN FALSE.
+    IF LENGTH(pcPath) >= 2 AND SUBSTRING(pcPath, 2, 1) = ":" THEN RETURN TRUE.
+    RETURN pcPath BEGINS CHR(92) + CHR(92).
+END FUNCTION.
+
 /* The generated procedures written so far, by shape. */
 DEFINE TEMP-TABLE ttView NO-UNDO
     FIELD cKey AS CHARACTER

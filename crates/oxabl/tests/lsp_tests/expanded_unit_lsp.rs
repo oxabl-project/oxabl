@@ -37,7 +37,7 @@ fn tree() -> tempfile::TempDir {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap()
+    oxabl_common::canonical_path(path).unwrap()
 }
 
 #[track_caller]

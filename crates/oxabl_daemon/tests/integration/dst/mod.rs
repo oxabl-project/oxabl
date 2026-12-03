@@ -94,8 +94,8 @@ impl SimDaemon {
             &HandshakeRequest::new(ClientKind::Editor, root.to_string_lossy()),
         )
         .expect("handshake succeeds");
-        let canonical_root = fs::canonicalize(root).expect("canonicalize root");
-        let canonical_ext = fs::canonicalize(ext_inc).expect("canonicalize ext_inc");
+        let canonical_root = oxabl_common::canonical_path(root).expect("canonicalize root");
+        let canonical_ext = oxabl_common::canonical_path(ext_inc).expect("canonicalize ext_inc");
         let pipeline = PipelineConfig {
             include_paths: vec![canonical_root.clone(), canonical_ext],
             ..PipelineConfig::default()
@@ -783,10 +783,11 @@ fn verify_watch_scope_dependencies(daemon: &SimDaemon, world: &SimWorld) -> Resu
         });
         let dep_set: BTreeSet<PathBuf> = deps
             .into_iter()
-            .map(|p| fs::canonicalize(&p).unwrap_or(p))
+            .map(|p| oxabl_common::canonical_path(&p).unwrap_or(p))
             .collect();
         for expected_path in expected {
-            let canonical_expected = fs::canonicalize(&expected_path).unwrap_or(expected_path);
+            let canonical_expected =
+                oxabl_common::canonical_path(&expected_path).unwrap_or(expected_path);
             if !dep_set.contains(&canonical_expected) {
                 return Err(format!(
                     "open buffer `{}` missed transitive include `{}` in buffer_dependencies (got {dep_set:?})",
@@ -923,7 +924,7 @@ struct Failure {
 
 fn replay_ops(ops: &[SimOp], check_oracle_every: usize) -> Result<(), (usize, String)> {
     let dir = tempfile::tempdir().expect("create dst tempdir");
-    let base = fs::canonicalize(dir.path()).expect("canonicalize tempdir");
+    let base = oxabl_common::canonical_path(dir.path()).expect("canonicalize tempdir");
     let mut world = SimWorld::initialize(&base);
     let mut daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
     let mut prev_generations = (0, 0, 0);
@@ -941,7 +942,7 @@ fn replay_ops(ops: &[SimOp], check_oracle_every: usize) -> Result<(), (usize, St
 
 fn run_seed(seed: u64, steps: usize) -> Result<(), Failure> {
     let dir = tempfile::tempdir().expect("create dst tempdir");
-    let base = fs::canonicalize(dir.path()).expect("canonicalize tempdir");
+    let base = oxabl_common::canonical_path(dir.path()).expect("canonicalize tempdir");
     let mut world = SimWorld::initialize(&base);
     let mut daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
     let mut rng = SimRng::new(seed);

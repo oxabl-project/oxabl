@@ -132,6 +132,8 @@ Write a literal `{` as `{{`. The working directory of the AVM must be `{root}`: 
 
 `root` is the path of the workspace inside the container. Oxabl uses it for the paths it sends to the worker. The host paths stay on the host.
 
+A worker on Windows is `_progres.exe`, for example `command = ["C:/Progress/OpenEdge/bin/_progres", "-b", "-q", "-pf", "build.pf", "-p", "{program}"]`. Set `opsys = "WIN32"` in `[workspace.preprocessor]` too. The default is `opsys = "UNIX"` on every system, because the analysis does not know where the code compiles. A Windows worker reports `WIN32`, and the build stops with `the analysis and the worker disagree on predefined names` until the two agree.
+
 `count` is the number of workers. The default is the number of CPUs, at most 8. `--workers <n>` overrides it for one run. The command connects the databases itself. Put connection parameters, passwords included, in a `.pf` file or in a script that the command runs. Never put them in the command: oxabl logs the command with its arguments, and `[build.workers].env` too.
 
 ### The PROPATH
