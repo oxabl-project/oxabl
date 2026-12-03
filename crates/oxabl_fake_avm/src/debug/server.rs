@@ -145,11 +145,18 @@ fn program_to_run(config: &Config) -> String {
     }
 }
 
-// The wrapper of the adapter writes its process id first. The fake runs no ABL, so it writes the
-// line when the wrapper file asks for it.
+// The wrapper of the adapter writes its process id first, in the way that the AVM of this system
+// can: from `/proc/self/stat` on Linux, and with `GetCurrentProcessId` of `kernel32.dll` on
+// Windows. The fake runs no ABL, so it writes the line when the wrapper file asks for it in that
+// way.
 fn announce_process_id(wrapper: &str) {
     let source = std::fs::read_to_string(wrapper).unwrap_or_default();
-    if source.contains(PROCESS_ID_MARKER) {
+    let way = match (cfg!(windows), cfg!(target_os = "linux")) {
+        (true, _) => Some("GetCurrentProcessId"),
+        (false, true) => Some("/proc/self/stat"),
+        (false, false) => None,
+    };
+    if source.contains(PROCESS_ID_MARKER) && way.is_some_and(|way| source.contains(way)) {
         Avm::print(&format!("{PROCESS_ID_MARKER}{}", std::process::id()));
     }
 }

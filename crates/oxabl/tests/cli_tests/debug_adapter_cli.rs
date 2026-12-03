@@ -340,6 +340,34 @@ fn terminate_ends_a_launched_program() {
     dap.disconnect();
 }
 
+// A program in a statement that does not read the debug connection cannot be stopped by the
+// protocol. The adapter started the AVM itself, so the kill of that process ends it, and the end is
+// confirmed because the wrapper wrote the process id of the AVM: from `/proc/self/stat` on Linux and
+// with `GetCurrentProcessId` on Windows, as the fake checks.
+#[test]
+fn terminate_in_a_long_statement_of_an_avm_that_the_adapter_started_confirms_the_end() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    launch(&mut dap, &project, "blocked.p");
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "blocked started");
+
+    let response = dap.request("terminate", Value::Null);
+    assert_eq!(response["success"], true, "{response}");
+    dap.event("terminated");
+    assert!(
+        !dap.output("important").contains("was not stopped"),
+        "{}",
+        dap.output("important")
+    );
+    assert!(
+        !dap.output("stdout").contains("SHOULD-NOT-RUN"),
+        "{}",
+        dap.output("stdout")
+    );
+    dap.disconnect();
+}
+
 /// An AVM behind a shell that a kill of the shell does not reach, as `docker exec` is: the shell
 /// starts the fake in the background and writes its process id to `pidfile`.
 #[cfg(unix)]
