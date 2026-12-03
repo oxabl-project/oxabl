@@ -2,3 +2,4 @@
 //! `main.rs`.
 
 pub mod builtin_blob;
+pub mod builtin_join;
