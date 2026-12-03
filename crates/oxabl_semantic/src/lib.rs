@@ -19,6 +19,7 @@
 //! This table checks membership only. Built-in references remain external and
 //! create no dependency edges. Member names, arity, and types are not checked.
 
+pub mod builtin;
 mod builtin_classes;
 mod builtin_members;
 mod builtins;
