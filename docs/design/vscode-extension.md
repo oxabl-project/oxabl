@@ -585,9 +585,15 @@ person can set the value back in the settings.
     sees the universal VSIX alone. On a rerun of the job, the release already
     holds the universal VSIX of the first run, and the first call replaces each
     platform asset. So a step before the first call deletes the universal VSIX
-    and its checksum when they exist. While the platform assets are gone, the
-    release offers nothing, and a rerun ends in the same state as a first run.
-    A test in `xtask` (`jobs.rs`) checks the order and the step.
+    and its checksum when they exist. The old platform pairs of the same
+    version stay on the release, and are offered, until the first call
+    replaces each one. An install takes a whole pair (the VSIX and its
+    `.sha256`) or nothing, so an updater never installs a half-replaced pair.
+    A rerun that ends well ends in the same state as a first run. A rerun that
+    fails after that step, and a first run that fails between its two calls,
+    leave platform assets and no universal VSIX. An install that needs the
+    universal VSIX then has no update until a new rerun uploads it. A test in
+    `xtask` (`jobs.rs`) checks the order and the step.
   - **Fail closed.** The job needs `release-please`, `binary` and
     `windows-binary`. In a release of the extension alone, the two binary
     jobs are skipped and `vsix` still runs. If a binary job fails, or an
@@ -632,8 +638,9 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
      host, so a `linux-x64` install on a host with no target (linux arm64 under
      emulation) keeps its binary, and a `linux-x64` install on an Alpine host
      stays `linux-x64` (the binary is the same). When the marker is missing or
-     unreadable, as in a VSIX of an earlier release, the host target is used;
-     a host with no target then gets no rule, as before. An update never swaps
+     unreadable, the host target is used. This is a safe default for a VSIX that
+     has a binary and no readable marker; no such release is known. A host with
+     no target then gets no rule. An update never swaps
      the binary for the universal VSIX. A release without that VSIX and its
      `.sha256` is "not complete yet" (fail closed).
    - **A universal install on a host with a target** takes the platform VSIX
@@ -717,9 +724,12 @@ HTTPS to GitHub: the checksum comes from the same release. The version inside
 the VSIX is not compared with the tag; the release job checks that the tag
 names the packaged version before it uploads.
 
-If the `vsix` job fails, the release has no assets and no extension offers
-it. This includes a failed or missing binary asset of the crate release that
-the extension pins ("Releases"). Fix that first, then re-run the
+If the `vsix` job fails on its first run before its first upload, the release
+has no assets and no extension offers it. A failure between the two uploads, or
+in a rerun after the withdrawal of the universal VSIX, leaves platform assets
+with no universal VSIX ("Releases"). The job also fails when a binary asset of
+the crate release that the extension pins is failed or missing ("Releases").
+Fix that first, then re-run the
 failed job in the same workflow run. If the job did not run at
 all (Release Please failed after it created the release), run the workflow by
 hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
