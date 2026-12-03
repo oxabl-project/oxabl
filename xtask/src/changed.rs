@@ -795,11 +795,15 @@ impl Accumulator {
             let stem = first.strip_suffix(".rs").unwrap_or(first);
             // A module of a consolidated target goes by its own name, so that a job that names
             // modules (`UmbrellaTests::is_windows_debug_module`) sees it. `umbrella_test` finds its target.
-            let module = parts
-                .next()
+            let file = parts.next();
+            let module = file
                 .and_then(|file| file.strip_suffix(".rs"))
                 .filter(|module| tests.modules.get(*module).map(String::as_str) == Some(stem));
             self.umbrella_test(tests, module.unwrap_or(stem));
+            // The `mod` lines of `cli_tests/main.rs` say which `debug_*` modules build on Windows.
+            if stem == CLI_TARGET && file == Some("main.rs") {
+                self.job("windows-build");
+            }
         } else {
             self.krate(workspace, UMBRELLA);
             self.umbrella_all = true;
@@ -1456,6 +1460,16 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_change_of_the_module_list_of_the_cli_tests_selects_the_windows_build_job() {
+        let selection = select_paths(&["crates/oxabl/tests/cli_tests/main.rs"]);
+        assert!(
+            selection.jobs.contains("windows-build"),
+            "{:?}",
+            selection.jobs
+        );
     }
 
     #[test]
