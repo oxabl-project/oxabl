@@ -1712,16 +1712,18 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     // The directory of the test comes first. The agent's entries follow in the agent's order. The
     // AVM puts libraries of its own after `$DLC/tty` and appends `$DLC` and `$DLC/bin`, so the
     // agent's entries are a subsequence of what it reports, not a prefix.
+    // A Windows AVM writes its entries with `\`, so they are compared as paths.
     let seen_entries: Vec<&str> = avm_propath.split(',').collect();
-    assert_eq!(
-        seen_entries.first(),
-        Some(&setup.worker.as_str()),
+    assert!(
+        seen_entries
+            .first()
+            .is_some_and(|first| same_file(first, &setup.worker)),
         "{avm_propath}"
     );
     let mut rest = seen_entries[1..].iter();
     for entry in &propath {
         assert!(
-            rest.any(|seen| seen == entry),
+            rest.any(|seen| same_file(seen, entry)),
             "{entry} is not in the order of the agent's PROPATH in {avm_propath}"
         );
     }
