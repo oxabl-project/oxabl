@@ -14,6 +14,7 @@ pub mod include_cases;
 pub mod key_spec;
 pub mod keyed;
 pub mod openedge;
+pub mod path_text;
 #[cfg(feature = "remote-cache")]
 pub mod remote;
 pub mod remote_double;

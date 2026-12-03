@@ -147,6 +147,8 @@ startup = "tools/startup.p"
 | `env` | `{}` | Extra environment variables for the command. Never a secret; values are logged. |
 | `startup` | none | An ABL program that each worker runs once, after it starts and before its first compile ([The startup program](#the-startup-program)). |
 
+A Windows worker (`_progres.exe`) needs `opsys = "WIN32"` in `[workspace.preprocessor]`. That key defaults to `UNIX` on every system, and the handshake stops the build when the analysis and the worker disagree on a predefined name ([worker-protocol.md](worker-protocol.md)).
+
 #### The startup program
 
 A program that refers to a database through an alias made at run time compiles only when the
