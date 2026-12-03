@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use oxabl_debug::breakpoints::same_file;
+use oxabl_debug::breakpoints::{same_file, same_path};
 use oxabl_debug::{Breakpoint, BreakpointRequest, BreakpointStatus};
 use serde_json::{Value, json};
 
@@ -172,18 +172,24 @@ impl Book {
     ///
     /// Returns the breakpoint that the stop belongs to, as a certain one: the stop in the debug
     /// list is at its line, so the rule of the breakpoint decides it.
+    ///
+    /// `source` is a PROPATH entry joined with the name of the r-code, so its spelling may differ
+    /// from the editor's: on Windows the separators and the case are not part of the path.
     pub fn confirm_in_rcode(&mut self, source: &str, line: u32) -> Option<StopAt> {
-        let set = self.files.get(source)?;
+        let (path, set) = self
+            .files
+            .iter()
+            .find(|(path, _)| same_path(path, source))?;
         let entry = set
             .lines
             .iter()
             .find(|entry| entry.number == line && entry.refusal.is_none())?;
         let found = StopAt {
-            key: (source.to_string(), line),
+            key: (path.clone(), line),
             rule: entry.rule.clone(),
             certain: true,
         };
-        self.confirmed.insert((source.to_string(), line));
+        self.confirmed.insert((path.clone(), line));
         Some(found)
     }
 
@@ -705,5 +711,29 @@ mod tests {
         ]);
         assert!(!views[0].verified, "{views:?}");
         assert!(views[1].verified, "{views:?}");
+    }
+
+    /// The source of r-code is a PROPATH entry joined with its name (`C:\w\u3.p`), and the
+    /// editor may name the file `C:/w/u3.p` or `c:\w\u3.p`: on Windows that is one file.
+    #[test]
+    fn a_stop_in_rcode_finds_the_breakpoint_of_a_windows_file_in_another_spelling() {
+        for editor in ["C:/w/u3.p", r"c:\w\u3.p"] {
+            let mut book = Book::default();
+            book.set_file(editor, Ok(editor.to_string()), lines(&[5]), None)
+                .unwrap();
+            let found = book.confirm_in_rcode(r"C:\w\u3.p", 5);
+            assert_eq!(
+                found.map(|stop| stop.key),
+                Some((editor.to_string(), 5)),
+                "{editor}"
+            );
+            let views = book.views(&[entry(editor, 5, BreakpointStatus::Pending)]);
+            assert!(views[0].verified, "{editor}: {views:?}");
+        }
+        // A Unix path keeps its case.
+        let mut book = Book::default();
+        book.set_file("/h/U3.p", Ok("/h/U3.p".to_string()), lines(&[5]), None)
+            .unwrap();
+        assert_eq!(book.confirm_in_rcode("/h/u3.p", 5), None);
     }
 }
