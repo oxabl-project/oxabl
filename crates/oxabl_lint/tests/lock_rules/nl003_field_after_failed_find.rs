@@ -149,3 +149,26 @@ c = Customer.Name.
     let message = "this may find no record and leave `Customer` empty".to_string();
     assert_eq!(labels(src, &diags[0]), [(4, message.clone()), (6, message)]);
 }
+
+/// An `EXCEPT` entry names a field the statement leaves out, so it is not read:
+/// only the fields that the statement displays are reported.
+#[test]
+fn an_except_entry_is_not_a_read() {
+    let src = "\
+FIND FIRST Customer NO-LOCK NO-ERROR.
+DISPLAY Customer EXCEPT Customer.Name Customer.Balance.
+";
+    assert!(check(run, src).is_empty(), "{:?}", check(run, src));
+    let src = "\
+FIND FIRST Customer NO-LOCK NO-ERROR.
+DISPLAY Customer.CustNum EXCEPT Customer.Name Customer.Balance.
+";
+    let diags = check(run, src);
+    assert_eq!(lines(src, &diags), [2]);
+    assert!(diags[0].message.contains("`Customer.CustNum` is read"));
+    let src = "\
+FIND FIRST Customer NO-LOCK NO-ERROR.
+DISPLAY Customer EXCEPT Name Balance WITH FRAME f1.
+";
+    assert!(check(run, src).is_empty());
+}

@@ -660,3 +660,121 @@ fn buffer_copy_using_rejects_malformed_subscripts() {
         assert_errors(bad);
     }
 }
+
+// ---- DISPLAY ... EXCEPT before NO-ERROR and IN WINDOW -----------------------
+
+/// The `EXCEPT` entries of the single `DISPLAY` in `source`, as written.
+#[track_caller]
+fn display_except_names(source: &str) -> Vec<String> {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
+        panic!("expected one statement, got {}", top.len());
+    };
+    let StatementKind::Display { except, .. } = &stmt.kind else {
+        panic!("expected Display, got {:?}", stmt.kind);
+    };
+    except
+        .iter()
+        .map(|&entry| {
+            let span = program.expr(entry).span;
+            source[span.start as usize..span.end as usize].to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn display_except_list_ends_at_no_error_and_in_window() {
+    // OpenEdge 12.8.9 compiles each of these against a table `lobt`.
+    for (source, names) in [
+        ("DISPLAY lobt EXCEPT cl b NO-ERROR.", vec!["cl", "b"]),
+        (
+            "DISPLAY lobt EXCEPT cl b IN WINDOW CURRENT-WINDOW.",
+            vec!["cl", "b"],
+        ),
+        (
+            "DISPLAY lobt EXCEPT lobt.cl lobt.b NO-ERROR.",
+            vec!["lobt.cl", "lobt.b"],
+        ),
+        (
+            "DISPLAY lobt EXCEPT lobt.arr[2] IN WINDOW CURRENT-WINDOW.",
+            vec!["lobt.arr[2]"],
+        ),
+    ] {
+        assert_eq!(display_except_names(source), names, "{source}");
+    }
+}
+
+/// The frame name of the single `DISPLAY` in `source`.
+#[track_caller]
+fn display_frame(source: &str) -> Option<String> {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let StatementKind::Display { frame, .. } = &top[0].kind else {
+        panic!("expected Display, got {:?}", top[0].kind);
+    };
+    frame.map(|name| program.ident(name).to_string())
+}
+
+#[test]
+fn display_options_after_the_items_are_not_items() {
+    for (source, items, except, frame) in [
+        ("DISPLAY lobt NO-ERROR.", 1, 0, None),
+        ("DISPLAY lobt IN WINDOW CURRENT-WINDOW.", 1, 0, None),
+        (
+            "DISPLAY lobt IN WINDOW CURRENT-WINDOW WITH FRAME f1.",
+            1,
+            0,
+            Some("f1"),
+        ),
+        (
+            "DISPLAY lobt EXCEPT cl IN WINDOW CURRENT-WINDOW WITH FRAME f1 NO-ERROR.",
+            1,
+            1,
+            Some("f1"),
+        ),
+        ("DISPLAY STREAM s lobt EXCEPT cl NO-ERROR.", 1, 1, None),
+        (
+            "DISPLAY lobt.cl lobt.b IN WINDOW CURRENT-WINDOW.",
+            2,
+            0,
+            None,
+        ),
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        let StatementKind::Display {
+            items: parsed_items,
+            except: parsed_except,
+            ..
+        } = &top[0].kind
+        else {
+            panic!("expected Display, got {:?}", top[0].kind);
+        };
+        assert_eq!(parsed_items.len(), items, "{source}");
+        assert_eq!(parsed_except.len(), except, "{source}");
+        assert_eq!(display_frame(source).as_deref(), frame, "{source}");
+    }
+}
+
+/// `IN` after a field belongs to the item (`field IN FRAME f`), so only
+/// `IN WINDOW` ends the list.
+#[test]
+fn display_field_in_frame_stays_an_item() {
+    let program = parse_clean("DISPLAY lobt.cl IN FRAME f1.");
+    let top = stmts(&program, program.statements);
+    let StatementKind::Display { items, .. } = &top[0].kind else {
+        panic!("expected Display, got {:?}", top[0].kind);
+    };
+    assert_eq!(items.len(), 1);
+}
+
+#[test]
+fn display_except_still_rejects_a_broken_list() {
+    for bad in [
+        "DISPLAY lobt EXCEPT cl[ NO-ERROR.",
+        "DISPLAY lobt EXCEPT cl[ IN WINDOW CURRENT-WINDOW.",
+    ] {
+        assert_errors(bad);
+    }
+}

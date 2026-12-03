@@ -22,6 +22,11 @@
 //! temp-table or buffer the file cannot see (an include, a superclass). An
 //! unknown qualifier on a field reference is `undefined-symbol`'s.
 //!
+//! An entry of a `DISPLAY ... EXCEPT` list is a field of the displayed record
+//! (OpenEdge refuses an entry that is not, error 442). A qualified entry is
+//! judged as any field access. A bare entry is judged only when the resolve
+//! pass found the displayed record; with no record found it stays silent.
+//!
 //! The operand of `NEXT-VALUE` / `CURRENT-VALUE` (and the dynamic forms with a
 //! string literal) resolves against the schema's sequences the same way: a name
 //! the loaded schema does not declare is reported as an unknown sequence.
@@ -198,12 +203,15 @@ impl Visitor<'_> {
             StatementKind::ExpressionStatement(e) => self.walk_expression(*e),
             StatementKind::Return(Some(e)) => self.walk_expression(*e),
             StatementKind::Throw(e) => self.walk_expression(*e),
-            StatementKind::Display { items, .. } => {
+            StatementKind::Display { items, except, .. } => {
                 for item in items {
                     self.walk_expression(item.expression);
                     if let Some(w) = &item.when_condition {
                         self.walk_expression(*w);
                     }
+                }
+                for &entry in except {
+                    self.walk_except_entry(entry);
                 }
             }
             StatementKind::Message { items, .. }
@@ -336,6 +344,40 @@ impl Visitor<'_> {
     fn walk_opt_expr(&mut self, e: Option<ExprId>) {
         if let Some(e) = e {
             self.walk_expression(e);
+        }
+    }
+
+    /// One entry of a `DISPLAY ... EXCEPT` list: a field of the displayed
+    /// record, bare or qualified, with or without a subscript. The semantic
+    /// pass resolves a bare entry only when it found the record, so an entry
+    /// with no resolution is silent.
+    fn walk_except_entry(&mut self, entry: ExprId) {
+        let pools = self.ctx.pools;
+        let mut inner = entry;
+        while let ExpressionKind::ArrayAccess { array, index } = pools.expr(inner).kind {
+            self.walk_expression(index);
+            inner = array;
+        }
+        let expr = pools.expr(inner);
+        let ExpressionKind::Identifier(name) = &expr.kind else {
+            self.walk_expression(inner);
+            return;
+        };
+        if matches!(
+            self.sem.references.get(expr.id),
+            Some(Resolution::Unresolved {
+                reason: UnresolvedReason::NotInScope,
+                ..
+            })
+        ) {
+            self.diags.push(Diagnostic::error(
+                LINT0003,
+                format!("unknown field `{}`", pools.ident(*name)),
+                FileSpan {
+                    file: self.ctx.file_id,
+                    span: name.span,
+                },
+            ));
         }
     }
 

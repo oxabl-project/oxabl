@@ -6742,6 +6742,9 @@ impl<'a> ResolveWalker<'a> {
     /// it. When no item resolved to a record, a bare name stays unrecorded: no
     /// finding is better than a guess about a table nobody found.
     fn walk_except_fields(&mut self, items: &[DisplayItem], except: &[ExprId], scope: ScopeId) {
+        if except.is_empty() {
+            return;
+        }
         let records: Vec<SymbolId> = items
             .iter()
             .filter_map(|item| {

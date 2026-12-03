@@ -5491,18 +5491,20 @@ impl Parser<'_> {
         // Parse optional EXCEPT clause
         if self.check(Kind::Except) {
             self.advance();
-            while !self.check(Kind::With)
-                && !self.check(Kind::Frame)
-                && !self.check(Kind::Period)
-                && !self.at_end()
-            {
+            while !self.at_display_clause() && !self.check(Kind::Period) && !self.at_end() {
                 except.push(self.parse_except_field()?);
             }
         }
 
         let mut frame = None;
-        // Parse optional FRAME clause (may appear without WITH)
-        if self.check(Kind::Frame) || self.check(Kind::With) {
+        // Parse optional FRAME clause (may appear without WITH), the window
+        // and NO-ERROR: the tail of the statement.
+        if self.at_display_clause() {
+            if self.check(Kind::KwIn) {
+                self.advance();
+                self.advance(); // WINDOW
+                self.parse_expression_dropped();
+            }
             // Parse optional WITH FRAME clause
             if self.check(Kind::With) {
                 self.advance();
@@ -5535,6 +5537,14 @@ impl Parser<'_> {
             except,
             frame,
         }))
+    }
+
+    /// Whether the next token opens a clause that follows the items and the
+    /// `EXCEPT` list of a `DISPLAY`: `WITH`, `FRAME`, `IN WINDOW` or `NO-ERROR`.
+    /// A bare `IN` is not one, because `field IN FRAME f` is part of an item.
+    fn at_display_clause(&self) -> bool {
+        matches!(self.peek().kind, Kind::With | Kind::Frame | Kind::NoError)
+            || (self.check(Kind::KwIn) && self.check_at(1, Kind::Window))
     }
 
     /// One entry of an `EXCEPT` field list: `field`, `table.field` or either with
@@ -5573,9 +5583,8 @@ impl Parser<'_> {
     /// Parse display items until `WITH`, `EXCEPT`, `FRAME`, or `.`.
     fn parse_display_items(&mut self) -> ParseResult<Vec<DisplayItem>> {
         let mut items = Vec::new();
-        while !self.check(Kind::With)
-            && !self.check(Kind::Except)
-            && !self.check(Kind::Frame)
+        while !self.check(Kind::Except)
+            && !self.at_display_clause()
             && !self.check(Kind::Period)
             && !self.at_end()
         {
@@ -5599,9 +5608,8 @@ impl Parser<'_> {
                 self.parse_expression_dropped();
                 // If we're now at a statement terminator, the WHEN was trailing; restart loop
                 // so the outer while condition can exit cleanly.
-                if self.check(Kind::With)
-                    || self.check(Kind::Except)
-                    || self.check(Kind::Frame)
+                if self.check(Kind::Except)
+                    || self.at_display_clause()
                     || self.check(Kind::Period)
                     || self.at_end()
                 {

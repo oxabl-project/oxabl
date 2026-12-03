@@ -630,6 +630,18 @@ impl<'a> Collector<'a> {
                 };
                 self.scan_stmt(s.span, place, spans, context);
             }
+            // An `EXCEPT` entry names a field the statement leaves out: it is
+            // not displayed, so it is not a reference.
+            SK::Display { except, .. } if !except.is_empty() => {
+                let context = self.context(enclosing);
+                let first = self.pools.expr(except[0]).span;
+                let last = self.pools.expr(except[except.len() - 1]).span;
+                let spans = Spans {
+                    consumed: &[first.cover(last)],
+                    ..Spans::default()
+                };
+                self.scan_stmt(s.span, place, spans, context);
+            }
             SK::Run { target, .. } => {
                 let context = self.context(enclosing);
                 self.out.runs.push((unit, block, s.span.start));

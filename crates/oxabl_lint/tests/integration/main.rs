@@ -23,6 +23,7 @@ mod lint0001_except_fields;
 mod lint0001_residual_gaps;
 mod lint0002_output_argument;
 mod lint0002_table_parameter;
+mod lint0003_except_fields;
 mod lint0004_cross_file_reasons;
 mod lint0004_extent_assignment;
 mod lint0004_inheritance_assignability;
