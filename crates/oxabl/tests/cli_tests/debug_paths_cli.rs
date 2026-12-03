@@ -215,8 +215,8 @@ fn several_roots_map_by_the_longest_root_and_a_file_outside_them_is_refused() {
         &project,
         "inc_a.p",
         json!({
+            "propath": [lib_local],
             "env": {
-                "PROPATH": lib_local,
                 "OXABL_FAKE_AVM_PRESENT": format!("{local}=/avm/code|{lib_local}=/avm/lib"),
             },
             "pathMappings": [
@@ -265,8 +265,8 @@ fn a_frame_in_a_file_that_no_root_holds_has_no_path_and_the_source_request_says_
             &project,
             "inc_a.p",
             json!({
+                "propath": [library_local],
                 "env": {
-                    "PROPATH": library_local,
                     "OXABL_FAKE_AVM_PRESENT": format!("{local}=/avm/code|{library_local}=/library"),
                 },
                 "pathMappings": [{"localRoot": local, "remoteRoot": "/avm/code"}],
