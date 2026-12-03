@@ -105,37 +105,113 @@ fn style_schema(generator: &mut SchemaGenerator) -> Schema {
 /// Names of the presets `[workspace.style] preset` accepts.
 const STYLE_PRESETS: [&str; 2] = ["oestandards", "consultingwerk"];
 
-/// Read `[workspace.style]`: the `preset` key picks the base guide, and the
-/// other keys override it field by field.
-///
-/// A serde per-field default cannot tell a field the file set from one it left
-/// out, so the preset is serialised to a table, the file's keys are laid over
-/// it, and the merged table is read as a [`StyleGuide`]. Unknown keys and bad
-/// values keep the errors of `StyleGuide`'s own `deny_unknown_fields`.
+/// The presets that `[workspace.style] preset` names, as the typed parse reads
+/// them, so that a wrong name is reported at its own line.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StylePreset {
+    Oestandards,
+    Consultingwerk,
+}
+
+/// Read `[workspace.style]` as a [`StyleGuide`], with every key checked and
+/// reported at its own place in the file. The table may also hold a `preset`
+/// key: it is checked here and left out of the guide, and
+/// [`WorkspaceConfig::apply_style_preset`] applies it from the raw table.
 fn deserialize_style<'de, D>(deserializer: D) -> Result<StyleGuide, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    use serde::de::Error;
+    deserializer.deserialize_map(StyleVisitor)
+}
 
-    let mut table = toml::Table::deserialize(deserializer)?;
-    let Some(preset) = table.remove("preset") else {
-        return StyleGuide::deserialize(toml::Value::Table(table)).map_err(D::Error::custom);
-    };
-    let name = preset
-        .as_str()
-        .ok_or_else(|| D::Error::custom("`preset` must be a string"))?;
-    let base = StyleGuide::from_preset_name(name).ok_or_else(|| {
-        D::Error::custom(format!(
-            "unknown style preset `{name}`, expected one of: {}",
-            STYLE_PRESETS.join(", ")
+struct StyleVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StyleVisitor {
+    type Value = StyleGuide;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a table of style settings")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<StyleGuide, A::Error> {
+        StyleGuide::deserialize(serde::de::value::MapAccessDeserializer::new(
+            WithoutPreset { inner: map },
         ))
-    })?;
-    // `None` fields (`global_prefix`, `interface_prefix`) are left out of the
-    // table and read back as `None`, which is also what `default_base` holds.
-    let mut merged = toml::Table::try_from(&base).map_err(D::Error::custom)?;
-    merged.extend(table);
-    StyleGuide::deserialize(toml::Value::Table(merged)).map_err(D::Error::custom)
+    }
+}
+
+/// A map that hides the `preset` key from the guide's own parse. The key and
+/// its value still go through the deserializer of the file, so an unknown name
+/// or a value of the wrong type carries its place in the file, as every other
+/// key of the table does.
+struct WithoutPreset<A> {
+    inner: A,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for WithoutPreset<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        let mut slot = Some(seed);
+        loop {
+            let mut is_preset = false;
+            let key = self.inner.next_key_seed(KeyUnlessPreset {
+                slot: &mut slot,
+                is_preset: &mut is_preset,
+            });
+            if !is_preset {
+                return key;
+            }
+            self.inner.next_value::<StylePreset>()?;
+        }
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.inner.next_value_seed(seed)
+    }
+}
+
+/// Gives a key to the guide's seed, except `preset`: that one is only noted,
+/// and ends the key's parse with an error that the caller drops.
+struct KeyUnlessPreset<'a, K> {
+    slot: &'a mut Option<K>,
+    is_preset: &'a mut bool,
+}
+
+impl<'de, K: serde::de::DeserializeSeed<'de>> serde::de::DeserializeSeed<'de>
+    for KeyUnlessPreset<'_, K>
+{
+    type Value = K::Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<K::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de, K: serde::de::DeserializeSeed<'de>> serde::de::Visitor<'de> for KeyUnlessPreset<'_, K> {
+    type Value = K::Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<K::Value, E> {
+        if key == "preset" {
+            *self.is_preset = true;
+            return Err(E::custom("preset"));
+        }
+        match self.slot.take() {
+            Some(seed) => seed.deserialize(serde::de::value::StrDeserializer::<E>::new(key)),
+            None => Err(E::custom("key read twice")),
+        }
+    }
 }
 
 /// The `[workspace.features]` table: switches for what oxabl does in a project.
@@ -800,8 +876,43 @@ impl WorkspaceConfig {
             toml::from_str(source).map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
         if let Ok(table) = source.parse::<toml::Table>() {
             config.note_stated(&table);
+            config.apply_style_preset(&table)?;
         }
         Ok(config)
+    }
+
+    /// Start `[workspace.style]` from its `preset`, and lay over it only the
+    /// keys that the raw table states. The typed parse has checked the name and
+    /// every key, but its per-field defaults cannot tell a key the file set
+    /// from one it left out.
+    pub fn apply_style_preset(&mut self, root: &toml::Table) -> Result<(), String> {
+        let Some(style) = root
+            .get("workspace")
+            .and_then(|w| w.get("style"))
+            .and_then(toml::Value::as_table)
+        else {
+            return Ok(());
+        };
+        let Some(base) = style
+            .get("preset")
+            .and_then(toml::Value::as_str)
+            .and_then(StyleGuide::from_preset_name)
+        else {
+            return Ok(());
+        };
+        // `None` fields (`global_prefix`, `interface_prefix`) are left out of the
+        // table and read back as `None`.
+        let mut merged =
+            toml::Table::try_from(&base).map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
+        merged.extend(
+            style
+                .iter()
+                .filter(|(key, _)| *key != "preset")
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        self.workspace.style = StyleGuide::deserialize(toml::Value::Table(merged))
+            .map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
+        Ok(())
     }
 
     /// Record which `[workspace.preprocessor]` keys `root`, the whole
@@ -869,7 +980,11 @@ mod tests {
     #[test]
     fn style_unknown_preset_or_key_is_an_error() {
         let error = style_of("preset = \"nope\"\n").unwrap_err();
-        assert!(error.contains("nope") && error.contains("oestandards, consultingwerk"));
+        assert!(
+            error.contains("nope")
+                && error.contains("oestandards")
+                && error.contains("consultingwerk")
+        );
         assert!(style_of("preset = 3\n").is_err());
         assert!(style_of("preset = \"oestandards\"\nindent_sise = 2\n").is_err());
         assert!(style_of("preset = \"oestandards\"\nindent_size = \"x\"\n").is_err());

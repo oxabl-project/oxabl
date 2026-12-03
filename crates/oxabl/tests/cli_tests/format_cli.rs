@@ -433,6 +433,28 @@ fn workspace_style_unknown_preset_exits_2_and_names_the_valid_ones() {
     );
 }
 
+/// An unknown key, a bad value and an unknown preset are reported at their own
+/// line, with and without a preset (the table header is line 3).
+#[test]
+fn workspace_style_errors_point_at_their_own_line() {
+    let cases = [
+        ("indent_sise = 2\n", "line 4"),
+        ("indent_size = \"x\"\n", "line 4"),
+        ("preset = \"oestandards\"\nindent_sise = 2\n", "line 5"),
+        ("preset = \"oestandards\"\nindent_size = \"x\"\n", "line 5"),
+        ("indent_size = 2\npreset = \"nope\"\n", "line 5"),
+    ];
+    for (table, line) in cases {
+        let out = format_with_style_table(table, &[]);
+        assert_eq!(out.status.code(), Some(2), "{table}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("at {line}, column 1")),
+            "{table}: expected {line} in {stderr}"
+        );
+    }
+}
+
 #[test]
 fn style_flag_beats_the_preset_of_the_table() {
     // The table asks for oestandards; `--style` names a file with end_with_type off.
