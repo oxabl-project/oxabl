@@ -5477,13 +5477,21 @@ impl Parser<'_> {
     fn parse_display_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DISPLAY
 
-        // Optional STREAM clause: DISPLAY STREAM stream-name ...
+        // Optional STREAM clause: DISPLAY STREAM stream-name ... A
+        // STREAM-HANDLE names no stream: its expression is a dropped range.
         let stream_name = if self.check(Kind::Stream) {
             self.advance();
             Some(self.parse_stream_name()?)
         } else {
+            if self.check(Kind::StreamHandle) {
+                self.advance();
+                self.parse_expression_dropped();
+            }
             None
         };
+        if self.check(Kind::UnlessHidden) {
+            self.advance();
+        }
 
         let items = self.parse_display_items()?;
 
@@ -5542,6 +5550,9 @@ impl Parser<'_> {
     /// Whether the next token opens a clause that follows the items and the
     /// `EXCEPT` list of a `DISPLAY`: `WITH`, `FRAME`, `IN WINDOW` or `NO-ERROR`.
     /// A bare `IN` is not one, because `field IN FRAME f` is part of an item.
+    /// The `IN WINDOW` check is defensive: `parse_expression` takes a bare `IN`
+    /// of an item (`field IN FRAME f`) before the loops ask, and no valid input
+    /// is known that the `WINDOW` check alone decides.
     fn at_display_clause(&self) -> bool {
         matches!(self.peek().kind, Kind::With | Kind::Frame | Kind::NoError)
             || (self.check(Kind::KwIn) && self.check_at(1, Kind::Window))

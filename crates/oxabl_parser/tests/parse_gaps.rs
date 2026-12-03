@@ -757,8 +757,9 @@ fn display_options_after_the_items_are_not_items() {
     }
 }
 
-/// `IN` after a field belongs to the item (`field IN FRAME f`), so only
-/// `IN WINDOW` ends the list.
+/// `IN` after a field belongs to the item (`field IN FRAME f`): the expression
+/// parser takes it before the item loop looks at it. The `WINDOW` check of
+/// `at_display_clause` is defensive, and this test does not guard it.
 #[test]
 fn display_field_in_frame_stays_an_item() {
     let program = parse_clean("DISPLAY lobt.cl IN FRAME f1.");
@@ -767,6 +768,42 @@ fn display_field_in_frame_stays_an_item() {
         panic!("expected Display, got {:?}", top[0].kind);
     };
     assert_eq!(items.len(), 1);
+}
+
+#[test]
+fn display_takes_unless_hidden_and_a_stream_handle_before_the_items() {
+    // OpenEdge 12.8.9 compiles each of these against a table `lobt`.
+    for (source, stream, items, except) in [
+        ("DISPLAY UNLESS-HIDDEN lobt EXCEPT cl b.", false, 1, 2),
+        ("DISPLAY STREAM-HANDLE h lobt EXCEPT cl b.", false, 1, 2),
+        (
+            "DISPLAY STREAM-HANDLE h UNLESS-HIDDEN lobt.k lobt.c.",
+            false,
+            2,
+            0,
+        ),
+        (
+            "DISPLAY STREAM s UNLESS-HIDDEN lobt EXCEPT cl b.",
+            true,
+            1,
+            2,
+        ),
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        let StatementKind::Display {
+            stream_name,
+            items: parsed_items,
+            except: parsed_except,
+            ..
+        } = &top[0].kind
+        else {
+            panic!("expected Display, got {:?}", top[0].kind);
+        };
+        assert_eq!(stream_name.is_some(), stream, "{source}");
+        assert_eq!(parsed_items.len(), items, "{source}");
+        assert_eq!(parsed_except.len(), except, "{source}");
+    }
 }
 
 #[test]
