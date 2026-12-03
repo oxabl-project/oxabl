@@ -122,10 +122,24 @@ fn acme(with_class: bool) -> Built {
     workspace
 }
 
+// On a file system that ignores case the unit is keyed, and an edit of the workspace class moves
+// its key: the class is part of what the unit compiles against.
+fn assert_the_workspace_class_supplies_the_name(workspace: &Built) {
+    let key = |plan: &serde_json::Value| unit(plan, "src/q.p")["key"].as_str().map(str::to_string);
+    let before = key(&workspace.plan()).expect("a key for a unit whose class is in the workspace");
+    workspace.write(
+        "src/Acme/Util/X.cls",
+        "CLASS Acme.Util.X:\nMETHOD PUBLIC VOID Go():\nEND METHOD.\nEND CLASS.\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(unkeyable(&plan, "src/q.p"), Vec::<String>::new());
+    assert_ne!(key(&plan), Some(before), "{plan}");
+}
+
 // The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
-// case-insensitive one (Windows) finds the workspace class for that name, so the library never
-// supplies it and there is no conflict to find.
-#[cfg(unix)]
+// case-insensitive one (Windows, macOS by default) finds the workspace class for that name, so the
+// library never supplies it and there is no conflict to find: the unit has a key that holds the
+// class, and the build says nothing.
 #[test]
 fn a_class_conflict_with_a_library_gives_no_key_and_one_warning_but_compiles() {
     let workspace = acme(true);
@@ -133,6 +147,12 @@ fn a_class_conflict_with_a_library_gives_no_key_and_one_warning_but_compiles() {
     let run = workspace.build();
 
     run.succeeded();
+    if common::ignores_case(workspace.root()) {
+        assert!(!run.stderr.contains("warning"), "{}", run.stderr);
+        assert!(workspace.exists("build/r/q.r"));
+        assert_the_workspace_class_supplies_the_name(&workspace);
+        return;
+    }
     assert!(
         run.stderr.contains("class Acme.Util.X is accepted as external ($LIB:acme) but src/Acme/Util/X.cls also has that name"),
         "{}",
@@ -155,9 +175,9 @@ fn without_the_workspace_class_the_library_class_is_keyable() {
 }
 
 // The conflict needs a file system that tells `acme.util.x` from `Acme/Util/X.cls`. A
-// case-insensitive one (Windows) finds the workspace class for that name, so the library never
-// supplies it and there is no conflict to find.
-#[cfg(unix)]
+// case-insensitive one (Windows, macOS by default) finds the workspace class for that name, so the
+// library never supplies it and there is no conflict to find: the unit has a key that holds the
+// class, and the build says nothing.
 #[test]
 fn a_class_conflict_stays_when_only_the_user_changes() {
     let workspace = acme(true);
@@ -169,6 +189,11 @@ fn a_class_conflict_stays_when_only_the_user_changes() {
 
     let plan = workspace.plan();
 
+    if common::ignores_case(workspace.root()) {
+        assert_eq!(unkeyable(&plan, "src/q.p"), Vec::<String>::new());
+        assert_eq!(unit(&plan, "src/Acme/Util/X.cls")["action"], "up-to-date");
+        return;
+    }
     assert_eq!(unkeyable(&plan, "src/q.p"), ["class-conflict: Acme.Util.X"]);
     assert_eq!(unit(&plan, "src/Acme/Util/X.cls")["action"], "up-to-date");
 }

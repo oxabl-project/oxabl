@@ -136,6 +136,18 @@ impl Workspace {
     }
 }
 
+/// Whether the file system of `dir` finds a file by a name that differs only in case (Windows, and
+/// macOS by default). The probe writes a file in `dir` and removes it.
+pub fn ignores_case(dir: &Path) -> bool {
+    let probe = dir.join(format!("OxablCaseProbe{}", std::process::id()));
+    fs::write(&probe, "").expect("a probe file");
+    let found = dir
+        .join(format!("oxablcaseprobe{}", std::process::id()))
+        .exists();
+    fs::remove_file(&probe).expect("the probe file goes");
+    found
+}
+
 /// Runs a command and returns its output.
 /// A process of another program that runs for a minute and that the caller ends: the stand-in
 /// for a holder of a lock that the test does not own.
