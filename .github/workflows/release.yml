@@ -301,11 +301,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: pnpm/action-setup@v4
+      # This job can ask GitHub for an ID token, so it runs only pinned code:
+      # the action by its commit (v4.3.0), pnpm by its version, and the
+      # packages of the lockfile with no install script. vsce and ovsx need
+      # none.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 11
+          version: 11.29.0
       # The pinned @vscode/vsce and ovsx of the lockfile.
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Download the VSIXs of the release
         id: download
         run: |
@@ -318,7 +322,22 @@ jobs:
           for suffix in linux-x64 alpine-x64 win32-x64 universal; do
             name="oxabl-vscode-$version-$suffix.vsix"
             gh release download "$TAG" --dir dist --pattern "$name" --pattern "$name.sha256"
-            (cd dist && sha256sum --check --strict "$name.sha256")
+            # The digest of the .sha256 of this VSIX, which must name this VSIX.
+            read -r expected listed _ <"dist/$name.sha256" || true
+            listed="${listed#\*}"
+            if [[ "$listed" != "$name" ]]; then
+              echo "$name.sha256 is for \"${listed:-no name}\", not $name" >&2
+              exit 1
+            fi
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "$name.sha256 holds no SHA-256 digest" >&2
+              exit 1
+            fi
+            actual="$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "the SHA-256 of $name is $actual, not $expected" >&2
+              exit 1
+            fi
           done
           ls dist
         env:

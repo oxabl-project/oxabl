@@ -608,8 +608,13 @@ the Visual Studio Marketplace and to Open VSX. It runs after the job `vsix`
 has uploaded them to the GitHub release, and only when that job succeeded, so a
 manual run publishes only with an explicit `oxabl_vscode-v` tag and a manual
 run without `tag` publishes nothing. The job downloads the eight assets of the
-release and checks each VSIX against its `.sha256` file, so the stores get the
-files of the release.
+release. Each `.sha256` file must name its own VSIX, and each VSIX must have
+the digest of that file, so the stores get the files of the release. The
+digest comes from the same release, so this shows only that the download is
+whole. The job can ask GitHub for an ID token, so it runs only pinned code:
+`pnpm/action-setup` by its full commit, pnpm by its exact version, and
+`pnpm install --frozen-lockfile --ignore-scripts` (vsce and ovsx need no
+install script).
 
 **Only a tag on `master`.** The jobs `binary`, `windows-binary`, `vsix` and
 `stores` check out `refs/tags/<tag>` with the whole history, also on a push

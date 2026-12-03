@@ -1914,10 +1914,41 @@ mod tests {
         for suffix in ["linux-x64", "alpine-x64", "win32-x64", "universal"] {
             assert!(has(suffix), "the job does not download the {suffix} VSIX");
         }
+        // `sha256sum --check` reads the file that the .sha256 names, which can be another VSIX.
         assert!(
-            has("sha256sum --check"),
-            "the job checks each VSIX against its checksum"
+            has(r#"if [[ "$listed" != "$name" ]]; then"#),
+            "the job checks that each .sha256 names its own VSIX"
         );
+        assert!(
+            has(r#"actual="$(sha256sum "dist/$name" | cut -d' ' -f1)""#)
+                && has(r#"if [[ "$actual" != "$expected" ]]; then"#),
+            "the job checks each VSIX against the digest of its own .sha256"
+        );
+        assert!(
+            !has("sha256sum --check"),
+            "sha256sum --check reads the file that the .sha256 names"
+        );
+
+        // The job can ask for an ID token: it runs no install script and no action by a
+        // mutable tag.
+        let install = code
+            .iter()
+            .find(|line| line.contains("pnpm install"))
+            .expect("the job installs the tools of the lockfile");
+        for option in ["--frozen-lockfile", "--ignore-scripts"] {
+            assert!(install.contains(option), "pnpm install lacks {option}");
+        }
+        for line in code.iter().filter(|line| line.contains("uses:")) {
+            let action = checks::used_action(line).expect("a uses line names an action");
+            if action.starts_with("actions/") {
+                continue;
+            }
+            let reference = action.rsplit_once('@').map_or("", |(_, at)| at);
+            assert!(
+                reference.len() == 40 && reference.chars().all(|c| c.is_ascii_hexdigit()),
+                "the publish job uses {action}: pin it by its full commit"
+            );
+        }
 
         // A store token would win over trusted publishing, or replace it.
         for line in workflow.lines().map(str::trim) {
