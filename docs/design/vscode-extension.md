@@ -703,7 +703,7 @@ names the packaged version before it uploads.
 
 If the `vsix` job fails, the release has no assets and no extension offers
 it. This includes a failed or missing binary asset of the crate release that
-the extension pins ("Build and release"). Fix that first, then re-run the
+the extension pins ("Releases"). Fix that first, then re-run the
 failed job in the same workflow run. If the job did not run at
 all (Release Please failed after it created the release), run the workflow by
 hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
