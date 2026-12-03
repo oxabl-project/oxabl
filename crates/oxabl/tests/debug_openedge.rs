@@ -7,15 +7,16 @@
 //!
 //! | Variable | Meaning |
 //! | --- | --- |
-//! | `OXABL_OPENEDGE_COMMAND` | The AVM command as a JSON array, with `{program}` (the wrapper that the adapter writes) and `{root}`. It must name the AVM executable (`_progres`, `pro`, `mpro` or `bpro`): the test puts `env PROPATH=...` in front of it, because the programs use classes. |
-//! | `OXABL_OPENEDGE_WORKSPACE` | A host directory that the AVM sees; each test makes and removes a directory in it. |
-//! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the AVM sees that directory. |
+//! | `OXABL_OPENEDGE_COMMAND` | The AVM command as a JSON array, with `{program}` (the wrapper that the adapter writes) and `{root}`. It must name the AVM executable (`_progres`, `pro`, `mpro` or `bpro`, with `.exe` on Windows): on Unix the test puts `env PROPATH=...` in front of it, because the programs use classes. A Windows AVM ignores that variable, and the adapter gives it the launch `propath` in an ini file, so the command stays as it is. |
+//! | `OXABL_OPENEDGE_WORKSPACE` | A host directory that the AVM sees; each test makes and removes a directory in it. On Windows its access list must hold only the user, `SYSTEM` and `Administrators`, not inherited (`icacls <dir> /inheritance:r /grant:r ...`): the adapter refuses a wrapper in a directory that other users can write. |
+//! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the AVM sees that directory. A path with a drive letter is a Windows AVM, whose paths the tests compare as Windows paths. |
 //! | `OXABL_OPENEDGE_DEBUG_HOST` | The address of the AVM's debug port as this machine reaches it. Default `127.0.0.1`. For a container, its address on the network of the host. |
 //! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
 //! | `OXABL_OPENEDGE_PASOE_INSTANCE` | Only for the PASOE test. A host directory with `conf/openedge.properties` of a PASOE instance (a read-only copy of the file is enough: the test only reads it). |
 //! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. The test removes each `-pf <file>` pair from `OXABL_OPENEDGE_COMMAND`, so that only the agent's parameters connect databases. |
 //! | `OXABL_OPENEDGE_PASOE_DATABASES` | Required when the agent names a `-pf` file that this machine cannot read (it is in the container): the number of databases that its parameters connect. The test fails without it, and when it is not a number. Otherwise the test counts the connections that the reader found. |
 //! | `OXABL_OPENEDGE_PASOE_AVM_INSTANCE` | Optional. The instance directory as the AVM sees it, for `${CATALINA_BASE}`. |
+//! | `OXABL_OPENEDGE_PASOE_VARIABLES` | Optional. A JSON object of values for the `${NAME}` references of the file that the reader cannot know, for example `{"DLC":"C:/Progress/OpenEdge"}` for an instance whose PROPATH names `${DLC}`. The test gives them to the reader (`--variable`) and to the launch (`pasoe.variables`). |
 //! | `OXABL_OPENEDGE_TERMINATE_COMMAND` | Optional. The `terminateCommand` of the launches, as a JSON array with `{pid}`. Without it the adapter uses its default, which exists for a command that starts with `docker exec`. |
 //!
 //! Run: `OXABL_OPENEDGE_COMMAND='[...]' OXABL_OPENEDGE_WORKSPACE=/path ... cargo test -p oxabl
@@ -41,6 +42,8 @@ use std::time::{Duration, Instant};
 
 use common::dap::{Dap, copy_tree, frame};
 use common::include_cases as inc;
+use common::openedge::avm_position;
+use common::path_text::{PathRule, same_file};
 use common::rule_cases as rules;
 use common::variable_cases as cases;
 use serde_json::{Value, json};
@@ -92,8 +95,14 @@ impl Setup {
         format!("{}/{file}", self.worker)
     }
 
-    /// The command of the environment, with `{program}` as the wrapper and the PROPATH set by
-    /// `env` in front of the AVM executable.
+    /// How the AVM names its files.
+    fn rule(&self) -> PathRule {
+        PathRule::of(&self.worker)
+    }
+
+    /// The command of the environment, with `{program}` as the wrapper and, on Unix, the PROPATH
+    /// set by `env` in front of the AVM executable. A Windows AVM ignores the `PROPATH` variable:
+    /// the adapter gives it the launch `propath` in an ini file, so the command stays as it is.
     fn command(&self) -> Vec<String> {
         let mut command: Vec<String> = self
             .command
@@ -103,17 +112,14 @@ impl Setup {
                     .replace("{root}", &self.worker)
             })
             .collect();
-        let avm = command
-            .iter()
-            .position(|arg| {
-                let name = arg.rsplit('/').next().unwrap_or(arg);
-                matches!(name, "_progres" | "pro" | "mpro" | "bpro")
-            })
+        let avm = avm_position(&command)
             .expect("the command names no AVM executable, so the PROPATH cannot be set");
-        command.splice(
-            avm..avm,
-            ["env".to_string(), "PROPATH={propath}".to_string()],
-        );
+        if !self.rule().is_windows() {
+            command.splice(
+                avm..avm,
+                ["env".to_string(), "PROPATH={propath}".to_string()],
+            );
+        }
         command
     }
 
@@ -1161,7 +1167,12 @@ impl EditorRoot {
 
 impl Drop for EditorRoot {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_file(&self.link) {
+        // A link to a directory is a file on Unix and a directory on Windows.
+        let removed = match cfg!(windows) {
+            true => fs::remove_dir(&self.link),
+            false => fs::remove_file(&self.link),
+        };
+        if let Err(error) = removed {
             eprintln!("cannot remove {}: {error}", self.link.display());
         }
     }
@@ -1203,8 +1214,17 @@ fn a_path_map_with_another_editor_root_translates_breakpoints_frames_and_output(
     assert_eq!(response["success"], false, "{response}");
     dap.wait_for_output("stdout", "Could not understand line 2");
     let out = dap.output("stdout");
-    assert!(out.contains(&editor.path("bad.p")), "{out}");
-    assert!(!out.contains(&format!("{}/bad.p", setup.worker)), "{out}");
+    let rule = setup.rule();
+    assert!(
+        rule.key(&out).contains(&rule.key(&editor.path("bad.p"))),
+        "{out}"
+    );
+    assert!(
+        !rule
+            .key(&out)
+            .contains(&rule.key(&format!("{}/bad.p", setup.worker))),
+        "{out}"
+    );
     dap.disconnect();
 }
 
@@ -1265,15 +1285,16 @@ fn a_frame_in_a_file_outside_the_path_map_has_a_reference_that_says_why() {
     let answer = dap.request("source", json!({"sourceReference": reference}));
     assert_eq!(answer["success"], false, "{answer}");
     let message = answer["message"].as_str().unwrap_or("");
+    let rule = setup.rule();
     assert!(
-        message.contains("-lib/inc_b.p") && message.contains("remoteRoot"),
+        rule.key(message).contains(&rule.key("-lib/inc_b.p")) && message.contains("remoteRoot"),
         "{message}"
     );
     // The caller is a file of the editor.
-    assert_eq!(
-        body["stackFrames"][1]["source"]["path"],
-        editor.path("inc_a.p")
-    );
+    let caller = body["stackFrames"][1]["source"]["path"]
+        .as_str()
+        .unwrap_or("");
+    assert!(same_file(caller, &editor.path("inc_a.p")), "{body}");
     dap.disconnect();
 }
 
@@ -1556,6 +1577,12 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     let instance = var("OXABL_OPENEDGE_PASOE_INSTANCE");
     let application = var("OXABL_OPENEDGE_PASOE_APPLICATION");
     let avm_instance = std::env::var("OXABL_OPENEDGE_PASOE_AVM_INSTANCE").ok();
+    let variables: serde_json::Map<String, Value> =
+        match std::env::var("OXABL_OPENEDGE_PASOE_VARIABLES") {
+            Ok(text) => serde_json::from_str(&text)
+                .expect("OXABL_OPENEDGE_PASOE_VARIABLES is a JSON object of texts"),
+            Err(_) => serde_json::Map::new(),
+        };
     let setup = Setup::new();
     let probe = setup.host.join("probe.txt");
     fs::write(
@@ -1578,6 +1605,12 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     ]);
     if let Some(path) = &avm_instance {
         read.args(["--avm-instance", path]);
+    }
+    for (name, value) in &variables {
+        let value = value
+            .as_str()
+            .expect("OXABL_OPENEDGE_PASOE_VARIABLES is a JSON object of texts");
+        read.args(["--variable", &format!("{name}={value}")]);
     }
     let output = read.output().expect("oxabl runs");
     assert!(
@@ -1622,6 +1655,9 @@ fn a_launch_with_the_agent_of_a_pasoe_instance_runs_with_its_propath_and_connect
     let mut pasoe = json!({"instance": instance, "application": application});
     if let Some(path) = &avm_instance {
         pasoe["avmInstance"] = json!(path);
+    }
+    if !variables.is_empty() {
+        pasoe["variables"] = Value::Object(variables);
     }
     // What a client shows the person: the launch goes on only with the files that were read.
     pasoe["expectSha256"] = agent["fileSha256"].clone();

@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::dap::{Dap, frame};
+use super::path_text::same_file;
 
 pub type Paths<'a> = &'a dyn Fn(&str) -> String;
 
@@ -36,6 +37,16 @@ pub fn breakpoint_changes(dap: &mut Dap) -> Vec<Value> {
         changes.push(more);
     }
     changes
+}
+
+/// Asserts that the frame's file is `want`. A Windows AVM writes its paths with `\`, so the file
+/// is compared as a path ([`same_file`]).
+#[track_caller]
+pub fn assert_file(got: Option<&str>, want: &str) {
+    assert!(
+        got.is_some_and(|got| same_file(got, want)),
+        "the frame is in {got:?}, not in {want}"
+    );
 }
 
 pub fn stopped(dap: &mut Dap) -> Value {
@@ -94,7 +105,7 @@ pub fn one_breakpoint_stops_in_every_unit_that_expands_the_include(dap: &mut Dap
     // The second expansion in the first unit.
     dap.step("continue");
     assert_eq!(dap.frames(), [frame("inc_a.p", "twice.i", 2)]);
-    assert_eq!(frames_with_paths(dap)[0].2.as_deref(), Some(twice.as_str()));
+    assert_file(frames_with_paths(dap)[0].2.as_deref(), &twice);
     dap.ok("continue", json!({"threadId": 1}));
     assert_eq!(dap.event("exited")["exitCode"], 0);
     dap.event("terminated");
@@ -166,7 +177,7 @@ pub fn nested_includes_stop_in_their_own_files(dap: &mut Dap, path: Paths) {
     dap.step("continue");
     let deep = frames_with_paths(dap);
     assert_eq!(deep[0].1, 1);
-    assert_eq!(deep[0].2.as_deref(), Some(path("sub/deep.i").as_str()));
+    assert_file(deep[0].2.as_deref(), &path("sub/deep.i"));
     dap.step("continue");
     assert_eq!(dap.frames(), [frame("inc_nest.p", "outer.i", 3)]);
 }
@@ -281,7 +292,7 @@ pub fn a_file_with_the_same_name_stops_and_the_adapter_says_so(dap: &mut Dap, pa
     dap.ok("configurationDone", Value::Null);
     stopped(dap);
     let first = frames_with_paths(dap);
-    assert_eq!(first[0].2.as_deref(), Some(path("dup/b/util.i").as_str()));
+    assert_file(first[0].2.as_deref(), &path("dup/b/util.i"));
     let console = dap.output("console");
     assert!(console.contains("where you set no breakpoint"), "{console}");
     assert!(
@@ -291,7 +302,7 @@ pub fn a_file_with_the_same_name_stops_and_the_adapter_says_so(dap: &mut Dap, pa
 
     dap.step("continue");
     let second = frames_with_paths(dap);
-    assert_eq!(second[0].2.as_deref(), Some(wanted.as_str()));
+    assert_file(second[0].2.as_deref(), &wanted);
     assert_eq!(
         dap.output("console")
             .matches("where you set no breakpoint")
@@ -309,7 +320,7 @@ pub fn r_code_shows_its_source_and_confirms_its_breakpoint(dap: &mut Dap, path: 
     dap.ok("configurationDone", Value::Null);
     stopped(dap);
     let shown = frames_with_paths(dap);
-    assert_eq!(shown[0].2.as_deref(), Some(path("rc_prog.p").as_str()));
+    assert_file(shown[0].2.as_deref(), &path("rc_prog.p"));
     assert_eq!(shown[0].1, 5);
     let confirmed = dap.event("breakpoint");
     assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
@@ -425,7 +436,7 @@ pub fn an_include_on_another_propath_entry_stops_in_its_own_file(
     stopped(dap);
     let shown = frames_with_paths(dap);
     assert_eq!(shown[0].1, 1);
-    assert_eq!(shown[0].2.as_deref(), Some(library_include));
+    assert_file(shown[0].2.as_deref(), library_include);
     let confirmed = dap.event("breakpoint");
     assert_eq!(confirmed["breakpoint"]["verified"], true, "{confirmed}");
 }
@@ -569,7 +580,10 @@ pub fn a_stop_in_an_include_with_an_odd_extension_in_rcode_says_that_no_breakpoi
     dap.set_breakpoints(&path("dup/a/util.inc"), &[2]);
     dap.ok("configurationDone", Value::Null);
     stopped(dap);
-    assert_eq!(frames_with_paths(dap)[0].2, Some(path("dup/b/util.inc")));
+    assert_file(
+        frames_with_paths(dap)[0].2.as_deref(),
+        &path("dup/b/util.inc"),
+    );
     let console = dap.output("console");
     assert!(console.contains("where you set no breakpoint"), "{console}");
     assert!(
