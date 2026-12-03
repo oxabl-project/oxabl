@@ -1,11 +1,21 @@
-# Runs mutation testing on a schedule over core crates to track surviving mutants
-# over time. Never runs on pull requests. Surviving mutants and logs are written
-# to the job summary and uploaded as a `mutants.out` artifact.
+# Runs mutation testing over core crates each night. A survivor that is not in
+# .cargo/mutants-baseline.txt fails the job; the job summary lists it in the
+# form of a baseline line, and `mutants.out` is uploaded as an artifact. See
+# the "Mutation testing" section of AGENTS.md.
 name: Mutants
 
 on:
   schedule:
     - cron: "23 4 * * *"
+  # A change to the mutation setup runs one small file, so the workflow is
+  # tested before it runs on a schedule.
+  pull_request:
+    paths:
+      - ".cargo/mutants.toml"
+      - ".cargo/mutants-baseline.txt"
+      - ".github/workflows/mutants.yml"
+      - "xtask/src/mutants.rs"
+      - "xtask/src/mutants/**"
   workflow_dispatch:
     inputs:
       package:
@@ -26,7 +36,7 @@ env:
 jobs:
   nightly:
     name: Mutants ${{ matrix.package }} (${{ matrix.shard }}/4)
-    if: github.event_name == 'schedule' || inputs.package == ''
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.package == '')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -45,26 +55,22 @@ jobs:
           PACKAGE: ${{ matrix.package }}
           SHARD: ${{ matrix.shard }}
         run: |
-          set -euo pipefail
           rc=0
-          cargo xtask mutants -p "$PACKAGE" --shard "$SHARD/4" -j 2 --output mutants.out || rc=$?
-          {
-            echo "### Mutants: \`$PACKAGE\` (shard $SHARD/4)"
-            echo ""
-            for kind in caught missed timeout unviable; do
-              file="mutants.out/$kind.txt"
-              count=0
-              if [ -f "$file" ]; then
-                count=$(wc -l < "$file")
-              fi
-              echo "- $kind: $count"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
-          # Exit 0 means all caught; exit 2 means surviving mutants were recorded.
-          # Any other status (e.g. baseline test failure or timeout) fails the job.
+          cargo xtask mutants -p "$PACKAGE" --shard "$SHARD/4" -j 2 || rc=$?
+          # 0: every mutant was caught. 2: some survived; the next step judges
+          # them against the baseline. Any other status (a timeout, a failed
+          # baseline test run) fails the job.
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
             exit "$rc"
           fi
+      - name: Compare with the baseline
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          echo "### Mutants: \`$PACKAGE\` (shard $SHARD/4)" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask mutants --check-baseline mutants.out | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -72,9 +78,9 @@ jobs:
           path: mutants.out
           if-no-files-found: ignore
 
-  dispatch:
-    name: Mutants ${{ inputs.package }}
-    if: github.event_name == 'workflow_dispatch' && inputs.package != ''
+  targeted:
+    name: Mutants ${{ inputs.package || 'oxabl_schema' }}
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.package != '')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -85,34 +91,28 @@ jobs:
           bins: cargo-mutants@27.1.0
       - name: Run cargo-mutants
         env:
-          PACKAGE: ${{ inputs.package }}
-          FILE: ${{ inputs.file }}
+          PACKAGE: ${{ inputs.package || 'oxabl_schema' }}
+          FILE: ${{ inputs.file || (github.event_name == 'pull_request' && 'crates/oxabl_schema/src/like.rs') || '' }}
         run: |
-          set -euo pipefail
-          args=(-p "$PACKAGE" -j 2 --output mutants.out)
+          args=(-p "$PACKAGE" -j 2)
           if [ -n "$FILE" ]; then
             args+=(-f "$FILE")
           fi
           rc=0
           cargo xtask mutants "${args[@]}" || rc=$?
-          {
-            echo "### Mutants: \`$PACKAGE\`${FILE:+ (\`$FILE\`)}"
-            echo ""
-            for kind in caught missed timeout unviable; do
-              file="mutants.out/$kind.txt"
-              count=0
-              if [ -f "$file" ]; then
-                count=$(wc -l < "$file")
-              fi
-              echo "- $kind: $count"
-            done
-          } >> "$GITHUB_STEP_SUMMARY"
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
             exit "$rc"
           fi
+      - name: Compare with the baseline
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package || 'oxabl_schema' }}
+        run: |
+          echo "### Mutants: \`$PACKAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask mutants --check-baseline mutants.out | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mutants-${{ inputs.package }}
+          name: mutants-${{ inputs.package || 'oxabl_schema' }}
           path: mutants.out
           if-no-files-found: ignore

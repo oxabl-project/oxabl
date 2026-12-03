@@ -1,7 +1,10 @@
 //! Mutation testing wrapper around `cargo-mutants` (`.cargo/mutants.toml`).
 //!
 //! Supports diff-scoped runs (`cargo xtask mutants --diff`) and targeted crate or file runs
-//! (`cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs`).
+//! (`cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs`), and compares
+//! the survivors of a run with the baseline (`cargo xtask mutants --check-baseline mutants.out`).
+
+mod baseline;
 
 use crate::tools::Need;
 use std::path::{Path, PathBuf};
@@ -10,13 +13,15 @@ use std::process::{Command, ExitCode};
 pub const USAGE: &str = "\
 usage: cargo xtask mutants --diff [--base <ref>] [cargo-mutants args...]
        cargo xtask mutants <cargo-mutants args...>
+       cargo xtask mutants --check-baseline <mutants.out> [--baseline <file>]
 
 examples:
   cargo xtask mutants --diff
   cargo xtask mutants --diff --base origin/master --list
   cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs
   cargo xtask mutants -p oxabl_preprocessor -f crates/oxabl_preprocessor/src/scan.rs
-  cargo xtask mutants -p oxabl_schema";
+  cargo xtask mutants -p oxabl_schema
+  cargo xtask mutants --check-baseline mutants.out";
 
 const DEFAULT_BASE: &str = "origin/master";
 const DIFF_OUTPUT_RELATIVE: &str = "target/xtask-mutants/branch.diff";
@@ -29,6 +34,10 @@ const CARGO_MUTANTS: Need = Need::Tool {
 enum Parsed {
     Help,
     Run(Request),
+    CheckBaseline {
+        output: PathBuf,
+        baseline: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,6 +55,11 @@ pub fn run(arguments: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Parsed::Run(request)) => request,
+        Ok(Parsed::CheckBaseline { output, baseline }) => {
+            let baseline =
+                baseline.unwrap_or_else(|| workspace_root().join(baseline::BASELINE_RELATIVE));
+            return baseline::run(&output, &baseline);
+        }
         Err(message) => {
             eprintln!("{message}\n\n{USAGE}");
             return ExitCode::from(2);
@@ -86,6 +100,9 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
     if first == "-h" || first == "--help" {
         return Ok(Parsed::Help);
     }
+    if first == "--check-baseline" {
+        return parse_check_baseline(&arguments[1..]);
+    }
     let mut diff = false;
     let mut base = DEFAULT_BASE.to_owned();
     let mut base_given = false;
@@ -117,6 +134,22 @@ fn parse(arguments: &[String]) -> Result<Parsed, String> {
         base,
         forwarded,
     }))
+}
+
+fn parse_check_baseline(arguments: &[String]) -> Result<Parsed, String> {
+    match arguments {
+        [output] => Ok(Parsed::CheckBaseline {
+            output: PathBuf::from(output),
+            baseline: None,
+        }),
+        [output, flag, baseline] if flag == "--baseline" => Ok(Parsed::CheckBaseline {
+            output: PathBuf::from(output),
+            baseline: Some(PathBuf::from(baseline)),
+        }),
+        _ => {
+            Err("--check-baseline takes <mutants.out> [--baseline <file>] and nothing else".into())
+        }
+    }
 }
 
 fn has_in_diff(arguments: &[String]) -> bool {
@@ -239,6 +272,8 @@ mod tests {
         assert!(parse(&strings(&["--diff", "--base"])).is_err());
         assert!(parse(&strings(&["--diff", "--in-diff", "a.patch"])).is_err());
         assert!(parse(&strings(&["--diff", "--in-diff=a.patch"])).is_err());
+        assert!(parse(&strings(&["--check-baseline"])).is_err());
+        assert!(parse(&strings(&["--check-baseline", "out", "-p", "x"])).is_err());
     }
 
     #[test]

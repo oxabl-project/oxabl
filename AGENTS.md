@@ -166,7 +166,9 @@ See `crates/oxabl_schema/METASCHEMA.md`.
   cargo xtask mutants -p oxabl_preprocessor -f crates/oxabl_preprocessor/src/scan.rs -- scan
   cargo xtask mutants -p oxabl_schema
   ```
-- `.github/workflows/mutants.yml` runs `oxabl_schema` and `oxabl_preprocessor` in 4 shards each night (and on `workflow_dispatch`) to track surviving mutants over time, writing counts to the job summary and uploading `mutants.out` as an artifact. It never runs on pull requests.
+- A run writes its results to `mutants.out/` in the workspace root (`caught.txt`, `missed.txt`, `timeout.txt`, `unviable.txt`). `cargo-mutants -p <crate>` runs only the tests of that crate, so a mutant that only another crate's tests catch is a survivor.
+- `.cargo/mutants-baseline.txt` lists the known survivors, one for each line, as `<file>: <description>` with no line and column. `cargo xtask mutants --check-baseline mutants.out` prints the count of each outcome and fails when a survivor is not in the baseline, or when an outcome file is missing; it prints each new survivor as a baseline line. When a test catches a survivor, remove its line. `xtask/tests/mutants_baseline.rs` tests the check.
+- `.github/workflows/mutants.yml` runs `oxabl_schema` and `oxabl_preprocessor` in 4 shards each night (and on `workflow_dispatch`), checks each shard against the baseline, writes the counts and the new survivors to the job summary, and uploads `mutants.out` as an artifact. A pull request that changes the mutation setup (`.cargo/mutants*`, the workflow, `xtask/src/mutants*`) runs it on `crates/oxabl_schema/src/like.rs` only, so the workflow is tested before it runs on a schedule. A timeout or a failed baseline test run fails the job.
 
 ## Architecture
 
