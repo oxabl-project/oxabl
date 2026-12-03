@@ -1388,6 +1388,14 @@ mod tests {
 
     /// Every crate that derives the schema of `oxabl.toml` is a schema crate.
     #[test]
+    fn a_word_match_skips_longer_identifiers() {
+        assert!(contains_word("#[derive(JsonSchema)]", "JsonSchema"));
+        assert!(contains_word("schemars::JsonSchema;", "JsonSchema"));
+        assert!(!contains_word("METHOD GetJsonSchema(x)", "JsonSchema"));
+        assert!(!contains_word("PROPERTY JsonSchemas AS", "JsonSchema"));
+    }
+
+    #[test]
     fn the_crates_that_derive_a_json_schema_select_the_schema_job() {
         let (workspace, _) = setup();
         for krate in crates_of(&workspace) {
@@ -1587,13 +1595,24 @@ mod tests {
         }
     }
 
-    fn sources_contain(directory: &Path, needle: &str) -> bool {
+    /// Whether a Rust file under `directory` holds `word` as a whole identifier. A longer
+    /// identifier that contains it (`GetJsonSchema` in a generated table) does not count.
+    fn sources_contain(directory: &Path, word: &str) -> bool {
         let mut files = Vec::new();
         rust_files(directory, &mut files);
         files
             .iter()
             .filter_map(|file| std::fs::read_to_string(file).ok())
-            .any(|text| text.contains(needle))
+            .any(|text| contains_word(&text, word))
+    }
+
+    fn contains_word(text: &str, word: &str) -> bool {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        text.match_indices(word).any(|(start, _)| {
+            let before = text[..start].chars().next_back();
+            let after = text[start + word.len()..].chars().next();
+            !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+        })
     }
 
     fn collect_doc_reads(directory: &Path, found: &mut BTreeSet<String>) {
