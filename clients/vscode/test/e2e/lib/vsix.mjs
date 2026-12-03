@@ -5,6 +5,16 @@ import path from "node:path";
 import { EXT_DIR, WORK_DIR } from "./paths.mjs";
 import { readEntry } from "../../../scripts/zip-entries.mjs";
 
+/**
+ * Runs pnpm in `cwd`. On Windows pnpm is `pnpm.cmd`, which Node starts only through a shell, and a
+ * shell reads the arguments again: an argument with a space or a quote is quoted for it.
+ */
+function runPnpm(args, cwd) {
+  const windows = process.platform === "win32";
+  const quoted = windows ? args.map((a) => (/[\s"&|<>^%]/.test(a) ? `"${a.replaceAll('"', '\\"')}"` : a)) : args;
+  cp.execFileSync(windows ? "pnpm.cmd" : "pnpm", quoted, { cwd, stdio: ["ignore", "ignore", "inherit"], shell: windows });
+}
+
 export function manifestVersion(vsix) {
   return JSON.parse(readEntry(fs.readFileSync(vsix), "extension/package.json").toString("utf8")).version;
 }
@@ -31,11 +41,7 @@ export function newerVsix(version) {
   if (process.env.OXABL_E2E_NEWER_VSIX) return path.resolve(process.env.OXABL_E2E_NEWER_VSIX);
   const file = path.join(WORK_DIR, "vsix-newer", `oxabl-vscode-${version}.vsix`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  cp.execFileSync(
-    process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-    ["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--out", file],
-    { cwd: EXT_DIR, stdio: ["ignore", "ignore", "inherit"], shell: process.platform === "win32" },
-  );
+  runPnpm(["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--out", file], EXT_DIR);
   return file;
 }
 
@@ -102,10 +108,6 @@ export function newerPlatformVsix(version, target = hostTarget()) {
   fs.mkdirSync(path.join(tree, "server"));
   fs.writeFileSync(path.join(tree, "server", serverBinaryName()), "placeholder for the oxabl binary\n", { mode: 0o755 });
   const file = path.join(WORK_DIR, "vsix-newer-platform", `oxabl-vscode-${version}-${target}.vsix`);
-  cp.execFileSync(
-    process.platform === "win32" ? "pnpm.cmd" : "pnpm",
-    ["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--target", target, "--out", file],
-    { cwd: tree, stdio: ["ignore", "ignore", "inherit"], shell: process.platform === "win32" },
-  );
+  runPnpm(["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--target", target, "--out", file], tree);
   return file;
 }
