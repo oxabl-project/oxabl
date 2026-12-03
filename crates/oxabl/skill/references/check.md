@@ -93,7 +93,7 @@ oxabl format src/orders/post.p --style oestandards
 - One path. A directory formats `.p/.w/.cls/.v` under it (not `.i`); name an `.i` file to format it.
 - In place it prints nothing and exits 0. `--check` writes nothing, prints `<file>: would reformat` and exits 1 when a file would change.
 - A file it cannot format faithfully (parse errors, or a change beyond layout) is left byte-for-byte unchanged with a message, and the exit code stays 0, also with `--check`.
-- Style: `--style oestandards|consultingwerk|<file.toml>` beats `[workspace.style]` in `oxabl.toml`, which beats the safe default. Use the project's style; do not pass `--style` unless asked.
+- Style: `--style oestandards|consultingwerk|<file.toml>` beats `[workspace.style]` in `oxabl.toml`, which beats the safe default. The table may start from a preset (`preset = "oestandards"` or `"consultingwerk"`), and the other keys of the table override it. Use the project's style; do not pass `--style` unless asked.
 - It does not wrap long lines, rename, reorder or rewrite comments.
 
 ## fix

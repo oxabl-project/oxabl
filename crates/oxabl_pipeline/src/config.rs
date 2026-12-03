@@ -725,8 +725,8 @@ fn derive(
     include_paths.retain(|p| seen.insert(p.clone()));
 
     // Style: `--style` is a whole-guide selection, so it wins outright. Absent
-    // it, serde's per-field `default` has already merged `[workspace.style]`
-    // onto `StyleGuide::default_base()`.
+    // it, the config load has already laid `[workspace.style]` over its
+    // `preset`, or over `StyleGuide::default_base()` when it names none.
     let style = overrides
         .style
         .clone()

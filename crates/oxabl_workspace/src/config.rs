@@ -58,12 +58,13 @@ pub struct WorkspaceSection {
 
     /// Formatter style rules (`[workspace.style]`).
     ///
-    /// Embeds [`StyleGuide`] directly (no wrapper type): it already derives
-    /// `Deserialize` with `#[serde(default, deny_unknown_fields)]`, so a partial
-    /// table fills unspecified fields from [`StyleGuide::default_base`], an
-    /// absent section yields `default_base()`, and an unknown key is a hard
-    /// parse error.
-    #[serde(default)]
+    /// An optional `preset` key (`oestandards` or `consultingwerk`) seeds the
+    /// guide, and every other key of the table overrides it. Without `preset`,
+    /// a partial table fills unspecified fields from
+    /// [`StyleGuide::default_base`], and an absent section yields
+    /// `default_base()`. An unknown key or preset name is a hard parse error.
+    #[serde(default, deserialize_with = "deserialize_style")]
+    #[schemars(schema_with = "style_schema")]
     pub style: StyleGuide,
 
     /// The compile environment the preprocessor reports through its predefined
@@ -74,6 +75,67 @@ pub struct WorkspaceSection {
     /// Which oxabl features the project uses (`[workspace.features]`).
     #[serde(default)]
     pub features: FeaturesConfig,
+}
+
+/// The schema of `[workspace.style]`: the guide's own schema with the `preset`
+/// key added, because `preset` is read before the guide and is not a field of
+/// it.
+fn style_schema(generator: &mut SchemaGenerator) -> Schema {
+    let schema = generator.subschema_for::<StyleGuide>();
+    let preset = Schema::Object(SchemaObject {
+        metadata: Some(Box::new(Metadata {
+            description: Some(
+                "Start from a named preset; the other keys of the table override it.".into(),
+            ),
+            ..Metadata::default()
+        })),
+        instance_type: Some(InstanceType::String.into()),
+        enum_values: Some(STYLE_PRESETS.iter().map(|n| (*n).into()).collect()),
+        ..SchemaObject::default()
+    });
+    if let Some(Schema::Object(definition)) = generator.definitions_mut().get_mut("StyleGuide") {
+        definition
+            .object()
+            .properties
+            .insert("preset".into(), preset);
+    }
+    schema
+}
+
+/// Names of the presets `[workspace.style] preset` accepts.
+const STYLE_PRESETS: [&str; 2] = ["oestandards", "consultingwerk"];
+
+/// Read `[workspace.style]`: the `preset` key picks the base guide, and the
+/// other keys override it field by field.
+///
+/// A serde per-field default cannot tell a field the file set from one it left
+/// out, so the preset is serialised to a table, the file's keys are laid over
+/// it, and the merged table is read as a [`StyleGuide`]. Unknown keys and bad
+/// values keep the errors of `StyleGuide`'s own `deny_unknown_fields`.
+fn deserialize_style<'de, D>(deserializer: D) -> Result<StyleGuide, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+
+    let mut table = toml::Table::deserialize(deserializer)?;
+    let Some(preset) = table.remove("preset") else {
+        return StyleGuide::deserialize(toml::Value::Table(table)).map_err(D::Error::custom);
+    };
+    let name = preset
+        .as_str()
+        .ok_or_else(|| D::Error::custom("`preset` must be a string"))?;
+    let base = StyleGuide::from_preset_name(name).ok_or_else(|| {
+        D::Error::custom(format!(
+            "unknown style preset `{name}`, expected one of: {}",
+            STYLE_PRESETS.join(", ")
+        ))
+    })?;
+    // `None` fields (`global_prefix`, `interface_prefix`) are left out of the
+    // table and read back as `None`, which is also what `default_base` holds.
+    let mut merged = toml::Table::try_from(&base).map_err(D::Error::custom)?;
+    merged.extend(table);
+    StyleGuide::deserialize(toml::Value::Table(merged)).map_err(D::Error::custom)
 }
 
 /// The `[workspace.features]` table: switches for what oxabl does in a project.
@@ -765,6 +827,53 @@ impl WorkspaceConfig {
 mod tests {
     use super::*;
     use oxabl_common::LintRuleRef;
+
+    fn style_of(table: &str) -> Result<StyleGuide, String> {
+        let source = format!("[workspace]\nname = \"t\"\n[workspace.style]\n{table}");
+        WorkspaceConfig::from_toml(&source).map(|config| config.workspace.style)
+    }
+
+    #[test]
+    fn style_preset_seeds_fields_the_table_does_not_set() {
+        let guide = style_of("preset = \"oestandards\"\nindent_size = 2\n").unwrap();
+        let preset = StyleGuide::oestandards();
+        assert_eq!(guide.indent_size, 2);
+        assert_eq!(guide.global_prefix, Some('g'));
+        assert_eq!(guide.end_with_type, preset.end_with_type);
+        assert_eq!(
+            guide.procedure_structure_order,
+            preset.procedure_structure_order
+        );
+
+        let guide = style_of("preset = \"consultingwerk\"\n").unwrap();
+        assert_eq!(guide.interface_prefix, Some('I'));
+        assert!(guide.using_sort);
+    }
+
+    #[test]
+    fn style_without_preset_is_default_base() {
+        let guide = style_of("indent_size = 2\n").unwrap();
+        let base = StyleGuide::default_base();
+        assert_eq!(guide.indent_size, 2);
+        assert_eq!(guide.end_with_type, base.end_with_type);
+        assert_eq!(guide.global_prefix, None);
+    }
+
+    #[test]
+    fn style_preset_names_are_those_of_from_preset_name() {
+        for name in STYLE_PRESETS {
+            assert!(StyleGuide::from_preset_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn style_unknown_preset_or_key_is_an_error() {
+        let error = style_of("preset = \"nope\"\n").unwrap_err();
+        assert!(error.contains("nope") && error.contains("oestandards, consultingwerk"));
+        assert!(style_of("preset = 3\n").is_err());
+        assert!(style_of("preset = \"oestandards\"\nindent_sise = 2\n").is_err());
+        assert!(style_of("preset = \"oestandards\"\nindent_size = \"x\"\n").is_err());
+    }
 
     #[test]
     fn parse_minimal_config() {

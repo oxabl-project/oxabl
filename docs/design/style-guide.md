@@ -170,6 +170,22 @@ assert_eq!(StyleGuide::scope("variable_case"), Some(Scope::Diagnostic));
 assert_eq!(StyleGuide::scope("nonexistent"), None);
 ```
 
+## The `preset` key of `[workspace.style]`
+
+`oxabl.toml` can name a preset in the style table:
+
+```toml
+[workspace.style]
+preset = "oestandards"   # or "consultingwerk"
+indent_size = 2          # a field set here overrides the preset
+```
+
+- The preset is the base. A field that the table does not set comes from the preset, not from `default_base()`.
+- With no `preset`, the fields come from `default_base()` as before.
+- An unknown preset name is a config error, as an unknown key is. The message names the valid presets.
+- `oxabl format --style` still replaces the whole table.
+- The code is `deserialize_style` in `crates/oxabl_workspace/src/config.rs`. It writes the preset to a table, lays the keys of the file over it and reads the result as a `StyleGuide`, so `deny_unknown_fields` and the value errors stay those of `StyleGuide`.
+
 ## CLI
 
 ```

@@ -1062,6 +1062,14 @@
           ],
           "default": "ThreeOrMore"
         },
+        "preset": {
+          "description": "Start from a named preset; the other keys of the table override it.",
+          "enum": [
+            "oestandards",
+            "consultingwerk"
+          ],
+          "type": "string"
+        },
         "procedure_structure_order": {
           "default": [],
           "items": {
@@ -1346,7 +1354,7 @@
             "where_placement": "NewLine",
             "wrap_long_lines": true
           },
-          "description": "Formatter style rules (`[workspace.style]`).\n\nEmbeds [`StyleGuide`] directly (no wrapper type): it already derives `Deserialize` with `#[serde(default, deny_unknown_fields)]`, so a partial table fills unspecified fields from [`StyleGuide::default_base`], an absent section yields `default_base()`, and an unknown key is a hard parse error."
+          "description": "Formatter style rules (`[workspace.style]`).\n\nAn optional `preset` key (`oestandards` or `consultingwerk`) seeds the guide, and every other key of the table overrides it. Without `preset`, a partial table fills unspecified fields from [`StyleGuide::default_base`], and an absent section yields `default_base()`. An unknown key or preset name is a hard parse error."
         }
       },
       "required": [

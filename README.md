@@ -239,6 +239,7 @@ disable = ["strict"]
 
 [workspace.style]
 # Formatter settings. Leave out for the safe default (layout only).
+# preset = "oestandards"      # or "consultingwerk"; keys below override it
 keyword_case = "Uppercase"    # Uppercase, Lowercase or Preserve
 indent_size = 4
 
