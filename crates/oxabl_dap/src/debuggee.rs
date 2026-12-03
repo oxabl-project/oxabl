@@ -607,7 +607,12 @@ fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
                 thread::sleep(Duration::from_millis(10));
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("cannot open {}: {error}", beside.display()),
+                ));
+            }
         };
         match lock_named(file, &beside)? {
             Attempt::Held(file) => {
@@ -1592,6 +1597,10 @@ mod tests {
         let error = hold_wrapper_path(&wrapper).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
         assert!(!error.to_string().contains("went away"), "{error}");
+        assert!(
+            error.to_string().contains(&beside.display().to_string()),
+            "{error}"
+        );
         std::fs::remove_dir(&beside).unwrap();
         std::fs::remove_dir(&directory).unwrap();
     }
