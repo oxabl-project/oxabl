@@ -65,11 +65,11 @@ Every step reads the table through `crates/oxabl_semantic/src/builtin_members.rs
 
 ## Step 0. The design notes and the bench fixture
 
-- `docs/design/builtin-classes.md`: the design of #537 with the changes of the list "Changes to the design" of the plan.
+- `docs/design/builtin-classes.md`: the target design. It starts from the design of #537, rewritten for the table and its reader. It marks each part that is not built as planned.
 - `docs/design/builtin-classes-steps.md`: this note.
-- `crates/oxabl_semantic/benches/semantic_bench.rs`: the fixture and bench names `builtin_members` of #537 (`5ffe44bb`), unchanged. On `master` it measures the cost of today, so every later step compares against the same input. Do not change the fixture `builtin_classes`.
+- `crates/oxabl_semantic/benches/semantic_bench.rs`: the fixture and bench names `builtin_members` of #537 (`5ffe44bb`), unchanged: the source text is the const `BUILTIN_MEMBERS` in the bench file, and the group `semantic` runs it with the names `builtin_members/{declare,resolve,check,analyze_file}`. On `master` it measures the cost of today, so every later step compares against the same input. Do not change the fixture `builtin_classes`.
 
-Verify: `cargo test -p oxabl_semantic --benches`; the callgrind counts of `builtin_members/*` and `builtin_classes/*`, in the report.
+Verify: `cargo test -p oxabl_semantic --benches`. The base counts are in "Cost", "The base of step 0".
 
 ## Step 1. Built-in type symbols, sure answers and the lattice
 
@@ -143,7 +143,7 @@ Verify: `cargo xtask ci --changed`.
 
 ## Step 7. Signature help and parameter-name hints (#853)
 
-- `crates/oxabl_pipeline/src/navigate/signature.rs`: `builtin_class_sigs` and `builtin_constructor_sigs` read the row of each candidate (`builtin_member(sym)`), with modes known. A static call, `NEW` (constructors that are not static), and `SUPER(` in a class that inherits a built-in class. The label is `BuiltinMember::signature()`.
+- `crates/oxabl_pipeline/src/navigate/signature.rs`: `builtin_class_sigs` and `builtin_constructor_sigs` read the row of each candidate (`builtin_member(sym)`), with modes known. A static call, `NEW` (the public constructors), and `SUPER(` in a class that inherits a built-in class. The label is `BuiltinMember::signature()`.
 - `docs/design/signature-help.md`: the result; no seam is named any more.
 - Tests: `signature_help_builtin_lsp.rs`, the cases of #853.
 
@@ -185,5 +185,18 @@ How the steps keep the cost low:
 - A built-in level is read by name on the first lookup, with the binary search of `members_named`, which allocates nothing (`crates/oxabl_bench/tests/builtin_lookup_alloc.rs` guards it).
 - `Progress.Lang.Object` is not a level of every walk: a miss looks up its members by name once.
 - A class with no built-in ancestor skips the built-in work.
+
+### The base of step 0
+
+Instruction counts (`Ir`) on the integration branch at `fe354942` (the reflected-catalog table of #850 is in; the analysis code is `master`'s) plus the fixture, release bench profile. The count is the same on two runs.
+
+| Bench | `Ir` |
+| --- | --- |
+| `builtin_members/resolve` | 196,889 |
+| `builtin_members/analyze_file` | 317,979 |
+| `builtin_classes/resolve` | 166,777 |
+| `builtin_classes/analyze_file` | 267,033 |
+
+The method: build the bench binary with `cargo bench -p oxabl_semantic --bench semantic_bench --no-run`. Run it once for each bench, in the harness's test mode (no `--bench` flag, so each function runs one time), under `valgrind --tool=callgrind --toggle-collect='*<fn>*'`, with `<fn>` = `resolve_pass` for `/resolve` and `analyze_file` for `/analyze_file`, and the argument `semantic/<fixture>/<bench> --exact`. The count holds one run of that function: for `/resolve` it is the resolve pass alone (the declare pass is in the setup). A later step uses the same command on its branch, and compares.
 
 The pull request compares the CodSpeed runs of the base and of the branch, as `AGENTS.md`, "Benchmarks", says.
