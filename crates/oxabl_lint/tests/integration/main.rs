@@ -25,6 +25,7 @@ mod lint0002_table_parameter;
 mod lint0004_cross_file_reasons;
 mod lint0004_extent_assignment;
 mod lint0004_inheritance_assignability;
+mod lint0004_lob_assignment;
 mod lint0005_path_aware;
 mod lint0006_dead_store;
 mod lint_message_rendering;
