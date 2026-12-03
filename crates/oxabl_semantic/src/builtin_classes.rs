@@ -107,7 +107,7 @@ fn compare_folded(key: &str, prefix: &str, name: &str) -> Ordering {
     key.bytes().cmp(wanted)
 }
 
-/// Sorted by `key` (1248 entries).
+/// Sorted by `key` (1253 entries).
 static BUILTIN_CLASSES: &[BuiltinClass] = &[
     BuiltinClass {
         key: "ccs.businesslogic.commitscopeenum",
@@ -3282,7 +3282,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Core.XML.SaxWriter.html",
         reference: false,
-        members: (131691, 135123),
+        members: (131691, 135205),
     },
     BuiltinClass {
         key: "openedge.core.xml.saxwriterdatatypeenum",
@@ -3294,7 +3294,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Core.XML.SaxWriterDataTypeEnum.html",
         reference: false,
-        members: (135123, 135123),
+        members: (135205, 135205),
     },
     BuiltinClass {
         key: "openedge.core.xml.saxwritestatusenum",
@@ -3306,7 +3306,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Core.XML.SaxWriteStatusEnum.html",
         reference: false,
-        members: (135123, 135123),
+        members: (135205, 135205),
     },
     BuiltinClass {
         key: "openedge.dataadmin.abstractcdcowner",
@@ -3318,7 +3318,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AbstractCdcOwner.html",
         reference: false,
-        members: (135123, 135259),
+        members: (135205, 135341),
     },
     BuiltinClass {
         key: "openedge.dataadmin.abstractcdcparent",
@@ -3330,7 +3330,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AbstractCdcParent.html",
         reference: false,
-        members: (135259, 135617),
+        members: (135341, 135699),
     },
     BuiltinClass {
         key: "openedge.dataadmin.abstractpartitionowner",
@@ -3342,7 +3342,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AbstractPartitionOwner.html",
         reference: false,
-        members: (135617, 135825),
+        members: (135699, 135907),
     },
     BuiltinClass {
         key: "openedge.dataadmin.abstractpartitionparent",
@@ -3354,7 +3354,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AbstractPartitionParent.html",
         reference: false,
-        members: (135825, 136159),
+        members: (135907, 136241),
     },
     BuiltinClass {
         key: "openedge.dataadmin.abstractschemaelement",
@@ -3366,7 +3366,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AbstractSchemaElement.html",
         reference: false,
-        members: (136159, 136415),
+        members: (136241, 136497),
     },
     BuiltinClass {
         key: "openedge.dataadmin.administrator",
@@ -3382,7 +3382,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Administrator.html",
         reference: false,
-        members: (136415, 136612),
+        members: (136497, 136694),
     },
     BuiltinClass {
         key: "openedge.dataadmin.area",
@@ -3394,7 +3394,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Area.html",
         reference: false,
-        members: (136612, 137396),
+        members: (136694, 137478),
     },
     BuiltinClass {
         key: "openedge.dataadmin.areaset",
@@ -3406,7 +3406,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AreaSet.html",
         reference: false,
-        members: (137396, 137965),
+        members: (137478, 138047),
     },
     BuiltinClass {
         key: "openedge.dataadmin.authenticationsystem",
@@ -3422,7 +3422,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AuthenticationSystem.html",
         reference: false,
-        members: (137965, 138348),
+        members: (138047, 138430),
     },
     BuiltinClass {
         key: "openedge.dataadmin.authenticationsystemset",
@@ -3434,7 +3434,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AuthenticationSystemSet.html",
         reference: false,
-        members: (138348, 139086),
+        members: (138430, 139168),
     },
     BuiltinClass {
         key: "openedge.dataadmin.authtag",
@@ -3450,7 +3450,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AuthTag.html",
         reference: false,
-        members: (139086, 139296),
+        members: (139168, 139378),
     },
     BuiltinClass {
         key: "openedge.dataadmin.authtagset",
@@ -3462,7 +3462,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.AuthTagSet.html",
         reference: false,
-        members: (139296, 140052),
+        members: (139378, 140134),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.abstractdatatree",
@@ -3474,7 +3474,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AbstractDataTree.html",
         reference: false,
-        members: (140052, 141905),
+        members: (140134, 141987),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.abstractmodeldecorator",
@@ -3486,7 +3486,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AbstractModelDecorator.html",
         reference: false,
-        members: (141905, 153621),
+        members: (141987, 153703),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.administratorcontext",
@@ -3498,7 +3498,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AdministratorContext.html",
         reference: false,
-        members: (153621, 154259),
+        members: (153703, 154341),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.allfieldcontext",
@@ -3510,7 +3510,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AllFieldContext.html",
         reference: false,
-        members: (154259, 154349),
+        members: (154341, 154431),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.alltablecontext",
@@ -3522,7 +3522,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AllTableContext.html",
         reference: false,
-        members: (154349, 154382),
+        members: (154431, 154464),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.areacontext",
@@ -3534,7 +3534,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AreaContext.html",
         reference: false,
-        members: (154382, 156854),
+        members: (154464, 156936),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.authenticationsystemcontext",
@@ -3546,7 +3546,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AuthenticationSystemContext.html",
         reference: false,
-        members: (156854, 157888),
+        members: (156936, 157970),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.authtagcontext",
@@ -3558,7 +3558,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.AuthTagContext.html",
         reference: false,
-        members: (157888, 159177),
+        members: (157970, 159259),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.cdcfieldpolicycontext",
@@ -3574,7 +3574,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.CdcFieldPolicyContext.html",
         reference: false,
-        members: (159177, 162680),
+        members: (159259, 162762),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.cdctablepolicycontext",
@@ -3586,7 +3586,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.CdcTablePolicyContext.html",
         reference: false,
-        members: (162680, 165608),
+        members: (162762, 165690),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.connection",
@@ -3598,7 +3598,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Connection.html",
         reference: false,
-        members: (165608, 166364),
+        members: (165690, 166446),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.contexttree",
@@ -3610,7 +3610,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ContextTree.html",
         reference: false,
-        members: (166364, 170035),
+        members: (166446, 170117),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.createcontext",
@@ -3622,7 +3622,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.CreateContext.html",
         reference: false,
-        members: (170035, 171126),
+        members: (170117, 171208),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.dataadmincontext",
@@ -3637,7 +3637,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataAdminContext.html",
         reference: false,
-        members: (171126, 194026),
+        members: (171208, 194108),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.dataadminjsonutil",
@@ -3649,7 +3649,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataAdminJsonUtil.html",
         reference: false,
-        members: (194026, 194810),
+        members: (194108, 194892),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.databaseoptioncontext",
@@ -3661,7 +3661,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DatabaseOptionContext.html",
         reference: false,
-        members: (194810, 196085),
+        members: (194892, 196167),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.datadefinitionloader",
@@ -3673,7 +3673,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataDefinitionLoader.html",
         reference: false,
-        members: (196085, 198209),
+        members: (196167, 198291),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.datadefinitionoptions",
@@ -3685,7 +3685,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataDefinitionOptions.html",
         reference: false,
-        members: (198209, 198731),
+        members: (198291, 198813),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.datadefinitionparser",
@@ -3697,7 +3697,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataDefinitionParser.html",
         reference: false,
-        members: (198731, 201465),
+        members: (198813, 201547),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.dataexporttree",
@@ -3709,7 +3709,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataExportTree.html",
         reference: false,
-        members: (201465, 201958),
+        members: (201547, 202040),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.datafilecontext",
@@ -3721,7 +3721,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataFileContext.html",
         reference: false,
-        members: (201958, 202638),
+        members: (202040, 202720),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.datasecuritycontext",
@@ -3733,7 +3733,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DataSecurityContext.html",
         reference: false,
-        members: (202638, 203300),
+        members: (202720, 203382),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.domaincontext",
@@ -3745,7 +3745,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DomainContext.html",
         reference: false,
-        members: (203300, 205207),
+        members: (203382, 205289),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.dummycontext",
@@ -3757,7 +3757,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.DummyContext.html",
         reference: false,
-        members: (205207, 205845),
+        members: (205289, 205927),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.extentcontext",
@@ -3769,7 +3769,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ExtentContext.html",
         reference: false,
-        members: (205845, 207801),
+        members: (205927, 207883),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.abstractcontextfactory",
@@ -3781,7 +3781,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.AbstractContextFactory.html",
         reference: false,
-        members: (207801, 210894),
+        members: (207883, 210976),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.iareascope",
@@ -3793,7 +3793,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IAreaScope.html",
         reference: false,
-        members: (210894, 211016),
+        members: (210976, 211098),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.icontextfactory",
@@ -3805,7 +3805,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IContextFactory.html",
         reference: false,
-        members: (211016, 211109),
+        members: (211098, 211191),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.icontextscope",
@@ -3817,7 +3817,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IContextScope.html",
         reference: false,
-        members: (211109, 211641),
+        members: (211191, 211723),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.iidentityscope",
@@ -3829,7 +3829,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IIdentityScope.html",
         reference: false,
-        members: (211641, 211953),
+        members: (211723, 212035),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.imultitenantscope",
@@ -3841,7 +3841,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IMultiTenantScope.html",
         reference: false,
-        members: (211953, 212325),
+        members: (212035, 212407),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.ischemascope",
@@ -3853,7 +3853,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.ISchemaScope.html",
         reference: false,
-        members: (212325, 213171),
+        members: (212407, 213253),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.isecurityscope",
@@ -3865,7 +3865,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.ISecurityScope.html",
         reference: false,
-        members: (213171, 213507),
+        members: (213253, 213589),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.iservicecontextfactory",
@@ -3877,7 +3877,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.IServiceContextFactory.html",
         reference: false,
-        members: (213507, 214060),
+        members: (213589, 214142),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.localcontextfactory",
@@ -3889,7 +3889,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.LocalContextFactory.html",
         reference: false,
-        members: (214060, 214466),
+        members: (214142, 214548),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.factory.servicecontextfactory",
@@ -3901,7 +3901,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Factory.ServiceContextFactory.html",
         reference: false,
-        members: (214466, 215710),
+        members: (214548, 215792),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.fieldcontext",
@@ -3913,7 +3913,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.FieldContext.html",
         reference: false,
-        members: (215710, 217599),
+        members: (215792, 217681),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.fieldpermissioncontext",
@@ -3925,7 +3925,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.FieldPermissionContext.html",
         reference: false,
-        members: (217599, 218368),
+        members: (217681, 218450),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.grantedrolecontext",
@@ -3937,7 +3937,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.GrantedRoleContext.html",
         reference: false,
-        members: (218368, 219849),
+        members: (218450, 219980),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.icdccontext",
@@ -3949,7 +3949,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ICdcContext.html",
         reference: false,
-        members: (219849, 221277),
+        members: (219980, 221408),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.iconnection",
@@ -3961,7 +3961,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IConnection.html",
         reference: false,
-        members: (221277, 221754),
+        members: (221408, 221885),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.icontexttree",
@@ -3973,7 +3973,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IContextTree.html",
         reference: false,
-        members: (221754, 222725),
+        members: (221885, 222856),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idataadmincontext",
@@ -3985,7 +3985,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataAdminContext.html",
         reference: false,
-        members: (222725, 229503),
+        members: (222856, 229634),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idataadminmodel",
@@ -3997,7 +3997,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataAdminModel.html",
         reference: false,
-        members: (229503, 234147),
+        members: (229634, 234278),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idatadefinitionloader",
@@ -4009,7 +4009,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataDefinitionLoader.html",
         reference: false,
-        members: (234147, 236027),
+        members: (234278, 236158),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idatadefinitionoptions",
@@ -4021,7 +4021,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataDefinitionOptions.html",
         reference: false,
-        members: (236027, 236576),
+        members: (236158, 236707),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idatadefinitionparser",
@@ -4033,7 +4033,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataDefinitionParser.html",
         reference: false,
-        members: (236576, 236679),
+        members: (236707, 236810),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.idatatree",
@@ -4045,7 +4045,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IDataTree.html",
         reference: false,
-        members: (236679, 237346),
+        members: (236810, 237477),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.ifilteredcontext",
@@ -4057,7 +4057,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IFilteredContext.html",
         reference: false,
-        members: (237346, 237615),
+        members: (237477, 237746),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.iiterable",
@@ -4069,7 +4069,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IIterable.html",
         reference: false,
-        members: (237615, 237830),
+        members: (237746, 237961),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.ijsonrowlistener",
@@ -4081,7 +4081,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IJsonRowListener.html",
         reference: false,
-        members: (237830, 237944),
+        members: (237961, 238075),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.indexcontext",
@@ -4093,7 +4093,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IndexContext.html",
         reference: false,
-        members: (237944, 239375),
+        members: (238075, 239506),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.indexfieldcontext",
@@ -4105,7 +4105,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IndexFieldContext.html",
         reference: false,
-        members: (239375, 241390),
+        members: (239506, 241521),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.ipartitioncontext",
@@ -4117,7 +4117,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IPartitionContext.html",
         reference: false,
-        members: (241390, 242847),
+        members: (241521, 242978),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.irow",
@@ -4129,7 +4129,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IRow.html",
         reference: false,
-        members: (242847, 243189),
+        members: (242978, 243320),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.irowchange",
@@ -4141,7 +4141,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IRowChange.html",
         reference: false,
-        members: (243189, 243224),
+        members: (243320, 243355),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.istreamfieldhandler",
@@ -4153,7 +4153,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.IStreamFieldHandler.html",
         reference: false,
-        members: (243224, 243473),
+        members: (243355, 243604),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.itabledatamonitor",
@@ -4165,7 +4165,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ITableDataMonitor.html",
         reference: false,
-        members: (243473, 245674),
+        members: (243604, 245805),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.localindexcontext",
@@ -4177,7 +4177,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.LocalIndexContext.html",
         reference: false,
-        members: (245674, 247469),
+        members: (245805, 247600),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.modellist",
@@ -4189,7 +4189,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ModelList.html",
         reference: false,
-        members: (247469, 247643),
+        members: (247600, 247774),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.newpartitioncontext",
@@ -4201,7 +4201,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.NewPartitionContext.html",
         reference: false,
-        members: (247643, 247881),
+        members: (247774, 248012),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.optioncontext",
@@ -4213,7 +4213,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.OptionContext.html",
         reference: false,
-        members: (247881, 248388),
+        members: (248012, 248519),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitioncontext",
@@ -4228,7 +4228,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionContext.html",
         reference: false,
-        members: (248388, 258017),
+        members: (248519, 258148),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitionfilteredcontext",
@@ -4240,7 +4240,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionFilteredContext.html",
         reference: false,
-        members: (258017, 259142),
+        members: (258148, 259273),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitionpolicycontext",
@@ -4252,7 +4252,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionPolicyContext.html",
         reference: false,
-        members: (259142, 262198),
+        members: (259273, 262329),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitionpolicydetailcontext",
@@ -4268,7 +4268,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionPolicyDetailContext.html",
         reference: false,
-        members: (262198, 266083),
+        members: (262329, 266214),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitionpolicyfieldcontext",
@@ -4280,7 +4280,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionPolicyFieldContext.html",
         reference: false,
-        members: (266083, 269386),
+        members: (266214, 269517),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.partitionquerycontext",
@@ -4292,7 +4292,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PartitionQueryContext.html",
         reference: false,
-        members: (269386, 270874),
+        members: (269517, 271005),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.permissioncontext",
@@ -4304,7 +4304,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.PermissionContext.html",
         reference: false,
-        members: (270874, 272154),
+        members: (271005, 272285),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.abstractfilteredcontext",
@@ -4319,7 +4319,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.AbstractFilteredContext.html",
         reference: false,
-        members: (272154, 281912),
+        members: (272285, 282043),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.areaextentquery",
@@ -4331,7 +4331,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.AreaExtentQuery.html",
         reference: false,
-        members: (281912, 282224),
+        members: (282043, 282355),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.areapartitionquery",
@@ -4343,7 +4343,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.AreaPartitionQuery.html",
         reference: false,
-        members: (282224, 283625),
+        members: (282355, 283756),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.cdcfieldpolicypartitionquery",
@@ -4358,7 +4358,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.CdcFieldPolicyPartitionQuery.html",
         reference: false,
-        members: (283625, 285659),
+        members: (283756, 285790),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.dataadminquery",
@@ -4370,7 +4370,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.DataAdminQuery.html",
         reference: false,
-        members: (285659, 286768),
+        members: (285790, 286899),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.domainuserquery",
@@ -4382,7 +4382,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.DomainUserQuery.html",
         reference: false,
-        members: (286768, 286978),
+        members: (286899, 287109),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.fieldpartitionquery",
@@ -4394,7 +4394,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.FieldPartitionQuery.html",
         reference: false,
-        members: (286978, 286978),
+        members: (287109, 287109),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.filteredcontext",
@@ -4406,7 +4406,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.FilteredContext.html",
         reference: false,
-        members: (286978, 290175),
+        members: (287109, 290306),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.indexfieldquery",
@@ -4418,7 +4418,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.IndexFieldQuery.html",
         reference: false,
-        members: (290175, 290525),
+        members: (290306, 290656),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.indexpartitionquery",
@@ -4430,7 +4430,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.IndexPartitionQuery.html",
         reference: false,
-        members: (290525, 290525),
+        members: (290656, 290656),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.ipartitionquery",
@@ -4442,7 +4442,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.IPartitionQuery.html",
         reference: false,
-        members: (290525, 291331),
+        members: (290656, 291462),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.manytomanyquery",
@@ -4454,7 +4454,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.ManyToManyQuery.html",
         reference: false,
-        members: (291331, 291926),
+        members: (291462, 292057),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.partitionpolicydetailpartitionquery",
@@ -4469,7 +4469,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.PartitionPolicyDetailPartitionQuery.html",
         reference: false,
-        members: (291926, 294065),
+        members: (292057, 294196),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.partitionpolicyfieldquery",
@@ -4481,7 +4481,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.PartitionPolicyFieldQuery.html",
         reference: false,
-        members: (294065, 294409),
+        members: (294196, 294540),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.partitionpolicyindexquery",
@@ -4493,7 +4493,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.PartitionPolicyIndexQuery.html",
         reference: false,
-        members: (294409, 294733),
+        members: (294540, 294864),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.partitionquery",
@@ -4505,7 +4505,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.PartitionQuery.html",
         reference: false,
-        members: (294733, 296908),
+        members: (294864, 297039),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.schemapartitionquery",
@@ -4517,7 +4517,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.SchemaPartitionQuery.html",
         reference: false,
-        members: (296908, 298965),
+        members: (297039, 299096),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.sequencetenantquery",
@@ -4529,7 +4529,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.SequenceTenantQuery.html",
         reference: false,
-        members: (298965, 299323),
+        members: (299096, 299454),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tablefieldquery",
@@ -4541,7 +4541,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TableFieldQuery.html",
         reference: false,
-        members: (299323, 299477),
+        members: (299454, 299608),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tableindexquery",
@@ -4553,7 +4553,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TableIndexQuery.html",
         reference: false,
-        members: (299477, 299700),
+        members: (299608, 299831),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tablepartitionquery",
@@ -4565,7 +4565,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TablePartitionQuery.html",
         reference: false,
-        members: (299700, 299831),
+        members: (299831, 299962),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenantdomainquery",
@@ -4577,7 +4577,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantDomainQuery.html",
         reference: false,
-        members: (299831, 300104),
+        members: (299962, 300235),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenantgrouppartitionquery",
@@ -4592,7 +4592,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantGroupPartitionQuery.html",
         reference: false,
-        members: (300104, 302275),
+        members: (300235, 302406),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenantgrouptenantquery",
@@ -4604,7 +4604,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantGroupTenantQuery.html",
         reference: false,
-        members: (302275, 302748),
+        members: (302406, 302879),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenantpartitionquery",
@@ -4619,7 +4619,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantPartitionQuery.html",
         reference: false,
-        members: (302748, 304942),
+        members: (302879, 305073),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenantsequencequery",
@@ -4631,7 +4631,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantSequenceQuery.html",
         reference: false,
-        members: (304942, 305304),
+        members: (305073, 305435),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.tenanttenantgroupquery",
@@ -4643,7 +4643,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.TenantTenantGroupQuery.html",
         reference: false,
-        members: (305304, 305777),
+        members: (305435, 305908),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.query.userquery",
@@ -4655,7 +4655,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.Query.UserQuery.html",
         reference: false,
-        members: (305777, 305956),
+        members: (305908, 306087),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.querycontext",
@@ -4667,7 +4667,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.QueryContext.html",
         reference: false,
-        members: (305956, 306754),
+        members: (306087, 306885),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.rolecontext",
@@ -4679,7 +4679,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.RoleContext.html",
         reference: false,
-        members: (306754, 308336),
+        members: (306885, 308467),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.rowbuffer",
@@ -4691,7 +4691,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.RowBuffer.html",
         reference: false,
-        members: (308336, 309163),
+        members: (308467, 309294),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.rowchange",
@@ -4703,7 +4703,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.RowChange.html",
         reference: false,
-        members: (309163, 309198),
+        members: (309294, 309329),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.rowimpl",
@@ -4715,7 +4715,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.RowImpl.html",
         reference: false,
-        members: (309198, 309709),
+        members: (309329, 309840),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.schemachanges",
@@ -4727,7 +4727,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.SchemaChanges.html",
         reference: false,
-        members: (309709, 310908),
+        members: (309840, 311039),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.schemacontext",
@@ -4739,7 +4739,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.SchemaContext.html",
         reference: false,
-        members: (310908, 312105),
+        members: (311039, 312236),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.securityoptionscontext",
@@ -4751,7 +4751,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.SecurityOptionsContext.html",
         reference: false,
-        members: (312105, 312656),
+        members: (312236, 312787),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.sequencecontext",
@@ -4763,7 +4763,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.SequenceContext.html",
         reference: false,
-        members: (312656, 313569),
+        members: (312787, 313700),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.sequencevaluecontext",
@@ -4775,7 +4775,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.SequenceValueContext.html",
         reference: false,
-        members: (313569, 315535),
+        members: (313700, 315666),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.serviceadapter",
@@ -4787,7 +4787,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.ServiceAdapter.html",
         reference: false,
-        members: (315535, 316700),
+        members: (315666, 316831),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tablecontext",
@@ -4799,7 +4799,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TableContext.html",
         reference: false,
-        members: (316700, 319033),
+        members: (316831, 319164),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tabledatamonitor",
@@ -4811,7 +4811,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TableDataMonitor.html",
         reference: false,
-        members: (319033, 321944),
+        members: (319164, 322075),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tablepermissioncontext",
@@ -4823,7 +4823,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TablePermissionContext.html",
         reference: false,
-        members: (321944, 322823),
+        members: (322075, 322954),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tenantcontext",
@@ -4835,7 +4835,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TenantContext.html",
         reference: false,
-        members: (322823, 325926),
+        members: (322954, 326057),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tenantgroupcontext",
@@ -4847,7 +4847,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TenantGroupContext.html",
         reference: false,
-        members: (325926, 328877),
+        members: (326057, 329008),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.tenantgroupmembercontext",
@@ -4859,7 +4859,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.TenantGroupMemberContext.html",
         reference: false,
-        members: (328877, 330585),
+        members: (329008, 330716),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.usercontext",
@@ -4871,7 +4871,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UserContext.html",
         reference: false,
-        members: (330585, 333246),
+        members: (330716, 333377),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.userfieldpermissioncontext",
@@ -4883,7 +4883,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UserFieldPermissionContext.html",
         reference: false,
-        members: (333246, 334312),
+        members: (333377, 334443),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.userpermissioncontext",
@@ -4895,7 +4895,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UserPermissionContext.html",
         reference: false,
-        members: (334312, 335194),
+        members: (334443, 335325),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.usertablepermissioncontext",
@@ -4907,7 +4907,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UserTablePermissionContext.html",
         reference: false,
-        members: (335194, 336146),
+        members: (335325, 336277),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.utilitycontext",
@@ -4919,7 +4919,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UtilityContext.html",
         reference: false,
-        members: (336146, 336687),
+        members: (336277, 336818),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.utilitytablecontext",
@@ -4931,7 +4931,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UtilityTableContext.html",
         reference: false,
-        members: (336687, 337234),
+        members: (336818, 337365),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.utilitytenantcontext",
@@ -4943,7 +4943,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UtilityTenantContext.html",
         reference: false,
-        members: (337234, 338027),
+        members: (337365, 338158),
     },
     BuiltinClass {
         key: "openedge.dataadmin.binding.utilitytenantgroupcontext",
@@ -4955,7 +4955,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Binding.UtilityTenantGroupContext.html",
         reference: false,
-        members: (338027, 338612),
+        members: (338158, 338743),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdc",
@@ -4971,7 +4971,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Cdc.html",
         reference: false,
-        members: (338612, 340247),
+        members: (338743, 340378),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdccollection",
@@ -4983,7 +4983,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcCollection.html",
         reference: false,
-        members: (340247, 341536),
+        members: (340378, 341667),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdcfieldpolicy",
@@ -4995,7 +4995,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcFieldPolicy.html",
         reference: false,
-        members: (341536, 342608),
+        members: (341667, 342739),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdcfieldpolicyset",
@@ -5007,7 +5007,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcFieldPolicySet.html",
         reference: false,
-        members: (342608, 343311),
+        members: (342739, 343442),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdctablepolicy",
@@ -5019,7 +5019,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcTablePolicy.html",
         reference: false,
-        members: (343311, 344860),
+        members: (343442, 344991),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdctablepolicylevelenum",
@@ -5031,7 +5031,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcTablePolicyLevelEnum.html",
         reference: false,
-        members: (344860, 344860),
+        members: (344991, 344991),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdctablepolicyset",
@@ -5043,7 +5043,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcTablePolicySet.html",
         reference: false,
-        members: (344860, 345607),
+        members: (344991, 345738),
     },
     BuiltinClass {
         key: "openedge.dataadmin.cdctablepolicystateenum",
@@ -5055,7 +5055,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.CdcTablePolicyStateEnum.html",
         reference: false,
-        members: (345607, 345607),
+        members: (345738, 345738),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.codewriter",
@@ -5067,7 +5067,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.CodeWriter.html",
         reference: false,
-        members: (345607, 349240),
+        members: (345738, 349371),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.dataadminiterator",
@@ -5079,7 +5079,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.DataAdminIterator.html",
         reference: false,
-        members: (349240, 349363),
+        members: (349371, 349494),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.dataadminwriter",
@@ -5091,7 +5091,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.DataAdminWriter.html",
         reference: false,
-        members: (349363, 349720),
+        members: (349494, 349851),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.datafileinfo",
@@ -5103,7 +5103,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.DataFileInfo.html",
         reference: false,
-        members: (349720, 350373),
+        members: (349851, 350504),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.filelogger",
@@ -5115,7 +5115,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.FileLogger.html",
         reference: false,
-        members: (350373, 350510),
+        members: (350504, 350641),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.fileutil",
@@ -5127,7 +5127,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.FileUtil.html",
         reference: false,
-        members: (350510, 351168),
+        members: (350641, 351299),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.idataadminwriter",
@@ -5139,7 +5139,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.IDataAdminWriter.html",
         reference: false,
-        members: (351168, 351168),
+        members: (351299, 351299),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.ielement",
@@ -5151,7 +5151,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.IElement.html",
         reference: false,
-        members: (351168, 351225),
+        members: (351299, 351356),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.ipasswordpolicy",
@@ -5163,7 +5163,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.IPasswordPolicy.html",
         reference: false,
-        members: (351225, 351313),
+        members: (351356, 351444),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.jsonloader",
@@ -5175,7 +5175,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.JSONLoader.html",
         reference: false,
-        members: (351313, 352579),
+        members: (351444, 352710),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.jsonwriter",
@@ -5187,7 +5187,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.JSONWriter.html",
         reference: false,
-        members: (352579, 353268),
+        members: (352710, 353399),
     },
     BuiltinClass {
         key: "openedge.dataadmin.core.passwordpolicy",
@@ -5199,7 +5199,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Core.PasswordPolicy.html",
         reference: false,
-        members: (353268, 353356),
+        members: (353399, 353487),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.allfielddata",
@@ -5211,7 +5211,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.AllFieldData.html",
         reference: false,
-        members: (353356, 353918),
+        members: (353487, 354049),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.allfiledata",
@@ -5223,7 +5223,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.AllFileData.html",
         reference: false,
-        members: (353918, 354480),
+        members: (354049, 354611),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.areadata",
@@ -5238,7 +5238,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.AreaData.html",
         reference: false,
-        members: (354480, 355117),
+        members: (354611, 355248),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.authenticationsystemdata",
@@ -5250,7 +5250,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.AuthenticationSystemData.html",
         reference: false,
-        members: (355117, 355336),
+        members: (355248, 355467),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.authtagdata",
@@ -5262,7 +5262,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.AuthTagData.html",
         reference: false,
-        members: (355336, 355627),
+        members: (355467, 355758),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.cdctablepolicydata",
@@ -5274,7 +5274,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.CdcTablePolicyData.html",
         reference: false,
-        members: (355627, 356147),
+        members: (355758, 356278),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.dataaccess",
@@ -5286,7 +5286,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DataAccess.html",
         reference: false,
-        members: (356147, 358176),
+        members: (356278, 358307),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.dataaccesserror",
@@ -5298,7 +5298,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DataAccessError.html",
         reference: false,
-        members: (358176, 358303),
+        members: (358307, 358434),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.dataaccessfactory",
@@ -5310,7 +5310,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DataAccessFactory.html",
         reference: false,
-        members: (358303, 358504),
+        members: (358434, 358635),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.databaseoptiondata",
@@ -5322,7 +5322,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DatabaseOptionData.html",
         reference: false,
-        members: (358504, 358795),
+        members: (358635, 358926),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.datamapper",
@@ -5334,7 +5334,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DataMapper.html",
         reference: false,
-        members: (358795, 359213),
+        members: (358926, 359344),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.dbquery",
@@ -5346,7 +5346,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DBQuery.html",
         reference: false,
-        members: (359213, 359853),
+        members: (359344, 359984),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.domaindata",
@@ -5358,7 +5358,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.DomainData.html",
         reference: false,
-        members: (359853, 360144),
+        members: (359984, 360275),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.filedata",
@@ -5370,7 +5370,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.FileData.html",
         reference: false,
-        members: (360144, 361296),
+        members: (360275, 361427),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.filedatachanges",
@@ -5382,7 +5382,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.FileDataChanges.html",
         reference: false,
-        members: (361296, 361740),
+        members: (361427, 361871),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.grantedroledata",
@@ -5394,7 +5394,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.GrantedRoleData.html",
         reference: false,
-        members: (361740, 362031),
+        members: (361871, 362162),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.idataaccess",
@@ -5406,7 +5406,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.IDataAccess.html",
         reference: false,
-        members: (362031, 362386),
+        members: (362162, 362517),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.idatamapper",
@@ -5418,7 +5418,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.IDataMapper.html",
         reference: false,
-        members: (362386, 362648),
+        members: (362517, 362779),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.metadata",
@@ -5430,7 +5430,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.MetaData.html",
         reference: false,
-        members: (362648, 363266),
+        members: (362779, 363397),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.partitiondata",
@@ -5445,7 +5445,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.PartitionData.html",
         reference: false,
-        members: (363266, 365525),
+        members: (363397, 365656),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.partitionpolicydata",
@@ -5457,7 +5457,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.PartitionPolicyData.html",
         reference: false,
-        members: (365525, 366039),
+        members: (365656, 366170),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.roledata",
@@ -5469,7 +5469,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.RoleData.html",
         reference: false,
-        members: (366039, 366330),
+        members: (366170, 366461),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.sequencevaluedata",
@@ -5484,7 +5484,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.SequenceValueData.html",
         reference: false,
-        members: (366330, 366621),
+        members: (366461, 366752),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.tenantdata",
@@ -5496,7 +5496,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.TenantData.html",
         reference: false,
-        members: (366621, 366906),
+        members: (366752, 367037),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.tenantgroupdata",
@@ -5508,7 +5508,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.TenantGroupData.html",
         reference: false,
-        members: (366906, 367150),
+        members: (367037, 367281),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.tenantgroupmemberdata",
@@ -5520,7 +5520,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.TenantGroupMemberData.html",
         reference: false,
-        members: (367150, 367369),
+        members: (367281, 367500),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataaccess.userdata",
@@ -5532,7 +5532,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAccess.UserData.html",
         reference: false,
-        members: (367369, 368080),
+        members: (367500, 368211),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataadmincollection",
@@ -5548,7 +5548,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAdminCollection.html",
         reference: false,
-        members: (368080, 371589),
+        members: (368211, 371720),
     },
     BuiltinClass {
         key: "openedge.dataadmin.dataadminservice",
@@ -5560,7 +5560,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataAdminService.html",
         reference: false,
-        members: (371589, 390615),
+        members: (371720, 390831),
     },
     BuiltinClass {
         key: "openedge.dataadmin.databaseoption",
@@ -5576,7 +5576,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DatabaseOption.html",
         reference: false,
-        members: (390615, 390869),
+        members: (390831, 391085),
     },
     BuiltinClass {
         key: "openedge.dataadmin.databaseoptionset",
@@ -5588,7 +5588,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DatabaseOptionSet.html",
         reference: false,
-        members: (390869, 391651),
+        members: (391085, 391867),
     },
     BuiltinClass {
         key: "openedge.dataadmin.databaseoptiontypeenum",
@@ -5600,7 +5600,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DatabaseOptionTypeEnum.html",
         reference: false,
-        members: (391651, 391651),
+        members: (391867, 391867),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datafile",
@@ -5612,7 +5612,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataFile.html",
         reference: false,
-        members: (391651, 392312),
+        members: (391867, 392528),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datafilelist",
@@ -5624,7 +5624,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataFileList.html",
         reference: false,
-        members: (392312, 392909),
+        members: (392528, 393125),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasecurity",
@@ -5640,7 +5640,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSecurity.html",
         reference: false,
-        members: (392909, 393181),
+        members: (393125, 393397),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.administratorsource",
@@ -5652,7 +5652,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AdministratorSource.html",
         reference: false,
-        members: (393181, 393376),
+        members: (393397, 393592),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.allfielddatasource",
@@ -5664,7 +5664,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AllFieldDataSource.html",
         reference: false,
-        members: (393376, 393376),
+        members: (393592, 393592),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.alltabledatasource",
@@ -5676,7 +5676,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AllTableDataSource.html",
         reference: false,
-        members: (393376, 393376),
+        members: (393592, 393592),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.areadatasource",
@@ -5688,7 +5688,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AreaDataSource.html",
         reference: false,
-        members: (393376, 393980),
+        members: (393592, 394196),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.authenticationsystemdatasource",
@@ -5700,7 +5700,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AuthenticationSystemDataSource.html",
         reference: false,
-        members: (393980, 394166),
+        members: (394196, 394382),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.authtagdatasource",
@@ -5712,7 +5712,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.AuthTagDataSource.html",
         reference: false,
-        members: (394166, 394497),
+        members: (394382, 394713),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.cdcfieldpolicydatasource",
@@ -5724,7 +5724,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.CdcFieldPolicyDataSource.html",
         reference: false,
-        members: (394497, 395289),
+        members: (394713, 395505),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.cdctablepolicydatasource",
@@ -5736,7 +5736,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.CdcTablePolicyDataSource.html",
         reference: false,
-        members: (395289, 396403),
+        members: (395505, 396619),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.databaseinfo",
@@ -5748,7 +5748,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DatabaseInfo.html",
         reference: false,
-        members: (396403, 396958),
+        members: (396619, 397174),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.databaseoptiondatasource",
@@ -5760,7 +5760,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DatabaseOptionDataSource.html",
         reference: false,
-        members: (396958, 397505),
+        members: (397174, 397721),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.datasource",
@@ -5772,7 +5772,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DataSource.html",
         reference: false,
-        members: (397505, 400484),
+        members: (397721, 400700),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.datasourceutil",
@@ -5784,7 +5784,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DataSourceUtil.html",
         reference: false,
-        members: (400484, 400955),
+        members: (400700, 401171),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.dbquery",
@@ -5796,7 +5796,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DBQuery.html",
         reference: false,
-        members: (400955, 401115),
+        members: (401171, 401331),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.domaindatasource",
@@ -5808,7 +5808,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.DomainDataSource.html",
         reference: false,
-        members: (401115, 401609),
+        members: (401331, 401825),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.extentdatasource",
@@ -5820,7 +5820,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.ExtentDataSource.html",
         reference: false,
-        members: (401609, 402773),
+        members: (401825, 402989),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.fieldchilddatasource",
@@ -5832,7 +5832,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.FieldChildDataSource.html",
         reference: false,
-        members: (402773, 402967),
+        members: (402989, 403183),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.fielddatasource",
@@ -5844,7 +5844,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.FieldDataSource.html",
         reference: false,
-        members: (402967, 403327),
+        members: (403183, 403543),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.fieldpartitiondatasource",
@@ -5856,7 +5856,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.FieldPartitionDataSource.html",
         reference: false,
-        members: (403327, 403402),
+        members: (403543, 403618),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.fieldpermissiondatasource",
@@ -5868,7 +5868,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.FieldPermissionDataSource.html",
         reference: false,
-        members: (403402, 403634),
+        members: (403618, 403850),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.grantedroledatasource",
@@ -5880,7 +5880,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.GrantedRoleDataSource.html",
         reference: false,
-        members: (403634, 403974),
+        members: (403850, 404190),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.idatasource",
@@ -5892,7 +5892,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.IDataSource.html",
         reference: false,
-        members: (403974, 404964),
+        members: (404190, 405180),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.indexdatareader",
@@ -5904,7 +5904,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.IndexDataReader.html",
         reference: false,
-        members: (404964, 406425),
+        members: (405180, 406641),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.indexdatasource",
@@ -5916,7 +5916,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.IndexDataSource.html",
         reference: false,
-        members: (406425, 406632),
+        members: (406641, 406848),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.indexfielddatasource",
@@ -5928,7 +5928,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.IndexFieldDataSource.html",
         reference: false,
-        members: (406632, 406738),
+        members: (406848, 406954),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.indexpartitiondatasource",
@@ -5940,7 +5940,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.IndexPartitionDataSource.html",
         reference: false,
-        members: (406738, 406813),
+        members: (406954, 407029),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.localindexdatasource",
@@ -5952,7 +5952,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.LocalIndexDataSource.html",
         reference: false,
-        members: (406813, 407108),
+        members: (407029, 407324),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.newfieldpartitiondatasource",
@@ -5964,7 +5964,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.NewFieldPartitionDataSource.html",
         reference: false,
-        members: (407108, 407146),
+        members: (407324, 407362),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.newindexpartitiondatasource",
@@ -5976,7 +5976,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.NewIndexPartitionDataSource.html",
         reference: false,
-        members: (407146, 407184),
+        members: (407362, 407400),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.newpartitiondatasource",
@@ -5988,7 +5988,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.NewPartitionDataSource.html",
         reference: false,
-        members: (407184, 407697),
+        members: (407400, 407913),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.newtablepartitiondatasource",
@@ -6000,7 +6000,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.NewTablePartitionDataSource.html",
         reference: false,
-        members: (407697, 407697),
+        members: (407913, 407913),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.partitiondatasource",
@@ -6012,7 +6012,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PartitionDataSource.html",
         reference: false,
-        members: (407697, 409489),
+        members: (407913, 409705),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.partitionpolicydatasource",
@@ -6024,7 +6024,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PartitionPolicyDataSource.html",
         reference: false,
-        members: (409489, 410613),
+        members: (409705, 410829),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.partitionpolicydetaildatasource",
@@ -6036,7 +6036,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PartitionPolicyDetailDataSource.html",
         reference: false,
-        members: (410613, 411421),
+        members: (410829, 411637),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.partitionpolicyfielddatasource",
@@ -6048,7 +6048,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PartitionPolicyFieldDataSource.html",
         reference: false,
-        members: (411421, 412141),
+        members: (411637, 412357),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.permissiondatasource",
@@ -6060,7 +6060,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PermissionDataSource.html",
         reference: false,
-        members: (412141, 412391),
+        members: (412357, 412607),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.propertypermissiondatasource",
@@ -6072,7 +6072,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.PropertyPermissionDataSource.html",
         reference: false,
-        members: (412391, 412443),
+        members: (412607, 412659),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.roledatasource",
@@ -6084,7 +6084,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.RoleDataSource.html",
         reference: false,
-        members: (412443, 413105),
+        members: (412659, 413321),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.securityoptionssource",
@@ -6096,7 +6096,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.SecurityOptionsSource.html",
         reference: false,
-        members: (413105, 413317),
+        members: (413321, 413533),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.sequencedatasource",
@@ -6108,7 +6108,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.SequenceDataSource.html",
         reference: false,
-        members: (413317, 413615),
+        members: (413533, 413831),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.sequencevaluedatasource",
@@ -6120,7 +6120,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.SequenceValueDataSource.html",
         reference: false,
-        members: (413615, 414075),
+        members: (413831, 414291),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tabledatasource",
@@ -6132,7 +6132,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TableDataSource.html",
         reference: false,
-        members: (414075, 414689),
+        members: (414291, 414905),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tablepartitiondatasource",
@@ -6144,7 +6144,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TablePartitionDataSource.html",
         reference: false,
-        members: (414689, 414726),
+        members: (414905, 414942),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tablepermissiondatasource",
@@ -6156,7 +6156,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TablePermissionDataSource.html",
         reference: false,
-        members: (414726, 414910),
+        members: (414942, 415126),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tenantdatasource",
@@ -6168,7 +6168,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TenantDataSource.html",
         reference: false,
-        members: (414910, 415774),
+        members: (415126, 415990),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tenantgroupdatasource",
@@ -6180,7 +6180,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TenantGroupDataSource.html",
         reference: false,
-        members: (415774, 416298),
+        members: (415990, 416514),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.tenantgroupmemberdatasource",
@@ -6192,7 +6192,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.TenantGroupMemberDataSource.html",
         reference: false,
-        members: (416298, 416737),
+        members: (416514, 416953),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.userdatasource",
@@ -6204,7 +6204,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.UserDataSource.html",
         reference: false,
-        members: (416737, 417625),
+        members: (416953, 417841),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.userfieldpermissiondatasource",
@@ -6216,7 +6216,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.UserFieldPermissionDataSource.html",
         reference: false,
-        members: (417625, 417770),
+        members: (417841, 417986),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.userpermissiondatasource",
@@ -6228,7 +6228,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.UserPermissionDataSource.html",
         reference: false,
-        members: (417770, 418095),
+        members: (417986, 418311),
     },
     BuiltinClass {
         key: "openedge.dataadmin.datasource.usertablepermissiondatasource",
@@ -6240,7 +6240,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DataSource.UserTablePermissionDataSource.html",
         reference: false,
-        members: (418095, 418240),
+        members: (418311, 418456),
     },
     BuiltinClass {
         key: "openedge.dataadmin.domain",
@@ -6256,7 +6256,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Domain.html",
         reference: false,
-        members: (418240, 418803),
+        members: (418456, 419019),
     },
     BuiltinClass {
         key: "openedge.dataadmin.domainset",
@@ -6268,7 +6268,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.DomainSet.html",
         reference: false,
-        members: (418803, 419436),
+        members: (419019, 419652),
     },
     BuiltinClass {
         key: "openedge.dataadmin.entity",
@@ -6280,7 +6280,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Entity.html",
         reference: false,
-        members: (419436, 422051),
+        members: (419652, 422267),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.classcasterror",
@@ -6292,7 +6292,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.ClassCastError.html",
         reference: false,
-        members: (422051, 422051),
+        members: (422267, 422267),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.connectionerror",
@@ -6304,7 +6304,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.ConnectionError.html",
         reference: false,
-        members: (422051, 422165),
+        members: (422267, 422381),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.createonlypropertyerror",
@@ -6316,7 +6316,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.CreateOnlyPropertyError.html",
         reference: false,
-        members: (422165, 422165),
+        members: (422381, 422381),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.dataadminerror",
@@ -6328,7 +6328,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.DataAdminError.html",
         reference: false,
-        members: (422165, 422241),
+        members: (422381, 422457),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.dataadminerrorhandler",
@@ -6340,7 +6340,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.DataAdminErrorHandler.html",
         reference: false,
-        members: (422241, 423180),
+        members: (422457, 423396),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.datacontexterror",
@@ -6352,7 +6352,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.DataContextError.html",
         reference: false,
-        members: (423180, 423232),
+        members: (423396, 423448),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.dataerror",
@@ -6364,7 +6364,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.DataError.html",
         reference: false,
-        members: (423232, 423317),
+        members: (423448, 423533),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.datasaveerror",
@@ -6376,7 +6376,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.DataSaveError.html",
         reference: false,
-        members: (423317, 423396),
+        members: (423533, 423612),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.forbiddenoperationerror",
@@ -6388,7 +6388,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.ForbiddenOperationError.html",
         reference: false,
-        members: (423396, 423396),
+        members: (423612, 423612),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.illegalargumenterror",
@@ -6400,7 +6400,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.IllegalArgumentError.html",
         reference: false,
-        members: (423396, 423396),
+        members: (423612, 423612),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.illegaloperationerror",
@@ -6412,7 +6412,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.IllegalOperationError.html",
         reference: false,
-        members: (423396, 423396),
+        members: (423612, 423612),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.invalidpropertyvalueerror",
@@ -6424,7 +6424,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.InvalidPropertyValueError.html",
         reference: false,
-        members: (423396, 423458),
+        members: (423612, 423674),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.networkclientoperationerror",
@@ -6436,7 +6436,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.NetworkClientOperationError.html",
         reference: false,
-        members: (423458, 423458),
+        members: (423674, 423674),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.notfounderror",
@@ -6448,7 +6448,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.NotFoundError.html",
         reference: false,
-        members: (423458, 423458),
+        members: (423674, 423674),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.operationerror",
@@ -6460,7 +6460,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.OperationError.html",
         reference: false,
-        members: (423458, 423561),
+        members: (423674, 423777),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.readonlypropertyerror",
@@ -6472,7 +6472,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.ReadOnlyPropertyError.html",
         reference: false,
-        members: (423561, 423561),
+        members: (423777, 423777),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.unauthorizedoperationerror",
@@ -6484,7 +6484,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.UnauthorizedOperationError.html",
         reference: false,
-        members: (423561, 423561),
+        members: (423777, 423777),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.unknownvalueerror",
@@ -6496,7 +6496,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.UnknownValueError.html",
         reference: false,
-        members: (423561, 423561),
+        members: (423777, 423777),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.unsupportedoperationerror",
@@ -6508,7 +6508,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.UnsupportedOperationError.html",
         reference: false,
-        members: (423561, 423561),
+        members: (423777, 423777),
     },
     BuiltinClass {
         key: "openedge.dataadmin.error.validationerror",
@@ -6520,7 +6520,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Error.ValidationError.html",
         reference: false,
-        members: (423561, 423810),
+        members: (423777, 424026),
     },
     BuiltinClass {
         key: "openedge.dataadmin.extent",
@@ -6536,7 +6536,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Extent.html",
         reference: false,
-        members: (423810, 425597),
+        members: (424026, 425813),
     },
     BuiltinClass {
         key: "openedge.dataadmin.extentlist",
@@ -6548,7 +6548,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ExtentList.html",
         reference: false,
-        members: (425597, 426474),
+        members: (425813, 426690),
     },
     BuiltinClass {
         key: "openedge.dataadmin.fieldimpl",
@@ -6560,7 +6560,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.FieldImpl.html",
         reference: false,
-        members: (426474, 426706),
+        members: (426690, 426922),
     },
     BuiltinClass {
         key: "openedge.dataadmin.fieldpermission",
@@ -6572,7 +6572,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.FieldPermission.html",
         reference: false,
-        members: (426706, 426841),
+        members: (426922, 427057),
     },
     BuiltinClass {
         key: "openedge.dataadmin.fieldpermissionset",
@@ -6584,7 +6584,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.FieldPermissionSet.html",
         reference: false,
-        members: (426841, 427323),
+        members: (427057, 427539),
     },
     BuiltinClass {
         key: "openedge.dataadmin.grantedrole",
@@ -6600,7 +6600,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.GrantedRole.html",
         reference: false,
-        members: (427323, 427723),
+        members: (427539, 427939),
     },
     BuiltinClass {
         key: "openedge.dataadmin.grantedroleset",
@@ -6612,7 +6612,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.GrantedRoleSet.html",
         reference: false,
-        members: (427723, 428483),
+        members: (427939, 428699),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iadministrator",
@@ -6624,7 +6624,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAdministrator.html",
         reference: false,
-        members: (428483, 428520),
+        members: (428699, 428736),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iarea",
@@ -6636,7 +6636,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IArea.html",
         reference: false,
-        members: (428520, 428809),
+        members: (428736, 429025),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iareaset",
@@ -6648,7 +6648,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAreaSet.html",
         reference: false,
-        members: (428809, 429144),
+        members: (429025, 429360),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iauthenticationsystem",
@@ -6660,7 +6660,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAuthenticationSystem.html",
         reference: false,
-        members: (429144, 429332),
+        members: (429360, 429548),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iauthenticationsystemset",
@@ -6672,7 +6672,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAuthenticationSystemSet.html",
         reference: false,
-        members: (429332, 429685),
+        members: (429548, 429901),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iauthtag",
@@ -6684,7 +6684,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAuthTag.html",
         reference: false,
-        members: (429685, 429777),
+        members: (429901, 429993),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iauthtagset",
@@ -6696,7 +6696,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IAuthTagSet.html",
         reference: false,
-        members: (429777, 430094),
+        members: (429993, 430310),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdc",
@@ -6708,7 +6708,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdc.html",
         reference: false,
-        members: (430094, 430358),
+        members: (430310, 430574),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdccollection",
@@ -6720,7 +6720,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcCollection.html",
         reference: false,
-        members: (430358, 431031),
+        members: (430574, 431247),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdcfieldpolicy",
@@ -6732,7 +6732,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcFieldPolicy.html",
         reference: false,
-        members: (431031, 431341),
+        members: (431247, 431557),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdcfieldpolicyset",
@@ -6744,7 +6744,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcFieldPolicySet.html",
         reference: false,
-        members: (431341, 431683),
+        members: (431557, 431899),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdcmap",
@@ -6756,7 +6756,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcMap.html",
         reference: false,
-        members: (431683, 432173),
+        members: (431899, 432389),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdcowner",
@@ -6768,7 +6768,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcOwner.html",
         reference: false,
-        members: (432173, 432307),
+        members: (432389, 432523),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdcparent",
@@ -6780,7 +6780,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcParent.html",
         reference: false,
-        members: (432307, 432501),
+        members: (432523, 432717),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdctablepolicy",
@@ -6792,7 +6792,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcTablePolicy.html",
         reference: false,
-        members: (432501, 433468),
+        members: (432717, 433684),
     },
     BuiltinClass {
         key: "openedge.dataadmin.icdctablepolicyset",
@@ -6804,7 +6804,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ICdcTablePolicySet.html",
         reference: false,
-        members: (433468, 433801),
+        members: (433684, 434017),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idataadmincollection",
@@ -6816,7 +6816,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataAdminCollection.html",
         reference: false,
-        members: (433801, 434860),
+        members: (434017, 435076),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idataadminelement",
@@ -6828,7 +6828,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataAdminElement.html",
         reference: false,
-        members: (434860, 435370),
+        members: (435076, 435586),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idataadminexporter",
@@ -6840,7 +6840,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataAdminExporter.html",
         reference: false,
-        members: (435370, 436071),
+        members: (435586, 436287),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idataadminserializable",
@@ -6852,7 +6852,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataAdminSerializable.html",
         reference: false,
-        members: (436071, 436836),
+        members: (436287, 437052),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idataadminservice",
@@ -6864,7 +6864,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataAdminService.html",
         reference: false,
-        members: (436836, 452763),
+        members: (437052, 453064),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idatabaseoption",
@@ -6876,7 +6876,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDatabaseOption.html",
         reference: false,
-        members: (452763, 452919),
+        members: (453064, 453220),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idatabaseoptionset",
@@ -6888,7 +6888,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDatabaseOptionSet.html",
         reference: false,
-        members: (452919, 453257),
+        members: (453220, 453558),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idatafile",
@@ -6900,7 +6900,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataFile.html",
         reference: false,
-        members: (453257, 453844),
+        members: (453558, 454145),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idatafilelist",
@@ -6912,7 +6912,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataFileList.html",
         reference: false,
-        members: (453844, 453968),
+        members: (454145, 454269),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idatasecurity",
@@ -6924,7 +6924,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDataSecurity.html",
         reference: false,
-        members: (453968, 454119),
+        members: (454269, 454420),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idomain",
@@ -6936,7 +6936,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDomain.html",
         reference: false,
-        members: (454119, 454648),
+        members: (454420, 454949),
     },
     BuiltinClass {
         key: "openedge.dataadmin.idomainset",
@@ -6948,7 +6948,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IDomainSet.html",
         reference: false,
-        members: (454648, 454942),
+        members: (454949, 455243),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iextent",
@@ -6960,7 +6960,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IExtent.html",
         reference: false,
-        members: (454942, 455151),
+        members: (455243, 455452),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iextentlist",
@@ -6972,7 +6972,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IExtentList.html",
         reference: false,
-        members: (455151, 455396),
+        members: (455452, 455697),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ifield",
@@ -6984,7 +6984,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IField.html",
         reference: false,
-        members: (455396, 455497),
+        members: (455697, 455798),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ifieldlist",
@@ -6996,7 +6996,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IFieldList.html",
         reference: false,
-        members: (455497, 455729),
+        members: (455798, 456030),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ifieldpermission",
@@ -7008,7 +7008,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IFieldPermission.html",
         reference: false,
-        members: (455729, 455817),
+        members: (456030, 456118),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ifieldpermissionset",
@@ -7020,7 +7020,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IFieldPermissionSet.html",
         reference: false,
-        members: (455817, 456019),
+        members: (456118, 456320),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ifieldset",
@@ -7032,7 +7032,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IFieldSet.html",
         reference: false,
-        members: (456019, 456201),
+        members: (456320, 456502),
     },
     BuiltinClass {
         key: "openedge.dataadmin.igrantedrole",
@@ -7044,7 +7044,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IGrantedRole.html",
         reference: false,
-        members: (456201, 456392),
+        members: (456502, 456693),
     },
     BuiltinClass {
         key: "openedge.dataadmin.igrantedroleset",
@@ -7056,7 +7056,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IGrantedRoleSet.html",
         reference: false,
-        members: (456392, 456706),
+        members: (456693, 457007),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iindex",
@@ -7068,7 +7068,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IIndex.html",
         reference: false,
-        members: (456706, 457039),
+        members: (457007, 457340),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iindexfield",
@@ -7080,7 +7080,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IIndexField.html",
         reference: false,
-        members: (457039, 457219),
+        members: (457340, 457520),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iindexfieldlist",
@@ -7092,7 +7092,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IIndexFieldList.html",
         reference: false,
-        members: (457219, 457471),
+        members: (457520, 457772),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iindexset",
@@ -7104,7 +7104,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IIndexSet.html",
         reference: false,
-        members: (457471, 457653),
+        members: (457772, 457954),
     },
     BuiltinClass {
         key: "openedge.dataadmin.indexfield",
@@ -7116,7 +7116,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.IndexField.html",
         reference: false,
-        members: (457653, 457931),
+        members: (457954, 458232),
     },
     BuiltinClass {
         key: "openedge.dataadmin.indexfieldlist",
@@ -7128,7 +7128,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IndexFieldList.html",
         reference: false,
-        members: (457931, 458715),
+        members: (458232, 459016),
     },
     BuiltinClass {
         key: "openedge.dataadmin.indeximpl",
@@ -7140,7 +7140,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.IndexImpl.html",
         reference: false,
-        members: (458715, 459145),
+        members: (459016, 459446),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.collation",
@@ -7152,7 +7152,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Collation.html",
         reference: false,
-        members: (459145, 459219),
+        members: (459446, 459520),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.icollation",
@@ -7164,7 +7164,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.ICollation.html",
         reference: false,
-        members: (459219, 459246),
+        members: (459520, 459547),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.cdctablepolicyinstanceenum",
@@ -7176,7 +7176,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.CdcTablePolicyInstanceEnum.html",
         reference: false,
-        members: (459246, 459246),
+        members: (459547, 459547),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.datautility",
@@ -7191,7 +7191,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.DataUtility.html",
         reference: false,
-        members: (459246, 460128),
+        members: (459547, 460429),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.isequenceimportutility",
@@ -7203,7 +7203,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.ISequenceImportUtility.html",
         reference: false,
-        members: (460128, 460128),
+        members: (460429, 460429),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.partitionstateenum",
@@ -7215,7 +7215,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.PartitionStateEnum.html",
         reference: false,
-        members: (460128, 460236),
+        members: (460429, 460537),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.sequenceutility",
@@ -7227,7 +7227,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.SequenceUtility.html",
         reference: false,
-        members: (460236, 460363),
+        members: (460537, 460664),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.sequencevaluereader",
@@ -7239,7 +7239,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.SequenceValueReader.html",
         reference: false,
-        members: (460363, 460363),
+        members: (460664, 460664),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.sequencevaluewriter",
@@ -7251,7 +7251,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.SequenceValueWriter.html",
         reference: false,
-        members: (460363, 460485),
+        members: (460664, 460786),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.tabledatareader",
@@ -7263,7 +7263,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.TableDataReader.html",
         reference: false,
-        members: (460485, 460710),
+        members: (460786, 461011),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.tabledatautility",
@@ -7275,7 +7275,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.TableDataUtility.html",
         reference: false,
-        members: (460710, 462068),
+        members: (461011, 462369),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.tabledatawriter",
@@ -7287,7 +7287,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.TableDataWriter.html",
         reference: false,
-        members: (462068, 462333),
+        members: (462369, 462634),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.utilitytableset",
@@ -7299,7 +7299,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.UtilityTableSet.html",
         reference: false,
-        members: (462333, 463173),
+        members: (462634, 463474),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.utilitytenantgroupset",
@@ -7311,7 +7311,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.UtilityTenantGroupSet.html",
         reference: false,
-        members: (463173, 464027),
+        members: (463474, 464328),
     },
     BuiltinClass {
         key: "openedge.dataadmin.internal.util.utilitytenantset",
@@ -7323,7 +7323,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Internal.Util.UtilityTenantSet.html",
         reference: false,
-        members: (464027, 464960),
+        members: (464328, 465261),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartition",
@@ -7335,7 +7335,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartition.html",
         reference: false,
-        members: (464960, 465408),
+        members: (465261, 465709),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitioncollection",
@@ -7347,7 +7347,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionCollection.html",
         reference: false,
-        members: (465408, 466105),
+        members: (465709, 466406),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionmap",
@@ -7359,7 +7359,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionMap.html",
         reference: false,
-        members: (466105, 466654),
+        members: (466406, 466955),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionowner",
@@ -7371,7 +7371,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionOwner.html",
         reference: false,
-        members: (466654, 466828),
+        members: (466955, 467129),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionparent",
@@ -7383,7 +7383,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionParent.html",
         reference: false,
-        members: (466828, 467088),
+        members: (467129, 467389),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionpolicy",
@@ -7395,7 +7395,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionPolicy.html",
         reference: false,
-        members: (467088, 467679),
+        members: (467389, 467980),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionpolicydetail",
@@ -7407,7 +7407,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionPolicyDetail.html",
         reference: false,
-        members: (467679, 468665),
+        members: (467980, 468966),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionpolicydetailset",
@@ -7419,7 +7419,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionPolicyDetailSet.html",
         reference: false,
-        members: (468665, 469030),
+        members: (468966, 469331),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionpolicyfield",
@@ -7431,7 +7431,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionPolicyField.html",
         reference: false,
-        members: (469030, 469165),
+        members: (469331, 469466),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ipartitionpolicyset",
@@ -7443,7 +7443,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IPartitionPolicySet.html",
         reference: false,
-        members: (469165, 469502),
+        members: (469466, 469803),
     },
     BuiltinClass {
         key: "openedge.dataadmin.irequestinfo",
@@ -7455,7 +7455,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IRequestInfo.html",
         reference: false,
-        members: (469502, 470041),
+        members: (469803, 470342),
     },
     BuiltinClass {
         key: "openedge.dataadmin.irole",
@@ -7467,7 +7467,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IRole.html",
         reference: false,
-        members: (470041, 470283),
+        members: (470342, 470584),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iroleset",
@@ -7479,7 +7479,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IRoleSet.html",
         reference: false,
-        members: (470283, 470573),
+        members: (470584, 470874),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ischema",
@@ -7491,7 +7491,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISchema.html",
         reference: false,
-        members: (470573, 470947),
+        members: (470874, 471248),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ischemaelement",
@@ -7503,7 +7503,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISchemaElement.html",
         reference: false,
-        members: (470947, 471230),
+        members: (471248, 471531),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ischemapartitionmap",
@@ -7515,7 +7515,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISchemaPartitionMap.html",
         reference: false,
-        members: (471230, 472047),
+        members: (471531, 472348),
     },
     BuiltinClass {
         key: "openedge.dataadmin.ischemaset",
@@ -7527,7 +7527,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISchemaSet.html",
         reference: false,
-        members: (472047, 472234),
+        members: (472348, 472535),
     },
     BuiltinClass {
         key: "openedge.dataadmin.isecurityoptions",
@@ -7539,7 +7539,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISecurityOptions.html",
         reference: false,
-        members: (472234, 472480),
+        members: (472535, 472781),
     },
     BuiltinClass {
         key: "openedge.dataadmin.isequence",
@@ -7551,7 +7551,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISequence.html",
         reference: false,
-        members: (472480, 472837),
+        members: (472781, 473138),
     },
     BuiltinClass {
         key: "openedge.dataadmin.isequenceset",
@@ -7563,7 +7563,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISequenceSet.html",
         reference: false,
-        members: (472837, 473070),
+        members: (473138, 473371),
     },
     BuiltinClass {
         key: "openedge.dataadmin.isequencevalue",
@@ -7575,7 +7575,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISequenceValue.html",
         reference: false,
-        members: (473070, 473197),
+        members: (473371, 473498),
     },
     BuiltinClass {
         key: "openedge.dataadmin.isequencevaluemap",
@@ -7587,7 +7587,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ISequenceValueMap.html",
         reference: false,
-        members: (473197, 473441),
+        members: (473498, 473742),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itable",
@@ -7599,7 +7599,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITable.html",
         reference: false,
-        members: (473441, 473834),
+        members: (473742, 474135),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itablepermission",
@@ -7611,7 +7611,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITablePermission.html",
         reference: false,
-        members: (473834, 474248),
+        members: (474135, 474549),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itablepermissionset",
@@ -7623,7 +7623,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITablePermissionSet.html",
         reference: false,
-        members: (474248, 474450),
+        members: (474549, 474751),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itableset",
@@ -7635,7 +7635,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITableSet.html",
         reference: false,
-        members: (474450, 474791),
+        members: (474751, 475092),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenant",
@@ -7647,7 +7647,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenant.html",
         reference: false,
-        members: (474791, 475143),
+        members: (475092, 475444),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenantgroup",
@@ -7659,7 +7659,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenantGroup.html",
         reference: false,
-        members: (475143, 475309),
+        members: (475444, 475610),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenantgroupmember",
@@ -7671,7 +7671,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenantGroupMember.html",
         reference: false,
-        members: (475309, 475411),
+        members: (475610, 475712),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenantgroupmemberset",
@@ -7683,7 +7683,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenantGroupMemberSet.html",
         reference: false,
-        members: (475411, 475749),
+        members: (475712, 476050),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenantgroupset",
@@ -7695,7 +7695,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenantGroupSet.html",
         reference: false,
-        members: (475749, 476077),
+        members: (476050, 476378),
     },
     BuiltinClass {
         key: "openedge.dataadmin.itenantset",
@@ -7707,7 +7707,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ITenantSet.html",
         reference: false,
-        members: (476077, 476622),
+        members: (476378, 476923),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuser",
@@ -7719,7 +7719,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUser.html",
         reference: false,
-        members: (476622, 477077),
+        members: (476923, 477409),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuserfieldpermission",
@@ -7731,7 +7731,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserFieldPermission.html",
         reference: false,
-        members: (477077, 477161),
+        members: (477409, 477493),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuserfieldpermissionset",
@@ -7743,7 +7743,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserFieldPermissionSet.html",
         reference: false,
-        members: (477161, 477371),
+        members: (477493, 477703),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuserpermission",
@@ -7755,7 +7755,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserPermission.html",
         reference: false,
-        members: (477371, 477545),
+        members: (477703, 477877),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuserpermissionset",
@@ -7767,7 +7767,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserPermissionSet.html",
         reference: false,
-        members: (477545, 477727),
+        members: (477877, 478059),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iuserset",
@@ -7779,7 +7779,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserSet.html",
         reference: false,
-        members: (477727, 477946),
+        members: (478059, 478278),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iusertablepermission",
@@ -7791,7 +7791,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserTablePermission.html",
         reference: false,
-        members: (477946, 478276),
+        members: (478278, 478608),
     },
     BuiltinClass {
         key: "openedge.dataadmin.iusertablepermissionset",
@@ -7803,7 +7803,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.IUserTablePermissionSet.html",
         reference: false,
-        members: (478276, 478589),
+        members: (478608, 478921),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.beforequery",
@@ -7815,7 +7815,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.BeforeQuery.html",
         reference: false,
-        members: (478589, 478939),
+        members: (478921, 479271),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.icollection",
@@ -7827,7 +7827,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.ICollection.html",
         reference: false,
-        members: (478939, 479317),
+        members: (479271, 479649),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.iiterator",
@@ -7839,7 +7839,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.IIterator.html",
         reference: false,
-        members: (479317, 479410),
+        members: (479649, 479742),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.ilist",
@@ -7851,7 +7851,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.IList.html",
         reference: false,
-        members: (479410, 479512),
+        members: (479742, 479844),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.ilistiterator",
@@ -7863,7 +7863,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.IListIterator.html",
         reference: false,
-        members: (479512, 479743),
+        members: (479844, 480075),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.iterator",
@@ -7875,7 +7875,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.Iterator.html",
         reference: false,
-        members: (479743, 480130),
+        members: (480075, 480462),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.collections.listiterator",
@@ -7887,7 +7887,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.Collections.ListIterator.html",
         reference: false,
-        members: (480130, 480268),
+        members: (480462, 480600),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.iquerymap",
@@ -7899,7 +7899,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.IQueryMap.html",
         reference: false,
-        members: (480268, 480523),
+        members: (480600, 480855),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.querystring",
@@ -7911,7 +7911,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.QueryString.html",
         reference: false,
-        members: (480523, 483344),
+        members: (480855, 483676),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.queryutil",
@@ -7923,7 +7923,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.QueryUtil.html",
         reference: false,
-        members: (483344, 483712),
+        members: (483676, 484044),
     },
     BuiltinClass {
         key: "openedge.dataadmin.lang.webutil",
@@ -7935,7 +7935,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Lang.WebUtil.html",
         reference: false,
-        members: (483712, 483888),
+        members: (484044, 484220),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.dataadminmessage",
@@ -7947,7 +7947,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.DataAdminMessage.html",
         reference: false,
-        members: (483888, 484516),
+        members: (484220, 484848),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.deallocaterequest",
@@ -7963,7 +7963,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.DeallocateRequest.html",
         reference: false,
-        members: (484516, 484977),
+        members: (484848, 485309),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.fetchdefinitions",
@@ -7978,7 +7978,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.FetchDefinitions.html",
         reference: false,
-        members: (484977, 486383),
+        members: (485309, 486715),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.fetchrequest",
@@ -7993,7 +7993,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.FetchRequest.html",
         reference: false,
-        members: (486383, 487405),
+        members: (486715, 487737),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.fetchresponse",
@@ -8005,7 +8005,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.FetchResponse.html",
         reference: false,
-        members: (487405, 487476),
+        members: (487737, 487808),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.idataadminmessage",
@@ -8017,7 +8017,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IDataAdminMessage.html",
         reference: false,
-        members: (487476, 487669),
+        members: (487808, 488001),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.ifetchrequest",
@@ -8029,7 +8029,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IFetchRequest.html",
         reference: false,
-        members: (487669, 488730),
+        members: (488001, 489062),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.ifetchresponse",
@@ -8041,7 +8041,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IFetchResponse.html",
         reference: false,
-        members: (488730, 488891),
+        members: (489062, 489223),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.ipartitionrequest",
@@ -8053,7 +8053,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IPartitionRequest.html",
         reference: false,
-        members: (488891, 488970),
+        members: (489223, 489302),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.isaverequest",
@@ -8065,7 +8065,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.ISaveRequest.html",
         reference: false,
-        members: (488970, 488970),
+        members: (489302, 489302),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.itablerequest",
@@ -8077,7 +8077,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.ITableRequest.html",
         reference: false,
-        members: (488970, 489208),
+        members: (489302, 489540),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.itableresponse",
@@ -8089,7 +8089,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.ITableResponse.html",
         reference: false,
-        members: (489208, 489365),
+        members: (489540, 489697),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.iutilityrequest",
@@ -8101,7 +8101,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IUtilityRequest.html",
         reference: false,
-        members: (489365, 489365),
+        members: (489697, 489697),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.iutilityresponse",
@@ -8113,7 +8113,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.IUtilityResponse.html",
         reference: false,
-        members: (489365, 489512),
+        members: (489697, 489844),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.loaddefinitions",
@@ -8125,7 +8125,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.LoadDefinitions.html",
         reference: false,
-        members: (489512, 489705),
+        members: (489844, 490037),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.partitionmanagerequest",
@@ -8140,7 +8140,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.PartitionManageRequest.html",
         reference: false,
-        members: (489705, 490372),
+        members: (490037, 490704),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.partitionmergerequest",
@@ -8155,7 +8155,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.PartitionMergeRequest.html",
         reference: false,
-        members: (490372, 490405),
+        members: (490704, 490737),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.partitionsplitrequest",
@@ -8170,7 +8170,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.PartitionSplitRequest.html",
         reference: false,
-        members: (490405, 490470),
+        members: (490737, 490802),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.prostrctaddonlinerequest",
@@ -8186,7 +8186,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.ProstrctAddOnlineRequest.html",
         reference: false,
-        members: (490470, 490841),
+        members: (490802, 491173),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.saverequest",
@@ -8198,7 +8198,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.SaveRequest.html",
         reference: false,
-        members: (490841, 490841),
+        members: (491173, 491173),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.tablerequest",
@@ -8210,7 +8210,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.TableRequest.html",
         reference: false,
-        members: (490841, 491079),
+        members: (491173, 491411),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.tableresponse",
@@ -8222,7 +8222,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.TableResponse.html",
         reference: false,
-        members: (491079, 491236),
+        members: (491411, 491568),
     },
     BuiltinClass {
         key: "openedge.dataadmin.message.utilityrequest",
@@ -8237,7 +8237,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Message.UtilityRequest.html",
         reference: false,
-        members: (491236, 491332),
+        members: (491568, 491664),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partition",
@@ -8253,7 +8253,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Partition.html",
         reference: false,
-        members: (491332, 493210),
+        members: (491664, 493542),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitioncollection",
@@ -8265,7 +8265,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionCollection.html",
         reference: false,
-        members: (493210, 494554),
+        members: (493542, 494886),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitionpolicy",
@@ -8277,7 +8277,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionPolicy.html",
         reference: false,
-        members: (494554, 495919),
+        members: (494886, 496251),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitionpolicydetail",
@@ -8289,7 +8289,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionPolicyDetail.html",
         reference: false,
-        members: (495919, 497945),
+        members: (496251, 498277),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitionpolicydetailset",
@@ -8301,7 +8301,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionPolicyDetailSet.html",
         reference: false,
-        members: (497945, 498721),
+        members: (498277, 499053),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitionpolicyfield",
@@ -8313,7 +8313,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionPolicyField.html",
         reference: false,
-        members: (498721, 498930),
+        members: (499053, 499262),
     },
     BuiltinClass {
         key: "openedge.dataadmin.partitionpolicyset",
@@ -8325,7 +8325,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.PartitionPolicySet.html",
         reference: false,
-        members: (498930, 499679),
+        members: (499262, 500011),
     },
     BuiltinClass {
         key: "openedge.dataadmin.requestinfo",
@@ -8337,7 +8337,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.RequestInfo.html",
         reference: false,
-        members: (499679, 500460),
+        members: (500011, 500792),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.connection",
@@ -8349,7 +8349,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.Connection.html",
         reference: false,
-        members: (500460, 501342),
+        members: (500792, 501674),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.ipagerequest",
@@ -8361,7 +8361,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.IPageRequest.html",
         reference: false,
-        members: (501342, 501398),
+        members: (501674, 501730),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.irestqueryfactory",
@@ -8373,7 +8373,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.IRestQueryFactory.html",
         reference: false,
-        members: (501398, 501573),
+        members: (501730, 501905),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.irestrequest",
@@ -8385,7 +8385,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.IRestRequest.html",
         reference: false,
-        members: (501573, 501982),
+        members: (501905, 502314),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.irestrequestfileinfo",
@@ -8397,7 +8397,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.IRestRequestFileInfo.html",
         reference: false,
-        members: (501982, 502303),
+        members: (502314, 502635),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.irestrequestinfo",
@@ -8409,7 +8409,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.IRestRequestInfo.html",
         reference: false,
-        members: (502303, 502644),
+        members: (502635, 502976),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.pagerequest",
@@ -8421,7 +8421,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.PageRequest.html",
         reference: false,
-        members: (502644, 502700),
+        members: (502976, 503032),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.restqueryfactory",
@@ -8433,7 +8433,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.RestQueryFactory.html",
         reference: false,
-        members: (502700, 502930),
+        members: (503032, 503262),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.restrequest",
@@ -8445,7 +8445,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.RestRequest.html",
         reference: false,
-        members: (502930, 504310),
+        members: (503262, 504642),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.restrequestinfo",
@@ -8457,7 +8457,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.RestRequestInfo.html",
         reference: false,
-        members: (504310, 505421),
+        members: (504642, 505753),
     },
     BuiltinClass {
         key: "openedge.dataadmin.rest.restservice",
@@ -8469,7 +8469,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Rest.RestService.html",
         reference: false,
-        members: (505421, 505649),
+        members: (505753, 505981),
     },
     BuiltinClass {
         key: "openedge.dataadmin.role",
@@ -8485,7 +8485,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Role.html",
         reference: false,
-        members: (505649, 506063),
+        members: (505981, 506395),
     },
     BuiltinClass {
         key: "openedge.dataadmin.roleset",
@@ -8497,7 +8497,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.RoleSet.html",
         reference: false,
-        members: (506063, 506797),
+        members: (506395, 507129),
     },
     BuiltinClass {
         key: "openedge.dataadmin.schema",
@@ -8513,7 +8513,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Schema.html",
         reference: false,
-        members: (506797, 507730),
+        members: (507129, 508062),
     },
     BuiltinClass {
         key: "openedge.dataadmin.schemaset",
@@ -8525,7 +8525,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.SchemaSet.html",
         reference: false,
-        members: (507730, 508074),
+        members: (508062, 508406),
     },
     BuiltinClass {
         key: "openedge.dataadmin.securityoptions",
@@ -8541,7 +8541,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.SecurityOptions.html",
         reference: false,
-        members: (508074, 508480),
+        members: (508406, 508812),
     },
     BuiltinClass {
         key: "openedge.dataadmin.sequence",
@@ -8557,7 +8557,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Sequence.html",
         reference: false,
-        members: (508480, 508884),
+        members: (508812, 509216),
     },
     BuiltinClass {
         key: "openedge.dataadmin.sequenceset",
@@ -8569,7 +8569,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.SequenceSet.html",
         reference: false,
-        members: (508884, 509517),
+        members: (509216, 509849),
     },
     BuiltinClass {
         key: "openedge.dataadmin.sequencevalue",
@@ -8585,7 +8585,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.SequenceValue.html",
         reference: false,
-        members: (509517, 509718),
+        members: (509849, 510050),
     },
     BuiltinClass {
         key: "openedge.dataadmin.server.dataservice",
@@ -8597,7 +8597,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Server.DataService.html",
         reference: false,
-        members: (509718, 510727),
+        members: (510050, 511059),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.deallocatecommand",
@@ -8609,7 +8609,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.DeallocateCommand.html",
         reference: false,
-        members: (510727, 510820),
+        members: (511059, 511152),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.iservercommand",
@@ -8621,7 +8621,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.IServerCommand.html",
         reference: false,
-        members: (510820, 510967),
+        members: (511152, 511299),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.partitionmergecommand",
@@ -8633,7 +8633,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.PartitionMergeCommand.html",
         reference: false,
-        members: (510967, 511060),
+        members: (511299, 511392),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.partitionsplitcommand",
@@ -8645,7 +8645,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.PartitionSplitCommand.html",
         reference: false,
-        members: (511060, 511153),
+        members: (511392, 511485),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.procommand",
@@ -8657,7 +8657,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.ProCommand.html",
         reference: false,
-        members: (511153, 511945),
+        members: (511485, 512277),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.prostrctaddonlinecommand",
@@ -8669,7 +8669,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.ProstrctAddOnlineCommand.html",
         reference: false,
-        members: (511945, 512093),
+        members: (512277, 512425),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.prostrctcommand",
@@ -8681,7 +8681,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.ProstrctCommand.html",
         reference: false,
-        members: (512093, 512127),
+        members: (512425, 512459),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.proutilcommand",
@@ -8693,7 +8693,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.ProutilCommand.html",
         reference: false,
-        members: (512127, 512351),
+        members: (512459, 512683),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.sequencevaluewritercommand",
@@ -8705,7 +8705,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.SequenceValueWriterCommand.html",
         reference: false,
-        members: (512351, 513282),
+        members: (512683, 513614),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.servercommandfactory",
@@ -8717,7 +8717,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.ServerCommandFactory.html",
         reference: false,
-        members: (513282, 513371),
+        members: (513614, 513703),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.tabledatacommand",
@@ -8729,7 +8729,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.TableDataCommand.html",
         reference: false,
-        members: (513371, 515290),
+        members: (513703, 515622),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.tabledatareadercommand",
@@ -8741,7 +8741,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.TableDataReaderCommand.html",
         reference: false,
-        members: (515290, 515409),
+        members: (515622, 515741),
     },
     BuiltinClass {
         key: "openedge.dataadmin.servercommand.tabledatawritercommand",
@@ -8753,7 +8753,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.ServerCommand.TableDataWriterCommand.html",
         reference: false,
-        members: (515409, 515589),
+        members: (515741, 515921),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.indexfieldset",
@@ -8765,7 +8765,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.IndexFieldSet.html",
         reference: false,
-        members: (515589, 515994),
+        members: (515921, 516326),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.partitionmap",
@@ -8777,7 +8777,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.PartitionMap.html",
         reference: false,
-        members: (515994, 517285),
+        members: (516326, 517617),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.partitionpolicyfieldlist",
@@ -8789,7 +8789,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.PartitionPolicyFieldList.html",
         reference: false,
-        members: (517285, 518059),
+        members: (517617, 518391),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.partitionpolicyindexset",
@@ -8801,7 +8801,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.PartitionPolicyIndexSet.html",
         reference: false,
-        members: (518059, 518353),
+        members: (518391, 518685),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.schemapartitionmap",
@@ -8813,7 +8813,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.SchemaPartitionMap.html",
         reference: false,
-        members: (518353, 519349),
+        members: (518685, 519681),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.sequencesequencevaluemap",
@@ -8825,7 +8825,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.SequenceSequenceValueMap.html",
         reference: false,
-        members: (519349, 519908),
+        members: (519681, 520240),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.sequencevaluemap",
@@ -8837,7 +8837,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.SequenceValueMap.html",
         reference: false,
-        members: (519908, 520388),
+        members: (520240, 520720),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tablefieldset",
@@ -8849,7 +8849,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TableFieldSet.html",
         reference: false,
-        members: (520388, 520793),
+        members: (520720, 521125),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tableindexset",
@@ -8861,7 +8861,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TableIndexSet.html",
         reference: false,
-        members: (520793, 521272),
+        members: (521125, 521604),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenantgroupmemberset",
@@ -8873,7 +8873,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantGroupMemberSet.html",
         reference: false,
-        members: (521272, 521744),
+        members: (521604, 522076),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenantgrouptenantgroupmemberset",
@@ -8885,7 +8885,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantGroupTenantGroupMemberSet.html",
         reference: false,
-        members: (521744, 522125),
+        members: (522076, 522457),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenantgrouptenantset",
@@ -8897,7 +8897,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantGroupTenantSet.html",
         reference: false,
-        members: (522125, 522261),
+        members: (522457, 522593),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenantpartitionmap",
@@ -8909,7 +8909,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantPartitionMap.html",
         reference: false,
-        members: (522261, 522292),
+        members: (522593, 522624),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenantsequencevaluemap",
@@ -8921,7 +8921,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantSequenceValueMap.html",
         reference: false,
-        members: (522292, 522792),
+        members: (522624, 523124),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenanttenantgroupmemberset",
@@ -8933,7 +8933,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantTenantGroupMemberSet.html",
         reference: false,
-        members: (522792, 523097),
+        members: (523124, 523429),
     },
     BuiltinClass {
         key: "openedge.dataadmin.support.tenanttenantgroupset",
@@ -8945,7 +8945,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Support.TenantTenantGroupSet.html",
         reference: false,
-        members: (523097, 523238),
+        members: (523429, 523570),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tableimpl",
@@ -8957,7 +8957,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.TableImpl.html",
         reference: false,
-        members: (523238, 523915),
+        members: (523570, 524247),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tablepermission",
@@ -8969,7 +8969,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.TablePermission.html",
         reference: false,
-        members: (523915, 524442),
+        members: (524247, 524774),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tablepermissionset",
@@ -8981,7 +8981,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TablePermissionSet.html",
         reference: false,
-        members: (524442, 524923),
+        members: (524774, 525255),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tableset",
@@ -8993,7 +8993,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TableSet.html",
         reference: false,
-        members: (524923, 525582),
+        members: (525255, 525914),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenant",
@@ -9005,7 +9005,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Tenant.html",
         reference: false,
-        members: (525582, 526801),
+        members: (525914, 527133),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenantgroup",
@@ -9017,7 +9017,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TenantGroup.html",
         reference: false,
-        members: (526801, 527685),
+        members: (527133, 528017),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenantgroupmember",
@@ -9029,7 +9029,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TenantGroupMember.html",
         reference: false,
-        members: (527685, 528259),
+        members: (528017, 528591),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenantgroupset",
@@ -9041,7 +9041,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TenantGroupSet.html",
         reference: false,
-        members: (528259, 529123),
+        members: (528591, 529455),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenantset",
@@ -9053,7 +9053,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TenantSet.html",
         reference: false,
-        members: (529123, 530082),
+        members: (529455, 530414),
     },
     BuiltinClass {
         key: "openedge.dataadmin.tenanttypes",
@@ -9065,7 +9065,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.TenantTypes.html",
         reference: false,
-        members: (530082, 530082),
+        members: (530414, 530414),
     },
     BuiltinClass {
         key: "openedge.dataadmin.user",
@@ -9077,7 +9077,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.User.html",
         reference: false,
-        members: (530082, 530757),
+        members: (530414, 531120),
     },
     BuiltinClass {
         key: "openedge.dataadmin.userfieldpermission",
@@ -9089,7 +9089,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserFieldPermission.html",
         reference: false,
-        members: (530757, 530888),
+        members: (531120, 531251),
     },
     BuiltinClass {
         key: "openedge.dataadmin.userfieldpermissionset",
@@ -9101,7 +9101,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserFieldPermissionSet.html",
         reference: false,
-        members: (530888, 531378),
+        members: (531251, 531741),
     },
     BuiltinClass {
         key: "openedge.dataadmin.userpermission",
@@ -9117,7 +9117,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserPermission.html",
         reference: false,
-        members: (531378, 531623),
+        members: (531741, 531986),
     },
     BuiltinClass {
         key: "openedge.dataadmin.userpermissionset",
@@ -9129,7 +9129,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserPermissionSet.html",
         reference: false,
-        members: (531623, 531980),
+        members: (531986, 532343),
     },
     BuiltinClass {
         key: "openedge.dataadmin.userset",
@@ -9141,7 +9141,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserSet.html",
         reference: false,
-        members: (531980, 532608),
+        members: (532343, 532971),
     },
     BuiltinClass {
         key: "openedge.dataadmin.usertablepermission",
@@ -9153,7 +9153,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.DataAdmin.UserTablePermission.html",
         reference: false,
-        members: (532608, 533051),
+        members: (532971, 533414),
     },
     BuiltinClass {
         key: "openedge.dataadmin.usertablepermissionset",
@@ -9165,7 +9165,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.UserTablePermissionSet.html",
         reference: false,
-        members: (533051, 533596),
+        members: (533414, 533959),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.cdcoperation",
@@ -9177,7 +9177,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.CDCOperation.html",
         reference: false,
-        members: (533596, 533596),
+        members: (533959, 533959),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.cdctrackinghelper",
@@ -9189,7 +9189,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.CDCTrackingHelper.html",
         reference: false,
-        members: (533596, 534422),
+        members: (533959, 534785),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.comparehelper",
@@ -9201,7 +9201,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.CompareHelper.html",
         reference: false,
-        members: (534422, 534688),
+        members: (534785, 535051),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.deallocateutility",
@@ -9213,7 +9213,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.DeallocateUtility.html",
         reference: false,
-        members: (534688, 535386),
+        members: (535051, 535749),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.domainsystemexport",
@@ -9225,7 +9225,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.DomainSystemExport.html",
         reference: false,
-        members: (535386, 536320),
+        members: (535749, 536683),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.domainsystemexporteventargs",
@@ -9237,7 +9237,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.DomainSystemExportEventArgs.html",
         reference: false,
-        members: (536320, 536599),
+        members: (536683, 536962),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.exprflags",
@@ -9249,7 +9249,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ExprFlags.html",
         reference: false,
-        members: (536599, 536599),
+        members: (536962, 536962),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.idataadminutility",
@@ -9261,7 +9261,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IDataAdminUtility.html",
         reference: false,
-        members: (536599, 536959),
+        members: (536962, 537322),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.idatautility",
@@ -9273,7 +9273,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IDataUtility.html",
         reference: false,
-        members: (536959, 537136),
+        members: (537322, 537499),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.ideallocateutility",
@@ -9285,7 +9285,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IDeallocateUtility.html",
         reference: false,
-        members: (537136, 537282),
+        members: (537499, 537645),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.iexportutility",
@@ -9297,7 +9297,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IExportUtility.html",
         reference: false,
-        members: (537282, 537348),
+        members: (537645, 537711),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.ipartitionmanageutility",
@@ -9309,7 +9309,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IPartitionManageUtility.html",
         reference: false,
-        members: (537348, 537428),
+        members: (537711, 537791),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.ipartitionmergeutility",
@@ -9321,7 +9321,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IPartitionMergeUtility.html",
         reference: false,
-        members: (537428, 537635),
+        members: (537791, 537998),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.ipartitionsplitutility",
@@ -9333,7 +9333,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IPartitionSplitUtility.html",
         reference: false,
-        members: (537635, 537635),
+        members: (537998, 537998),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.isequenceexportutility",
@@ -9345,7 +9345,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ISequenceExportUtility.html",
         reference: false,
-        members: (537635, 537635),
+        members: (537998, 537998),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.isequenceutility",
@@ -9357,7 +9357,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ISequenceUtility.html",
         reference: false,
-        members: (537635, 537706),
+        members: (537998, 538069),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.itabledatautility",
@@ -9369,7 +9369,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ITableDataUtility.html",
         reference: false,
-        members: (537706, 538275),
+        members: (538069, 538638),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.itableexportutility",
@@ -9381,7 +9381,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ITableExportUtility.html",
         reference: false,
-        members: (538275, 538379),
+        members: (538638, 538742),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.itableimportutility",
@@ -9393,7 +9393,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.ITableImportUtility.html",
         reference: false,
-        members: (538379, 538470),
+        members: (538742, 538833),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.iutilityfactory",
@@ -9405,7 +9405,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.IUtilityFactory.html",
         reference: false,
-        members: (538470, 538554),
+        members: (538833, 538917),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.partitionmanageutility",
@@ -9417,7 +9417,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.PartitionManageUtility.html",
         reference: false,
-        members: (538554, 539393),
+        members: (538917, 539756),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.partitionmergeutility",
@@ -9429,7 +9429,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.PartitionMergeUtility.html",
         reference: false,
-        members: (539393, 539928),
+        members: (539756, 540291),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.partitionsplitutility",
@@ -9441,7 +9441,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.PartitionSplitUtility.html",
         reference: false,
-        members: (539928, 540421),
+        members: (540291, 540784),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.rowidgenerator",
@@ -9453,7 +9453,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.RowidGenerator.html",
         reference: false,
-        members: (540421, 540737),
+        members: (540784, 541100),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.stsdomain",
@@ -9465,7 +9465,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.StsDomain.html",
         reference: false,
-        members: (540737, 541767),
+        members: (541100, 542130),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.stsdomainactionenum",
@@ -9477,7 +9477,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.StsDomainActionEnum.html",
         reference: false,
-        members: (541767, 541767),
+        members: (542130, 542130),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.stsdomainconfig",
@@ -9489,7 +9489,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.StsDomainConfig.html",
         reference: false,
-        members: (541767, 542337),
+        members: (542130, 542700),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.stsdomaineventgroupenum",
@@ -9501,7 +9501,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.StsDomainEventGroupEnum.html",
         reference: false,
-        members: (542337, 542337),
+        members: (542700, 542700),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.stsprovider",
@@ -9513,7 +9513,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.StsProvider.html",
         reference: false,
-        members: (542337, 542757),
+        members: (542700, 543120),
     },
     BuiltinClass {
         key: "openedge.dataadmin.util.utilityfactory",
@@ -9525,7 +9525,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.DataAdmin.Util.UtilityFactory.html",
         reference: false,
-        members: (542757, 542841),
+        members: (543120, 543204),
     },
     BuiltinClass {
         key: "openedge.logging.anonymizedtokenformatbuilder",
@@ -9537,7 +9537,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.AnonymizedTokenFormatBuilder.html",
         reference: false,
-        members: (542841, 542901),
+        members: (543204, 543264),
     },
     BuiltinClass {
         key: "openedge.logging.configfileloggerbuilder",
@@ -9549,7 +9549,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.ConfigFileLoggerBuilder.html",
         reference: false,
-        members: (542901, 543163),
+        members: (543264, 543526),
     },
     BuiltinClass {
         key: "openedge.logging.filter.configpropertyfilterbuilder",
@@ -9561,7 +9561,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Filter.ConfigPropertyFilterBuilder.html",
         reference: false,
-        members: (543163, 543312),
+        members: (543526, 543675),
     },
     BuiltinClass {
         key: "openedge.logging.filter.iloggerfilter",
@@ -9573,7 +9573,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Filter.ILoggerFilter.html",
         reference: false,
-        members: (543312, 543379),
+        members: (543675, 543742),
     },
     BuiltinClass {
         key: "openedge.logging.filter.logfilterbuilder",
@@ -9585,7 +9585,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Filter.LogFilterBuilder.html",
         reference: false,
-        members: (543379, 545218),
+        members: (543742, 545581),
     },
     BuiltinClass {
         key: "openedge.logging.filter.loggerfilterlist",
@@ -9597,7 +9597,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Filter.LoggerFilterList.html",
         reference: false,
-        members: (545218, 545757),
+        members: (545581, 546120),
     },
     BuiltinClass {
         key: "openedge.logging.filter.loggerfilternode",
@@ -9609,7 +9609,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Filter.LoggerFilterNode.html",
         reference: false,
-        members: (545757, 545870),
+        members: (546120, 546233),
     },
     BuiltinClass {
         key: "openedge.logging.format.ablsubstituteformat",
@@ -9621,7 +9621,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.ABLSubstituteFormat.html",
         reference: false,
-        members: (545870, 545937),
+        members: (546233, 546300),
     },
     BuiltinClass {
         key: "openedge.logging.format.anonymizedtokenformat",
@@ -9633,7 +9633,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.AnonymizedTokenFormat.html",
         reference: false,
-        members: (545937, 546126),
+        members: (546300, 546489),
     },
     BuiltinClass {
         key: "openedge.logging.format.errorformat",
@@ -9645,7 +9645,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.ErrorFormat.html",
         reference: false,
-        members: (546126, 546320),
+        members: (546489, 546683),
     },
     BuiltinClass {
         key: "openedge.logging.format.fulltextformat",
@@ -9660,7 +9660,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.FullTextFormat.html",
         reference: false,
-        members: (546320, 546416),
+        members: (546683, 546779),
     },
     BuiltinClass {
         key: "openedge.logging.format.isupportformatting",
@@ -9672,7 +9672,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.ISupportFormatting.html",
         reference: false,
-        members: (546416, 546445),
+        members: (546779, 546808),
     },
     BuiltinClass {
         key: "openedge.logging.format.logmanagerformat",
@@ -9687,7 +9687,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.LogManagerFormat.html",
         reference: false,
-        members: (546445, 546541),
+        members: (546808, 546904),
     },
     BuiltinClass {
         key: "openedge.logging.format.logmessagetokenresolver",
@@ -9699,7 +9699,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.LogMessageTokenResolver.html",
         reference: false,
-        members: (546541, 546631),
+        members: (546904, 546994),
     },
     BuiltinClass {
         key: "openedge.logging.format.mdctokenformat",
@@ -9711,7 +9711,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.MDCTokenFormat.html",
         reference: false,
-        members: (546631, 546697),
+        members: (546994, 547060),
     },
     BuiltinClass {
         key: "openedge.logging.format.resolvedtokenformat",
@@ -9727,7 +9727,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.ResolvedTokenFormat.html",
         reference: false,
-        members: (546697, 546845),
+        members: (547060, 547208),
     },
     BuiltinClass {
         key: "openedge.logging.format.stackwriterformat",
@@ -9739,7 +9739,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.StackWriterFormat.html",
         reference: false,
-        members: (546845, 546912),
+        members: (547208, 547275),
     },
     BuiltinClass {
         key: "openedge.logging.format.tokencontextformat",
@@ -9751,7 +9751,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Format.TokenContextFormat.html",
         reference: false,
-        members: (546912, 546978),
+        members: (547275, 547341),
     },
     BuiltinClass {
         key: "openedge.logging.ilogwriter",
@@ -9763,7 +9763,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.ILogWriter.html",
         reference: false,
-        members: (546978, 549804),
+        members: (547341, 550167),
     },
     BuiltinClass {
         key: "openedge.logging.isupportlogging",
@@ -9775,7 +9775,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.ISupportLogging.html",
         reference: false,
-        members: (549804, 549851),
+        members: (550167, 550214),
     },
     BuiltinClass {
         key: "openedge.logging.jsonconfigloggerbuilder",
@@ -9787,7 +9787,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.JsonConfigLoggerBuilder.html",
         reference: false,
-        members: (549851, 550511),
+        members: (550214, 550874),
     },
     BuiltinClass {
         key: "openedge.logging.logevent",
@@ -9799,7 +9799,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LogEvent.html",
         reference: false,
-        members: (550511, 550926),
+        members: (550874, 551289),
     },
     BuiltinClass {
         key: "openedge.logging.logfilterbuilderregistry",
@@ -9811,7 +9811,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LogFilterBuilderRegistry.html",
         reference: false,
-        members: (550926, 551073),
+        members: (551289, 551436),
     },
     BuiltinClass {
         key: "openedge.logging.logger",
@@ -9826,7 +9826,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Logging.Logger.html",
         reference: false,
-        members: (551073, 554281),
+        members: (551436, 554644),
     },
     BuiltinClass {
         key: "openedge.logging.loggerbuilder",
@@ -9838,7 +9838,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LoggerBuilder.html",
         reference: false,
-        members: (554281, 556210),
+        members: (554644, 556573),
     },
     BuiltinClass {
         key: "openedge.logging.loggerfilterregistry",
@@ -9850,7 +9850,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LoggerFilterRegistry.html",
         reference: false,
-        members: (556210, 556932),
+        members: (556573, 557295),
     },
     BuiltinClass {
         key: "openedge.logging.loglevelenum",
@@ -9862,7 +9862,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LogLevelEnum.html",
         reference: false,
-        members: (556932, 556932),
+        members: (557295, 557295),
     },
     BuiltinClass {
         key: "openedge.logging.logmessage",
@@ -9874,7 +9874,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.LogMessage.html",
         reference: false,
-        members: (556932, 557326),
+        members: (557295, 557689),
     },
     BuiltinClass {
         key: "openedge.logging.mdc",
@@ -9886,7 +9886,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.MDC.html",
         reference: false,
-        members: (557326, 557603),
+        members: (557689, 557966),
     },
     BuiltinClass {
         key: "openedge.logging.tokenresolver",
@@ -9898,7 +9898,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.TokenResolver.html",
         reference: false,
-        members: (557603, 558352),
+        members: (557966, 558715),
     },
     BuiltinClass {
         key: "openedge.logging.tokenresolvereventargs",
@@ -9910,7 +9910,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.TokenResolverEventArgs.html",
         reference: false,
-        members: (558352, 558352),
+        members: (558715, 558715),
     },
     BuiltinClass {
         key: "openedge.logging.voidlogger",
@@ -9922,7 +9922,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Logging.VoidLogger.html",
         reference: false,
-        members: (558352, 561234),
+        members: (558715, 561597),
     },
     BuiltinClass {
         key: "openedge.logging.writer.filelogwriterbuilder",
@@ -9934,7 +9934,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.FileLogWriterBuilder.html",
         reference: false,
-        members: (561234, 561367),
+        members: (561597, 561730),
     },
     BuiltinClass {
         key: "openedge.logging.writer.ifilewriter",
@@ -9946,7 +9946,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.IFileWriter.html",
         reference: false,
-        members: (561367, 561425),
+        members: (561730, 561788),
     },
     BuiltinClass {
         key: "openedge.logging.writer.jsonlogwriter",
@@ -9958,7 +9958,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.JsonLogWriter.html",
         reference: false,
-        members: (561425, 561547),
+        members: (561788, 561910),
     },
     BuiltinClass {
         key: "openedge.logging.writer.jsonlogwriterbuilder",
@@ -9970,7 +9970,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.JsonLogWriterBuilder.html",
         reference: false,
-        members: (561547, 561607),
+        members: (561910, 561970),
     },
     BuiltinClass {
         key: "openedge.logging.writer.logmanagerwriter",
@@ -9985,7 +9985,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.LogManagerWriter.html",
         reference: false,
-        members: (561607, 561761),
+        members: (561970, 562124),
     },
     BuiltinClass {
         key: "openedge.logging.writer.messagestatementwriter",
@@ -9997,7 +9997,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.MessageStatementWriter.html",
         reference: false,
-        members: (561761, 561828),
+        members: (562124, 562191),
     },
     BuiltinClass {
         key: "openedge.logging.writer.namedfilewriter",
@@ -10012,7 +10012,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.NamedFileWriter.html",
         reference: false,
-        members: (561828, 561953),
+        members: (562191, 562316),
     },
     BuiltinClass {
         key: "openedge.logging.writer.voidwriter",
@@ -10024,7 +10024,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Logging.Writer.VoidWriter.html",
         reference: false,
-        members: (561953, 562020),
+        members: (562316, 562383),
     },
     BuiltinClass {
         key: "openedge.messaging.consumerbuilder",
@@ -10036,7 +10036,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ConsumerBuilder.html",
         reference: false,
-        members: (562020, 563100),
+        members: (562383, 563463),
     },
     BuiltinClass {
         key: "openedge.messaging.consumerconfig",
@@ -10048,7 +10048,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ConsumerConfig.html",
         reference: false,
-        members: (563100, 563188),
+        members: (563463, 563551),
     },
     BuiltinClass {
         key: "openedge.messaging.consumerregistry",
@@ -10060,7 +10060,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ConsumerRegistry.html",
         reference: false,
-        members: (563188, 563288),
+        members: (563551, 563651),
     },
     BuiltinClass {
         key: "openedge.messaging.headers",
@@ -10072,7 +10072,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Headers.html",
         reference: false,
-        members: (563288, 563733),
+        members: (563651, 564096),
     },
     BuiltinClass {
         key: "openedge.messaging.iconsumer",
@@ -10084,7 +10084,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IConsumer.html",
         reference: false,
-        members: (563733, 563970),
+        members: (564096, 564333),
     },
     BuiltinClass {
         key: "openedge.messaging.iconsumerrecord",
@@ -10096,7 +10096,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IConsumerRecord.html",
         reference: false,
-        members: (563970, 564275),
+        members: (564333, 564638),
     },
     BuiltinClass {
         key: "openedge.messaging.ideserializationcontext",
@@ -10108,7 +10108,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IDeserializationContext.html",
         reference: false,
-        members: (564275, 564525),
+        members: (564638, 564888),
     },
     BuiltinClass {
         key: "openedge.messaging.ideserializer",
@@ -10120,7 +10120,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IDeserializer.html",
         reference: false,
-        members: (564525, 564635),
+        members: (564888, 564998),
     },
     BuiltinClass {
         key: "openedge.messaging.iheaders",
@@ -10132,7 +10132,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IHeaders.html",
         reference: false,
-        members: (564635, 565020),
+        members: (564998, 565383),
     },
     BuiltinClass {
         key: "openedge.messaging.iproducer",
@@ -10144,7 +10144,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IProducer.html",
         reference: false,
-        members: (565020, 565310),
+        members: (565383, 565673),
     },
     BuiltinClass {
         key: "openedge.messaging.iproducerrecord",
@@ -10156,7 +10156,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.IProducerRecord.html",
         reference: false,
-        members: (565310, 565684),
+        members: (565673, 566047),
     },
     BuiltinClass {
         key: "openedge.messaging.isendresponse",
@@ -10168,7 +10168,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ISendResponse.html",
         reference: false,
-        members: (565684, 565980),
+        members: (566047, 566343),
     },
     BuiltinClass {
         key: "openedge.messaging.iserializationcontext",
@@ -10180,7 +10180,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ISerializationContext.html",
         reference: false,
-        members: (565980, 566206),
+        members: (566343, 566569),
     },
     BuiltinClass {
         key: "openedge.messaging.iserializer",
@@ -10192,7 +10192,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ISerializer.html",
         reference: false,
-        members: (566206, 566329),
+        members: (566569, 566692),
     },
     BuiltinClass {
         key: "openedge.messaging.itopicconfiguration",
@@ -10204,7 +10204,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ITopicConfiguration.html",
         reference: false,
-        members: (566329, 566625),
+        members: (566692, 566988),
     },
     BuiltinClass {
         key: "openedge.messaging.itransactionalproducer",
@@ -10216,7 +10216,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ITransactionalProducer.html",
         reference: false,
-        members: (566625, 566994),
+        members: (566988, 567357),
     },
     BuiltinClass {
         key: "openedge.messaging.jsondeserializer",
@@ -10228,7 +10228,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.JsonDeserializer.html",
         reference: false,
-        members: (566994, 567104),
+        members: (567357, 567467),
     },
     BuiltinClass {
         key: "openedge.messaging.jsonserializer",
@@ -10240,7 +10240,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.JsonSerializer.html",
         reference: false,
-        members: (567104, 567209),
+        members: (567467, 567572),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.acks",
@@ -10252,7 +10252,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.Acks.html",
         reference: false,
-        members: (567209, 567209),
+        members: (567572, 567572),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.autooffsetreset",
@@ -10264,7 +10264,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.AutoOffsetReset.html",
         reference: false,
-        members: (567209, 567209),
+        members: (567572, 567572),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.consumerbuilderdelegate",
@@ -10276,7 +10276,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.ConsumerBuilderDelegate.html",
         reference: false,
-        members: (567209, 567420),
+        members: (567572, 567783),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.consumeroptionfilter",
@@ -10288,7 +10288,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.ConsumerOptionFilter.html",
         reference: false,
-        members: (567420, 567476),
+        members: (567783, 567839),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.iconfigbuilder",
@@ -10300,7 +10300,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.IConfigBuilder.html",
         reference: false,
-        members: (567476, 567687),
+        members: (567839, 568050),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.ioptionfilter",
@@ -10312,7 +10312,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.IOptionFilter.html",
         reference: false,
-        members: (567687, 567743),
+        members: (568050, 568106),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.ioptionvalidator",
@@ -10324,7 +10324,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.IOptionValidator.html",
         reference: false,
-        members: (567743, 567824),
+        members: (568106, 568187),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.isolationlevel",
@@ -10336,7 +10336,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.IsolationLevel.html",
         reference: false,
-        members: (567824, 567824),
+        members: (568187, 568187),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaclientbuilderutil",
@@ -10348,7 +10348,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaClientBuilderUtil.html",
         reference: false,
-        members: (567824, 569025),
+        members: (568187, 569388),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaclientconfig",
@@ -10360,7 +10360,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaClientConfig.html",
         reference: false,
-        members: (569025, 569498),
+        members: (569388, 569861),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaconsumer",
@@ -10372,7 +10372,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaConsumer.html",
         reference: false,
-        members: (569498, 570795),
+        members: (569861, 571158),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaconsumerbuilder",
@@ -10384,7 +10384,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaConsumerBuilder.html",
         reference: false,
-        members: (570795, 575512),
+        members: (571158, 575875),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaconsumerconfig",
@@ -10396,7 +10396,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaConsumerConfig.html",
         reference: false,
-        members: (575512, 575859),
+        members: (575875, 576222),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaconsumerdelegate",
@@ -10408,7 +10408,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaConsumerDelegate.html",
         reference: false,
-        members: (575859, 577184),
+        members: (576222, 577547),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaconsumerrecord",
@@ -10420,7 +10420,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaConsumerRecord.html",
         reference: false,
-        members: (577184, 577545),
+        members: (577547, 577908),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkadeserializationcontext",
@@ -10432,7 +10432,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaDeserializationContext.html",
         reference: false,
-        members: (577545, 577795),
+        members: (577908, 578158),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkalibrary",
@@ -10444,7 +10444,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaLibrary.html",
         reference: false,
-        members: (577795, 577898),
+        members: (578158, 578261),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaproducer",
@@ -10456,7 +10456,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaProducer.html",
         reference: false,
-        members: (577898, 579423),
+        members: (578261, 579786),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaproducerbuilder",
@@ -10468,7 +10468,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaProducerBuilder.html",
         reference: false,
-        members: (579423, 584176),
+        members: (579786, 584539),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaproducerconfig",
@@ -10480,7 +10480,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaProducerConfig.html",
         reference: false,
-        members: (584176, 584593),
+        members: (584539, 584956),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkarecordbuilder",
@@ -10492,7 +10492,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaRecordBuilder.html",
         reference: false,
-        members: (584593, 584855),
+        members: (584956, 585218),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkaserializationcontext",
@@ -10504,7 +10504,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaSerializationContext.html",
         reference: false,
-        members: (584855, 585081),
+        members: (585218, 585444),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.kafkatransactionalproducer",
@@ -10516,7 +10516,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.KafkaTransactionalProducer.html",
         reference: false,
-        members: (585081, 585664),
+        members: (585444, 586027),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.producerbuilderdelegate",
@@ -10528,7 +10528,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.ProducerBuilderDelegate.html",
         reference: false,
-        members: (585664, 585875),
+        members: (586027, 586238),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.produceroptionfilter",
@@ -10540,7 +10540,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.ProducerOptionFilter.html",
         reference: false,
-        members: (585875, 585931),
+        members: (586238, 586294),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.saslmechanisms",
@@ -10552,7 +10552,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.SASLMechanisms.html",
         reference: false,
-        members: (585931, 585931),
+        members: (586294, 586294),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.securityprotocol",
@@ -10564,7 +10564,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.SecurityProtocol.html",
         reference: false,
-        members: (585931, 585931),
+        members: (586294, 586294),
     },
     BuiltinClass {
         key: "openedge.messaging.kafka.topicoptionvalidator",
@@ -10576,7 +10576,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.Kafka.TopicOptionValidator.html",
         reference: false,
-        members: (585931, 586012),
+        members: (586294, 586375),
     },
     BuiltinClass {
         key: "openedge.messaging.memptrdeserializer",
@@ -10588,7 +10588,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.MemptrDeserializer.html",
         reference: false,
-        members: (586012, 586122),
+        members: (586375, 586485),
     },
     BuiltinClass {
         key: "openedge.messaging.memptrserializer",
@@ -10600,7 +10600,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.MemptrSerializer.html",
         reference: false,
-        members: (586122, 586228),
+        members: (586485, 586591),
     },
     BuiltinClass {
         key: "openedge.messaging.messagingerror",
@@ -10612,7 +10612,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.MessagingError.html",
         reference: false,
-        members: (586228, 586271),
+        members: (586591, 586634),
     },
     BuiltinClass {
         key: "openedge.messaging.producerbuilder",
@@ -10624,7 +10624,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ProducerBuilder.html",
         reference: false,
-        members: (586271, 587084),
+        members: (586634, 587447),
     },
     BuiltinClass {
         key: "openedge.messaging.producerconfig",
@@ -10636,7 +10636,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ProducerConfig.html",
         reference: false,
-        members: (587084, 587168),
+        members: (587447, 587531),
     },
     BuiltinClass {
         key: "openedge.messaging.producerrecord",
@@ -10648,7 +10648,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ProducerRecord.html",
         reference: false,
-        members: (587168, 587542),
+        members: (587531, 587905),
     },
     BuiltinClass {
         key: "openedge.messaging.producerregistry",
@@ -10660,7 +10660,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.ProducerRegistry.html",
         reference: false,
-        members: (587542, 587642),
+        members: (587905, 588005),
     },
     BuiltinClass {
         key: "openedge.messaging.recordbuilder",
@@ -10672,7 +10672,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.RecordBuilder.html",
         reference: false,
-        members: (587642, 589080),
+        members: (588005, 589443),
     },
     BuiltinClass {
         key: "openedge.messaging.recordbuilderconfig",
@@ -10684,7 +10684,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.RecordBuilderConfig.html",
         reference: false,
-        members: (589080, 589270),
+        members: (589443, 589633),
     },
     BuiltinClass {
         key: "openedge.messaging.recordheader",
@@ -10696,7 +10696,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.RecordHeader.html",
         reference: false,
-        members: (589270, 589336),
+        members: (589633, 589699),
     },
     BuiltinClass {
         key: "openedge.messaging.sendresponse",
@@ -10708,7 +10708,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.SendResponse.html",
         reference: false,
-        members: (589336, 589632),
+        members: (589699, 589995),
     },
     BuiltinClass {
         key: "openedge.messaging.stringdeserializer",
@@ -10720,7 +10720,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.StringDeserializer.html",
         reference: false,
-        members: (589632, 589742),
+        members: (589995, 590105),
     },
     BuiltinClass {
         key: "openedge.messaging.stringserializer",
@@ -10732,7 +10732,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.StringSerializer.html",
         reference: false,
-        members: (589742, 589865),
+        members: (590105, 590228),
     },
     BuiltinClass {
         key: "openedge.messaging.topicconfiguration",
@@ -10744,7 +10744,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.TopicConfiguration.html",
         reference: false,
-        members: (589865, 590161),
+        members: (590228, 590524),
     },
     BuiltinClass {
         key: "openedge.messaging.topicconfigurationbuilder",
@@ -10756,7 +10756,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.TopicConfigurationBuilder.html",
         reference: false,
-        members: (590161, 591191),
+        members: (590524, 591554),
     },
     BuiltinClass {
         key: "openedge.messaging.topicpartitionoffset",
@@ -10768,7 +10768,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Messaging.TopicPartitionOffset.html",
         reference: false,
-        members: (591191, 591280),
+        members: (591554, 591643),
     },
     BuiltinClass {
         key: "openedge.mobile.apperypushnotificationmessagebuilder",
@@ -10780,7 +10780,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.ApperyPushNotificationMessageBuilder.html",
         reference: false,
-        members: (591280, 593220),
+        members: (591643, 593583),
     },
     BuiltinClass {
         key: "openedge.mobile.apperypushnotificationservice",
@@ -10792,7 +10792,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.ApperyPushNotificationService.html",
         reference: false,
-        members: (593220, 593416),
+        members: (593583, 593779),
     },
     BuiltinClass {
         key: "openedge.mobile.applicationplatformenum",
@@ -10804,7 +10804,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.ApplicationPlatformEnum.html",
         reference: false,
-        members: (593416, 593416),
+        members: (593779, 593779),
     },
     BuiltinClass {
         key: "openedge.mobile.kinveypushnotificationmessagebuilder",
@@ -10816,7 +10816,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.KinveyPushNotificationMessageBuilder.html",
         reference: false,
-        members: (593416, 595302),
+        members: (593779, 595665),
     },
     BuiltinClass {
         key: "openedge.mobile.kinveypushnotificationservice",
@@ -10828,7 +10828,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.KinveyPushNotificationService.html",
         reference: false,
-        members: (595302, 595498),
+        members: (595665, 595861),
     },
     BuiltinClass {
         key: "openedge.mobile.notificationserviceerror",
@@ -10840,7 +10840,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.NotificationServiceError.html",
         reference: false,
-        members: (595498, 595498),
+        members: (595861, 595861),
     },
     BuiltinClass {
         key: "openedge.mobile.pushnotificationfilteroperandenum",
@@ -10852,7 +10852,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.PushNotificationFilterOperandEnum.html",
         reference: false,
-        members: (595498, 595498),
+        members: (595861, 595861),
     },
     BuiltinClass {
         key: "openedge.mobile.pushnotificationmessagebuilder",
@@ -10864,7 +10864,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.PushNotificationMessageBuilder.html",
         reference: false,
-        members: (595498, 600003),
+        members: (595861, 600366),
     },
     BuiltinClass {
         key: "openedge.mobile.pushnotificationservice",
@@ -10876,7 +10876,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.PushNotificationService.html",
         reference: false,
-        members: (600003, 601058),
+        members: (600366, 601421),
     },
     BuiltinClass {
         key: "openedge.mobile.telerikpushnotificationadmin",
@@ -10888,7 +10888,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.TelerikPushNotificationAdmin.html",
         reference: false,
-        members: (601058, 601686),
+        members: (601421, 602049),
     },
     BuiltinClass {
         key: "openedge.mobile.telerikpushnotificationmessagebuilder",
@@ -10900,7 +10900,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.TelerikPushNotificationMessageBuilder.html",
         reference: false,
-        members: (601686, 603681),
+        members: (602049, 604044),
     },
     BuiltinClass {
         key: "openedge.mobile.telerikpushnotificationservice",
@@ -10912,7 +10912,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Mobile.TelerikPushNotificationService.html",
         reference: false,
-        members: (603681, 603877),
+        members: (604044, 604240),
     },
     BuiltinClass {
         key: "openedge.net.filetyperegistry",
@@ -10924,7 +10924,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.FileTypeRegistry.html",
         reference: false,
-        members: (603877, 604378),
+        members: (604240, 604741),
     },
     BuiltinClass {
         key: "openedge.net.formencoder",
@@ -10936,7 +10936,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Net.FormEncoder.html",
         reference: false,
-        members: (604378, 604546),
+        members: (604741, 604909),
     },
     BuiltinClass {
         key: "openedge.net.http.authenticatedrequest",
@@ -10948,7 +10948,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.AuthenticatedRequest.html",
         reference: false,
-        members: (604546, 605144),
+        members: (604909, 605507),
     },
     BuiltinClass {
         key: "openedge.net.http.authenticationmethodenum",
@@ -10960,7 +10960,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.AuthenticationMethodEnum.html",
         reference: false,
-        members: (605144, 605144),
+        members: (605507, 605507),
     },
     BuiltinClass {
         key: "openedge.net.http.authenticationrequesteventargs",
@@ -10972,7 +10972,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.AuthenticationRequestEventArgs.html",
         reference: false,
-        members: (605144, 605304),
+        members: (605507, 605667),
     },
     BuiltinClass {
         key: "openedge.net.http.authorizationheader",
@@ -10984,7 +10984,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.AuthorizationHeader.html",
         reference: false,
-        members: (605304, 605349),
+        members: (605667, 605712),
     },
     BuiltinClass {
         key: "openedge.net.http.authorizationheaderbuilder",
@@ -10996,7 +10996,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.AuthorizationHeaderBuilder.html",
         reference: false,
-        members: (605349, 605349),
+        members: (605712, 605712),
     },
     BuiltinClass {
         key: "openedge.net.http.builderregistry",
@@ -11008,7 +11008,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.BuilderRegistry.html",
         reference: false,
-        members: (605349, 605349),
+        members: (605712, 605712),
     },
     BuiltinClass {
         key: "openedge.net.http.clientbuilder",
@@ -11020,7 +11020,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ClientBuilder.html",
         reference: false,
-        members: (605349, 607185),
+        members: (605712, 607548),
     },
     BuiltinClass {
         key: "openedge.net.http.clientoptions",
@@ -11032,7 +11032,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ClientOptions.html",
         reference: false,
-        members: (607185, 607367),
+        members: (607548, 607730),
     },
     BuiltinClass {
         key: "openedge.net.http.configbuilder",
@@ -11044,7 +11044,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ConfigBuilder.html",
         reference: false,
-        members: (607367, 607367),
+        members: (607730, 607730),
     },
     BuiltinClass {
         key: "openedge.net.http.contentdispositionheader",
@@ -11056,7 +11056,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ContentDispositionHeader.html",
         reference: false,
-        members: (607367, 607456),
+        members: (607730, 607819),
     },
     BuiltinClass {
         key: "openedge.net.http.contentdispositionheaderbuilder",
@@ -11068,7 +11068,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ContentDispositionHeaderBuilder.html",
         reference: false,
-        members: (607456, 607456),
+        members: (607819, 607819),
     },
     BuiltinClass {
         key: "openedge.net.http.contenttypeheader",
@@ -11080,7 +11080,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ContentTypeHeader.html",
         reference: false,
-        members: (607456, 607638),
+        members: (607819, 608001),
     },
     BuiltinClass {
         key: "openedge.net.http.contenttypeheaderbuilder",
@@ -11092,7 +11092,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ContentTypeHeaderBuilder.html",
         reference: false,
-        members: (607638, 607638),
+        members: (608001, 608001),
     },
     BuiltinClass {
         key: "openedge.net.http.cookie",
@@ -11104,7 +11104,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Cookie.html",
         reference: false,
-        members: (607638, 608101),
+        members: (608001, 608464),
     },
     BuiltinClass {
         key: "openedge.net.http.cookiecollection",
@@ -11116,7 +11116,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.CookieCollection.html",
         reference: false,
-        members: (608101, 608411),
+        members: (608464, 608774),
     },
     BuiltinClass {
         key: "openedge.net.http.cookiejar",
@@ -11132,7 +11132,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.CookieJar.html",
         reference: false,
-        members: (608411, 609471),
+        members: (608774, 609834),
     },
     BuiltinClass {
         key: "openedge.net.http.cookiejarbuilder",
@@ -11144,7 +11144,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.CookieJarBuilder.html",
         reference: false,
-        members: (609471, 609968),
+        members: (609834, 610331),
     },
     BuiltinClass {
         key: "openedge.net.http.cookiejardecorator",
@@ -11156,7 +11156,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.CookieJarDecorator.html",
         reference: false,
-        members: (609968, 610544),
+        members: (610331, 610907),
     },
     BuiltinClass {
         key: "openedge.net.http.credentials",
@@ -11168,7 +11168,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Credentials.html",
         reference: false,
-        members: (610544, 610635),
+        members: (610907, 610998),
     },
     BuiltinClass {
         key: "openedge.net.http.defaultcookiejarbuilder",
@@ -11180,7 +11180,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.DefaultCookieJarBuilder.html",
         reference: false,
-        members: (610635, 610740),
+        members: (610998, 611103),
     },
     BuiltinClass {
         key: "openedge.net.http.defaultheaderbuilder",
@@ -11192,7 +11192,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.DefaultHeaderBuilder.html",
         reference: false,
-        members: (610740, 610839),
+        members: (611103, 611202),
     },
     BuiltinClass {
         key: "openedge.net.http.defaulthttpclientbuilder",
@@ -11204,7 +11204,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.DefaultHttpClientBuilder.html",
         reference: false,
-        members: (610839, 610993),
+        members: (611202, 611356),
     },
     BuiltinClass {
         key: "openedge.net.http.defaultrequestbuilder",
@@ -11216,7 +11216,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.DefaultRequestBuilder.html",
         reference: false,
-        members: (610993, 611098),
+        members: (611356, 611461),
     },
     BuiltinClass {
         key: "openedge.net.http.defaultresponsebuilder",
@@ -11228,7 +11228,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.DefaultResponseBuilder.html",
         reference: false,
-        members: (611098, 611363),
+        members: (611461, 611726),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.authenticationrequestfilter",
@@ -11244,7 +11244,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.AuthenticationRequestFilter.html",
         reference: false,
-        members: (611363, 612400),
+        members: (611726, 612763),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.authfiltereventhandlerwrapper",
@@ -11256,7 +11256,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.AuthFilterEventHandlerWrapper.html",
         reference: false,
-        members: (612400, 612582),
+        members: (612763, 612945),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.basicauthenticationfilter",
@@ -11268,7 +11268,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.BasicAuthenticationFilter.html",
         reference: false,
-        members: (612582, 612617),
+        members: (612945, 612980),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.digestauthenticationfilter",
@@ -11280,7 +11280,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.DigestAuthenticationFilter.html",
         reference: false,
-        members: (612617, 612706),
+        members: (612980, 613069),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.iauthfiltereventhandler",
@@ -11292,7 +11292,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.IAuthFilterEventHandler.html",
         reference: false,
-        members: (612706, 612860),
+        members: (613069, 613223),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.auth.noauthenticationfilter",
@@ -11304,7 +11304,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Auth.NoAuthenticationFilter.html",
         reference: false,
-        members: (612860, 612895),
+        members: (613223, 613258),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.header.setcookiesetheaderfilter",
@@ -11316,7 +11316,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Header.SetCookieSetHeaderFilter.html",
         reference: false,
-        members: (612895, 613228),
+        members: (613258, 613591),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.header.transferencodingsetheaderfilter",
@@ -11328,7 +11328,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Header.TransferEncodingSetHeaderFilter.html",
         reference: false,
-        members: (613228, 613561),
+        members: (613591, 613924),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.ifilterevents",
@@ -11340,7 +11340,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.IFilterEvents.html",
         reference: false,
-        members: (613561, 613757),
+        members: (613924, 614120),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.binarybodywriter",
@@ -11352,7 +11352,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.BinaryBodyWriter.html",
         reference: false,
-        members: (613757, 613966),
+        members: (614120, 614329),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.binaryentitywriter",
@@ -11364,7 +11364,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.BinaryEntityWriter.html",
         reference: false,
-        members: (613966, 614220),
+        members: (614329, 614583),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.clientsocketresponsewriter",
@@ -11376,7 +11376,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.ClientSocketResponseWriter.html",
         reference: false,
-        members: (614220, 614920),
+        members: (614583, 615283),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.connectrequestfilter",
@@ -11388,7 +11388,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.ConnectRequestFilter.html",
         reference: false,
-        members: (614920, 614995),
+        members: (615283, 615358),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.defaultrequestfilter",
@@ -11400,7 +11400,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.DefaultRequestFilter.html",
         reference: false,
-        members: (614995, 615386),
+        members: (615358, 615749),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.formdatabodywriter",
@@ -11412,7 +11412,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.FormDataBodyWriter.html",
         reference: false,
-        members: (615386, 615504),
+        members: (615749, 615867),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.formdataentitywriter",
@@ -11424,7 +11424,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.FormDataEntityWriter.html",
         reference: false,
-        members: (615504, 615758),
+        members: (615867, 616121),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.htmlbodywriter",
@@ -11436,7 +11436,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.HtmlBodyWriter.html",
         reference: false,
-        members: (615758, 615914),
+        members: (616121, 616277),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.jsonbodywriter",
@@ -11448,7 +11448,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.JsonBodyWriter.html",
         reference: false,
-        members: (615914, 616264),
+        members: (616277, 616627),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.jsonentitywriter",
@@ -11460,7 +11460,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.JsonEntityWriter.html",
         reference: false,
-        members: (616264, 616984),
+        members: (616627, 617347),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.messagewriter",
@@ -11472,7 +11472,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MessageWriter.html",
         reference: false,
-        members: (616984, 618109),
+        members: (617347, 618472),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.messagewritererroreventargs",
@@ -11484,7 +11484,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MessageWriterErrorEventArgs.html",
         reference: false,
-        members: (618109, 618345),
+        members: (618472, 618708),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.multipartbodywriter",
@@ -11496,7 +11496,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MultipartBodyWriter.html",
         reference: false,
-        members: (618345, 618512),
+        members: (618708, 618875),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.multipartentitywriter",
@@ -11508,7 +11508,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MultipartEntityWriter.html",
         reference: false,
-        members: (618512, 618754),
+        members: (618875, 619117),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.multipartformbodywriter",
@@ -11523,7 +11523,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MultipartFormBodyWriter.html",
         reference: false,
-        members: (618754, 619103),
+        members: (619117, 619466),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.multipartformentitywriter",
@@ -11535,7 +11535,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MultipartFormEntityWriter.html",
         reference: false,
-        members: (619103, 619142),
+        members: (619466, 619505),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.multipartformsimpleentitywriter",
@@ -11547,7 +11547,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.MultipartFormSimpleEntityWriter.html",
         reference: false,
-        members: (619142, 619181),
+        members: (619505, 619544),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.rawmessage",
@@ -11559,7 +11559,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.RawMessage.html",
         reference: false,
-        members: (619181, 619315),
+        members: (619544, 619678),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.stringbodywriter",
@@ -11571,7 +11571,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.StringBodyWriter.html",
         reference: false,
-        members: (619315, 619485),
+        members: (619678, 619848),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.stringentitywriter",
@@ -11583,7 +11583,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.StringEntityWriter.html",
         reference: false,
-        members: (619485, 619885),
+        members: (619848, 620248),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.xmlbodywriter",
@@ -11595,7 +11595,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.XmlBodyWriter.html",
         reference: false,
-        members: (619885, 620112),
+        members: (620248, 620475),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.payload.xmlentitywriter",
@@ -11607,7 +11607,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Payload.XmlEntityWriter.html",
         reference: false,
-        members: (620112, 620396),
+        members: (620475, 620759),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.status.authorizationstatusfilter",
@@ -11619,7 +11619,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Status.AuthorizationStatusFilter.html",
         reference: false,
-        members: (620396, 620729),
+        members: (620759, 621092),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.status.redirectstatusfilter",
@@ -11634,7 +11634,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Status.RedirectStatusFilter.html",
         reference: false,
-        members: (620729, 621109),
+        members: (621092, 621472),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.authenticationrequestwriterbuilder",
@@ -11646,7 +11646,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.AuthenticationRequestWriterBuilder.html",
         reference: false,
-        members: (621109, 621553),
+        members: (621472, 621916),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.bodywriterbuilder",
@@ -11658,7 +11658,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.BodyWriterBuilder.html",
         reference: false,
-        members: (621553, 621890),
+        members: (621916, 622253),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.bodywriterregistry",
@@ -11670,7 +11670,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.BodyWriterRegistry.html",
         reference: false,
-        members: (621890, 622035),
+        members: (622253, 622398),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.defaultmessagewriterbuilder",
@@ -11682,7 +11682,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.DefaultMessageWriterBuilder.html",
         reference: false,
-        members: (622035, 622177),
+        members: (622398, 622540),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.entitywriterbuilder",
@@ -11694,7 +11694,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.EntityWriterBuilder.html",
         reference: false,
-        members: (622177, 622514),
+        members: (622540, 622877),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.entitywriterregistry",
@@ -11706,7 +11706,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.EntityWriterRegistry.html",
         reference: false,
-        members: (622514, 622659),
+        members: (622877, 623022),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.messagewriterbuilder",
@@ -11718,7 +11718,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.MessageWriterBuilder.html",
         reference: false,
-        members: (622659, 623939),
+        members: (623022, 624302),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.requestwriterbuilder",
@@ -11730,7 +11730,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.RequestWriterBuilder.html",
         reference: false,
-        members: (623939, 624837),
+        members: (624302, 625200),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.setheadermessagewriterbuilder",
@@ -11742,7 +11742,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.SetHeaderMessageWriterBuilder.html",
         reference: false,
-        members: (624837, 625129),
+        members: (625200, 625492),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.statuscodewriterbuilder",
@@ -11754,7 +11754,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.StatusCodeWriterBuilder.html",
         reference: false,
-        members: (625129, 625426),
+        members: (625492, 625789),
     },
     BuiltinClass {
         key: "openedge.net.http.filter.writer.voidmessagewriterbuilder",
@@ -11766,7 +11766,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Filter.Writer.VoidMessageWriterBuilder.html",
         reference: false,
-        members: (625426, 625492),
+        members: (625789, 625855),
     },
     BuiltinClass {
         key: "openedge.net.http.httpclient",
@@ -11783,7 +11783,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpClient.html",
         reference: false,
-        members: (625492, 626715),
+        members: (625855, 627078),
     },
     BuiltinClass {
         key: "openedge.net.http.httpclientdecorator",
@@ -11795,7 +11795,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpClientDecorator.html",
         reference: false,
-        members: (626715, 627183),
+        members: (627078, 627546),
     },
     BuiltinClass {
         key: "openedge.net.http.httpheader",
@@ -11807,7 +11807,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpHeader.html",
         reference: false,
-        members: (627183, 627892),
+        members: (627546, 628255),
     },
     BuiltinClass {
         key: "openedge.net.http.httpheaderbuilder",
@@ -11819,7 +11819,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpHeaderBuilder.html",
         reference: false,
-        members: (627892, 628462),
+        members: (628255, 628825),
     },
     BuiltinClass {
         key: "openedge.net.http.httpheadercollection",
@@ -11831,7 +11831,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpHeaderCollection.html",
         reference: false,
-        members: (628462, 629134),
+        members: (628825, 629497),
     },
     BuiltinClass {
         key: "openedge.net.http.httpmessage",
@@ -11847,7 +11847,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpMessage.html",
         reference: false,
-        members: (629134, 630561),
+        members: (629497, 630924),
     },
     BuiltinClass {
         key: "openedge.net.http.httprequest",
@@ -11859,7 +11859,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpRequest.html",
         reference: false,
-        members: (630561, 630843),
+        members: (630924, 631206),
     },
     BuiltinClass {
         key: "openedge.net.http.httprequestdecorator",
@@ -11871,7 +11871,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpRequestDecorator.html",
         reference: false,
-        members: (630843, 632221),
+        members: (631206, 632584),
     },
     BuiltinClass {
         key: "openedge.net.http.httprequesterror",
@@ -11883,7 +11883,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpRequestError.html",
         reference: false,
-        members: (632221, 632221),
+        members: (632584, 632584),
     },
     BuiltinClass {
         key: "openedge.net.http.httpresponse",
@@ -11895,7 +11895,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpResponse.html",
         reference: false,
-        members: (632221, 632287),
+        members: (632584, 632650),
     },
     BuiltinClass {
         key: "openedge.net.http.httpresponsedecorator",
@@ -11910,7 +11910,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.HttpResponseDecorator.html",
         reference: false,
-        members: (632287, 633671),
+        members: (632650, 634034),
     },
     BuiltinClass {
         key: "openedge.net.http.iauthenticatedrequest",
@@ -11922,7 +11922,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IAuthenticatedRequest.html",
         reference: false,
-        members: (633671, 634269),
+        members: (634034, 634632),
     },
     BuiltinClass {
         key: "openedge.net.http.icookiejar",
@@ -11934,7 +11934,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ICookieJar.html",
         reference: false,
-        members: (634269, 634785),
+        members: (634632, 635148),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttpclient",
@@ -11946,7 +11946,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpClient.html",
         reference: false,
-        members: (634785, 635116),
+        members: (635148, 635479),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttpclientlibrary",
@@ -11958,7 +11958,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpClientLibrary.html",
         reference: false,
-        members: (635116, 635354),
+        members: (635479, 635717),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttpmessage",
@@ -11970,7 +11970,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpMessage.html",
         reference: false,
-        members: (635354, 636531),
+        members: (635717, 636894),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttpmessagewriter",
@@ -11982,7 +11982,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpMessageWriter.html",
         reference: false,
-        members: (636531, 636864),
+        members: (636894, 637227),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttprequest",
@@ -11994,7 +11994,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpRequest.html",
         reference: false,
-        members: (636864, 636926),
+        members: (637227, 637289),
     },
     BuiltinClass {
         key: "openedge.net.http.ihttpresponse",
@@ -12006,7 +12006,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.IHttpResponse.html",
         reference: false,
-        members: (636926, 636992),
+        members: (637289, 637355),
     },
     BuiltinClass {
         key: "openedge.net.http.isecureconnectionauthenticatedrequest",
@@ -12018,7 +12018,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ISecureConnectionAuthenticatedRequest.html",
         reference: false,
-        members: (636992, 637538),
+        members: (637355, 637901),
     },
     BuiltinClass {
         key: "openedge.net.http.isupportcookies",
@@ -12030,7 +12030,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ISupportCookies.html",
         reference: false,
-        members: (637538, 637589),
+        members: (637901, 637952),
     },
     BuiltinClass {
         key: "openedge.net.http.isupportproxy",
@@ -12042,7 +12042,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ISupportProxy.html",
         reference: false,
-        members: (637589, 637627),
+        members: (637952, 637990),
     },
     BuiltinClass {
         key: "openedge.net.http.itraceablerequest",
@@ -12054,7 +12054,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ITraceableRequest.html",
         reference: false,
-        members: (637627, 637892),
+        members: (637990, 638255),
     },
     BuiltinClass {
         key: "openedge.net.http.lib.ablsockets.ablsocketlibrary",
@@ -12069,7 +12069,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Lib.ABLSockets.ABLSocketLibrary.html",
         reference: false,
-        members: (637892, 639881),
+        members: (638255, 640244),
     },
     BuiltinClass {
         key: "openedge.net.http.lib.ablsockets.ablsocketlibrarybuilder",
@@ -12081,7 +12081,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Lib.ABLSockets.ABLSocketLibraryBuilder.html",
         reference: false,
-        members: (639881, 640236),
+        members: (640244, 640599),
     },
     BuiltinClass {
         key: "openedge.net.http.lib.clientlibrarybuilder",
@@ -12093,7 +12093,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Lib.ClientLibraryBuilder.html",
         reference: false,
-        members: (640236, 642305),
+        members: (640599, 642668),
     },
     BuiltinClass {
         key: "openedge.net.http.methodenum",
@@ -12105,7 +12105,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.MethodEnum.html",
         reference: false,
-        members: (642305, 642305),
+        members: (642668, 642668),
     },
     BuiltinClass {
         key: "openedge.net.http.nullheader",
@@ -12117,7 +12117,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Net.HTTP.NullHeader.html",
         reference: false,
-        members: (642305, 642382),
+        members: (642668, 642745),
     },
     BuiltinClass {
         key: "openedge.net.http.proxyhttpclient",
@@ -12129,7 +12129,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ProxyHttpClient.html",
         reference: false,
-        members: (642382, 642535),
+        members: (642745, 642898),
     },
     BuiltinClass {
         key: "openedge.net.http.proxyhttprequest",
@@ -12141,7 +12141,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ProxyHttpRequest.html",
         reference: false,
-        members: (642535, 642573),
+        members: (642898, 642936),
     },
     BuiltinClass {
         key: "openedge.net.http.requestbuilder",
@@ -12153,7 +12153,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.RequestBuilder.html",
         reference: false,
-        members: (642573, 649561),
+        members: (642936, 649924),
     },
     BuiltinClass {
         key: "openedge.net.http.responsebuilder",
@@ -12165,7 +12165,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.ResponseBuilder.html",
         reference: false,
-        members: (649561, 649951),
+        members: (649924, 650314),
     },
     BuiltinClass {
         key: "openedge.net.http.samesiteenum",
@@ -12177,7 +12177,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.SameSiteEnum.html",
         reference: false,
-        members: (649951, 649951),
+        members: (650314, 650314),
     },
     BuiltinClass {
         key: "openedge.net.http.semicolonparamheaderbuilder",
@@ -12189,7 +12189,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.SemicolonParamHeaderBuilder.html",
         reference: false,
-        members: (649951, 649951),
+        members: (650314, 650314),
     },
     BuiltinClass {
         key: "openedge.net.http.statefulhttpclient",
@@ -12201,7 +12201,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.StatefulHttpClient.html",
         reference: false,
-        members: (649951, 650117),
+        members: (650314, 650480),
     },
     BuiltinClass {
         key: "openedge.net.http.statuscodeenum",
@@ -12213,7 +12213,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.StatusCodeEnum.html",
         reference: false,
-        members: (650117, 650117),
+        members: (650480, 650480),
     },
     BuiltinClass {
         key: "openedge.net.http.statuscodehelper",
@@ -12225,7 +12225,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.StatusCodeHelper.html",
         reference: false,
-        members: (650117, 650356),
+        members: (650480, 650719),
     },
     BuiltinClass {
         key: "openedge.net.http.tlsconnectionauthenticatedrequest",
@@ -12237,7 +12237,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.TlsConnectionAuthenticatedRequest.html",
         reference: false,
-        members: (650356, 650955),
+        members: (650719, 651318),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.exchangedata",
@@ -12249,7 +12249,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.ExchangeData.html",
         reference: false,
-        members: (650955, 652872),
+        members: (651318, 653235),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.formatter.harformatter",
@@ -12261,7 +12261,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Formatter.HarFormatter.html",
         reference: false,
-        members: (652872, 653564),
+        members: (653235, 653927),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.formatter.itraceformatter",
@@ -12273,7 +12273,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Formatter.ITraceFormatter.html",
         reference: false,
-        members: (653564, 653668),
+        members: (653927, 654031),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.formatter.jsonformatter",
@@ -12285,7 +12285,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Formatter.JsonFormatter.html",
         reference: false,
-        members: (653668, 653802),
+        members: (654031, 654165),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.ioutputconfig",
@@ -12297,7 +12297,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.IOutputConfig.html",
         reference: false,
-        members: (653802, 653937),
+        members: (654165, 654300),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.localoutputconfig",
@@ -12309,7 +12309,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.LocalOutputConfig.html",
         reference: false,
-        members: (653937, 654103),
+        members: (654300, 654466),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.messagetypeenum",
@@ -12321,7 +12321,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.MessageTypeEnum.html",
         reference: false,
-        members: (654103, 654103),
+        members: (654466, 654466),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.outputtypeenum",
@@ -12333,7 +12333,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.OutputTypeEnum.html",
         reference: false,
-        members: (654103, 654103),
+        members: (654466, 654466),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.policytypeenum",
@@ -12345,7 +12345,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.PolicyTypeEnum.html",
         reference: false,
-        members: (654103, 654103),
+        members: (654466, 654466),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.bodydatarule",
@@ -12357,7 +12357,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.BodyDataRule.html",
         reference: false,
-        members: (654103, 654226),
+        members: (654466, 654589),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.bodyfilterrule",
@@ -12369,7 +12369,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.BodyFilterRule.html",
         reference: false,
-        members: (654226, 654300),
+        members: (654589, 654663),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.bodyrule",
@@ -12381,7 +12381,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.BodyRule.html",
         reference: false,
-        members: (654300, 654406),
+        members: (654663, 654769),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.cookierule",
@@ -12393,7 +12393,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.CookieRule.html",
         reference: false,
-        members: (654406, 654721),
+        members: (654769, 655084),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.headerrule",
@@ -12405,7 +12405,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.HeaderRule.html",
         reference: false,
-        members: (654721, 655040),
+        members: (655084, 655403),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.itracedatarule",
@@ -12417,7 +12417,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.ITraceDataRule.html",
         reference: false,
-        members: (655040, 655163),
+        members: (655403, 655526),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.itracefilterrule",
@@ -12429,7 +12429,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.ITraceFilterRule.html",
         reference: false,
-        members: (655163, 655237),
+        members: (655526, 655600),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.itracerule",
@@ -12441,7 +12441,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.ITraceRule.html",
         reference: false,
-        members: (655237, 655483),
+        members: (655600, 655846),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.querystringdatarule",
@@ -12453,7 +12453,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.QueryStringDataRule.html",
         reference: false,
-        members: (655483, 655680),
+        members: (655846, 656043),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.querystringfilterrule",
@@ -12465,7 +12465,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.QueryStringFilterRule.html",
         reference: false,
-        members: (655680, 655754),
+        members: (656043, 656117),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.statuscoderule",
@@ -12477,7 +12477,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.StatusCodeRule.html",
         reference: false,
-        members: (655754, 655902),
+        members: (656117, 656265),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.tracerule",
@@ -12492,7 +12492,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.TraceRule.html",
         reference: false,
-        members: (655902, 656226),
+        members: (656265, 656589),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.rule.urlrule",
@@ -12504,7 +12504,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Rule.UrlRule.html",
         reference: false,
-        members: (656226, 656374),
+        members: (656589, 656737),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.traceconfig",
@@ -12516,7 +12516,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.TraceConfig.html",
         reference: false,
-        members: (656374, 656719),
+        members: (656737, 657082),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.traceconfigloader",
@@ -12528,7 +12528,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.TraceConfigLoader.html",
         reference: false,
-        members: (656719, 658032),
+        members: (657082, 658395),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.tracepolicyenum",
@@ -12540,7 +12540,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.TracePolicyEnum.html",
         reference: false,
-        members: (658032, 658032),
+        members: (658395, 658395),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.writer.filewriter",
@@ -12552,7 +12552,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Writer.FileWriter.html",
         reference: false,
-        members: (658032, 658158),
+        members: (658395, 658521),
     },
     BuiltinClass {
         key: "openedge.net.http.trace.writer.itracewriter",
@@ -12564,7 +12564,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.Trace.Writer.ITraceWriter.html",
         reference: false,
-        members: (658158, 658222),
+        members: (658521, 658585),
     },
     BuiltinClass {
         key: "openedge.net.http.traceablerequest",
@@ -12576,7 +12576,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.TraceableRequest.html",
         reference: false,
-        members: (658222, 658487),
+        members: (658585, 658850),
     },
     BuiltinClass {
         key: "openedge.net.http.transferencodingenum",
@@ -12588,7 +12588,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.HTTP.TransferEncodingEnum.html",
         reference: false,
-        members: (658487, 658487),
+        members: (658850, 658850),
     },
     BuiltinClass {
         key: "openedge.net.isupportencoding",
@@ -12600,7 +12600,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ISupportEncoding.html",
         reference: false,
-        members: (658487, 658487),
+        members: (658850, 658850),
     },
     BuiltinClass {
         key: "openedge.net.isupportmultipartentity",
@@ -12612,7 +12612,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ISupportMultipartEntity.html",
         reference: false,
-        members: (658487, 658518),
+        members: (658850, 658881),
     },
     BuiltinClass {
         key: "openedge.net.isupporttransferencoding",
@@ -12624,7 +12624,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ISupportTransferEncoding.html",
         reference: false,
-        members: (658518, 658557),
+        members: (658881, 658920),
     },
     BuiltinClass {
         key: "openedge.net.medialinkentity",
@@ -12636,7 +12636,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.MediaLinkEntity.html",
         reference: false,
-        members: (658557, 658872),
+        members: (658920, 659235),
     },
     BuiltinClass {
         key: "openedge.net.messagepart",
@@ -12648,7 +12648,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.MessagePart.html",
         reference: false,
-        members: (658872, 659066),
+        members: (659235, 659429),
     },
     BuiltinClass {
         key: "openedge.net.mimetypehelper",
@@ -12660,7 +12660,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.MimeTypeHelper.html",
         reference: false,
-        members: (659066, 659367),
+        members: (659429, 659730),
     },
     BuiltinClass {
         key: "openedge.net.multipartentity",
@@ -12672,7 +12672,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.MultipartEntity.html",
         reference: false,
-        members: (659367, 659854),
+        members: (659730, 660217),
     },
     BuiltinClass {
         key: "openedge.net.percentencoder",
@@ -12684,7 +12684,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.PercentEncoder.html",
         reference: false,
-        members: (659854, 660146),
+        members: (660217, 660509),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.clientsocket",
@@ -12699,7 +12699,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.ClientSocket.html",
         reference: false,
-        members: (660146, 662239),
+        members: (660509, 662602),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.clientsocketconnectionparameters",
@@ -12714,7 +12714,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.ClientSocketConnectionParameters.html",
         reference: false,
-        members: (662239, 662953),
+        members: (662602, 663316),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.credentialseventargs",
@@ -12726,7 +12726,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.CredentialsEventArgs.html",
         reference: false,
-        members: (662953, 663121),
+        members: (663316, 663484),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.isocketconnectioncredentialshandler",
@@ -12738,7 +12738,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.ISocketConnectionCredentialsHandler.html",
         reference: false,
-        members: (663121, 663277),
+        members: (663484, 663640),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.socketreadeventargs",
@@ -12750,7 +12750,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.SocketReadEventArgs.html",
         reference: false,
-        members: (663277, 663478),
+        members: (663640, 663841),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.tlsclientauthenticationerror",
@@ -12762,7 +12762,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.TlsClientAuthenticationError.html",
         reference: false,
-        members: (663478, 663764),
+        members: (663841, 664127),
     },
     BuiltinClass {
         key: "openedge.net.serverconnection.tlsclientcredentials",
@@ -12774,7 +12774,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.ServerConnection.TlsClientCredentials.html",
         reference: false,
-        members: (663764, 663846),
+        members: (664127, 664209),
     },
     BuiltinClass {
         key: "openedge.net.uri",
@@ -12786,7 +12786,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.URI.html",
         reference: false,
-        members: (663846, 668301),
+        members: (664209, 668664),
     },
     BuiltinClass {
         key: "openedge.net.uriencoder",
@@ -12798,7 +12798,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.UriEncoder.html",
         reference: false,
-        members: (668301, 669941),
+        members: (668664, 670304),
     },
     BuiltinClass {
         key: "openedge.net.uriencodingtypeenum",
@@ -12810,7 +12810,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.UriEncodingTypeEnum.html",
         reference: false,
-        members: (669941, 669941),
+        members: (670304, 670304),
     },
     BuiltinClass {
         key: "openedge.net.urischemeenum",
@@ -12822,7 +12822,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Net.UriSchemeEnum.html",
         reference: false,
-        members: (669941, 669941),
+        members: (670304, 670304),
     },
     BuiltinClass {
         key: "openedge.rest.admin.appserverstatus",
@@ -12834,7 +12834,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Rest.Admin.AppServerStatus.html",
         reference: false,
-        members: (669941, 669976),
+        members: (670304, 670339),
     },
     BuiltinClass {
         key: "openedge.security.icredentials",
@@ -12846,7 +12846,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.ICredentials.html",
         reference: false,
-        members: (669976, 670058),
+        members: (670339, 670421),
     },
     BuiltinClass {
         key: "openedge.security.pamstatusenum",
@@ -12858,7 +12858,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.PAMStatusEnum.html",
         reference: false,
-        members: (670058, 670058),
+        members: (670421, 670421),
     },
     BuiltinClass {
         key: "openedge.security.principal",
@@ -12870,7 +12870,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Principal.html",
         reference: false,
-        members: (670058, 671019),
+        members: (670421, 671382),
     },
     BuiltinClass {
         key: "openedge.security.provider.iauthprovider",
@@ -12882,7 +12882,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.IAuthProvider.html",
         reference: false,
-        members: (671019, 671551),
+        members: (671382, 671914),
     },
     BuiltinClass {
         key: "openedge.security.provider.iauthprovideradmin",
@@ -12894,7 +12894,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.IAuthProviderAdmin.html",
         reference: false,
-        members: (671551, 671741),
+        members: (671914, 672104),
     },
     BuiltinClass {
         key: "openedge.security.provider.ipasswordpolicyprovider",
@@ -12906,7 +12906,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.IPasswordPolicyProvider.html",
         reference: false,
-        members: (671741, 671869),
+        members: (672104, 672232),
     },
     BuiltinClass {
         key: "openedge.security.provider.providerconfig",
@@ -12918,7 +12918,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Security.Provider.ProviderConfig.html",
         reference: false,
-        members: (671869, 672164),
+        members: (672232, 672527),
     },
     BuiltinClass {
         key: "openedge.security.provider.unimplementedpolicyprovider",
@@ -12930,7 +12930,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.UnimplementedPolicyProvider.html",
         reference: false,
-        members: (672164, 672394),
+        members: (672527, 672757),
     },
     BuiltinClass {
         key: "openedge.security.provider.usertableauthprovider",
@@ -12945,7 +12945,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.UserTableAuthProvider.html",
         reference: false,
-        members: (672394, 674324),
+        members: (672757, 674687),
     },
     BuiltinClass {
         key: "openedge.security.provider.usertablepasswordprovider",
@@ -12957,7 +12957,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.Provider.UserTablePasswordProvider.html",
         reference: false,
-        members: (674324, 674452),
+        members: (674687, 674815),
     },
     BuiltinClass {
         key: "openedge.security.sts.eventdispatcher",
@@ -12969,7 +12969,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.STS.EventDispatcher.html",
         reference: false,
-        members: (674452, 675300),
+        members: (674815, 675663),
     },
     BuiltinClass {
         key: "openedge.security.sts.ierrorprovider",
@@ -12981,7 +12981,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.STS.IErrorProvider.html",
         reference: false,
-        members: (675300, 675591),
+        members: (675663, 675954),
     },
     BuiltinClass {
         key: "openedge.security.sts.ieventprovider",
@@ -12993,7 +12993,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.STS.IEventProvider.html",
         reference: false,
-        members: (675591, 675764),
+        members: (675954, 676127),
     },
     BuiltinClass {
         key: "openedge.security.sts.ipolicyprovider",
@@ -13005,7 +13005,19 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Security.STS.IPolicyProvider.html",
         reference: false,
-        members: (675764, 675994),
+        members: (676127, 676357),
+    },
+    BuiltinClass {
+        key: "openedge.web.catalogwebhandler",
+        name: "OpenEdge.Web.CatalogWebHandler",
+        kind: ClassKind::Class,
+        type_params: &[],
+        inherits: Some("OpenEdge.Web.WebHandler"),
+        implements: &[],
+        is_final: false,
+        page: "OpenEdge.Web.CatalogWebHandler.html",
+        reference: false,
+        members: (676357, 677124),
     },
     BuiltinClass {
         key: "openedge.web.compatibilityhandler",
@@ -13020,7 +13032,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.CompatibilityHandler.html",
         reference: false,
-        members: (675994, 676212),
+        members: (677124, 677342),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.authorizeoperationeventargs",
@@ -13032,7 +13044,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.AuthorizeOperationEventArgs.html",
         reference: false,
-        members: (676212, 676257),
+        members: (677342, 677387),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.classoperationhandler",
@@ -13044,7 +13056,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ClassOperationHandler.html",
         reference: false,
-        members: (676257, 676702),
+        members: (677387, 677832),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.dataobjecterror",
@@ -13056,7 +13068,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.DataObjectError.html",
         reference: false,
-        members: (676702, 677010),
+        members: (677832, 678140),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.dataobjecteventargs",
@@ -13068,7 +13080,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.DataObjectEventArgs.html",
         reference: false,
-        members: (677010, 677280),
+        members: (678140, 678410),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.dataobjecthandler",
@@ -13087,7 +13099,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.DataObjectHandler.html",
         reference: false,
-        members: (677280, 682788),
+        members: (678410, 683978),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.dataobjectservice",
@@ -13099,7 +13111,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.DataObjectService.html",
         reference: false,
-        members: (682788, 684754),
+        members: (683978, 686039),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.elementtypeenum",
@@ -13111,7 +13123,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ElementTypeEnum.html",
         reference: false,
-        members: (684754, 684754),
+        members: (686039, 686039),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.fileoperationhandler",
@@ -13126,7 +13138,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.FileOperationHandler.html",
         reference: false,
-        members: (684754, 686118),
+        members: (686039, 687403),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.handlerequesteventargs",
@@ -13138,7 +13150,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.HandleRequestEventArgs.html",
         reference: false,
-        members: (686118, 686265),
+        members: (687403, 687550),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.handlererroreventargs",
@@ -13150,7 +13162,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.HandlerErrorEventArgs.html",
         reference: false,
-        members: (686265, 686477),
+        members: (687550, 687762),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.handlerloadentityeventargs",
@@ -13162,7 +13174,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.HandlerLoadEntityEventArgs.html",
         reference: false,
-        members: (686477, 686520),
+        members: (687762, 687805),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.ioperationeventhandler",
@@ -13174,7 +13186,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.IOperationEventHandler.html",
         reference: false,
-        members: (686520, 687321),
+        members: (687805, 688606),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.ioperationhandler",
@@ -13186,7 +13198,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.IOperationHandler.html",
         reference: false,
-        members: (687321, 687625),
+        members: (688606, 688910),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.iserviceeventhandler",
@@ -13198,7 +13210,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.IServiceEventHandler.html",
         reference: false,
-        members: (687625, 687761),
+        members: (688910, 689046),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.iserviceregistry",
@@ -13210,7 +13222,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.IServiceRegistry.html",
         reference: false,
-        members: (687761, 692046),
+        members: (689046, 693331),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.mappedoperation",
@@ -13222,7 +13234,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.MappedOperation.html",
         reference: false,
-        members: (692046, 692898),
+        members: (693331, 694257),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.messageelement",
@@ -13234,7 +13246,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.MessageElement.html",
         reference: false,
-        members: (692898, 693106),
+        members: (694257, 694465),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.operationargument",
@@ -13246,7 +13258,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.OperationArgument.html",
         reference: false,
-        members: (693106, 693421),
+        members: (694465, 694780),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.operationhandler",
@@ -13261,7 +13273,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.OperationHandler.html",
         reference: false,
-        members: (693421, 696406),
+        members: (694780, 697765),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.operationinvocationeventargs",
@@ -13273,7 +13285,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.OperationInvocationEventArgs.html",
         reference: false,
-        members: (696406, 696406),
+        members: (697765, 697765),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.operationoptions",
@@ -13285,7 +13297,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.OperationOptions.html",
         reference: false,
-        members: (696406, 696790),
+        members: (697765, 698149),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.operationparameter",
@@ -13297,7 +13309,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.OperationParameter.html",
         reference: false,
-        members: (696790, 697274),
+        members: (698149, 698667),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.procedureoperationhandler",
@@ -13309,7 +13321,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ProcedureOperationHandler.html",
         reference: false,
-        members: (697274, 697570),
+        members: (698667, 698963),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.schemaoption",
@@ -13321,7 +13333,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.SchemaOption.html",
         reference: false,
-        members: (697570, 698063),
+        members: (698963, 699456),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.servicediscoveryeventargs",
@@ -13333,7 +13345,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceDiscoveryEventArgs.html",
         reference: false,
-        members: (698063, 698277),
+        members: (699456, 699670),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.servicemappingfileschemaenum",
@@ -13345,7 +13357,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceMappingFileSchemaEnum.html",
         reference: false,
-        members: (698277, 698277),
+        members: (699670, 699670),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.serviceoptions",
@@ -13357,7 +13369,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceOptions.html",
         reference: false,
-        members: (698277, 698378),
+        members: (699670, 699771),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.serviceregistry",
@@ -13369,7 +13381,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceRegistry.html",
         reference: false,
-        members: (698378, 700632),
+        members: (699771, 702025),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.serviceregistryeventargs",
@@ -13381,7 +13393,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceRegistryEventArgs.html",
         reference: false,
-        members: (700632, 700758),
+        members: (702025, 702151),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.serviceregistryimpl",
@@ -13396,7 +13408,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceRegistryImpl.html",
         reference: false,
-        members: (700758, 705537),
+        members: (702151, 706930),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.serviceregistryloader",
@@ -13408,7 +13420,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.ServiceRegistryLoader.html",
         reference: false,
-        members: (705537, 707612),
+        members: (706930, 709005),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.targettypeenum",
@@ -13420,7 +13432,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.TargetTypeEnum.html",
         reference: false,
-        members: (707612, 707612),
+        members: (709005, 709005),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.voidoperationhandler",
@@ -13435,7 +13447,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.VoidOperationHandler.html",
         reference: false,
-        members: (707612, 707963),
+        members: (709005, 709356),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.argumentvaluewriter",
@@ -13447,7 +13459,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ArgumentValueWriter.html",
         reference: false,
-        members: (707963, 709323),
+        members: (709356, 710716),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.argumentvaluewriterbuilder",
@@ -13459,7 +13471,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ArgumentValueWriterBuilder.html",
         reference: false,
-        members: (709323, 711118),
+        members: (710716, 712511),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.argumentvaluewriterregistry",
@@ -13471,7 +13483,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ArgumentValueWriterRegistry.html",
         reference: false,
-        members: (711118, 711265),
+        members: (712511, 712658),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.bodyelementwriter",
@@ -13483,7 +13495,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.BodyElementWriter.html",
         reference: false,
-        members: (711265, 711403),
+        members: (712658, 712796),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.collectionvaluewriter",
@@ -13495,7 +13507,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.CollectionValueWriter.html",
         reference: false,
-        members: (711403, 712045),
+        members: (712796, 713438),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.cookieelementwriter",
@@ -13507,7 +13519,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.CookieElementWriter.html",
         reference: false,
-        members: (712045, 712183),
+        members: (713438, 713576),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.dataobjectservicewriter",
@@ -13519,7 +13531,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DataObjectServiceWriter.html",
         reference: false,
-        members: (712183, 713136),
+        members: (713576, 714529),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datarequestvaluewriter",
@@ -13531,7 +13543,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DataRequestValueWriter.html",
         reference: false,
-        members: (713136, 713633),
+        members: (714529, 715026),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datearrayvaluewriter",
@@ -13543,7 +13555,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateArrayValueWriter.html",
         reference: false,
-        members: (713633, 713723),
+        members: (715026, 715116),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datetimearrayvaluewriter",
@@ -13555,7 +13567,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateTimeArrayValueWriter.html",
         reference: false,
-        members: (713723, 713917),
+        members: (715116, 715310),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datetimetzarrayvaluewriter",
@@ -13567,7 +13579,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateTimeTzArrayValueWriter.html",
         reference: false,
-        members: (713917, 714157),
+        members: (715310, 715550),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datetimetzvaluewriter",
@@ -13579,7 +13591,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateTimeTzValueWriter.html",
         reference: false,
-        members: (714157, 714333),
+        members: (715550, 715726),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datetimevaluewriter",
@@ -13591,7 +13603,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateTimeValueWriter.html",
         reference: false,
-        members: (714333, 714549),
+        members: (715726, 715942),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.datevaluewriter",
@@ -13603,7 +13615,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DateValueWriter.html",
         reference: false,
-        members: (714549, 714801),
+        members: (715942, 716194),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.decimalarrayvaluewriter",
@@ -13615,7 +13627,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DecimalArrayValueWriter.html",
         reference: false,
-        members: (714801, 715033),
+        members: (716194, 716426),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.decimalvaluewriter",
@@ -13627,7 +13639,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DecimalValueWriter.html",
         reference: false,
-        members: (715033, 715356),
+        members: (716426, 716749),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.defaultargumentvaluewriterbuilder",
@@ -13639,7 +13651,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.DefaultArgumentValueWriterBuilder.html",
         reference: false,
-        members: (715356, 715512),
+        members: (716749, 716905),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.fieldelementwriter",
@@ -13651,7 +13663,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.FieldElementWriter.html",
         reference: false,
-        members: (715512, 715645),
+        members: (716905, 717038),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.handlearrayvaluewriter",
@@ -13663,7 +13675,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.HandleArrayValueWriter.html",
         reference: false,
-        members: (715645, 715875),
+        members: (717038, 717268),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.handlevaluewriter",
@@ -13675,7 +13687,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.HandleValueWriter.html",
         reference: false,
-        members: (715875, 716184),
+        members: (717268, 717577),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.headerelementwriter",
@@ -13687,7 +13699,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.HeaderElementWriter.html",
         reference: false,
-        members: (716184, 716322),
+        members: (717577, 717715),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.integerarrayvaluewriter",
@@ -13699,7 +13711,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.IntegerArrayValueWriter.html",
         reference: false,
-        members: (716322, 716630),
+        members: (717715, 718023),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.integervaluewriter",
@@ -13711,7 +13723,19 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.IntegerValueWriter.html",
         reference: false,
-        members: (716630, 716993),
+        members: (718023, 718386),
+    },
+    BuiltinClass {
+        key: "openedge.web.dataobject.writer.iopenapiservicewriter",
+        name: "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+        kind: ClassKind::Interface,
+        type_params: &[],
+        inherits: Some("Progress.Lang.Object"),
+        implements: &[],
+        is_final: false,
+        page: "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter.html",
+        reference: false,
+        members: (718386, 719357),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.jsonarrayvaluewriter",
@@ -13723,7 +13747,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.JsonArrayValueWriter.html",
         reference: false,
-        members: (716993, 717144),
+        members: (719357, 719508),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.jsonobjectvaluewriter",
@@ -13735,7 +13759,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.JsonObjectValueWriter.html",
         reference: false,
-        members: (717144, 717241),
+        members: (719508, 719605),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.jsonvaluewriter",
@@ -13747,7 +13771,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.JsonValueWriter.html",
         reference: false,
-        members: (717241, 717559),
+        members: (719605, 719923),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.logicalarrayvaluewriter",
@@ -13759,7 +13783,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.LogicalArrayValueWriter.html",
         reference: false,
-        members: (717559, 717791),
+        members: (719923, 720155),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.logicalvaluewriter",
@@ -13771,7 +13795,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.LogicalValueWriter.html",
         reference: false,
-        members: (717791, 718120),
+        members: (720155, 720484),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.longchararrayvaluewriter",
@@ -13783,7 +13807,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.LongcharArrayValueWriter.html",
         reference: false,
-        members: (718120, 718439),
+        members: (720484, 720803),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.mappingfileservicewriter",
@@ -13795,7 +13819,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.MappingFileServiceWriter.html",
         reference: false,
-        members: (718439, 720469),
+        members: (720803, 722833),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.memptrarrayvaluewriter",
@@ -13807,7 +13831,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.MemptrArrayValueWriter.html",
         reference: false,
-        members: (720469, 720727),
+        members: (722833, 723091),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.memptrvaluewriter",
@@ -13819,7 +13843,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.MemptrValueWriter.html",
         reference: false,
-        members: (720727, 721093),
+        members: (723091, 723457),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.objectarrayvaluewriter",
@@ -13831,7 +13855,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ObjectArrayValueWriter.html",
         reference: false,
-        members: (721093, 721245),
+        members: (723457, 723609),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.objectvaluewriter",
@@ -13843,7 +13867,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ObjectValueWriter.html",
         reference: false,
-        members: (721245, 721377),
+        members: (723609, 723741),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.openapi30servicewriter",
@@ -13851,11 +13875,35 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         kind: ClassKind::Class,
         type_params: &[],
         inherits: Some("OpenEdge.Web.DataObject.Writer.DataObjectServiceWriter"),
-        implements: &[],
+        implements: &["OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter"],
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.OpenAPI30ServiceWriter.html",
         reference: false,
-        members: (721377, 722823),
+        members: (723741, 727939),
+    },
+    BuiltinClass {
+        key: "openedge.web.dataobject.writer.openapi31servicewriter",
+        name: "OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter",
+        kind: ClassKind::Class,
+        type_params: &[],
+        inherits: Some("OpenEdge.Web.DataObject.Writer.OpenAPI30ServiceWriter"),
+        implements: &[],
+        is_final: false,
+        page: "OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter.html",
+        reference: false,
+        members: (727939, 728394),
+    },
+    BuiltinClass {
+        key: "openedge.web.dataobject.writer.openapi32servicewriter",
+        name: "OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter",
+        kind: ClassKind::Class,
+        type_params: &[],
+        inherits: Some("OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter"),
+        implements: &[],
+        is_final: false,
+        page: "OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter.html",
+        reference: false,
+        members: (728394, 728394),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.operationhandlerregistry",
@@ -13867,7 +13915,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.OperationHandlerRegistry.html",
         reference: false,
-        members: (722823, 722970),
+        members: (728394, 728541),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.responseelementwriter",
@@ -13879,7 +13927,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ResponseElementWriter.html",
         reference: false,
-        members: (722970, 723276),
+        members: (728541, 728847),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.responseelementwriterbuilder",
@@ -13891,7 +13939,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ResponseElementWriterBuilder.html",
         reference: false,
-        members: (723276, 724547),
+        members: (728847, 730118),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.responseelementwriterregistry",
@@ -13903,7 +13951,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.ResponseElementWriterRegistry.html",
         reference: false,
-        members: (724547, 724692),
+        members: (730118, 730263),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.rowidarrayvaluewriter",
@@ -13915,7 +13963,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.RowidArrayValueWriter.html",
         reference: false,
-        members: (724692, 724866),
+        members: (730263, 730437),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.statuscodeelementwriter",
@@ -13927,7 +13975,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.StatusCodeElementWriter.html",
         reference: false,
-        members: (724866, 725004),
+        members: (730437, 730575),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.stringvaluewriter",
@@ -13939,7 +13987,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.StringValueWriter.html",
         reference: false,
-        members: (725004, 725534),
+        members: (730575, 731105),
     },
     BuiltinClass {
         key: "openedge.web.dataobject.writer.updatedatarequestvaluewriter",
@@ -13951,7 +13999,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DataObject.Writer.UpdateDataRequestValueWriter.html",
         reference: false,
-        members: (725534, 725930),
+        members: (731105, 731501),
     },
     BuiltinClass {
         key: "openedge.web.defaultwebhandler",
@@ -13963,7 +14011,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.DefaultWebHandler.html",
         reference: false,
-        members: (725930, 726122),
+        members: (731501, 731693),
     },
     BuiltinClass {
         key: "openedge.web.dynamic.contenthandler",
@@ -13975,7 +14023,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.Dynamic.ContentHandler.html",
         reference: false,
-        members: (726122, 726893),
+        members: (731693, 732464),
     },
     BuiltinClass {
         key: "openedge.web.internalwebrouter",
@@ -13990,7 +14038,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: true,
         page: "OpenEdge.Web.InternalWebRouter.html",
         reference: false,
-        members: (726893, 727302),
+        members: (732464, 732873),
     },
     BuiltinClass {
         key: "openedge.web.iwebrequest",
@@ -14002,7 +14050,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.IWebRequest.html",
         reference: false,
-        members: (727302, 728318),
+        members: (732873, 733889),
     },
     BuiltinClass {
         key: "openedge.web.logging.webrequesttokenresolver",
@@ -14014,7 +14062,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.Logging.WebRequestTokenResolver.html",
         reference: false,
-        members: (728318, 728446),
+        members: (733889, 734017),
     },
     BuiltinClass {
         key: "openedge.web.pingwebhandler",
@@ -14026,7 +14074,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.PingWebHandler.html",
         reference: false,
-        members: (728446, 728739),
+        members: (734017, 734318),
     },
     BuiltinClass {
         key: "openedge.web.sendexceptionerror",
@@ -14038,7 +14086,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.SendExceptionError.html",
         reference: false,
-        members: (728739, 728966),
+        members: (734318, 734545),
     },
     BuiltinClass {
         key: "openedge.web.webhandler",
@@ -14053,7 +14101,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.WebHandler.html",
         reference: false,
-        members: (728966, 730036),
+        members: (734545, 735615),
     },
     BuiltinClass {
         key: "openedge.web.webrequest",
@@ -14065,7 +14113,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.WebRequest.html",
         reference: false,
-        members: (730036, 732529),
+        members: (735615, 738108),
     },
     BuiltinClass {
         key: "openedge.web.webresponse",
@@ -14077,7 +14125,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.WebResponse.html",
         reference: false,
-        members: (732529, 732597),
+        members: (738108, 738176),
     },
     BuiltinClass {
         key: "openedge.web.webresponsewriter",
@@ -14089,7 +14137,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "OpenEdge.Web.WebResponseWriter.html",
         reference: false,
-        members: (732597, 733269),
+        members: (738176, 738848),
     },
     BuiltinClass {
         key: "progress.applicationserver.adaptertypes",
@@ -14101,7 +14149,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.ApplicationServer.AdapterTypes-enumeration.html",
         reference: true,
-        members: (733269, 733681),
+        members: (738848, 739260),
     },
     BuiltinClass {
         key: "progress.archive.archiveinfo",
@@ -14113,7 +14161,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Archive.ArchiveInfo-class.html",
         reference: true,
-        members: (733681, 734112),
+        members: (739260, 739691),
     },
     BuiltinClass {
         key: "progress.archive.signaturepolicyids",
@@ -14125,7 +14173,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Archive.SignaturePolicyIDs-enumeration.html",
         reference: true,
-        members: (734112, 734236),
+        members: (739691, 739815),
     },
     BuiltinClass {
         key: "progress.archive.validationpolicyids",
@@ -14137,7 +14185,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Archive.ValidationPolicyIDs-enumeration.html",
         reference: true,
-        members: (734236, 734419),
+        members: (739815, 739998),
     },
     BuiltinClass {
         key: "progress.collections.hashmap",
@@ -14149,7 +14197,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.HashMapltKVgt-class.html",
         reference: true,
-        members: (734419, 735158),
+        members: (739998, 740737),
     },
     BuiltinClass {
         key: "progress.collections.hashmapiterator",
@@ -14161,7 +14209,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.HashMapIteratorltKVgt-class.html",
         reference: true,
-        members: (735158, 735232),
+        members: (740737, 740811),
     },
     BuiltinClass {
         key: "progress.collections.icollection",
@@ -14173,7 +14221,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.ICollectionltTgt-interface.html",
         reference: true,
-        members: (735232, 735506),
+        members: (740811, 741085),
     },
     BuiltinClass {
         key: "progress.collections.icomparable",
@@ -14185,7 +14233,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IComparableltTgt-interface.html",
         reference: true,
-        members: (735506, 735552),
+        members: (741085, 741131),
     },
     BuiltinClass {
         key: "progress.collections.icomparer",
@@ -14197,7 +14245,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IComparerltTgt-interface.html",
         reference: true,
-        members: (735552, 735606),
+        members: (741131, 741185),
     },
     BuiltinClass {
         key: "progress.collections.iequalitycomparer",
@@ -14209,7 +14257,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IEqualityComparerltTgt-interface.html",
         reference: true,
-        members: (735606, 735688),
+        members: (741185, 741267),
     },
     BuiltinClass {
         key: "progress.collections.ihashable",
@@ -14221,7 +14269,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IHashable-interface.html",
         reference: true,
-        members: (735688, 735776),
+        members: (741267, 741355),
     },
     BuiltinClass {
         key: "progress.collections.iiterable",
@@ -14233,7 +14281,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IIterableltTgt-interface.html",
         reference: true,
-        members: (735776, 735834),
+        members: (741355, 741413),
     },
     BuiltinClass {
         key: "progress.collections.iiterator",
@@ -14245,7 +14293,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IIteratorltTgt-interface.html",
         reference: true,
-        members: (735834, 735908),
+        members: (741413, 741487),
     },
     BuiltinClass {
         key: "progress.collections.ilist",
@@ -14257,7 +14305,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IListltTgt-interface.html",
         reference: true,
-        members: (735908, 736201),
+        members: (741487, 741780),
     },
     BuiltinClass {
         key: "progress.collections.imap",
@@ -14269,7 +14317,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.IMapltKVgt-interface.html",
         reference: true,
-        members: (736201, 736633),
+        members: (741780, 742212),
     },
     BuiltinClass {
         key: "progress.collections.iset",
@@ -14281,7 +14329,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.ISetltTgt-interface.html",
         reference: true,
-        members: (736633, 736663),
+        members: (742212, 742242),
     },
     BuiltinClass {
         key: "progress.collections.keyset",
@@ -14293,7 +14341,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.KeySetltKgt-class.html",
         reference: true,
-        members: (736663, 736846),
+        members: (742242, 742425),
     },
     BuiltinClass {
         key: "progress.collections.keysetiterator",
@@ -14305,7 +14353,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.KeySetIteratorltKgt-class.html",
         reference: true,
-        members: (736846, 736920),
+        members: (742425, 742499),
     },
     BuiltinClass {
         key: "progress.collections.keyvaluepair",
@@ -14317,7 +14365,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.KeyValuePairltKVgt-class.html",
         reference: true,
-        members: (736920, 736958),
+        members: (742499, 742537),
     },
     BuiltinClass {
         key: "progress.collections.list",
@@ -14329,7 +14377,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.ListltTgt-class.html",
         reference: true,
-        members: (736958, 737583),
+        members: (742537, 743162),
     },
     BuiltinClass {
         key: "progress.collections.listiterator",
@@ -14339,9 +14387,9 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         inherits: Some("Progress.Lang.Object"),
         implements: &["Progress.Collections.IIterator<T>"],
         is_final: false,
-        page: "Progress.Collections.ListIterator-ltTgt-class.html",
+        page: "Progress.Collections.ListIteratorltTgt-class.html",
         reference: true,
-        members: (737583, 737657),
+        members: (743162, 743236),
     },
     BuiltinClass {
         key: "progress.collections.sortedset",
@@ -14353,7 +14401,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.SortedSetltTgt-class.html",
         reference: true,
-        members: (737657, 738058),
+        members: (743236, 743637),
     },
     BuiltinClass {
         key: "progress.collections.sortedsetiterator",
@@ -14365,7 +14413,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Collections.SortedSetIteratorltTgt-class.html",
         reference: true,
-        members: (738058, 738132),
+        members: (743637, 743711),
     },
     BuiltinClass {
         key: "progress.data.bindingsource",
@@ -14377,7 +14425,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.BindingSource-class.html",
         reference: true,
-        members: (738132, 739261),
+        members: (743711, 744840),
     },
     BuiltinClass {
         key: "progress.data.cancelcreateroweventargs",
@@ -14389,7 +14437,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.CancelCreateRowEventArgs-class.html",
         reference: true,
-        members: (739261, 739353),
+        members: (744840, 744932),
     },
     BuiltinClass {
         key: "progress.data.childrenallowedit",
@@ -14401,7 +14449,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.ChildrenAllowEdit-class.html",
         reference: true,
-        members: (739353, 739353),
+        members: (744932, 744932),
     },
     BuiltinClass {
         key: "progress.data.childrenallownew",
@@ -14413,7 +14461,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.ChildrenAllowNew-class.html",
         reference: true,
-        members: (739353, 739353),
+        members: (744932, 744932),
     },
     BuiltinClass {
         key: "progress.data.childrenallowremove",
@@ -14425,7 +14473,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.ChildrenAllowRemove-class.html",
         reference: true,
-        members: (739353, 739353),
+        members: (744932, 744932),
     },
     BuiltinClass {
         key: "progress.data.childreninputvalue",
@@ -14437,7 +14485,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.ChildrenInputValue-class.html",
         reference: true,
-        members: (739353, 739353),
+        members: (744932, 744932),
     },
     BuiltinClass {
         key: "progress.data.columnpropdesc",
@@ -14449,7 +14497,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.ColumnPropDesc-class.html",
         reference: true,
-        members: (739353, 739353),
+        members: (744932, 744932),
     },
     BuiltinClass {
         key: "progress.data.createroweventargs",
@@ -14461,7 +14509,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.CreateRowEventArgs-class.html",
         reference: true,
-        members: (739353, 739473),
+        members: (744932, 745052),
     },
     BuiltinClass {
         key: "progress.data.datatype",
@@ -14473,7 +14521,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.DataType-enumeration-class.html",
         reference: true,
-        members: (739473, 739473),
+        members: (745052, 745052),
     },
     BuiltinClass {
         key: "progress.data.dummyrow",
@@ -14485,7 +14533,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.DummyRow-class.html",
         reference: true,
-        members: (739473, 739473),
+        members: (745052, 745052),
     },
     BuiltinClass {
         key: "progress.data.inputvalue",
@@ -14497,7 +14545,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.InputValue-class.html",
         reference: true,
-        members: (739473, 739473),
+        members: (745052, 745052),
     },
     BuiltinClass {
         key: "progress.data.offendeventargs",
@@ -14509,7 +14557,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.OffEndEventArgs-class.html",
         reference: true,
-        members: (739473, 739503),
+        members: (745052, 745082),
     },
     BuiltinClass {
         key: "progress.data.sortrequesteventargs",
@@ -14521,7 +14569,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.SortRequestEventArgs-class.html",
         reference: true,
-        members: (739503, 739683),
+        members: (745082, 745262),
     },
     BuiltinClass {
         key: "progress.data.tabledesc",
@@ -14533,7 +14581,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Data.TableDesc-class.html",
         reference: true,
-        members: (739683, 739683),
+        members: (745262, 745262),
     },
     BuiltinClass {
         key: "progress.database.temptableinfo",
@@ -14545,7 +14593,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Database.TempTableInfo-class.html",
         reference: true,
-        members: (739683, 740369),
+        members: (745262, 745948),
     },
     BuiltinClass {
         key: "progress.database.vsttableid",
@@ -14557,7 +14605,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Database.VSTTableId-class.html",
         reference: true,
-        members: (740369, 741140),
+        members: (745948, 746719),
     },
     BuiltinClass {
         key: "progress.io.binaryserializer",
@@ -14569,7 +14617,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.BinarySerializer-class.html",
         reference: true,
-        members: (741140, 741334),
+        members: (746719, 746913),
     },
     BuiltinClass {
         key: "progress.io.byteorder",
@@ -14581,7 +14629,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.ByteOrder-enumeration.html",
         reference: true,
-        members: (741334, 741494),
+        members: (746913, 747073),
     },
     BuiltinClass {
         key: "progress.io.fileinputstream",
@@ -14593,7 +14641,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.FileInputStream-class.html",
         reference: true,
-        members: (741494, 741586),
+        members: (747073, 747165),
     },
     BuiltinClass {
         key: "progress.io.fileoutputstream",
@@ -14605,7 +14653,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.FileOutputStream-class.html",
         reference: true,
-        members: (741586, 741690),
+        members: (747165, 747269),
     },
     BuiltinClass {
         key: "progress.io.inputstream",
@@ -14617,7 +14665,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.InputStream-class.html",
         reference: true,
-        members: (741690, 741918),
+        members: (747269, 747497),
     },
     BuiltinClass {
         key: "progress.io.jsonserializer",
@@ -14629,7 +14677,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.JsonSerializer-class.html",
         reference: true,
-        members: (741918, 742112),
+        members: (747497, 747691),
     },
     BuiltinClass {
         key: "progress.io.memoryinputstream",
@@ -14641,7 +14689,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.MemoryInputStream-class.html",
         reference: true,
-        members: (742112, 742828),
+        members: (747691, 748407),
     },
     BuiltinClass {
         key: "progress.io.memoryoutputstream",
@@ -14653,7 +14701,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.MemoryOutputStream-class.html",
         reference: true,
-        members: (742828, 743670),
+        members: (748407, 749249),
     },
     BuiltinClass {
         key: "progress.io.outputstream",
@@ -14665,7 +14713,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.IO.OutputStream-class.html",
         reference: true,
-        members: (743670, 743862),
+        members: (749249, 749441),
     },
     BuiltinClass {
         key: "progress.json.jsonerror",
@@ -14677,7 +14725,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.JsonError-class.html",
         reference: true,
-        members: (743862, 743862),
+        members: (749441, 749441),
     },
     BuiltinClass {
         key: "progress.json.jsonparser",
@@ -14689,7 +14737,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.JsonParser-class.html",
         reference: true,
-        members: (743862, 743897),
+        members: (749441, 749476),
     },
     BuiltinClass {
         key: "progress.json.jsonparsererror",
@@ -14701,7 +14749,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.JsonParserError-class.html",
         reference: true,
-        members: (743897, 743924),
+        members: (749476, 749503),
     },
     BuiltinClass {
         key: "progress.json.objectmodel.jsonarray",
@@ -14713,7 +14761,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.ObjectModel.JsonArray-class.html",
         reference: true,
-        members: (743924, 753428),
+        members: (749503, 759007),
     },
     BuiltinClass {
         key: "progress.json.objectmodel.jsonconstruct",
@@ -14725,7 +14773,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.ObjectModel.JsonConstruct-class.html",
         reference: true,
-        members: (753428, 754552),
+        members: (759007, 760131),
     },
     BuiltinClass {
         key: "progress.json.objectmodel.jsondatatype",
@@ -14737,7 +14785,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.ObjectModel.JsonDataType-class.html",
         reference: true,
-        members: (754552, 754754),
+        members: (760131, 760333),
     },
     BuiltinClass {
         key: "progress.json.objectmodel.jsonobject",
@@ -14749,7 +14797,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.ObjectModel.JsonObject-class.html",
         reference: true,
-        members: (754754, 760490),
+        members: (760333, 766069),
     },
     BuiltinClass {
         key: "progress.json.objectmodel.objectmodelparser",
@@ -14761,7 +14809,19 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Json.ObjectModel.ObjectModelParser-class.html",
         reference: true,
-        members: (760490, 760887),
+        members: (766069, 766466),
+    },
+    BuiltinClass {
+        key: "progress.lang.annotation",
+        name: "Progress.Lang.Annotation",
+        kind: ClassKind::Class,
+        type_params: &[],
+        inherits: Some("Progress.Lang.Object"),
+        implements: &[],
+        is_final: false,
+        page: "Progress.Lang.Annotation-class.html",
+        reference: true,
+        members: (766466, 766466),
     },
     BuiltinClass {
         key: "progress.lang.apperror",
@@ -14773,7 +14833,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.AppError-class.html",
         reference: true,
-        members: (760887, 761054),
+        members: (766466, 766633),
     },
     BuiltinClass {
         key: "progress.lang.class",
@@ -14785,7 +14845,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.Class-class.html",
         reference: true,
-        members: (761054, 764066),
+        members: (766633, 769645),
     },
     BuiltinClass {
         key: "progress.lang.enum",
@@ -14797,7 +14857,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.Enum-class.html",
         reference: true,
-        members: (764066, 764439),
+        members: (769645, 770018),
     },
     BuiltinClass {
         key: "progress.lang.error",
@@ -14809,7 +14869,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.Error-interface.html",
         reference: true,
-        members: (764439, 764645),
+        members: (770018, 770224),
     },
     BuiltinClass {
         key: "progress.lang.flagsenum",
@@ -14821,7 +14881,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.FlagsEnum-class.html",
         reference: true,
-        members: (764645, 764738),
+        members: (770224, 770317),
     },
     BuiltinClass {
         key: "progress.lang.lockconflict",
@@ -14833,7 +14893,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.LockConflict-class.html",
         reference: true,
-        members: (764738, 764826),
+        members: (770317, 770405),
     },
     BuiltinClass {
         key: "progress.lang.messagingerror",
@@ -14845,7 +14905,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.MessagingError-class.html",
         reference: true,
-        members: (764826, 764826),
+        members: (770405, 770405),
     },
     BuiltinClass {
         key: "progress.lang.messagingerrorabort",
@@ -14857,7 +14917,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.MessagingErrorAbort-class.html",
         reference: true,
-        members: (764826, 764826),
+        members: (770405, 770405),
     },
     BuiltinClass {
         key: "progress.lang.messagingerrorfatal",
@@ -14869,7 +14929,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.MessagingErrorFatal-class.html",
         reference: true,
-        members: (764826, 764826),
+        members: (770405, 770405),
     },
     BuiltinClass {
         key: "progress.lang.messagingerrorretriable",
@@ -14881,7 +14941,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.MessagingErrorRetriable-class.html",
         reference: true,
-        members: (764826, 764826),
+        members: (770405, 770405),
     },
     BuiltinClass {
         key: "progress.lang.object",
@@ -14893,7 +14953,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.Object-class.html",
         reference: true,
-        members: (764826, 765088),
+        members: (770405, 770667),
     },
     BuiltinClass {
         key: "progress.lang.oerequestinfo",
@@ -14905,7 +14965,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.OERequestInfo-class.html",
         reference: true,
-        members: (765088, 765500),
+        members: (770667, 771079),
     },
     BuiltinClass {
         key: "progress.lang.oeversioninfo",
@@ -14917,7 +14977,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.OEVersionInfo-class.html",
         reference: true,
-        members: (765500, 765646),
+        members: (771079, 771225),
     },
     BuiltinClass {
         key: "progress.lang.parameterlist",
@@ -14929,7 +14989,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.ParameterList-class.html",
         reference: true,
-        members: (765646, 765820),
+        members: (771225, 771399),
     },
     BuiltinClass {
         key: "progress.lang.proerror",
@@ -14941,7 +15001,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.ProError-class.html",
         reference: true,
-        members: (765820, 766026),
+        members: (771399, 771605),
     },
     BuiltinClass {
         key: "progress.lang.soapfaulterror",
@@ -14953,7 +15013,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.SoapFaultError-class.html",
         reference: true,
-        members: (766026, 766055),
+        members: (771605, 771634),
     },
     BuiltinClass {
         key: "progress.lang.stop",
@@ -14965,7 +15025,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.Stop-class.html",
         reference: true,
-        members: (766055, 766087),
+        members: (771634, 771666),
     },
     BuiltinClass {
         key: "progress.lang.stopafter",
@@ -14977,7 +15037,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.StopAfter-class.html",
         reference: true,
-        members: (766087, 766087),
+        members: (771666, 771666),
     },
     BuiltinClass {
         key: "progress.lang.stoperror",
@@ -14989,7 +15049,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.StopError-class.html",
         reference: true,
-        members: (766087, 766087),
+        members: (771666, 771666),
     },
     BuiltinClass {
         key: "progress.lang.syserror",
@@ -15001,7 +15061,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.SysError-class.html",
         reference: true,
-        members: (766087, 766087),
+        members: (771666, 771666),
     },
     BuiltinClass {
         key: "progress.lang.userinterrupt",
@@ -15013,7 +15073,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Lang.UserInterrupt-class.html",
         reference: true,
-        members: (766087, 766087),
+        members: (771666, 771666),
     },
     BuiltinClass {
         key: "progress.profiler.memoryprofiler",
@@ -15025,7 +15085,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Profiler.MemoryProfiler-class.html",
         reference: true,
-        members: (766087, 766246),
+        members: (771666, 771825),
     },
     BuiltinClass {
         key: "progress.reflect.accessmode",
@@ -15037,7 +15097,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.AccessMode-enumeration.html",
         reference: true,
-        members: (766246, 766625),
+        members: (771825, 772204),
     },
     BuiltinClass {
         key: "progress.reflect.constructor",
@@ -15049,7 +15109,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Constructor-class.html",
         reference: true,
-        members: (766625, 767107),
+        members: (772204, 772686),
     },
     BuiltinClass {
         key: "progress.reflect.datatype",
@@ -15061,7 +15121,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.DataType-enumeration.html",
         reference: true,
-        members: (767107, 767802),
+        members: (772686, 773381),
     },
     BuiltinClass {
         key: "progress.reflect.event",
@@ -15073,7 +15133,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Event-class.html",
         reference: true,
-        members: (767802, 768378),
+        members: (773381, 773957),
     },
     BuiltinClass {
         key: "progress.reflect.flags",
@@ -15085,7 +15145,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Flags-enumeration.html",
         reference: true,
-        members: (768378, 769024),
+        members: (773957, 774603),
     },
     BuiltinClass {
         key: "progress.reflect.method",
@@ -15097,7 +15157,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Method-class.html",
         reference: true,
-        members: (769024, 769859),
+        members: (774603, 775438),
     },
     BuiltinClass {
         key: "progress.reflect.parameter",
@@ -15109,7 +15169,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Parameter-class.html",
         reference: true,
-        members: (769859, 770103),
+        members: (775438, 775682),
     },
     BuiltinClass {
         key: "progress.reflect.parametermode",
@@ -15121,7 +15181,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.ParameterMode-enumeration.html",
         reference: true,
-        members: (770103, 770614),
+        members: (775682, 776193),
     },
     BuiltinClass {
         key: "progress.reflect.property",
@@ -15133,7 +15193,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Property-class.html",
         reference: true,
-        members: (770614, 770905),
+        members: (776193, 776656),
     },
     BuiltinClass {
         key: "progress.reflect.variable",
@@ -15145,7 +15205,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Reflect.Variable-class.html",
         reference: true,
-        members: (770905, 771850),
+        members: (776656, 777601),
     },
     BuiltinClass {
         key: "progress.security.pamstatus",
@@ -15157,7 +15217,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Security.PAMStatus-class.html",
         reference: true,
-        members: (771850, 772516),
+        members: (777601, 778267),
     },
     BuiltinClass {
         key: "progress.util.datetimehelper",
@@ -15169,7 +15229,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.DateTimeHelper-class.html",
         reference: true,
-        members: (772516, 772568),
+        members: (778267, 778319),
     },
     BuiltinClass {
         key: "progress.util.decimalhelper",
@@ -15181,7 +15241,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.DecimalHelper-class.html",
         reference: true,
-        members: (772568, 772619),
+        members: (778319, 778370),
     },
     BuiltinClass {
         key: "progress.util.enumhelper",
@@ -15193,7 +15253,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.EnumHelper-class.html",
         reference: true,
-        members: (772619, 773552),
+        members: (778370, 779303),
     },
     BuiltinClass {
         key: "progress.util.resourcehelper",
@@ -15205,7 +15265,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.ResourceHelper-class.html",
         reference: true,
-        members: (773552, 773649),
+        members: (779303, 779400),
     },
     BuiltinClass {
         key: "progress.util.stringhelper",
@@ -15217,7 +15277,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.StringHelper-class.html",
         reference: true,
-        members: (773649, 773702),
+        members: (779400, 779453),
     },
     BuiltinClass {
         key: "progress.util.typehelper",
@@ -15229,7 +15289,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Util.TypeHelper-class.html",
         reference: true,
-        members: (773702, 773770),
+        members: (779453, 779521),
     },
     BuiltinClass {
         key: "progress.web.iwebhandler",
@@ -15241,7 +15301,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Web.IWebHandler-interface.html",
         reference: true,
-        members: (773770, 773804),
+        members: (779521, 779555),
     },
     BuiltinClass {
         key: "progress.windows.form",
@@ -15253,7 +15313,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.Form-class.html",
         reference: true,
-        members: (773804, 773965),
+        members: (779555, 779716),
     },
     BuiltinClass {
         key: "progress.windows.formproxy",
@@ -15265,7 +15325,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.FormProxy-class.html",
         reference: true,
-        members: (773965, 774085),
+        members: (779716, 779836),
     },
     BuiltinClass {
         key: "progress.windows.iform",
@@ -15277,7 +15337,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.IForm-interface.html",
         reference: true,
-        members: (774085, 774205),
+        members: (779836, 779956),
     },
     BuiltinClass {
         key: "progress.windows.mdichildform",
@@ -15289,7 +15349,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.MDIChildForm-class.html",
         reference: true,
-        members: (774205, 774239),
+        members: (779956, 779990),
     },
     BuiltinClass {
         key: "progress.windows.mdichildradform",
@@ -15301,7 +15361,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.MDIChildRadForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.mdichildradribbonform",
@@ -15313,7 +15373,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.MDIChildRadRibbonForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.mdichildshapedform",
@@ -15325,7 +15385,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.MDIChildShapedForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.oeradform",
@@ -15337,7 +15397,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.OERadForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.oeradribbonform",
@@ -15349,7 +15409,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.OERadRibbonForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.oeshapedform",
@@ -15361,7 +15421,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.OEShapedForm-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.usercontrol",
@@ -15373,7 +15433,7 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.UserControl-class.html",
         reference: true,
-        members: (774239, 774239),
+        members: (779990, 779990),
     },
     BuiltinClass {
         key: "progress.windows.windowcontainer",
@@ -15385,11 +15445,11 @@ static BUILTIN_CLASSES: &[BuiltinClass] = &[
         is_final: false,
         page: "Progress.Windows.WindowContainer-class.html",
         reference: true,
-        members: (774239, 774273),
+        members: (779990, 780024),
     },
 ];
 
-/// The members of each type, one line each (12237 lines, 774273 bytes), in the order of
+/// The members of each type, one line each (12308 lines, 780024 bytes), in the order of
 /// `BUILTIN_CLASSES`. One string holds them all, so the table needs no pointer for each line.
 pub(crate) static BUILTIN_MEMBERS: &str = "\
 METHOD getData(poRequest AS Ccs.BusinessLogic.IGetDataRequest, phDataset AS DATASET-HANDLE) AS Ccs.BusinessLogic.IGetDataResponse\n\
@@ -17492,6 +17552,7 @@ METHOD WriteTo(pcFilename AS CHARACTER) AS OpenEdge.Core.XML.SaxWriter\n\
 METHOD WriteTo(phStream AS HANDLE) AS OpenEdge.Core.XML.SaxWriter\n\
 METHOD WriteTo(pcDocument AS LONGCHAR) AS OpenEdge.Core.XML.SaxWriter\n\
 METHOD WriteTo(pmDocument AS MEMPTR) AS OpenEdge.Core.XML.SaxWriter\n\
+METHOD WriteTo(poDocument AS OpenEdge.Core.String) AS OpenEdge.Core.XML.SaxWriter\n\
 METHOD WriteValue(pcValue AS LONGCHAR) AS OpenEdge.Core.XML.SaxWriter\n\
 METHOD WriteValue(poType AS OpenEdge.Core.XML.SaxWriterDataTypeEnum, pcValue AS LONGCHAR) AS OpenEdge.Core.XML.SaxWriter\n\
 PROPERTY Encoding AS CHARACTER\n\
@@ -18746,6 +18807,7 @@ METHOD InitRow() AS VOID\n\
 METHOD InitRow(pName AS CHARACTER) AS VOID\n\
 METHOD InitRow(pId AS INTEGER) AS VOID\n\
 METHOD InitRowValues() AS VOID\n\
+METHOD ValidateBuffer(hBuffer AS HANDLE) AS VOID\n\
 METHOD ValidateGrantedRole(poRole AS OpenEdge.DataAdmin.IGrantedRole) AS VOID\n\
 PROPERTY Count AS INTEGER\n\
 PROPERTY KeyFields AS CHARACTER\n\
@@ -20986,6 +21048,7 @@ METHOD DeleteCdcTablePolicy(policyName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteDomain(domainName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteElement(pkey AS CHARACTER, inst AS OpenEdge.DataAdmin.IDataAdminElement, cntxt AS OpenEdge.DataAdmin.Binding.IDataAdminModel) AS LOGICAL\n\
 METHOD DeleteGrantedRole(pcGrantId AS CHARACTER) AS LOGICAL\n\
+METHOD DeleteGrantedRoles(poGrants AS OpenEdge.DataAdmin.IGrantedRoleSet) AS LOGICAL\n\
 METHOD DeletePartitionPolicy(policyName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteRole(roleName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteRole(role AS OpenEdge.DataAdmin.IRole) AS LOGICAL\n\
@@ -22083,6 +22146,7 @@ METHOD DeleteAuthenticationSystem(authenticationsystemName AS CHARACTER) AS LOGI
 METHOD DeleteCdcTablePolicy(cdctablepolicyName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteDomain(domainName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteGrantedRole(pcGrantId AS CHARACTER) AS LOGICAL\n\
+METHOD DeleteGrantedRoles(poGrants AS OpenEdge.DataAdmin.IGrantedRoleSet) AS LOGICAL\n\
 METHOD DeletePartitionPolicy(tenantName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteRole(roleName AS CHARACTER) AS LOGICAL\n\
 METHOD DeleteRole(role AS OpenEdge.DataAdmin.IRole) AS LOGICAL\n\
@@ -22762,6 +22826,7 @@ PROPERTY Password AS CHARACTER\n\
 PROPERTY SurName AS CHARACTER\n\
 PROPERTY Telephone AS CHARACTER\n\
 PROPERTY Tenant AS OpenEdge.DataAdmin.ITenant\n\
+PROPERTY UserName AS CHARACTER\n\
 PROPERTY CanRead AS LOGICAL\n\
 PROPERTY CanWrite AS LOGICAL\n\
 PROPERTY Name AS CHARACTER\n\
@@ -23819,6 +23884,7 @@ PROPERTY Password AS CHARACTER\n\
 PROPERTY SurName AS CHARACTER\n\
 PROPERTY Telephone AS CHARACTER\n\
 PROPERTY Tenant AS OpenEdge.DataAdmin.ITenant\n\
+PROPERTY UserName AS CHARACTER\n\
 METHOD CreateLocalContext() AS OpenEdge.DataAdmin.Binding.IDataAdminModel\n\
 PROPERTY CanRead AS LOGICAL\n\
 PROPERTY CanWrite AS LOGICAL\n\
@@ -26013,6 +26079,21 @@ PROPERTY Logger AS OpenEdge.Logging.ILogWriter\n\
 METHOD HandleError(pcSender AS CHARACTER, pcPolicyName AS CHARACTER, poPrincipal AS OpenEdge.Security.Principal, pcErrorString AS CHARACTER, poDomainCtx AS Progress.Json.ObjectModel.JsonObject, pcErrorCode AS CHARACTER, pcErrorDetail AS CHARACTER, poErrorURI AS OpenEdge.Net.URI) AS LOGICAL\n\
 METHOD RecordEvent(pcSender AS CHARACTER, pcEventName AS CHARACTER, poPrincipal AS OpenEdge.Security.Principal, poDomainCtx AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
 METHOD ApplyPolicy(pcSender AS CHARACTER, pcPolicyName AS CHARACTER, poPrincipal AS OpenEdge.Security.Principal, poDomainCtx AS Progress.Json.ObjectModel.JsonObject, pcStatusDetail AS CHARACTER) AS OpenEdge.Security.PAMStatusEnum\n\
+METHOD Discovery() AS VOID\n\
+METHOD GetAblAppForWebApp(pcWebApp AS CHARACTER) AS CHARACTER\n\
+METHOD GetContext() AS CHARACTER\n\
+METHOD GetCurrentWebApp() AS CHARACTER\n\
+METHOD GetFullPathname(pcFile AS CHARACTER) AS CHARACTER\n\
+METHOD GetHostname() AS CHARACTER\n\
+METHOD GetOpenApiCatalog() AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD GetScheme() AS CHARACTER\n\
+METHOD HandleGet(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD HandleNotAllowedMethod(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD HandleNotImplemented(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD ScanCatalinaProperties() AS VOID\n\
+METHOD ScanOpenEdgeProperties() AS VOID\n\
+METHOD WriteResponse(poResponse AS OpenEdge.Net.HTTP.IHttpResponse) AS VOID\n\
+PROPERTY CatalinaBase AS CHARACTER\n\
 METHOD HandleRequest() AS INTEGER\n\
 METHOD StartProcedure() AS HANDLE\n\
 METHOD StopProcedure() AS VOID\n\
@@ -26044,6 +26125,7 @@ METHOD Execute(poRequest AS OpenEdge.Web.IWebRequest, poMessageBody AS Progress.
 METHOD ExtractMessageBody(poRequest AS OpenEdge.Web.IWebRequest, poOperation AS OpenEdge.Web.DataObject.MappedOperation) AS Progress.Lang.Object\n\
 METHOD FindOperation(pService AS OpenEdge.Web.DataObject.DataObjectService, poRequest AS OpenEdge.Web.IWebRequest) AS OpenEdge.Web.DataObject.MappedOperation\n\
 METHOD FindService(poRequest AS OpenEdge.Web.IWebRequest) AS OpenEdge.Web.DataObject.DataObjectService\n\
+METHOD GetCurrentPrincipal() AS OpenEdge.Security.Principal\n\
 METHOD GetEntity(pcService AS CHARACTER, pVersion AS CHARACTER, pcEntityName AS CHARACTER) AS Progress.Lang.Object\n\
 METHOD GetOperationHandler(pTargetType AS CHARACTER) AS OpenEdge.Web.DataObject.IOperationHandler\n\
 METHOD HandleException(poError AS Progress.Lang.Error, poRequest AS OpenEdge.Web.IWebRequest, poResponse AS OpenEdge.Net.HTTP.IHttpResponse, poBusinessEntity AS Progress.Lang.Object, pService AS OpenEdge.Web.DataObject.DataObjectService, poOperation AS OpenEdge.Web.DataObject.MappedOperation) AS INTEGER\n\
@@ -26102,6 +26184,8 @@ METHOD RemoveSchema(pSchemaName AS CHARACTER) AS VOID\n\
 METHOD ToString() AS CHARACTER\n\
 PROPERTY ArgumentWriters AS OpenEdge.Core.Util.BuilderRegistry\n\
 PROPERTY Catalog AS Progress.Json.ObjectModel.JsonObject\n\
+PROPERTY Description AS CHARACTER\n\
+PROPERTY JsonSchemas AS Progress.Json.ObjectModel.JsonObject\n\
 PROPERTY Logger AS OpenEdge.Logging.ILogWriter\n\
 PROPERTY Name AS CHARACTER\n\
 PROPERTY Options AS OpenEdge.Web.DataObject.ServiceOptions\n\
@@ -26175,6 +26259,8 @@ METHOD ToString() AS CHARACTER\n\
 PROPERTY AccessControl AS CHARACTER\n\
 PROPERTY ContentType AS CHARACTER\n\
 PROPERTY Cookies AS OpenEdge.Net.HTTP.CookieCollection\n\
+PROPERTY Description AS CHARACTER\n\
+PROPERTY EntityDescription AS CHARACTER\n\
 PROPERTY EntityType AS Progress.Lang.Class\n\
 PROPERTY Headers AS OpenEdge.Net.HTTP.HttpHeaderCollection\n\
 PROPERTY Method AS OpenEdge.Net.HTTP.MethodEnum\n\
@@ -26233,6 +26319,7 @@ PROPERTY ABLName AS CHARACTER\n\
 PROPERTY ABLType AS CHARACTER\n\
 PROPERTY ArgumentType AS Progress.Lang.Class\n\
 PROPERTY DataType AS CHARACTER\n\
+PROPERTY Description AS CHARACTER\n\
 PROPERTY HasSchema AS LOGICAL\n\
 PROPERTY IOMode AS OpenEdge.Core.IOModeEnum\n\
 PROPERTY InputElement AS OpenEdge.Web.DataObject.MessageElement\n\
@@ -26525,6 +26612,17 @@ METHOD Write(pData AS LOGICAL) AS VOID\n\
 METHOD Write(pData AS LONGCHAR) AS VOID\n\
 METHOD Write(pData AS MEMPTR) AS VOID\n\
 METHOD Write(pData AS Progress.Lang.Object) AS VOID\n\
+METHOD Close() AS VOID\n\
+METHOD IncludeRoleRequirements() AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD Open() AS VOID\n\
+METHOD SetDocumentVersion(pcVersion AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD SetServer(pcScheme AS CHARACTER, pcHost AS CHARACTER, piPort AS INTEGER, pcContext AS CHARACTER, pcBasePath AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBasicAuth(pcRealm AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBasicAuth(pcRealm AS CHARACTER, pcDescription AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBearerAuth(pcFormat AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBearerAuth(pcFormat AS CHARACTER, pcDescription AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD Write(poData AS Progress.Lang.Object[]) AS VOID\n\
+PROPERTY Value AS Progress.Lang.Object\n\
 METHOD Clear() AS VOID\n\
 METHOD Open() AS VOID\n\
 METHOD Write(pData AS Progress.Lang.Object) AS VOID\n\
@@ -26602,23 +26700,53 @@ METHOD Write(pData AS Progress.Lang.Object[]) AS VOID\n\
 METHOD Open() AS VOID\n\
 METHOD Write(pData AS OpenEdge.Core.KeyValuePair) AS VOID\n\
 METHOD Write(pData AS Progress.Lang.Object) AS VOID\n\
+METHOD AddNullableProperty(pSchemaObject AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
+METHOD AddPropertyWithSchema(poService AS OpenEdge.Web.DataObject.DataObjectService, pPropsJson AS Progress.Json.ObjectModel.JsonObject, pPropName AS CHARACTER, pAblName AS CHARACTER, pAblType AS CHARACTER) AS VOID\n\
+METHOD ApplyFieldFormat(pSchemaObject AS Progress.Json.ObjectModel.JsonObject, pFormat AS CHARACTER) AS VOID\n\
+METHOD ApplyUserContext() AS VOID\n\
+METHOD Close() AS VOID\n\
+METHOD CreateArrayFieldSchema(pFieldHandle AS HANDLE, pRequiredFlds AS CHARACTER) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD CreateFieldSchema(pFieldHandle AS HANDLE, pRequiredFlds AS CHARACTER) AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD FieldInfo(pAblType AS CHARACTER, pFormat AS CHARACTER) AS CHARACTER\n\
-METHOD GetPathJson(pService AS OpenEdge.Web.DataObject.DataObjectService, pUri AS CHARACTER, pMethod AS OpenEdge.Net.HTTP.MethodEnum) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD GetCurrentPrincipal() AS OpenEdge.Security.Principal\n\
+METHOD GetJsonSchema(poService AS OpenEdge.Web.DataObject.DataObjectService, poSchemaName AS CHARACTER) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD GetPathJson(poService AS OpenEdge.Web.DataObject.DataObjectService, pUri AS CHARACTER, pMethod AS OpenEdge.Net.HTTP.MethodEnum) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD IncludeRoleRequirements() AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD IsOperationAuthorized(poOperation AS OpenEdge.Web.DataObject.MappedOperation) AS LOGICAL\n\
+METHOD MarkRequiredField(pFieldSchema AS Progress.Json.ObjectModel.JsonObject, pFieldName AS CHARACTER, pRequiredFlds AS CHARACTER) AS VOID\n\
+METHOD MarkRequiredFields(pItemsSchema AS Progress.Json.ObjectModel.JsonObject, pRequiredFlds AS CHARACTER) AS VOID\n\
 METHOD Open() AS VOID\n\
-METHOD WriteDataset(pDataset AS HANDLE) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD RemoveEmptyServices() AS VOID\n\
+METHOD ScrubPunctuation(pcInputString AS CHARACTER) AS CHARACTER\n\
+METHOD SetDocumentVersion(pcVersion AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD SetServer(pcScheme AS CHARACTER, pcHost AS CHARACTER, piPort AS INTEGER, pcContext AS CHARACTER, pcBasePath AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBasicAuth(pcRealm AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBasicAuth(pcRealm AS CHARACTER, pcDescription AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBearerAuth(pcFormat AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD UseBearerAuth(pcFormat AS CHARACTER, pcDescription AS CHARACTER) AS OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter\n\
+METHOD Write(poData AS Progress.Lang.Object[]) AS VOID\n\
+METHOD WriteAllJsonSchemas(poService AS OpenEdge.Web.DataObject.DataObjectService) AS VOID\n\
+METHOD WriteDataset(poDataset AS HANDLE) AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD WriteDefaultFieldValue(pField AS HANDLE, pJson AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
 METHOD WriteDefaultSchemas() AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD WriteDefaultServers() AS Progress.Json.ObjectModel.JsonArray\n\
-METHOD WriteHeaders(pData AS OpenEdge.Web.DataObject.MappedOperation) AS Progress.Json.ObjectModel.JsonObject\n\
+METHOD WriteHeaders(poData AS OpenEdge.Web.DataObject.MappedOperation) AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD WriteInfo() AS Progress.Json.ObjectModel.JsonObject\n\
-METHOD WriteOperation(pService AS OpenEdge.Web.DataObject.DataObjectService, pData AS OpenEdge.Web.DataObject.MappedOperation) AS VOID\n\
-METHOD WriteSchema(pService AS OpenEdge.Web.DataObject.DataObjectService, pData AS HANDLE) AS VOID\n\
-METHOD WriteService(pData AS OpenEdge.Web.DataObject.DataObjectService) AS VOID\n\
+METHOD WriteJsonSchema(poService AS OpenEdge.Web.DataObject.DataObjectService, poSchemaName AS CHARACTER, poSchema AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
+METHOD WriteOperation(poService AS OpenEdge.Web.DataObject.DataObjectService, poData AS OpenEdge.Web.DataObject.MappedOperation) AS VOID\n\
+METHOD WriteOperationSecurity(pOperJson AS Progress.Json.ObjectModel.JsonObject, pOperation AS OpenEdge.Web.DataObject.MappedOperation) AS VOID\n\
+METHOD WriteSchema(poService AS OpenEdge.Web.DataObject.DataObjectService, poData AS HANDLE) AS VOID\n\
+METHOD WriteSecuritySchemes(poComponent AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
+METHOD WriteService(poData AS OpenEdge.Web.DataObject.DataObjectService) AS VOID\n\
 METHOD WriteServiceRoot() AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD WriteTable(pTable AS HANDLE) AS Progress.Json.ObjectModel.JsonObject\n\
 METHOD WriteTag(pName AS CHARACTER, pDescription AS CHARACTER, pExtDoc AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
-METHOD WriteURI(pData AS OpenEdge.Net.URI) AS VOID\n\
+METHOD WriteURI(poData AS OpenEdge.Net.URI) AS VOID\n\
 PROPERTY OPEN_API_VERSION AS OpenEdge.Core.SemanticVersion\n\
+METHOD AddNullableProperty(pSchemaObject AS Progress.Json.ObjectModel.JsonObject) AS VOID\n\
+METHOD ApplyFieldFormat(pSchemaObject AS Progress.Json.ObjectModel.JsonObject, pFormat AS CHARACTER) AS VOID\n\
+METHOD MarkRequiredField(pFieldSchema AS Progress.Json.ObjectModel.JsonObject, pFieldName AS CHARACTER, pRequiredFlds AS CHARACTER) AS VOID\n\
+METHOD MarkRequiredFields(pItemsSchema AS Progress.Json.ObjectModel.JsonObject, pRequiredFlds AS CHARACTER) AS VOID\n\
 METHOD STATIC InitializeRegistry(poRegistry AS OpenEdge.Core.Util.BuilderRegistry) AS VOID\n\
 PROPERTY Registry AS OpenEdge.Core.Util.BuilderRegistry\n\
 METHOD Close() AS VOID\n\
@@ -26719,10 +26847,10 @@ PROPERTY TransportPath AS CHARACTER\n\
 PROPERTY UriTemplate AS CHARACTER\n\
 PROPERTY WebAppPath AS CHARACTER\n\
 METHOD STATIC TokenResolvedHandler(pSender AS Progress.Lang.Object, pArgs AS OpenEdge.Core.Util.TokenResolverEventArgs) AS VOID\n\
-METHOD HandleGet(pReq AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
-METHOD HandleNotAllowedMethod(pRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
-METHOD HandleNotImplemented(pRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
-METHOD WriteResponse(pResponse AS OpenEdge.Net.HTTP.IHttpResponse) AS VOID\n\
+METHOD HandleGet(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD HandleNotAllowedMethod(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD HandleNotImplemented(poRequest AS OpenEdge.Web.IWebRequest) AS INTEGER\n\
+METHOD WriteResponse(poResponse AS OpenEdge.Net.HTTP.IHttpResponse) AS VOID\n\
 METHOD SetMessage(pStatusCode AS OpenEdge.Net.HTTP.StatusCodeEnum, pStatusMessage AS CHARACTER) AS VOID\n\
 METHOD ToString() AS CHARACTER\n\
 PROPERTY StatusCode AS OpenEdge.Net.HTTP.StatusCodeEnum\n\
@@ -27555,6 +27683,9 @@ PROPERTY STATIC Output AS Progress.Reflect.ParameterMode\n\
 PROPERTY STATIC InputOutput AS Progress.Reflect.ParameterMode\n\
 PROPERTY STATIC Append AS Progress.Reflect.ParameterMode\n\
 PROPERTY STATIC Bind AS Progress.Reflect.ParameterMode\n\
+METHOD GetAnnotation(annotationType) AS Progress.Lang.Annotation\n\
+METHOD GetAnnotations() AS Progress.Lang.Annotation EXTENT\n\
+METHOD HasAnnotation(annotationType) AS LOGICAL\n\
 PROPERTY CanRead AS LOGICAL\n\
 PROPERTY CanWrite AS LOGICAL\n\
 PROPERTY GetterAccessMode AS Progress.Reflect.AccessMode\n\

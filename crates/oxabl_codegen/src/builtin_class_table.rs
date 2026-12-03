@@ -225,6 +225,7 @@ fn params(member: &Member) -> String {
 
 /// Generate `builtin_classes.rs` from `index`.
 pub fn generate(index: &BuiltinIndex) -> Result<String, String> {
+    index.check_crawls()?;
     let mut rows: Vec<Row<'_>> = index
         .types
         .iter()
@@ -472,6 +473,15 @@ mod tests {
         }
     }
 
+    fn crawl(bundle: &str, version: &str) -> crate::progress_docs::BundleCrawl {
+        crate::progress_docs::BundleCrawl {
+            bundle_id: bundle.to_string(),
+            docs_version: version.to_string(),
+            docs_last_modified: "2026-01-02".to_string(),
+            crawled_at: "2026-01-03T04:05:06Z".to_string(),
+        }
+    }
+
     fn index_with(methods: Vec<Member>, properties: Vec<Member>) -> BuiltinIndex {
         let entry = TypeEntry {
             kind: TypeKind::Class,
@@ -491,6 +501,7 @@ mod tests {
             bundle_ids: vec!["abl-reference".to_string()],
             version: "12.8".to_string(),
             generated_at: String::new(),
+            crawls: vec![crawl("abl-reference", "13.1")],
             packages: Vec::new(),
             types: [("Progress.Lang.Thing".to_string(), entry)].into(),
         }
@@ -567,5 +578,44 @@ mod tests {
         assert!(table.contains("12.8 API reference"));
         assert!(table.contains("the ABL Reference"));
         assert!(table.contains("13.1"));
+    }
+
+    #[test]
+    fn a_bundle_without_a_version_or_a_crawl_time_is_refused() {
+        let complete = index_with(Vec::new(), Vec::new());
+        assert!(generate(&complete).is_ok());
+
+        let mut no_record = index_with(Vec::new(), Vec::new());
+        no_record.crawls.clear();
+        let error = generate(&no_record).unwrap_err();
+        assert!(error.contains("no crawl record"), "{error}");
+
+        let mut other_bundle = index_with(Vec::new(), Vec::new());
+        other_bundle.crawls = vec![crawl("openedge-abl-api-reference-128", "12.8")];
+        let error = generate(&other_bundle).unwrap_err();
+        assert!(
+            error.contains("`abl-reference` has no crawl record"),
+            "{error}"
+        );
+
+        for field in ["docs_version", "docs_last_modified", "crawled_at"] {
+            let mut index = index_with(Vec::new(), Vec::new());
+            let record = &mut index.crawls[0];
+            match field {
+                "docs_version" => record.docs_version.clear(),
+                "docs_last_modified" => record.docs_last_modified.clear(),
+                _ => record.crawled_at.clear(),
+            }
+            let error = generate(&index).unwrap_err();
+            assert!(error.contains(&format!("no `{field}`")), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_checked_in_index_records_every_bundle() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let index = read_index(&root.join(JSON_PATH)).unwrap();
+        assert_eq!(index.check_crawls(), Ok(()));
+        assert_eq!(index.crawls.len(), index.bundle_ids.len());
     }
 }
