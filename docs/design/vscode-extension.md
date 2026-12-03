@@ -589,6 +589,10 @@ person can set the value back in the settings.
     version stay on the release, and are offered, until the first call
     replaces each one. An install takes a whole pair (the VSIX and its
     `.sha256`) or nothing, so an updater never installs a half-replaced pair.
+    The upload replaces a VSIX and its checksum one after the other, so for a
+    short time a rerun can offer a new VSIX with the old checksum. An update
+    in that time stops with a checksum mismatch, and the next check finds the
+    whole pair.
     A rerun that ends well ends in the same state as a first run. A rerun that
     fails after that step, and a first run that fails between its two calls,
     leave platform assets and no universal VSIX. An install that needs the
@@ -727,10 +731,12 @@ names the packaged version before it uploads.
 If the `vsix` job fails on its first run before its first upload, the release
 has no assets and no extension offers it. A failure between the two uploads, or
 in a rerun after the withdrawal of the universal VSIX, leaves platform assets
-with no universal VSIX ("Releases"). The job also fails when a binary asset of
-the crate release that the extension pins is failed or missing ("Releases").
-Fix that first, then re-run the
-failed job in the same workflow run. If the job did not run at
+with no universal VSIX ("Releases"). When a binary job (`binary` or
+`windows-binary`) fails, the `vsix` job does not run: re-run the failed binary
+job, and GitHub then runs `vsix` after it. When a binary asset of the crate
+release that the extension pins is missing or does not match its checksum, the
+`vsix` job fails ("Releases"): fix the asset first, then re-run the failed job
+in the same workflow run. If the job did not run at
 all (Release Please failed after it created the release), run the workflow by
 hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
 job then builds that tag and uploads. A manual run without `tag` uploads
