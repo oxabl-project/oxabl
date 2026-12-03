@@ -166,6 +166,9 @@ impl SimDaemon {
 
         let bases = self.host.with(|sessions| {
             let session = sessions.for_root(&self.root);
+            // `oxabl_lsp` moves the epoch only for a file that came or went. A
+            // changed file then leaves `oxabl/impact` stale until a reindex
+            // (`ensure_workspace`), and the oracle compares with a cold daemon.
             session.note_files_changed();
             let index = Arc::clone(&session.database().config().index);
             for path in &all_paths {
@@ -179,6 +182,10 @@ impl SimDaemon {
             session.completion_bases()
         });
         bases.forget_listings(&all_paths);
+        // The event is the editor's word that a file changed: a pass that reads
+        // the same disk keeps its graph, so the stamp of the kept subtype index
+        // does not show a file whose facts the index read before the change.
+        oxabl_daemon::hierarchy::forget_subtype_index(&self.host, &self.root);
         if !created_or_deleted_classes.is_empty() {
             bases.forget_classes(&created_or_deleted_classes);
         }
