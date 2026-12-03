@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.1](https://github.com/oxabl-project/oxabl/compare/oxabl_flow-v0.7.0...oxabl_flow-v0.7.1) (2026-12-03)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_lexer bumped from 5.0.0 to 5.0.1
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.0 to 8.0.1
+
 ## [0.7.0](https://github.com/oxabl-project/oxabl/compare/oxabl_flow-v0.6.0...oxabl_flow-v0.7.0) (2026-12-02)
 
 

@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_index"
-version = "9.0.0"
+version = "10.0.0"
 edition = "2024"
 license = "MIT"
 description = "Cross-file fact extraction and the batch workspace index for oxabl"
@@ -17,25 +17,25 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_index"
 # neither can drift from the other.
 [dependencies]
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "3.0.0" }
-oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.1.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0" }
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.0" }
-oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.0" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
+oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.2.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.1" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.1" }
 # For the empty `Schema` the declare pass is handed: a referenced file's facts
 # (classes, routines, `SHARED` definitions) do not depend on the database schema,
 # and every diagnostic the pass emits is discarded, so there is nothing for a
 # real schema to change. `AnalysisContext` takes a borrow, not an `Option`.
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "9.0.0" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "5.0.0" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.0" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.0" }
 rustc-hash = "2"
 
 [dev-dependencies]
 # Tests only: the edge-set tests resolve schema table edges against a real
 # `Schema`, which needs the canonical fixture. The normal dependency above is the
 # empty schema the declare pass is handed and must stay feature-free.
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0", features = [
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1", features = [
     "test-support",
 ] }
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v9.0.0...oxabl_semantic-v10.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **windows:** `WorkspaceConfig` in `oxabl_workspace` and the pipeline configuration in `oxabl_pipeline` gained a `dotnet` field, so code that builds these structs with a struct literal must set it. The VS Code extension no longer updates itself from GitHub: install it from the Visual Studio Marketplace or Open VSX, which update it; the command `oxabl.checkForUpdates` is removed, and `oxabl.updates` now controls only the update of a managed CLI.
+
+### Features
+
+* **windows:** run oxabl natively on Windows ([#818](https://github.com/oxabl-project/oxabl/issues/818)) ([e1d6358](https://github.com/oxabl-project/oxabl/commit/e1d63580658669d2ed93ecd578494d15e8197dd1))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 3.0.0 to 4.0.0
+    * oxabl_dotnet bumped from 0.1.0 to 0.2.0
+    * oxabl_lexer bumped from 5.0.0 to 5.0.1
+    * oxabl_schema bumped from 0.8.0 to 0.8.1
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.0 to 5.0.1
+    * oxabl_parser bumped from 8.0.0 to 8.0.1
+    * oxabl_schema bumped from 0.8.0 to 0.8.1
+
 ## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v8.0.0...oxabl_semantic-v9.0.0) (2026-12-02)
 
 

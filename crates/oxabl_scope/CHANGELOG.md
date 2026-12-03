@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.1](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.5.0...oxabl_scope-v0.5.1) (2026-12-03)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.0 to 0.7.1
+    * oxabl_lexer bumped from 5.0.0 to 5.0.1
+    * oxabl_schema bumped from 0.8.0 to 0.8.1
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.0 to 8.0.1
+    * oxabl_schema bumped from 0.8.0 to 0.8.1
+
 ## [0.5.0](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.4.0...oxabl_scope-v0.5.0) (2026-12-02)
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.16.0...oxabl_vscode-v0.17.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **windows:** `WorkspaceConfig` in `oxabl_workspace` and the pipeline configuration in `oxabl_pipeline` gained a `dotnet` field, so code that builds these structs with a struct literal must set it. The VS Code extension no longer updates itself from GitHub: install it from the Visual Studio Marketplace or Open VSX, which update it; the command `oxabl.checkForUpdates` is removed, and `oxabl.updates` now controls only the update of a managed CLI.
+
+### Features
+
+* **vscode:** extension icon and marketplace banner ([#866](https://github.com/oxabl-project/oxabl/issues/866)) ([86b2d88](https://github.com/oxabl-project/oxabl/commit/86b2d88dac6ff9f67a13ec5b05f757364e9f1709))
+* **windows:** run oxabl natively on Windows ([#818](https://github.com/oxabl-project/oxabl/issues/818)) ([e1d6358](https://github.com/oxabl-project/oxabl/commit/e1d63580658669d2ed93ecd578494d15e8197dd1))
+
 ## [0.16.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.15.0...oxabl_vscode-v0.16.0) (2026-12-02)
 
 

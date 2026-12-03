@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_dotnet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "A catalog of .NET types read from ECMA-335 assemblies, in safe Rust, for the Oxabl ABL tooling suite"
