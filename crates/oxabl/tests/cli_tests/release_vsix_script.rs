@@ -31,7 +31,8 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// Stands in for `package-vsix.sh`: one line in `$STUB_LOG` for each call (the arguments and the
-/// content of `--binary`), and the files that the real script writes.
+/// content of `--binary`), and the files that the real script writes. `$STUB_UNIVERSAL` replaces
+/// the `-universal` suffix of the universal VSIX.
 const PACKAGER_STUB: &str = r#"#!/bin/sh
 out=$1
 shift
@@ -46,7 +47,8 @@ for arg in "$@"; do
 done
 [ -z "$binary" ] || [ -s "$binary" ] || { echo "stub: $binary is not a file" >&2; exit 1; }
 echo "$* | ${binary:+$(cat "$binary")}" >>"$STUB_LOG"
-name=oxabl-vscode-1.0.0${target:+-$target}.vsix
+name=oxabl-vscode-1.0.0-${target:-universal}.vsix
+[ -n "$target" ] || name=oxabl-vscode-1.0.0${STUB_UNIVERSAL--universal}.vsix
 echo vsix >"$out/$name"
 echo digest >"$out/$name.sha256"
 "#;
@@ -118,6 +120,10 @@ impl Release {
     }
 
     fn run_script(&self, script: &Path) -> Output {
+        self.run_script_with(script, &[])
+    }
+
+    fn run_script_with(&self, script: &Path, env: &[(&str, &str)]) -> Output {
         Command::new("bash")
             .arg(script)
             .arg(self.out())
@@ -129,6 +135,7 @@ impl Release {
             .env("STUB_LOG", self.dir.path().join("calls.log"))
             .env("TMPDIR", self.dir.path())
             .env_remove("GH_TOKEN")
+            .envs(env.iter().copied())
             .output()
             .unwrap()
     }
@@ -198,12 +205,40 @@ fn a_complete_release_gives_four_vsixs_from_the_pinned_binaries() {
             "oxabl-vscode-1.0.0-alpine-x64.vsix.sha256",
             "oxabl-vscode-1.0.0-linux-x64.vsix",
             "oxabl-vscode-1.0.0-linux-x64.vsix.sha256",
+            "oxabl-vscode-1.0.0-universal.vsix",
+            "oxabl-vscode-1.0.0-universal.vsix.sha256",
             "oxabl-vscode-1.0.0-win32-x64.vsix",
             "oxabl-vscode-1.0.0-win32-x64.vsix.sha256",
-            "oxabl-vscode-1.0.0.vsix",
-            "oxabl-vscode-1.0.0.vsix.sha256",
         ]
     );
+}
+
+/// The self-update of extension 0.16.0 and older installs the release asset
+/// `oxabl-vscode-<version>.vsix`. A release must never have one, so such a VSIX, or any name that
+/// is not one of the four, stops the script and nothing reaches the output directory.
+#[cfg(unix)]
+#[test]
+fn a_vsix_with_the_name_that_old_extensions_install_stops_the_script() {
+    for (suffix, name) in [
+        ("", "oxabl-vscode-1.0.0.vsix"),
+        ("-darwin-arm64", "oxabl-vscode-1.0.0-darwin-arm64.vsix"),
+    ] {
+        let release = Release::new();
+        release.publish();
+
+        let output = release.run_script_with(
+            &scripts_dir().join("release-vsix.sh"),
+            &[("STUB_UNIVERSAL", suffix)],
+        );
+
+        assert!(!output.status.success(), "{}", text(&output.stdout));
+        assert!(
+            text(&output.stderr).contains(&format!("{name} is not oxabl-vscode-<version>-")),
+            "{}",
+            text(&output.stderr)
+        );
+        assert_eq!(release.out_files(), Vec::<String>::new(), "files were left");
+    }
 }
 
 #[cfg(unix)]
@@ -344,7 +379,9 @@ fn a_version_that_is_not_plain_stops_the_script_before_any_request() {
 }
 
 /// `package-vsix.sh` in a copy of the extension folder, with a `pnpm` that records its call and
-/// fails with 42, so the run shows that the script got that far and builds nothing.
+/// fails with 42, so the run shows that the script got that far and builds nothing. With
+/// `$PNPM_PASS` set, `pnpm install` and `pnpm run` pass and the run stops at `pnpm exec`, the call
+/// of `vsce package`. A stand-in `node` says the version is 1.2.3.
 #[cfg(unix)]
 struct Packaging {
     dir: TempDir,
@@ -364,11 +401,15 @@ impl Packaging {
         let pnpm = bin.join("pnpm");
         std::fs::write(
             &pnpm,
-            "#!/bin/sh\necho \"pnpm $*\" >>\"$PNPM_LOG\"\nls server >>\"$PNPM_LOG\"\nexit 42\n",
+            "#!/bin/sh\necho \"pnpm $*\" >>\"$PNPM_LOG\"\ncase \"$1\" in\n  install) ls server >>\"$PNPM_LOG\" 2>/dev/null; [ -n \"$PNPM_PASS\" ] || exit 42 ;;\n  run) ;;\n  *) exit 42 ;;\nesac\n",
         )
         .unwrap();
-        std::fs::set_permissions(&pnpm, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        let node = bin.join("node");
+        std::fs::write(&node, "#!/bin/sh\necho 1.2.3\n").unwrap();
+        for file in [&pnpm, &node] {
+            std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
         Packaging { dir }
     }
 
@@ -383,6 +424,10 @@ impl Packaging {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, &[])
+    }
+
+    fn run_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let path = format!(
             "{}:{}",
             self.dir.path().join("bin").display(),
@@ -394,6 +439,8 @@ impl Packaging {
             .args(args)
             .env("PATH", path)
             .env("PNPM_LOG", self.dir.path().join("pnpm.log"))
+            .env_remove("PNPM_PASS")
+            .envs(env.iter().copied())
             .output()
             .unwrap()
     }
@@ -522,5 +569,44 @@ fn an_expected_version_is_refused_where_it_cannot_be_checked() {
 
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(packaging.pnpm_log(), "");
+    }
+}
+
+/// The universal VSIX is `oxabl-vscode-<version>-universal.vsix` and a platform VSIX
+/// `oxabl-vscode-<version>-<target>.vsix`: never `oxabl-vscode-<version>.vsix`, the asset that the
+/// self-update of extension 0.16.0 and older installs.
+#[cfg(unix)]
+#[test]
+fn the_vsix_names_carry_universal_or_the_target() {
+    for (args, name) in [
+        (vec![], "oxabl-vscode-1.2.3-universal.vsix"),
+        (
+            vec!["--target", "linux-x64"],
+            "oxabl-vscode-1.2.3-linux-x64.vsix",
+        ),
+    ] {
+        let packaging = Packaging::new();
+        let binary = packaging.binary("oxabl 1.2.3");
+        let mut args = args;
+        if !args.is_empty() {
+            args.extend(["--binary", binary.to_str().unwrap()]);
+        }
+
+        let output = packaging.run_with(&args, &[("PNPM_PASS", "1")]);
+
+        // The stand-in `pnpm` ends the run with 42 at `pnpm exec vsce package`.
+        assert_eq!(output.status.code(), Some(42), "{}", text(&output.stderr));
+        let log = packaging.pnpm_log();
+        let package = log
+            .lines()
+            .find(|line| line.starts_with("pnpm exec vsce package"))
+            .unwrap_or_else(|| panic!("no vsce package call:\n{log}"));
+        let out = package
+            .split_whitespace()
+            .skip_while(|word| *word != "--out")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no --out: {package}"));
+        assert_eq!(Path::new(out).file_name().unwrap(), name, "{package}");
+        assert!(!packaging.staged_dir_left());
     }
 }

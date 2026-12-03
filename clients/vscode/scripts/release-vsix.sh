@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# Build the VSIXs of one extension release: the universal VSIX and the three
-# platform VSIXs (linux-x64, alpine-x64, win32-x64) that carry the oxabl binary.
+# Build the VSIXs of one extension release: the universal VSIX
+# (oxabl-vscode-<version>-universal.vsix) and the three platform VSIXs
+# (oxabl-vscode-<version>-<target>.vsix for linux-x64, alpine-x64, win32-x64)
+# that carry the oxabl binary.
 # The release workflow calls this from the checkout of the extension's tag.
 #
 #   bash clients/vscode/scripts/release-vsix.sh <out-dir>
@@ -153,25 +155,28 @@ done
   --binary "$WORK/dl/$WINDOWS_ASSET" --sha256 "$WORK/dl/$WINDOWS_ASSET.sha256"
 "${packager[@]}" "$WORK/out"
 
-# Exactly four VSIXs, one for each target and the universal one, each with its
-# checksum, or nothing reaches <out-dir>.
+# Exactly four VSIXs of one version, one for each target and the universal one,
+# each with its checksum, or nothing reaches <out-dir>. The universal VSIX is
+# oxabl-vscode-<version>-universal.vsix: a VSIX named oxabl-vscode-<version>.vsix
+# is refused, because extension 0.16.0 and older install a release asset of
+# that name.
 shopt -s nullglob
 vsix=("$WORK"/out/*.vsix)
 sums=("$WORK"/out/*.vsix.sha256)
 [[ ${#vsix[@]} -eq 4 && ${#sums[@]} -eq 4 ]] ||
   die "expected 4 VSIXs with a checksum each, found ${#vsix[@]} and ${#sums[@]}"
-for suffix in -linux-x64 -alpine-x64 -win32-x64; do
-  found=("$WORK"/out/oxabl-vscode-*"$suffix.vsix")
-  [[ ${#found[@]} -eq 1 ]] || die "no VSIX for ${suffix#-}"
-done
-universal=0
+ext_version=""
 for file in "${vsix[@]}"; do
-  case "$file" in
-    *-linux-x64.vsix | *-alpine-x64.vsix | *-win32-x64.vsix) ;;
-    *) universal=$((universal + 1)) ;;
-  esac
+  name="$(basename "$file")"
+  [[ "$name" =~ ^oxabl-vscode-([0-9]+\.[0-9]+\.[0-9]+)-(linux-x64|alpine-x64|win32-x64|universal)\.vsix$ ]] ||
+    die "$name is not oxabl-vscode-<version>-<linux-x64|alpine-x64|win32-x64|universal>.vsix"
+  [[ -z "$ext_version" || "$ext_version" == "${BASH_REMATCH[1]}" ]] ||
+    die "the VSIXs name two versions: $ext_version and ${BASH_REMATCH[1]}"
+  ext_version="${BASH_REMATCH[1]}"
 done
-[[ "$universal" -eq 1 ]] || die "no universal VSIX"
+for suffix in linux-x64 alpine-x64 win32-x64 universal; do
+  [[ -f "$WORK/out/oxabl-vscode-$ext_version-$suffix.vsix" ]] || die "no VSIX for $suffix"
+done
 for file in "${vsix[@]}"; do
   [[ -f "$file.sha256" ]] || die "no checksum for $(basename "$file")"
 done

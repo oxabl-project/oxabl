@@ -148,8 +148,7 @@ jobs:
     # does not run and the release offers no VSIX at all.
     needs: [release-please, binary, windows-binary]
     # On workflow_dispatch only for an explicit oxabl_vscode tag, built from
-    # that tag. The extension updates itself from these assets, so a release
-    # without them is never offered (see clients/vscode/README.md, "Updates").
+    # that tag.
     if: >-
       ${{ !cancelled()
       && needs.release-please.result == 'success'
@@ -185,26 +184,9 @@ jobs:
         run: bash scripts/release-vsix.sh dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # A rerun finds the universal pair of the first run on the release. The
-      # platform upload below replaces each platform asset, so the universal
-      # pair goes first: the release must never offer the universal VSIX
-      # alone. The old platform pairs stay offered until each one is replaced
-      # (docs/design/vscode-extension.md, "Upload order").
-      - name: Withdraw the universal VSIX of an earlier run
-        run: |
-          version="$(node -p "require('./package.json').version")"
-          existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-          for name in "oxabl-vscode-$version.vsix" "oxabl-vscode-$version.vsix.sha256"; do
-            if grep -Fxq -- "$name" <<<"$existing"; then
-              gh release delete-asset "$TAG" "$name" --yes
-            fi
-          done
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
-      # The platform VSIXs first: an updater that looks between the two calls
-      # must never see the universal VSIX alone, which it would install.
+      # The universal VSIX is oxabl-vscode-<version>-universal.vsix. No asset is
+      # named oxabl-vscode-<version>.vsix: extension 0.16.0 and older install an
+      # asset of that name (docs/design/vscode-extension.md, "Updates").
       - name: Upload to the release
         run: |
           version="$(node -p "require('./package.json').version")"
@@ -215,10 +197,8 @@ jobs:
             "dist/oxabl-vscode-$version-alpine-x64.vsix.sha256" \
             "dist/oxabl-vscode-$version-win32-x64.vsix" \
             "dist/oxabl-vscode-$version-win32-x64.vsix.sha256" \
-            --clobber
-          gh release upload "$TAG" \
-            "dist/oxabl-vscode-$version.vsix" \
-            "dist/oxabl-vscode-$version.vsix.sha256" \
+            "dist/oxabl-vscode-$version-universal.vsix" \
+            "dist/oxabl-vscode-$version-universal.vsix.sha256" \
             --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

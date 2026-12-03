@@ -1717,10 +1717,9 @@ mod tests {
 
     /// The `vsix` job of the release workflow builds the platform VSIXs from the released binaries,
     /// so it must wait for both binary jobs (a skipped one still lets it run, a failed one does
-    /// not), call `release-vsix.sh`, and upload the platform VSIXs before the universal one: an
-    /// updater that looks between the two uploads must never see the universal VSIX alone.
+    /// not), call `release-vsix.sh`, and upload the four VSIXs with their checksums.
     #[test]
-    fn the_release_vsix_job_waits_for_the_binaries_and_uploads_the_platform_vsixs_first() {
+    fn the_release_vsix_job_waits_for_the_binaries_and_uploads_the_four_vsixs() {
         let workflow = workflow("release.yml");
         let block = job_block(&workflow, "vsix").join("\n");
 
@@ -1773,70 +1772,35 @@ mod tests {
             .match_indices("gh release upload")
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(
-            uploads.len(),
-            2,
-            "two upload calls: platform, then universal"
-        );
-        // A rerun finds the universal pair of the first run: it goes before the platform assets
-        // are replaced, and no platform asset is withdrawn.
-        let withdrawals: Vec<usize> = block
-            .match_indices("gh release delete-asset")
-            .map(|(at, _)| at)
-            .collect();
-        assert_eq!(
-            withdrawals.len(),
-            1,
-            "one call withdraws the universal pair before the first upload"
-        );
+        assert_eq!(uploads.len(), 1, "one upload call for the four VSIXs");
+        let upload = &block[uploads[0]..];
+        for suffix in ["linux-x64", "alpine-x64", "win32-x64", "universal"] {
+            for file in [
+                format!("dist/oxabl-vscode-$version-{suffix}.vsix\""),
+                format!("dist/oxabl-vscode-$version-{suffix}.vsix.sha256\""),
+            ] {
+                assert!(upload.contains(&file), "the upload lacks {file}");
+            }
+        }
         assert!(
-            withdrawals[0] < uploads[0],
-            "the universal pair is withdrawn after the platform upload began"
+            !block.contains("gh release delete-asset"),
+            "no asset is withdrawn: no updater reads the order of the assets"
         );
-        let step_start = block[..withdrawals[0]]
-            .rfind("- name:")
-            .expect("the withdrawal is a step");
-        let step = &block[step_start..uploads[0]];
-        for universal in [
-            "oxabl-vscode-$version.vsix\"",
-            "oxabl-vscode-$version.vsix.sha256\"",
-        ] {
-            assert!(step.contains(universal), "the rerun step lacks {universal}");
-        }
-        for target in ["linux-x64", "alpine-x64", "win32-x64"] {
-            assert!(
-                !step.contains(target),
-                "the rerun step withdraws the {target} asset"
-            );
-        }
-        let first = &block[uploads[0]..uploads[1]];
-        let second = &block[uploads[1]..];
-        for target in ["linux-x64", "alpine-x64", "win32-x64"] {
-            assert!(
-                first.contains(&format!("-{target}.vsix\"")),
-                "the first upload lacks the {target} VSIX"
-            );
-            assert!(
-                first.contains(&format!("-{target}.vsix.sha256\"")),
-                "the first upload lacks the {target} checksum"
-            );
-            assert!(
-                !second.contains(target),
-                "the second upload holds the {target} VSIX"
-            );
-        }
-        for universal in [
-            "oxabl-vscode-$version.vsix\"",
-            "oxabl-vscode-$version.vsix.sha256\"",
-        ] {
-            assert!(
-                second.contains(universal),
-                "the second upload lacks {universal}"
-            );
-            assert!(
-                !first.contains(universal),
-                "the universal VSIX goes in the second upload, after the platform VSIXs"
-            );
+    }
+
+    /// The self-update of extension 0.16.0 and older installs the release asset
+    /// `oxabl-vscode-<version>.vsix` of the newest `oxabl_vscode-v*` tag. Those installs must
+    /// find no update on GitHub, so no workflow names an asset of that form.
+    #[test]
+    fn no_workflow_names_the_vsix_that_old_extensions_install() {
+        for name in ["release.yml", "ci.yml"] {
+            let workflow = workflow(name);
+            for bare in ["oxabl-vscode-$version.vsix", "oxabl-vscode-${version}.vsix"] {
+                assert!(
+                    !workflow.contains(bare),
+                    "{name} names {bare}: extension 0.16.0 would install it"
+                );
+            }
         }
     }
 }

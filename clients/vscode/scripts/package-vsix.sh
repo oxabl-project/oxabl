@@ -9,7 +9,10 @@
 #     [--sha256 <file>] [--expect-version <X.Y.Z>]
 #
 # With no option it writes the universal VSIX, which has no binary:
-#   <out-dir>/oxabl-vscode-<version>.vsix
+#   <out-dir>/oxabl-vscode-<version>-universal.vsix
+# The name never is oxabl-vscode-<version>.vsix: the self-update of extension
+# 0.16.0 and older installs a release asset of that name, and these installs
+# must find no update on GitHub (docs/design/vscode-extension.md, "Updates").
 # With --target it writes a platform-specific VSIX that carries the binary as
 # server/oxabl (linux-x64, alpine-x64) or server/oxabl.exe (win32-x64):
 #   <out-dir>/oxabl-vscode-<version>-<target>.vsix
@@ -191,7 +194,7 @@ if [[ -n "$TARGET" ]]; then
   vsix="oxabl-vscode-$version-$TARGET.vsix"
   pnpm exec vsce package --no-dependencies --target "$TARGET" --out "$OUT_DIR/$vsix"
 else
-  vsix="oxabl-vscode-$version.vsix"
+  vsix="oxabl-vscode-$version-universal.vsix"
   pnpm exec vsce package --no-dependencies --out "$OUT_DIR/$vsix"
 fi
 
