@@ -189,9 +189,14 @@ impl HandleMethod {
     }
 }
 
-const PAGE_URL: &str = \"https://docs-be.progress.com/bundle/abl-reference/page/\";
-
 ",
+    );
+    line(
+        out,
+        format!(
+            "const PAGE_URL: &str = {:?};\n",
+            crate::progress_docs::page_url_base(&index.bundle_id)
+        ),
     );
 }
 
@@ -372,6 +377,33 @@ mod tests {
         assert!(check_pages(&index).unwrap_err().contains("both"));
         index.handles[0].methods = vec!["B.html".to_string()];
         assert!(check_pages(&index).unwrap_err().contains("not crawled"));
+    }
+
+    fn empty_index(bundle_id: &str, docs_version: &str) -> HandleIndex {
+        HandleIndex {
+            bundle_id: bundle_id.to_string(),
+            docs_version: docs_version.to_string(),
+            docs_last_modified: "2026-01-02".to_string(),
+            fetched_on: "2026-01-03".to_string(),
+            handles: Vec::new(),
+            attributes: std::collections::BTreeMap::new(),
+            methods: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_header_and_the_page_url_follow_the_bundle_and_the_docs_version() {
+        let reference = crate::progress_docs::ABL_REFERENCE_BUNDLE_ID;
+        let table = generate(&empty_index(reference, "13.1")).unwrap();
+        assert!(table.contains(&format!("(bundle `{reference}`, OpenEdge 13.1 docs,")));
+        assert!(table.contains(&format!(
+            "const PAGE_URL: &str = \"https://docs-be.progress.com/bundle/{reference}/page/\";"
+        )));
+
+        let other = generate(&empty_index("another-bundle", "14.0")).unwrap();
+        assert!(other.contains("(bundle `another-bundle`, OpenEdge 14.0 docs,"));
+        assert!(other.contains("/bundle/another-bundle/page/\";"));
+        assert!(!other.contains(reference));
     }
 
     #[test]

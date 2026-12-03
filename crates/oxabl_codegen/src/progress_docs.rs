@@ -52,7 +52,13 @@ pub const DEFAULT_BUNDLE_ID: &str = "openedge-abl-api-reference-128";
 /// different naming scheme and renderer than the API-reference bundle.
 pub const ABL_REFERENCE_BUNDLE_ID: &str = "abl-reference";
 
-const DOCS_HOST: &str = "https://docs-be.progress.com";
+/// The URL that a reference page of `bundle_id` is under: the page file name
+/// follows. The generated tables write it into their code.
+pub(crate) fn page_url_base(bundle_id: &str) -> String {
+    format!("{DOCS_HOST}/bundle/{bundle_id}/page/")
+}
+
+pub(crate) const DOCS_HOST: &str = "https://docs-be.progress.com";
 const USER_AGENT: &str = "oxabl-builtin-class-index/0.1 (+https://github.com/oxabl-project/oxabl)";
 const THROTTLE: Duration = Duration::from_millis(80);
 
