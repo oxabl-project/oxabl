@@ -831,6 +831,8 @@ fn grammar_drift() -> Job {
     let snippets = "crates/oxabl_pipeline/src/completion/snippets.rs";
     let handles = "crates/oxabl_pipeline/src/handle_table.rs";
     let classes = "crates/oxabl_semantic/src/builtin_classes.rs";
+    let catalog = "crates/oxabl_semantic/src/builtin_catalog.bin";
+    let join = "resources/progress_builtin_join.txt";
     let generate = |what: &str| Command::cargo(&["run", "-p", "oxabl_codegen", "--", what]);
     job(
         "grammar-drift",
@@ -848,9 +850,15 @@ fn grammar_drift() -> Job {
                 generate("builtin-class-table"),
             ),
             diff("assert no built-in class table drift", classes),
+            step(
+                "regenerate the built-in catalog blob and the join report",
+                generate("builtin-catalog-table"),
+            ),
+            diff("assert no built-in catalog blob drift", catalog),
+            diff("assert no built-in join report drift", join),
         ],
     )
-    .restoring(&[grammar, docs, snippets, handles, classes])
+    .restoring(&[grammar, docs, snippets, handles, classes, catalog, join])
 }
 
 fn pnpm(name: &'static str, args: &[&str]) -> Step {
