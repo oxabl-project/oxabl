@@ -32,7 +32,9 @@ fn members_of(qualified: &str, name: &str) -> Vec<BuiltinMemberId> {
     let id = cat
         .member_name(name)
         .unwrap_or_else(|| panic!("{name} is a member name"));
-    cat.members_named(type_id(qualified), id).into_iter().collect()
+    cat.members_named(type_id(qualified), id)
+        .into_iter()
+        .collect()
 }
 
 fn one_member(qualified: &str, name: &str) -> BuiltinMemberId {
