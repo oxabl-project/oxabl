@@ -5,13 +5,15 @@ It covers Progress ABL files (`.p`, `.w`, `.cls`, `.i`, `.v`).
 
 ## Getting started
 
-1. Install the extension (see [Install](#install)). It updates itself.
+1. Install the extension from the Visual Studio Marketplace or Open VSX (see
+   [Install](#install)). The store updates it.
 2. Open the folder that holds your `oxabl.toml`: the root of the ABL sources.
    Without one, you get highlighting only. The
    [build wrapper guide](https://github.com/oxabl-project/oxabl/blob/master/docs/build-wrapper.md)
    explains the settings.
-3. Click **Install** when the extension offers the oxabl CLI. It updates
-   itself too.
+3. Click **Install** when the extension offers the oxabl CLI (only the
+   universal package and a machine with no binary need it). The extension
+   updates the CLI it installed.
 4. Trust the folder. A build runs the worker command of `oxabl.toml`, so
    nothing builds in a folder you did not trust.
 5. Wait for the first build. With an empty cache it compiles every unit, which
@@ -23,27 +25,31 @@ It covers Progress ABL files (`.p`, `.w`, `.cls`, `.i`, `.v`).
 
 ## Install
 
-The extension is not on the Marketplace. Install it from a GitHub release:
+Install **oxabl — ABL tooling** (`oxabl-project.oxabl`) from the Extensions
+view. VS Code installs it from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=oxabl-project.oxabl).
+VSCodium, Cursor and other editors that use
+[Open VSX](https://open-vsx.org/extension/oxabl-project/oxabl) install the same
+extension from there. The store picks the package of your platform, which
+carries the `oxabl` CLI, and updates the extension.
 
-1. Open the newest release whose tag starts with `oxabl_vscode-v` on the
-   [releases page](https://github.com/oxabl-project/oxabl/releases).
-2. Download the VSIX of your platform. It carries the `oxabl` CLI, so you
-   need no second install:
-   - Linux x86_64: `oxabl-vscode-<version>-linux-x64.vsix`
-   - Alpine Linux x86_64 (for example an Alpine container): `oxabl-vscode-<version>-alpine-x64.vsix`
-   - Windows x86_64: `oxabl-vscode-<version>-win32-x64.vsix`
-   - Any other platform: `oxabl-vscode-<version>.vsix`. It has no binary; see
-     [Install the oxabl CLI](#install-the-oxabl-cli).
+In a WSL window, the extension runs in WSL, so install it there: the
+Extensions view offers **Install in WSL**. See [Windows and WSL](#windows-and-wsl).
 
-   A release that is older than the platform VSIXs has only the universal VSIX.
-3. Run `code --install-extension oxabl-vscode-<version>.vsix`. Or open the
-   Extensions view, choose `…` and **Install from VSIX…**.
+Each release on the
+[releases page](https://github.com/oxabl-project/oxabl/releases) (tags
+`oxabl_vscode-v<version>`) also has the VSIX files, for a machine with no
+access to a store:
 
-In a WSL window, the extension runs in WSL, so install it there: run the
-`code` command in the WSL terminal, or use **Install from VSIX…** while the
-WSL window is open. See [Windows and WSL](#windows-and-wsl).
+- Linux x86_64: `oxabl-vscode-<version>-linux-x64.vsix`
+- Alpine Linux x86_64 (for example an Alpine container): `oxabl-vscode-<version>-alpine-x64.vsix`
+- Windows x86_64: `oxabl-vscode-<version>-win32-x64.vsix`
+- Any other platform: `oxabl-vscode-<version>-universal.vsix`. It has no
+  binary; see [Install the oxabl CLI](#install-the-oxabl-cli).
 
-After this, the extension updates itself.
+Run `code --install-extension <file>`, or open the Extensions view, choose `…`
+and **Install from VSIX…**. **An extension that you install from a VSIX never
+updates.** Install the next VSIX yourself, or install from a store.
 
 The extension needs VS Code 1.95 or newer.
 
@@ -896,73 +902,41 @@ refused too.
 
 ## Updates
 
-VS Code does not update an extension that you installed from a VSIX. So this
-extension reads GitHub Releases itself. The `oxabl.updates` setting controls
-what it does:
+The Marketplace and Open VSX update an extension that you installed from
+them, as VS Code's `extensions.autoUpdate` setting says. An extension that you
+installed from a VSIX never updates.
 
-| Value | Behaviour |
-| --- | --- |
-| `auto` (default) | Checks, then downloads, verifies and installs a newer version. A message asks you to reload the window. |
-| `notify` | Checks, then asks before it installs. You can update, read the release notes, or skip that version. |
-| `off` | Never checks by itself. |
-
-When VS Code's `extensions.autoUpdate` setting is `false`, `auto` acts as
-`notify`.
-
-How the check works:
-
-- It asks `api.github.com` at most once a day, while VS Code runs. It checks
-  when the extension starts and again every 6 hours, and the 24-hour limit
-  applies to both. It never delays the editor. A check does nothing when
-  `oxabl.updates` is `off` at that moment.
-- It looks only at releases of the extension (tags `oxabl_vscode-v<major>.<minor>.<patch>`).
-  It ignores drafts and pre-releases.
-- It checks the SHA-256 of the VSIX against the checksum file of the release.
-  On a mismatch it installs nothing.
-- Each download goes to its own temporary folder, which is removed after the
-  install. Two windows that check at the same time do not share a file.
-- After an install, the extension keeps a note for the current VS Code
-  profile. While the note is valid and the installed folder still exists, it
-  reports the version that waits for a reload and downloads nothing. Another
-  profile does not see the note, so it gets the update too: VS Code adds the
-  version that is already on disk to that profile.
-- Any failure installs nothing. An automatic check stays silent and writes the
-  reason to the **oxabl** output channel.
-- It never installs a version older than the one that runs.
-- It takes the VSIX of your platform when the release has it, so an extension
-  without the CLI moves to one that carries the CLI. It takes the universal
-  VSIX when the release has no VSIX for your platform. An extension that
-  carries the CLI only takes the VSIX of its own platform. A move happens only
-  with a newer version. An extension at 0.15.0 or older knows only the universal
-  VSIX, so it gets the CLI one release later. For which binary the editor runs, see
-  [Install the oxabl CLI](#install-the-oxabl-cli).
-- It talks to GitHub with Node's `http` and `https` modules, which VS Code's
-  proxy support covers.
-
-To check by hand, run **oxabl: Check for Updates** from the Command Palette.
-It always checks, in every mode, and tells you the result. A manual check also
-offers a version that you skipped, and it says so when it cannot find a
-complete release (no extension release, or the newest one is not finished
-yet). It says "up to date" only when the newest release is not newer than the
-version that runs. When the newest version is already in the extensions folder,
-it asks you to reload the window.
+Version 0.16.0 and older updated itself from GitHub Releases. Those versions
+find no update in a newer release, so they stay where they are: install the
+extension from a store once, and the store updates it from then on.
 
 ### The CLI
 
-The same check also updates the `oxabl` binary, but only one that the
-installer or this extension installed (the install record names it). It asks
-the binary (`oxabl self-update --check --json`) whether a newer release
-exists. With `auto` it runs `oxabl self-update`, shows "oxabl CLI updated to
-vX.Y.Z" in the status bar and restarts the language server on the new binary.
-With `notify` it asks first, with the same three buttons. A manual check also
-says when the CLI is up to date. A binary from somewhere else (`cargo install`,
-a path in `oxabl.server.path` that the installer did not write) is never
-touched; the output channel says so. The binary bundled in a platform-specific
-VSIX is never updated on its own: it updates with the extension. The check
-still updates a managed CLI beside it, and the editor runs that CLI when it is
-not older than the bundled binary. `OXABL_NO_SELF_UPDATE` stops the
-automatic CLI check too. Outside VS Code, a managed binary still checks by
-itself once a day when you run it.
+The extension updates the `oxabl` binary, but only one that the installer or
+this extension installed (the install record names it). It asks the binary
+(`oxabl self-update --check --json`) whether a newer release exists. The
+`oxabl.updates` setting controls what it does:
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | Runs `oxabl self-update`, shows "oxabl CLI updated to vX.Y.Z" in the status bar and restarts the language server on the new binary. |
+| `notify` | Asks first. You can update, read the release notes, or skip that version. |
+| `off` | Never checks by itself. |
+
+When VS Code's `extensions.autoUpdate` setting is `false`, `auto` acts as
+`notify`. The check runs when the extension starts and again every 6 hours, at
+most once a day, and it never delays the editor. A check that fails installs
+nothing, stays silent and writes the reason to the **oxabl** output channel.
+**oxabl: Install or Update the CLI** updates the managed binary at once, in
+every mode.
+
+A binary from somewhere else (`cargo install`, a path in `oxabl.server.path`
+that the installer did not write) is never touched; the output channel says
+so. The binary bundled in a platform-specific VSIX is never updated on its
+own: it updates with the extension. The check still updates a managed CLI
+beside it, and the editor runs that CLI when it is not older than the bundled
+binary. `OXABL_NO_SELF_UPDATE` stops the automatic CLI check too. Outside VS
+Code, a managed binary still checks by itself once a day when you run it.
 
 ## Settings
 
@@ -973,7 +947,7 @@ itself once a day when you run it.
 | `oxabl.build.enable` | `true` | Build when the folder opens and when files change. The commands work in either case. A change applies at once. |
 | `oxabl.build.debounce` | `500` | Milliseconds of quiet before a build starts. |
 | `oxabl.build.args` | `[]` | Arguments added to `oxabl build`, for example `["--config-overlay", "/path/overlay.toml"]`. They also go to the call that reads the build setup. |
-| `oxabl.updates` | `auto` | `auto`, `notify` or `off`. See [Updates](#updates). |
+| `oxabl.updates` | `auto` | `auto`, `notify` or `off`: how the extension updates a managed oxabl CLI. See [The CLI](#the-cli). |
 | `oxabl.trace.server` | `off` | Trace the JSON-RPC traffic with the server, for debugging. |
 | `oxabl.semanticTokens.enable` | `true` | Colour names by what they are, from the language server. The grammar colours everything else. A change applies at once. |
 | `oxabl.referenceLenses.enable` | `false` | Show the number of references above each declaration. Each lens runs a search when it comes into view. A change applies at once. |
@@ -1024,4 +998,5 @@ bash clients/vscode/scripts/package-vsix.sh dist \
 ```
 
 The result is `dist/oxabl-vscode-<version>-linux-x64.vsix`. `--target win32-x64`
-takes `oxabl.exe` or the release zip.
+takes `oxabl.exe` or the release zip. With no option the script writes the
+universal VSIX, `dist/oxabl-vscode-<version>-universal.vsix`.
