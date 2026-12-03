@@ -5,7 +5,7 @@
 #[path = "builtin_join/world.rs"]
 mod world;
 
-use oxabl_codegen::builtin_join::{Case, build};
+use oxabl_codegen::builtin_join::{Case, build, join};
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinTypeId, Catalog, Tail};
 use serde_json::{Value, json};
 use world::{
@@ -67,6 +67,10 @@ fn a_documented_type_that_loads_is_documented_reflected_and_has_its_page() {
     assert_eq!(page, "Demo.Base-class.html");
     assert_eq!(base.parent(), Some(type_id(&catalog, OBJECT)));
     assert_eq!(built.report.count(Case::TypesReflected), 4);
+    // The members of the root are the tail that every surface shares, and no surface lists them.
+    let to_string = catalog.member_name("ToString").expect("a name");
+    assert_eq!(catalog.tail_named(Tail::Object, to_string).len(), 1);
+    assert!(catalog.surface(type_id(&catalog, "Demo.Base")).is_empty());
 }
 
 #[test]
@@ -143,6 +147,109 @@ fn a_reflected_member_keeps_its_signature_and_every_overload() {
     );
     assert!(catalog.ty(type_id(&catalog, "Demo.Base")).can_new());
     assert_eq!(built.report.count(Case::ConstructorsReflected), 3);
+}
+
+#[test]
+fn the_flags_and_the_parameter_words_of_a_member_are_kept() {
+    let mut world = World::new();
+    let mut ty = loaded("Demo.Base", "class");
+    set(&mut ty, "inherits", json!(OBJECT));
+    let mut run = method(
+        "Run",
+        "VOID",
+        vec![
+            param("input", "a", "INT64"),
+            param("input-output", "b", "CHARACTER"),
+            param("output", "c", "DATASET-HANDLE"),
+        ],
+    );
+    run["params"][0]["append"] = json!(true);
+    run["params"][1]["bind"] = json!(true);
+    run["params"][2]["by_reference"] = json!(true);
+    for flag in ["static", "abstract", "final", "override"] {
+        run[flag] = json!(true);
+    }
+    run["access"] = json!("protected");
+    push(&mut ty, "methods", run);
+    let mut tick = loaded("Demo.Tick", "class");
+    set(&mut tick, "inherits", json!(OBJECT));
+    push(
+        &mut tick,
+        "events",
+        json!({
+            "name": "Ticked", "access": "protected", "static": true, "abstract": false,
+            "final": false, "override": false,
+            "params": [param("input", "sender", OBJECT)]
+        }),
+    );
+    push(
+        &mut tick,
+        "variables",
+        json!({
+            "name": "Count", "access": "protected", "static": true, "abstract": false,
+            "final": false, "override": false, "type": "INTEGER"
+        }),
+    );
+    world.add(ty, "Demo.Base-class.html");
+    world.add(tick, "Demo.Tick-class.html");
+    let built = world.built();
+    let catalog = Catalog::decode(&built.bytes).expect("valid");
+    let run = one_member_of(&catalog, "Demo.Base", "Run");
+    let row = catalog.member(run);
+    assert!(row.is_static() && row.is_abstract() && row.is_final() && row.is_override());
+    assert_eq!(
+        row.access(),
+        oxabl_semantic::builtin::AccessModifier::Protected
+    );
+    let mut text = String::new();
+    row.write_signature(&mut text);
+    assert_eq!(
+        text,
+        "METHOD PROTECTED STATIC Run(INPUT a AS INT64 APPEND, INPUT-OUTPUT b AS CHARACTER BIND, \
+         OUTPUT DATASET-HANDLE c BY-REFERENCE) AS VOID"
+    );
+    assert_eq!(
+        signatures(&catalog, "Demo.Tick", "Ticked"),
+        ["EVENT PROTECTED STATIC Ticked(INPUT sender AS Progress.Lang.Object)"]
+    );
+    assert_eq!(
+        signatures(&catalog, "Demo.Tick", "Count"),
+        ["VARIABLE PROTECTED STATIC Count AS INTEGER"]
+    );
+}
+
+fn one_member_of(
+    catalog: &Catalog<'_>,
+    qualified: &str,
+    name: &str,
+) -> oxabl_semantic::builtin::BuiltinMemberId {
+    let found = catalog.members_named(
+        type_id(catalog, qualified),
+        catalog.member_name(name).expect("a name"),
+    );
+    assert_eq!(found.len(), 1);
+    found.into_iter().next().expect("a member")
+}
+
+#[test]
+fn the_flags_of_a_type_are_kept() {
+    let mut world = World::new();
+    let mut sealed = loaded("Demo.Sealed", "class");
+    set(&mut sealed, "inherits", json!(OBJECT));
+    set(&mut sealed, "final", json!(true));
+    push(&mut sealed, "constructors", constructor("public", vec![]));
+    world.add(sealed, "Demo.Sealed-class.html");
+    let mut shape = loaded("Demo.Shape", "class");
+    set(&mut shape, "inherits", json!(OBJECT));
+    set(&mut shape, "abstract", json!(true));
+    push(&mut shape, "constructors", constructor("public", vec![]));
+    world.add(shape, "Demo.Shape-class.html");
+    let catalog_bytes = world.built().bytes;
+    let catalog = Catalog::decode(&catalog_bytes).expect("valid");
+    let sealed = catalog.ty(type_id(&catalog, "Demo.Sealed"));
+    assert!(sealed.is_final() && !sealed.is_abstract() && sealed.can_new());
+    let shape = catalog.ty(type_id(&catalog, "Demo.Shape"));
+    assert!(shape.is_abstract() && !shape.is_final() && !shape.can_new());
 }
 
 #[test]
@@ -303,6 +410,8 @@ fn the_implicit_rows_of_the_enums_are_one_shared_set() {
                 .all(|n| !n.ends_with("Enum") && !n.ends_with("Flag"))
         );
     }
+    assert!(catalog.ty(type_id(&catalog, "Demo.Perm")).is_flags_enum());
+    assert!(!catalog.ty(type_id(&catalog, "Demo.Color")).is_flags_enum());
     let report = &built.report;
     assert_eq!(report.count(Case::ImplicitRowsShared), 5);
     assert_eq!(report.count(Case::ImplicitRowsOfEnums), 2 + 5);
@@ -349,6 +458,36 @@ fn an_enum_whose_implicit_rows_are_not_the_shared_rows_is_refused() {
 }
 
 #[test]
+fn the_only_enum_with_no_implicit_row_is_refused() {
+    let mut world = World::new();
+    let mut color = loaded("Demo.Color", "enum");
+    set(&mut color, "inherits", json!(ENUM));
+    world.add(color, "Demo.Color-enumeration.html");
+    let why = error_of(&world);
+    assert!(why.contains("implicit rows"), "{why}");
+}
+
+#[test]
+fn a_documented_type_has_the_spelling_of_its_page() {
+    let mut world = World::new();
+    let mut ty = loaded("Demo.base", "class");
+    set(&mut ty, "inherits", json!(OBJECT));
+    world.add(ty, "Demo.Base-class.html");
+    world.crawl.remove("Demo.base");
+    world.crawl.insert(
+        "Demo.Base".into(),
+        world::page("class", "Demo.Base-class.html"),
+    );
+    let built = world.built();
+    let catalog = Catalog::decode(&built.bytes).expect("valid");
+    assert_eq!(
+        catalog.ty(type_id(&catalog, "Demo.Base")).name(),
+        "Demo.Base"
+    );
+    assert_eq!(built.report.count(Case::TypesSpelledByDocs), 1);
+}
+
+#[test]
 fn an_enum_with_no_implicit_row_is_refused() {
     let mut world = enum_world();
     world.reflected_mut("Demo.Color")["methods"] = json!([]);
@@ -363,7 +502,7 @@ fn a_type_that_does_not_load_has_documentation_rows_only() {
         "Demo.Ghost",
         json!({
             "kind": "class", "package": "Demo", "page": "Demo.Ghost-class.html",
-            "inherits": "Progress.Lang.Object", "is_final": true,
+            "inherits": "Progress.Lang.Object", "is_final": true, "is_abstract": true,
             "constructors": [
                 {"name": "Ghost", "params": [{"name": "n", "type_name": "INTEGER"}]},
                 {"name": "\"a.b, c.d\"", "params": []}
@@ -390,6 +529,13 @@ fn a_type_that_does_not_load_has_documentation_rows_only() {
         signatures(&catalog, "Demo.Ghost", "Size"),
         ["PROPERTY Size AS ?"]
     );
+    let size = one_member_of(&catalog, "Demo.Ghost", "Size");
+    assert_eq!(
+        catalog.member(size).getter(),
+        Some(oxabl_semantic::builtin::AccessModifier::Public)
+    );
+    assert_eq!(catalog.member(size).setter(), None);
+    assert!(ghost.is_abstract());
     assert_eq!(signatures(&catalog, "Demo.Ghost", "Done"), ["EVENT Done()"]);
     for id in ghost.own_members() {
         assert!(catalog.member(id).is_docs_only());
@@ -427,6 +573,26 @@ fn a_crawl_name_that_is_no_abl_name_is_listed_and_never_written() {
 }
 
 #[test]
+fn a_long_crawl_name_is_cut_in_the_report() {
+    let mut world = World::new();
+    let long = format!("{} end", "text of a page ".repeat(20));
+    world.add_not_loaded(
+        "Demo.Ghost",
+        json!({
+            "kind": "class", "package": "Demo", "page": "Demo.Ghost-class.html",
+            "methods": [{"name": long, "params": []}]
+        }),
+    );
+    let text = world.built().report.text();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("dropped-crawl-name "))
+        .expect("a dropped name");
+    assert!(line.len() < 120, "{line}");
+    assert!(line.ends_with("\"..."), "{line}");
+}
+
+#[test]
 fn a_type_that_no_page_documents_has_no_member_and_is_not_complete() {
     let mut world = World::new();
     world.add_undocumented("Demo.Closure", "class");
@@ -452,6 +618,12 @@ fn a_type_that_lost_a_member_and_its_subtypes_are_not_complete() {
         set(&mut ty, "complete", json!(complete));
         world.add(ty, &format!("{name}.html"));
     }
+    world.add_undocumented("Demo.Hidden", "class");
+    set(
+        world.reflected_mut("Demo.Hidden"),
+        "inherits",
+        json!("Demo.Lost"),
+    );
     let built = world.built();
     let catalog = Catalog::decode(&built.bytes).expect("valid");
     let complete = |name: &str| catalog.ty(type_id(&catalog, name)).is_complete();
@@ -459,6 +631,22 @@ fn a_type_that_lost_a_member_and_its_subtypes_are_not_complete() {
     assert!(complete(OBJECT));
     assert!(!complete("Demo.Lost"));
     assert!(!complete("Demo.LostChild"));
+    let model = join(&world.reflected_text(), &world.crawl_text())
+        .expect("joins")
+        .model;
+    let unwritten = |name: &str| {
+        model
+            .types
+            .iter()
+            .find(|ty| ty.name == name)
+            .map(|ty| ty.unwritten_members)
+    };
+    // Only the type that no supertype explains is known to have lost a member.
+    assert_eq!(unwritten("Demo.Lost"), Some(true));
+    assert_eq!(unwritten("Demo.LostChild"), Some(false));
+    // A type that no page documents has lost its members, whatever its supertype has.
+    assert_eq!(unwritten("Demo.Hidden"), Some(true));
+    assert_eq!(unwritten("Demo.Fine"), Some(false));
 }
 
 fn newer_docs_world() -> World {
@@ -480,6 +668,15 @@ fn newer_docs_world() -> World {
         ],
         "properties": [{"name": "Level", "return_type": "INT64"}]
     });
+    let mut watch = loaded("Demo.IWatch", "interface");
+    push(&mut watch, "methods", method("Watch", "VOID", vec![]));
+    world.add(watch, "Demo.IWatch.html");
+    let annot = world.reflected_mut("Demo.Annot");
+    set(annot, "implements", json!(["Demo.IWatch"]));
+    world.crawl["Demo.Annot"]["methods"]
+        .as_array_mut()
+        .expect("methods")
+        .push(json!({"name": "Watch"}));
     let mut plain = loaded("Demo.Plain", "class");
     set(&mut plain, "inherits", json!(OBJECT));
     world.add(plain, "Demo.Plain.html");
@@ -518,6 +715,11 @@ fn documentation_newer_than_the_runtime_gives_rows_for_the_members_it_lacks() {
     assert_eq!(report.count(Case::CrawlNamesDropped), 1);
     let rows: Vec<&str> = report.docs_only_rows().collect();
     assert!(rows.contains(&"member.docs-only-newer-docs Demo.Annot HasAnnotation"));
+    assert!(
+        report
+            .text()
+            .contains("\ndocs-only member.docs-only-newer-docs Demo.Annot HasAnnotation\n")
+    );
 }
 
 #[test]
@@ -606,7 +808,7 @@ fn the_supertypes_of_a_page_are_checked_against_the_kind_of_the_type() {
         "Demo.Kid",
         json!({
             "kind": "class", "package": "Demo", "page": "Demo.Kid-class.html",
-            "inherits": "Demo.IGhost", "implements": ["Demo.IGhost", "Demo.Net"]
+            "inherits": "Demo.IGhost", "implements": ["Demo.IGhost", "Demo.IGhost", "Demo.Net"]
         }),
     );
     let built = world.built();
@@ -625,6 +827,18 @@ fn the_supertypes_of_a_page_are_checked_against_the_kind_of_the_type() {
     );
     let net = catalog.ty(type_id(&catalog, "Demo.Net"));
     assert_eq!(net.parent(), None);
+    let model = join(&world.reflected_text(), &world.crawl_text())
+        .expect("joins")
+        .model;
+    let external = |name: &str| {
+        model
+            .types
+            .iter()
+            .find(|ty| ty.name == name)
+            .map(|ty| ty.external_supertype)
+    };
+    assert_eq!(external("Demo.Net"), Some(true));
+    assert_eq!(external("Demo.Kid"), Some(false));
     let report = &built.report;
     assert_eq!(report.count(Case::CrawlSupertypeNotValid), 3);
     assert_eq!(report.count(Case::CrawlSupertypeOutside), 1);
@@ -635,7 +849,7 @@ type Change = fn(&mut World);
 
 #[test]
 fn the_join_refuses_what_it_cannot_say_exactly() {
-    let refused: [(&str, Change); 9] = [
+    let refused: [(&str, Change); 11] = [
         ("a class that no type of the catalog has", |w| {
             let ty = w.reflected_mut(OBJECT);
             push(ty, "methods", method("Peek", "Demo.Missing", vec![]));
@@ -668,6 +882,15 @@ fn the_join_refuses_what_it_cannot_say_exactly() {
             row["access"] = json!("private");
             push(ty, "methods", row);
         }),
+        ("a type that does not load and has no page", |w| {
+            w.reflected.push(world::not_loaded("Demo.Gone"));
+        }),
+        (
+            "a type that a page documents and the catalog calls undocumented",
+            |w| {
+                w.reflected_mut(OBJECT)["documented"] = json!(false);
+            },
+        ),
         ("a parameter mode that is unknown", |w| {
             let ty = w.reflected_mut(OBJECT);
             push(

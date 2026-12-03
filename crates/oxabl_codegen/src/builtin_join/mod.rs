@@ -195,18 +195,15 @@ impl<'a> Join<'a> {
                     r.name
                 )));
             }
-            if r.not_loaded.is_some() && doc.is_none() {
-                return Err(JoinError(format!(
-                    "{}: a type that does not load has no page in the crawl",
-                    r.name
-                )));
-            }
             let spelled = doc.map_or(r.name.as_str(), |doc| doc.name);
             let kind = match (&r.kind, doc) {
                 (Some(kind), _) => kind_of(kind)?,
                 (None, Some(doc)) => kind_of(&doc.entry.kind)?,
                 (None, None) => {
-                    return Err(JoinError(format!("{}: the type has no kind", r.name)));
+                    return Err(JoinError(format!(
+                        "{}: the type has no kind: a type that does not load needs a page of the crawl",
+                        r.name
+                    )));
                 }
             };
             if self
