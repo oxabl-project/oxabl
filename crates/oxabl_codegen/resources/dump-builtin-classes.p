@@ -3,8 +3,8 @@
 
    The dump is the input of `cargo run -p oxabl_codegen -- builtin-catalog`.
    The form of each line is in docs/design/builtin-catalog.md, "The dump".
-   Run it through scripts/gen-builtin-classes.sh: the script sets the PROPATH
-   and the three variables below.
+   Run it through `cargo run -p oxabl_codegen -- builtin-reflect`: the command
+   embeds this program, sets the PROPATH and the three variables below.
 
      OXABL_REFLECT_LIST  the types to reflect, one name for each line; a
                          generic type has its documented parameters
@@ -486,7 +486,7 @@ END.
 
 OUTPUT STREAM sDump CLOSE.
 
-/* `QUIT` has no exit code: the script reads the END line. A failed run also
+/* `QUIT` has no exit code: `builtin-reflect` reads the END line. A failed run also
    leaves no dump behind. */
 IF NOT lDone THEN OS-DELETE VALUE(cOut).
 

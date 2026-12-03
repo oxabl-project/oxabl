@@ -7,6 +7,7 @@ use std::path::Path;
 
 mod builtin_catalog;
 mod builtin_class_table;
+mod builtin_reflect;
 mod grammar;
 mod handle_table;
 mod progress_docs;
@@ -1581,6 +1582,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "builtin-reflect" => {
+            let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
+            if let Err(e) = builtin_reflect::run_builtin_reflect(&rest) {
+                eprintln!("builtin-reflect: {e}");
+                std::process::exit(1);
+            }
+        }
         "handles" => {
             let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
             if let Err(e) = progress_handles::run_handles(&rest) {
@@ -1655,6 +1663,12 @@ fn main() {
             eprintln!("  builtin-catalog <dump> - Write resources/progress_builtin_reflected.json");
             eprintln!("      from a reflection dump (docs/design/builtin-catalog.md)");
             eprintln!("      Options: --out <path>");
+            eprintln!("  builtin-reflect - Run the reflection program on an OpenEdge installation");
+            eprintln!(
+                "      (DLC, or OXABL_OPENEDGE_EXEC with OXABL_OPENEDGE_SCRATCH) and write the"
+            );
+            eprintln!("      catalog from its dump (docs/design/builtin-catalog.md)");
+            eprintln!("      Options: --dump <file> --dump-only --out <path>");
             eprintln!("  handles  - Crawl the handle pages of the ABL Reference and write");
             eprintln!("      resources/progress_handles.json");
             eprintln!("      Options: --refresh --limit <n> --out <path>");
