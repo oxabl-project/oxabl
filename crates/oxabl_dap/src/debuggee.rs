@@ -540,6 +540,46 @@ fn held_by(_file: File, beside: Option<WrapperLock>) -> Option<WrapperLock> {
     beside
 }
 
+// What one try to lock the file next to a wrapper path found.
+#[cfg(windows)]
+#[derive(Debug)]
+enum Attempt {
+    // This process holds the lock, on the file that the path names.
+    Held(File),
+    // Another session holds the lock.
+    Busy,
+    // The path no longer names the locked file: its holder deleted it while we opened it.
+    Replaced,
+}
+
+// Locks `file`, which was opened at `beside`, and checks that `beside` still names it. A session
+// that ends deletes its file by name before it closes the handle, so a lock can succeed on a file
+// that no path names. Another session could then lock a new file at the same path, and both would
+// think they hold the wrapper path (the same check as `ports::claim`).
+#[cfg(windows)]
+fn lock_named(file: File, beside: &Path) -> io::Result<Attempt> {
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(Attempt::Busy),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
+    let held = oxabl_sys::file_facts(&file)?;
+    match oxabl_sys::file_facts_at(beside) {
+        Ok(named)
+            if (named.volume, named.file_id_high, named.file_id_low)
+                == (held.volume, held.file_id_high, held.file_id_low) =>
+        {
+            Ok(Attempt::Held(file))
+        }
+        _ => Ok(Attempt::Replaced),
+    }
+}
+
+// The tries that `hold_wrapper_path` makes while the file next to the path keeps going away. Each
+// one follows the end of a session, so a few are enough.
+#[cfg(windows)]
+const HOLD_TRIES_MAX: u32 = 20;
+
 // Takes the lock on the file next to the wrapper path of a launch that names one. A session that
 // runs has it, so a second launch is refused, and the lock goes with the process of the adapter,
 // also when it is killed. A private directory made for the launch needs none.
@@ -548,26 +588,49 @@ fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
     let mut name = wrapper.as_os_str().to_owned();
     name.push(".lock");
     let beside = PathBuf::from(name);
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&beside)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(WrapperLock {
-            _file: file,
-            beside,
-        })),
-        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!(
-                "wrapperPath {} is the wrapper of another debug session that is running: give each session its own wrapperPath, or none",
-                wrapper.display()
-            ),
-        )),
-        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    for _ in 0..HOLD_TRIES_MAX {
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&beside)
+        {
+            Ok(file) => file,
+            // A session that ends has deleted the file, which another process cannot open until
+            // the last handle of it is closed.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match lock_named(file, &beside)? {
+            Attempt::Held(file) => {
+                return Ok(Some(WrapperLock {
+                    _file: file,
+                    beside,
+                }));
+            }
+            Attempt::Busy => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "wrapperPath {} is the wrapper of another debug session that is running: give each session its own wrapperPath, or none",
+                        wrapper.display()
+                    ),
+                ));
+            }
+            Attempt::Replaced => {}
+        }
     }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "cannot lock {}: the file went away {HOLD_TRIES_MAX} times in a row",
+            beside.display()
+        ),
+    ))
 }
 
 // Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
@@ -1458,6 +1521,58 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), WRAPPER_SOURCE);
         second.remove_wrapper();
         drop(second);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    // A session that ends deletes its lock file by name and then closes its handle. A session that
+    // opened the file before that gets the lock of a file that no path names: it must not count as
+    // held, or a third session could lock a new file at the same path.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_on_a_file_that_its_holder_deleted_is_not_held() {
+        let directory = scratch("lock-replaced");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let first = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        let beside = first.beside.clone();
+
+        // The second session opens the file while the first one still holds it.
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&beside)
+            .unwrap();
+        // The first one ends: the name goes, then the lock.
+        drop(first);
+        assert!(!beside.exists());
+
+        assert!(matches!(
+            lock_named(opened, &beside).unwrap(),
+            Attempt::Replaced
+        ));
+
+        // A third session that makes the file anew gets it.
+        let third = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        drop(third);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    // The lock of a file that another session holds is busy, not replaced.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_that_another_session_holds_is_busy() {
+        let directory = scratch("lock-busy");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let first = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&first.beside)
+            .unwrap();
+        assert!(matches!(
+            lock_named(opened, &first.beside).unwrap(),
+            Attempt::Busy
+        ));
+        drop(first);
         std::fs::remove_dir(&directory).unwrap();
     }
 
