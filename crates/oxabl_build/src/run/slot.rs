@@ -9,6 +9,7 @@ use super::types::{Msg, UnitDone};
 use crate::graph::Scratch;
 use crate::observe::xref::{self, Format};
 use crate::output::{Stage, promote};
+use crate::paths::windows::worker_name;
 use crate::schedule::{Take, Task};
 use crate::verify::release::Share;
 use crate::worker::compile::CompiledUnit;
@@ -415,9 +416,10 @@ fn finish_unit(
             .messages
             .into_iter()
             .map(|mut message| {
-                if message.file.is_empty() {
-                    message.file = info.path.clone();
-                }
+                message.file = match message.file.is_empty() {
+                    true => info.path.clone(),
+                    false => worker_name(&message.file, shared.windows_worker).into_owned(),
+                };
                 message
             })
             .collect(),

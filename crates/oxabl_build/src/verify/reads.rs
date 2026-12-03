@@ -31,7 +31,7 @@ pub struct Reads<'a> {
 /// and come out with forward slashes. Any other worker is compared as
 /// written.
 pub fn canonical_name(name: &str, worker_dlc: &str, worker_root: &str) -> Option<String> {
-    let windows = windows::is_windows_path(worker_dlc) || windows::is_windows_path(worker_root);
+    let windows = windows::is_windows_worker(worker_root, worker_dlc);
     let name = match windows {
         true => windows::forward(name),
         false => Cow::Borrowed(name),

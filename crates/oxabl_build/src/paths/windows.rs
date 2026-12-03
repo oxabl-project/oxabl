@@ -50,6 +50,21 @@ pub fn forward(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Whether a worker runs on Windows: its root or its DLC, as it names them,
+/// is a Windows path.
+pub fn is_windows_worker(worker_root: &str, worker_dlc: &str) -> bool {
+    is_windows_path(worker_root) || is_windows_path(worker_dlc)
+}
+
+/// A file name that a worker sent, in the form of a unit path: with forward
+/// slashes when the worker runs on Windows, as it is otherwise.
+pub fn worker_name(name: &str, windows_worker: bool) -> Cow<'_, str> {
+    match windows_worker {
+        true => forward(name),
+        false => Cow::Borrowed(name),
+    }
+}
+
 /// A host path as it is sent to a worker: with no verbatim prefix (`\\?\`) and
 /// on Windows with forward slashes.
 pub fn worker_text(path: &Path) -> String {
@@ -156,6 +171,15 @@ mod tests {
             "C:/Progress/OpenEdge/src"
         );
         assert!(matches!(forward("a/b"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn only_the_name_from_a_windows_worker_gets_forward_slashes() {
+        assert!(is_windows_worker("C:/w", ""));
+        assert!(is_windows_worker("/c", r"C:\Progress\OpenEdge"));
+        assert!(!is_windows_worker("/c", "/psc/dlc"));
+        assert_eq!(worker_name(r"src\broken.p", true), "src/broken.p");
+        assert_eq!(worker_name(r"src\broken.p", false), r"src\broken.p");
     }
 
     #[test]

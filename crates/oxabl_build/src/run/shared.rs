@@ -18,6 +18,8 @@ use crate::worker::{Cancel, Restart};
 /// The same for all jobs of a pass.
 pub struct Shared<'a> {
     pub root: &'a Path,
+    /// The workers run on Windows: the file names they send have `\`.
+    pub windows_worker: bool,
     pub outcome: &'a Outcome,
     pub infos: &'a FxHashMap<u32, UnitInfo>,
     /// The units of each job.

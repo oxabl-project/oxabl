@@ -74,7 +74,7 @@ The compiler reads a source file in the stream code page of the worker. The text
 
 A file that is not valid in its code page cannot be shown by the editor as the compiler reads it. The server then compiles a copy of what the editor shows. Save the file and use the file on disk when the exact bytes matter.
 
-The compiler names the buffer by its path in the shadow directory. Oxabl maps it back to the file: a message whose file is below the shadow directory is in the unit. A message in an include file names the include file, relative to the workspace root when it is inside it, and the compiler's own name otherwise (for example a file under `$DLC`). The positions need no mapping: the text is the same text, so line and column are the ones of the buffer.
+The compiler names the buffer by its path in the shadow directory. Oxabl maps it back to the file: a message whose file is below the shadow directory is in the unit. A message in an include file names the include file, relative to the workspace root when it is inside it, and the compiler's own name otherwise (for example a file under `$DLC`). A Windows worker (its root or its `$DLC` has a drive or is a share) writes `.\` and `\` in the names it gives, so oxabl reads such a name with `/` for `\`, matches a Windows root ignoring case, and gives every message the `/` of a unit path; the name of the copy in the text of a message is replaced in both forms. The positions need no mapping: the text is the same text, so line and column are the ones of the buffer.
 
 A message that names the worker's root (a container path) is mapped to the host root, and a leading `./` is removed.
 

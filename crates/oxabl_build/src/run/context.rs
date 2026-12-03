@@ -52,6 +52,8 @@ pub struct FetchPlan {
 /// Fixed for the whole build.
 pub struct Ctx<'a> {
     pub root: &'a Path,
+    /// The workers run on Windows: the file names they send have `\`.
+    pub windows_worker: bool,
     pub outcome: &'a Outcome,
     pub infos: FxHashMap<u32, UnitInfo>,
     /// The worker-side PROPATH entries, by PROPATH id.

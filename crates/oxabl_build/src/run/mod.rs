@@ -243,6 +243,10 @@ pub fn build(
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
     let ctx = Ctx {
         root,
+        windows_worker: crate::paths::windows::is_windows_worker(
+            &spec.worker_root,
+            environment.facts.get("dlc"),
+        ),
         outcome: &outcome,
         infos,
         propaths,

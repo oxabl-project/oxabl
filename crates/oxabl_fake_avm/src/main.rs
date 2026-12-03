@@ -76,6 +76,10 @@
 //! namespace, `Source-guid`, and `File-num` and `Line-num` as child elements.
 //! The faults of a source apply as for `COMPILE`.
 //!
+//! On Windows the `file` of a `MSG` line, and that name in its text, has `\`
+//! for each `/`, as `_progres.exe` writes them (`.\.oxabl\...` for the copy
+//! of a buffer).
+//!
 //! Environment variables: `FAKE_AVM_STATE` is a directory for the markers of
 //! the `-ONCE` faults; `FAKE_AVM_LOG` receives one line for each compiled
 //! unit; `FAKE_AVM_REQUEST_LOG` receives the time and type of each request,
