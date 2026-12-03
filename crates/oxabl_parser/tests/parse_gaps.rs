@@ -806,6 +806,26 @@ fn display_takes_unless_hidden_and_a_stream_handle_before_the_items() {
     }
 }
 
+/// A variable that a dropped `STREAM-HANDLE` or `IN WINDOW` expression reads is
+/// a name of the statement's skipped tail, so it counts as a use.
+#[test]
+fn display_dropped_expressions_keep_their_names() {
+    for (source, names) in [
+        ("DISPLAY STREAM-HANDLE h lobt.", vec!["h"]),
+        ("DISPLAY lobt IN WINDOW w.", vec!["w"]),
+        (
+            "DISPLAY STREAM-HANDLE h lobt IN WINDOW w WITH FRAME f1.",
+            vec!["h", "w"],
+        ),
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        let tail = top[0].skipped_tail.as_deref().expect(source);
+        let found: Vec<&str> = tail.names.iter().map(|n| program.ident(*n)).collect();
+        assert_eq!(found, names, "{source}");
+    }
+}
+
 #[test]
 fn display_except_still_rejects_a_broken_list() {
     for bad in [

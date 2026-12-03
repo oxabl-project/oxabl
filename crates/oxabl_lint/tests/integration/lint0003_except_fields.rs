@@ -13,7 +13,7 @@
 
 use crate::support::{LOB_DF, finding_lines, rule_findings};
 use oxabl_common::Diagnostic;
-use oxabl_lint::{undefined_symbol, unknown_table_or_field};
+use oxabl_lint::{undefined_symbol, unknown_table_or_field, unused_variable};
 
 /// `LOB_DF` and a second table `ord`.
 fn two_tables() -> String {
@@ -249,4 +249,18 @@ fn unless_hidden_and_a_stream_handle_keep_the_judgement_of_the_entries() {
     assert_eq!(messages(&source), ["unknown field `nosuch`"]);
     let source = with_declarations("DISPLAY STREAM-HANDLE h lobt EXCEPT tt.extra.");
     assert_eq!(messages(&source), ["unknown field `extra`"]);
+}
+
+/// The variable of a `STREAM-HANDLE` or `IN WINDOW` expression is read there.
+#[test]
+fn a_variable_in_a_dropped_display_expression_is_used() {
+    for statement in [
+        "DISPLAY STREAM-HANDLE h lobt.",
+        "DISPLAY lobt IN WINDOW h.",
+        "DISPLAY STREAM-HANDLE h UNLESS-HIDDEN lobt EXCEPT cl IN WINDOW CURRENT-WINDOW.",
+    ] {
+        let source = format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\n{statement}\n");
+        let diags = rule_findings(unused_variable::run, &source, Some(&two_tables()));
+        assert!(diags.is_empty(), "{statement}\n{diags:?}");
+    }
 }

@@ -5478,14 +5478,16 @@ impl Parser<'_> {
         self.advance(); // consume DISPLAY
 
         // Optional STREAM clause: DISPLAY STREAM stream-name ... A
-        // STREAM-HANDLE names no stream: its expression is a dropped range.
+        // STREAM-HANDLE names no stream: its expression is dropped, and its
+        // names stay uses of the variables they read.
+        let mut head = None;
         let stream_name = if self.check(Kind::Stream) {
             self.advance();
             Some(self.parse_stream_name()?)
         } else {
             if self.check(Kind::StreamHandle) {
                 self.advance();
-                self.parse_expression_dropped();
+                head = self.parse_dropped_with_names();
             }
             None
         };
@@ -5511,7 +5513,8 @@ impl Parser<'_> {
             if self.check(Kind::KwIn) {
                 self.advance();
                 self.advance(); // WINDOW
-                self.parse_expression_dropped();
+                let window = self.parse_dropped_with_names();
+                head = join_tails(head, window);
             }
             // Parse optional WITH FRAME clause
             if self.check(Kind::With) {
@@ -5525,7 +5528,7 @@ impl Parser<'_> {
             // inside expressions (e.g. title "..." + table.field + "...").
             // Skip all WITH options to statement end (handles field-access dots in
             // expressions like `title "prefix" + table.field + "suffix"`).
-            let tail = self.skip_tail_to_statement_end();
+            let tail = join_tails(head, self.skip_tail_to_statement_end());
             return Ok(self.stmt_with_tail(
                 StatementKind::Display {
                     stream_name,
@@ -5539,12 +5542,24 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after DISPLAY statement")?;
 
-        Ok(self.stmt(StatementKind::Display {
-            stream_name,
-            items,
-            except,
-            frame,
-        }))
+        Ok(self.stmt_with_tail(
+            StatementKind::Display {
+                stream_name,
+                items,
+                except,
+                frame,
+            },
+            head,
+        ))
+    }
+
+    /// An expression the statement does not keep, with the names in it as the
+    /// harvested names of a skipped tail: a variable it reads is still read.
+    fn parse_dropped_with_names(&mut self) -> Option<Box<SkippedTail>> {
+        let lo = self.current;
+        self.parse_expression_dropped();
+        let hi = self.current;
+        self.skipped_tail((lo, hi))
     }
 
     /// Whether the next token opens a clause that follows the items and the
@@ -9278,5 +9293,24 @@ impl Parser<'_> {
         self.expect_kind(Kind::KwAs, "Expected AS after parameter name")?;
         let data_type = self.parse_data_type()?;
         Ok(TriggerAssignParam { name, data_type })
+    }
+}
+
+/// The two skipped tails of one statement as one: the names of both and the
+/// bytes from the first to the last.
+fn join_tails(
+    first: Option<Box<SkippedTail>>,
+    second: Option<Box<SkippedTail>>,
+) -> Option<Box<SkippedTail>> {
+    match (first, second) {
+        (Some(mut a), Some(b)) => {
+            a.names.extend(b.names);
+            a.span = Span {
+                start: a.span.start.min(b.span.start),
+                end: a.span.end.max(b.span.end),
+            };
+            Some(a)
+        }
+        (a, b) => a.or(b),
     }
 }
