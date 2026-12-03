@@ -7,9 +7,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import { vsixTarget } from "./host";
+import { targetRuleFor, vsixTarget } from "./host";
 import { apiBaseFrom, type UpdateEnv } from "./net";
-import { bundledBinaryPath } from "./server";
+import { bundledBinaryPath, bundledTargetPath } from "./server";
 import {
   NotReadyError,
   UpdateError,
@@ -135,18 +135,20 @@ function readOsRelease(): string | undefined {
   }
 }
 
-/**
- * The rule for the VSIX of an update. An install that carries a binary must
- * keep it, so it takes the VSIX of its own target and nothing else. A
- * universal install on a host that has a platform VSIX prefers it. Any other
- * host gets the universal VSIX.
- */
-function targetRule(context: vscode.ExtensionContext): TargetRule | undefined {
-  const target = vsixTarget(process.platform, process.arch, readOsRelease());
-  if (!target) {
+/** The text of `server/target`, or `undefined` when it cannot be read. */
+function readTargetMarker(extensionPath: string): string | undefined {
+  try {
+    return fs.readFileSync(bundledTargetPath(extensionPath), "utf8");
+  } catch {
     return undefined;
   }
-  return fs.existsSync(bundledBinaryPath(context.extensionPath)) ? { require: target } : { prefer: target };
+}
+
+/** The rule for the VSIX of an update; the decision is `targetRuleFor` (`host.ts`). */
+function targetRule(context: vscode.ExtensionContext): TargetRule | undefined {
+  const host = vsixTarget(process.platform, process.arch, readOsRelease());
+  const bundled = fs.existsSync(bundledBinaryPath(context.extensionPath));
+  return targetRuleFor(host, bundled, bundled ? readTargetMarker(context.extensionPath) : undefined);
 }
 
 /** The extension's own release: find it, then install or offer it. Reports its own failure. */

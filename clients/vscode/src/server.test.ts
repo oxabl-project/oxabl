@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   bundledBinaryPath,
+  bundledTargetPath,
   defaultInstallDir,
   defaultInstallPath,
   prepareBundledBinary,
@@ -109,6 +110,13 @@ describe("bundledBinaryPath", () => {
   it("is server/oxabl in the extension on Unix and server\\oxabl.exe on Windows", () => {
     expect(bundledBinaryPath("/ext/oxabl-1.0.0-linux-x64", "linux")).toBe("/ext/oxabl-1.0.0-linux-x64/server/oxabl");
     expect(bundledBinaryPath("C:\\ext\\oxabl", "win32")).toBe("C:\\ext\\oxabl\\server\\oxabl.exe");
+  });
+});
+
+describe("bundledTargetPath", () => {
+  it("is server/target beside the bundled binary", () => {
+    expect(bundledTargetPath("/ext/oxabl-1.0.0-linux-x64", "linux")).toBe("/ext/oxabl-1.0.0-linux-x64/server/target");
+    expect(bundledTargetPath("C:\\ext\\oxabl", "win32")).toBe("C:\\ext\\oxabl\\server\\target");
   });
 });
 

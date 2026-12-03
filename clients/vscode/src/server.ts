@@ -134,6 +134,11 @@ export function bundledBinaryPath(extensionPath: string, platform: NodeJS.Platfo
   return pathFor(platform).join(extensionPath, "server", executableName(platform));
 }
 
+/** `<extension>/server/target`: the target name that a platform-specific VSIX records next to its binary. */
+export function bundledTargetPath(extensionPath: string, platform: NodeJS.Platform = process.platform): string {
+  return pathFor(platform).join(extensionPath, "server", "target");
+}
+
 /**
  * Where the installer and the extension put `oxabl`:
  * `${OXABL_INSTALL_DIR:-$HOME/.local/bin}`, and on Windows

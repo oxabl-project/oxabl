@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { classifyHost, hostMessage, isAlpine, vsixTarget } from "./host";
+import { classifyHost, hostMessage, isAlpine, parseTargetMarker, targetRuleFor, vsixTarget } from "./host";
 
 describe("classifyHost", () => {
   it("supports Linux x86_64 locally and in every remote kind", () => {
@@ -89,5 +89,49 @@ describe("isAlpine", () => {
     expect(isAlpine("ID=alpine")).toBe(true);
     expect(isAlpine("ID_LIKE=alpine")).toBe(false);
     expect(isAlpine(undefined)).toBe(false);
+  });
+});
+
+describe("parseTargetMarker", () => {
+  it("reads one of the released targets, with or without the final line feed", () => {
+    expect(parseTargetMarker("linux-x64\n")).toBe("linux-x64");
+    expect(parseTargetMarker("alpine-x64")).toBe("alpine-x64");
+    expect(parseTargetMarker("win32-x64\r\n")).toBe("win32-x64");
+  });
+
+  it("reads nothing from a text that names no released target", () => {
+    for (const text of [undefined, "", "\n", "linux-arm64\n", "linux-x64 alpine-x64", "../linux-x64", "LINUX-X64"]) {
+      expect(parseTargetMarker(text)).toBeUndefined();
+    }
+  });
+});
+
+describe("targetRuleFor", () => {
+  it("requires the target of the marker for an install that carries a binary", () => {
+    expect(targetRuleFor("linux-x64", true, "linux-x64\n")).toEqual({ require: "linux-x64" });
+    expect(targetRuleFor("win32-x64", true, "win32-x64\n")).toEqual({ require: "win32-x64" });
+  });
+
+  it("keeps the binary on a host with no target of its own (linux arm64 under emulation)", () => {
+    expect(targetRuleFor(undefined, true, "linux-x64\n")).toEqual({ require: "linux-x64" });
+  });
+
+  it("follows the marker, not the host, when the two differ", () => {
+    expect(targetRuleFor("alpine-x64", true, "linux-x64\n")).toEqual({ require: "linux-x64" });
+  });
+
+  it("falls back to the host target when the marker is missing or names no target", () => {
+    expect(targetRuleFor("linux-x64", true, undefined)).toEqual({ require: "linux-x64" });
+    expect(targetRuleFor("alpine-x64", true, "garbage")).toEqual({ require: "alpine-x64" });
+  });
+
+  it("gives no rule for a binary with no marker on a host with no target", () => {
+    expect(targetRuleFor(undefined, true, undefined)).toBeUndefined();
+  });
+
+  it("prefers the platform VSIX for a universal install, and ignores a marker there", () => {
+    expect(targetRuleFor("linux-x64", false, undefined)).toEqual({ prefer: "linux-x64" });
+    expect(targetRuleFor("linux-x64", false, "win32-x64\n")).toEqual({ prefer: "linux-x64" });
+    expect(targetRuleFor(undefined, false, undefined)).toBeUndefined();
   });
 });
