@@ -32,6 +32,10 @@ pub struct Built {
     preprocessor: RefCell<String>,
     /// Further entries of `[build.workers].env`.
     worker_envs: RefCell<Vec<(String, String)>>,
+    /// Where the fake's log, state and environment files are, when not in
+    /// the root: a workspace whose key reads every file below its root must
+    /// not see them change.
+    aside: RefCell<Option<TempDir>>,
 }
 
 /// The answer of one `oxabl build` run.
@@ -110,6 +114,7 @@ impl Built {
                 ("OXABL_BUILD_CACHE_DIR".to_string(), None),
                 ("CI".to_string(), None),
             ]),
+            aside: RefCell::new(None),
         };
         workspace.write_config();
         workspace.write("env.json", "{}");
@@ -117,14 +122,37 @@ impl Built {
         workspace
     }
 
+    /// Where the fake keeps its files: the root, or the directory of
+    /// [`Built::aside`].
+    fn fake_path(&self, name: &str) -> PathBuf {
+        match self.aside.borrow().as_ref() {
+            Some(aside) => aside.path().join(name),
+            None => self.path(name),
+        }
+    }
+
+    /// Moves the fake's log, state and environment files out of the root,
+    /// so that no file below the root changes while a build runs.
+    pub fn aside(&self) {
+        let environment = self.read("env.json");
+        fs::remove_file(self.path("env.json")).unwrap();
+        fs::remove_dir_all(self.path("fake-state")).unwrap();
+        *self.aside.borrow_mut() = Some(TempDir::new().expect("a temporary directory"));
+        fs::write(self.fake_path("env.json"), environment).unwrap();
+        fs::create_dir_all(self.fake_path("fake-state")).unwrap();
+        self.write_config();
+    }
+
     fn write_config(&self) {
         let command = [
             fake_avm().to_string_lossy().into_owned(),
             "{program}".to_string(),
             "--env".to_string(),
-            match self.per_worker.get() {
-                true => "{root}/env-{worker}.json".to_string(),
-                false => "{root}/env.json".to_string(),
+            match (self.per_worker.get(), self.aside.borrow().as_ref()) {
+                (true, None) => "{root}/env-{worker}.json".to_string(),
+                (false, None) => "{root}/env.json".to_string(),
+                (true, Some(aside)) => format!("{}/env-{{worker}}.json", aside.path().display()),
+                (false, Some(aside)) => format!("{}/env.json", aside.path().display()),
             },
         ];
         let quoted: Vec<String> = command.iter().map(|arg| format!("{arg:?}")).collect();
@@ -150,7 +178,7 @@ impl Built {
                 quoted.join(", "),
                 self.workers.borrow(),
                 self.log().to_string_lossy(),
-                self.path("fake-state").to_string_lossy(),
+                self.fake_path("fake-state").to_string_lossy(),
                 self.worker_envs
                     .borrow()
                     .iter()
@@ -218,7 +246,8 @@ impl Built {
     pub fn per_worker_environments(&self, environments: &[Value]) {
         self.per_worker.set(true);
         for (at, environment) in environments.iter().enumerate() {
-            self.write(&format!("env-{}.json", at + 1), &environment.to_string());
+            let file = self.fake_path(&format!("env-{}.json", at + 1));
+            fs::write(file, environment.to_string()).unwrap();
         }
         self.write_config();
     }
@@ -266,11 +295,11 @@ impl Built {
 
     /// Replaces the fake AVM's environment file.
     pub fn set_environment(&self, environment: &Value) {
-        self.write("env.json", &environment.to_string());
+        fs::write(self.fake_path("env.json"), environment.to_string()).unwrap();
     }
 
     pub fn log(&self) -> PathBuf {
-        self.path("fake.log")
+        self.fake_path("fake.log")
     }
 
     /// `oxabl build` with `args`, the fake AVM logging to `fake.log`.
@@ -281,7 +310,7 @@ impl Built {
             .env_remove("OXABL_DLC_SOURCES")
             .env_remove("OXABL_BUILD_OVERLAY")
             .env("FAKE_AVM_LOG", self.log())
-            .env("FAKE_AVM_STATE", self.path("fake-state"))
+            .env("FAKE_AVM_STATE", self.fake_path("fake-state"))
             .arg("build")
             .args(args);
         for (name, value) in self.envs.borrow().iter() {
@@ -323,6 +352,13 @@ impl Built {
         serde_json::from_str(&stdout(&output)).expect("one JSON document")
     }
 
+    /// `oxabl build --plan --json --all`, with no probe.
+    pub fn plan_unkeyed(&self) -> Value {
+        let output = run(self.command(&["--plan", "--json", "--all"]));
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        serde_json::from_str(&stdout(&output)).expect("one JSON document")
+    }
+
     /// Every line of the fake log: the worker process and what it logged.
     pub fn log_lines(&self) -> Vec<(u32, String)> {
         fs::read_to_string(self.log())
@@ -343,6 +379,7 @@ impl Built {
             .filter(|what| {
                 what != "start"
                     && what != "exit"
+                    && !what.starts_with("startup ")
                     && !what.starts_with("schema ")
                     && !what.starts_with("raw ")
             })

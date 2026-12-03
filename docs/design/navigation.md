@@ -94,7 +94,11 @@ name is declared when that helps.
 | A class name | The class header with `INHERITS` and `IMPLEMENTS` |
 | A table, a buffer named like its table | Its label, description, number of fields and indexes (`oxabl_pipeline::schema_hover::table_markdown`) |
 | A schema field | Its type, format, label, initial value, description and the indexes it takes part in (`schema_hover::field_markdown`) |
-| A built-in function, statement keyword or system handle | Its title in the Progress documentation and a link to the page |
+| A built-in function, statement keyword or system handle | Its title in the Progress documentation and a link to the page. The VS Code extension adds one line of description under the title when the documentation view has the page in its local cache (see below) |
+
+**The description line is the client's, from the local cache.** The server's hover holds a title and a link and no Progress text. The extension (`clients/vscode/src/docsHover.ts`, a `provideHover` middleware) reads the page named by the link from the documentation view's cache (`docs/design/documentation-view.md`), takes the first sentence of the first paragraph after the title as plain text (escaped, so a page cannot add Markdown), and puts it under the title. Hover never sends a request: a page that is not in the cache, or a cache of another version, gives the title and the link only, with no empty line. The version is the one of the project of the hovered document (the `PROVERSION` of the nearest `oxabl.toml` of its directory, `versionForHover`), not of the active editor, so a hover in a peek, a diff or another editor group reads the right bundle; the answer is kept for each directory until an `oxabl.toml` is created, changed or deleted (`ProversionCache`). The setting `oxabl.docs.hover` turns the line off.
+
+**Review rule: no Progress text in the repository.** No description, summary or sentence of the documentation goes into the server's tables, the generated files, a resource file, a fixture or a test. A change that adds one is refused. Tests of the description line fill the cache from a stub server with synthetic pages.
 
 The declaration text comes from the parsed declaration, not from the symbol
 table: the expanded unit is lexed and parsed once more on the first request that
@@ -328,7 +332,7 @@ fields through `[workspace.schema]`. No request depends on
 
 ## Tests
 
-`crates/oxabl/tests/definition_lsp.rs`, `document_highlight_lsp.rs` and
+`crates/oxabl/tests/lsp_tests/definition_lsp.rs`, `document_highlight_lsp.rs` and
 `document_link_lsp.rs` pin the targets, the uses and the links, and
 `hover_lsp.rs` pins the hover text of each kind of name.
 `highlight_cost.rs` of `oxabl_pipeline` counts the file system operations of a
@@ -379,7 +383,7 @@ of the pointer, and only the last one counts: a hover that a newer one replaced
 before it started, or that the client cancelled with `$/cancelRequest`, answers
 `RequestCanceled` (-32800) and computes nothing. A hover that has started runs
 to its end. A ticket that never started (no session, no thread) is withdrawn
-and cancels nothing. `crates/oxabl/tests/hover_cancel_lsp.rs` tests both
+and cancels nothing. `crates/oxabl/tests/lsp_tests/hover_cancel_lsp.rs` tests both
 through the server: a source with the marker `OXABL-TEST-HOLD:hover` makes its
 hover wait three seconds before it computes, in test builds only
 (`oxabl_common::hold_if_injected`), so the order of events does not depend on

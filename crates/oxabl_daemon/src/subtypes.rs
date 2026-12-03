@@ -237,6 +237,9 @@ pub(crate) struct Build {
     total: AtomicUsize,
     stop: AtomicBool,
     outcome: OnceLock<Outcome>,
+    /// Test builds only: the text of a class file that asks for a hold at the
+    /// end of the build.
+    finish_hold: OnceLock<String>,
 }
 
 #[derive(Default)]
@@ -366,14 +369,22 @@ impl IndexSlot {
             total: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             outcome: OnceLock::new(),
+            finish_hold: OnceLock::new(),
         });
         state.building = Some(Arc::clone(&build));
         Claim::Start(build)
     }
 
     /// Record how `build` ended, and wake every request that waits for it. The
-    /// index is kept only when no newer build started.
-    fn finish(&self, build: &Arc<Build>, result: Result<SubtypeIndex, Outcome>) -> Outcome {
+    /// index is kept only when no newer build started. The test line is
+    /// written before the wake, so a test that reads it after an answer finds
+    /// the line of the build that answer waited for.
+    fn finish(
+        &self,
+        build: &Arc<Build>,
+        result: Result<SubtypeIndex, Outcome>,
+        trigger: &str,
+    ) -> Outcome {
         let mut state = self.lock();
         let newest = state
             .building
@@ -390,10 +401,19 @@ impl IndexSlot {
             Ok(_) => Outcome::Stopped,
             Err(outcome) => outcome,
         };
+        report_build(trigger, build, &outcome);
         if newest {
             state.building = None;
         }
         let _ = build.outcome.set(outcome.clone());
+        drop(state);
+        // A request that polls sees the outcome now: it must find the line.
+        if let Some(text) = build.finish_hold.get() {
+            oxabl_common::hold_if_injected(
+                oxabl_common::panic_sites::HIERARCHY_INDEX_FINISHED,
+                text,
+            );
+        }
         self.changed.notify_all();
         outcome
     }
@@ -448,10 +468,14 @@ impl IndexSlot {
     }
 }
 
+fn test_lines() -> bool {
+    oxabl_common::INJECTION_ENABLED && std::env::var_os("OXABL_TEST_INDEX_COUNTS").is_some()
+}
+
 /// Test builds only: write a line to stderr when `OXABL_TEST_INDEX_COUNTS` is
 /// set, for the tests that count the builds.
 fn report_test_line(line: &str) {
-    if oxabl_common::INJECTION_ENABLED && std::env::var_os("OXABL_TEST_INDEX_COUNTS").is_some() {
+    if test_lines() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stderr(), "oxabl-test: {line}");
     }
@@ -459,6 +483,10 @@ fn report_test_line(line: &str) {
 
 /// Test builds only: how `build` ended. `built` is a kept index.
 fn report_build(trigger: &str, build: &Build, outcome: &Outcome) {
+    // `finish` calls this under the slot lock: a release build does no work.
+    if !test_lines() {
+        return;
+    }
     let word = match outcome {
         Outcome::Built => "built",
         Outcome::Stopped => "stopped",
@@ -509,16 +537,15 @@ fn start(
                 };
                 // The snapshot drops before anything else can wait for a write.
                 drop(captured);
-                let outcome = slot.finish(&build, result);
-                report_build(trigger, &build, &outcome);
+                slot.finish(&build, result, trigger);
             }
         });
     if let Err(error) = spawned {
-        let outcome = slot.finish(
+        slot.finish(
             &build,
             Err(Outcome::Failed(format!("cannot start the index: {error}"))),
+            trigger,
         );
-        report_build(trigger, &build, &outcome);
     }
 }
 
@@ -533,9 +560,18 @@ fn run(
     let made = with_hierarchy(&captured.snapshot, captured.overlay.clone(), |unit| {
         let files = classes.with_open_classes(unit, session_root);
         build.total.store(files.len(), Ordering::Relaxed);
-        unit.subtype_index(&files, &stopped, &|| {
-            build.read.fetch_add(1, Ordering::Relaxed);
-        })
+        unit.subtype_index(
+            &files,
+            &stopped,
+            &|| {
+                build.read.fetch_add(1, Ordering::Relaxed);
+            },
+            &|text| {
+                if text.contains(oxabl_common::panic_sites::HIERARCHY_INDEX_FINISHED) {
+                    build.finish_hold.get_or_init(|| text.to_string());
+                }
+            },
+        )
     });
     // `None`: a write cancelled the snapshot, or a newer build stopped this
     // one.
@@ -700,6 +736,6 @@ pub fn build_subtype_index_here(host: &SessionHost, session_root: &Path) -> Opti
     let classes = slot.classes(&graph);
     let result = run(&captured, &classes, &build, session_root);
     drop(captured);
-    let outcome = slot.finish(&build, result);
+    let outcome = slot.finish(&build, result, "bench");
     matches!(outcome, Outcome::Built).then(|| build.total.load(Ordering::Relaxed))
 }

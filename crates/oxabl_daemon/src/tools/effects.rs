@@ -54,7 +54,12 @@ pub(super) fn effects(
 /// The routines of every program of the workspace that use `name`, each once.
 fn walk(unit: &Unit<'_>, name: &str) -> Result<Walk, String> {
     let extensions = &unit.config.pipeline.root_extensions;
-    let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
+    let files = oxabl_workspace::discover_path_in_excluding(
+        &unit.root,
+        extensions,
+        unit.config.pipeline.exclude_root(&unit.root),
+        &unit.config.pipeline.source_excludes,
+    )?;
     let started = Instant::now();
     let budget = workspace_budget(&unit.root);
     let mut walk = Walk {

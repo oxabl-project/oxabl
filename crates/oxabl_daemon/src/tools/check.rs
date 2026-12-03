@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_daemon_protocol::ToolResult;
+use oxabl_pipeline::completion::ClassCatalog;
 
 use super::text::{Lines, Report};
 use super::unit::Unit;
@@ -91,7 +92,12 @@ fn check_file(unit: &Unit<'_>, path: &str) -> Result<ToolResult, String> {
 
 fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     let extensions = &unit.config.pipeline.root_extensions;
-    let files = oxabl_workspace::discover_path_in(&unit.root, extensions)?;
+    let files = oxabl_workspace::discover_path_in_excluding(
+        &unit.root,
+        extensions,
+        unit.config.pipeline.exclude_root(&unit.root),
+        &unit.config.pipeline.source_excludes,
+    )?;
     let started = Instant::now();
     let budget = workspace_budget(&unit.root);
     let mut report = Report::new();
@@ -146,9 +152,11 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     Ok(report.finish("Check one file at a time."))
 }
 
-/// One file analysed as its own root, over the open buffers.
+/// One file analysed as its own root, over the open buffers. A finding that
+/// needs a whole class listing stays only when the listing of the include paths
+/// is whole.
 pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
-    unit.settle(|snapshot| {
+    let mut inspected = unit.settle(|snapshot| {
         compute_expansion_inspection(
             &snapshot.db,
             snapshot.schema,
@@ -158,7 +166,22 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
         .map(|answer| {
             answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
         })
-    })
+    })?;
+    if inspected.diagnostics.needs_class_listing() {
+        // The entries come from the text of the root. With no text they are
+        // unknown, and so is the listing: the findings go.
+        let whole = inspected.sources.get(&inspected.root).is_some_and(|text| {
+            let entries = unit
+                .config
+                .pipeline
+                .class_listing_paths_for(Some(file), text.as_ref());
+            ClassCatalog::classes(&unit.classes, &entries).complete
+        });
+        if !whole {
+            inspected.diagnostics.drop_class_listing_findings();
+        }
+    }
+    Ok(inspected)
 }
 
 /// The findings of one analysis, one line each (a second line for its help), in

@@ -310,7 +310,7 @@ impl ConfigStamps {
     /// disk and no closer `oxabl.toml` has appeared above `root`.
     pub(crate) fn is_current(&self, root: &Path) -> bool {
         oxabl_pipeline::ConfigInputs::discover_root(root) == self.config_root
-            && self.files.iter().all(|stamp| !stamp.changed())
+            && self.files.iter().all(|stamp| !stamp.differs())
     }
 }
 
@@ -596,6 +596,13 @@ impl FileStamp {
     /// See [`DiskState::changed`].
     pub fn changed(&self) -> bool {
         self.state.changed(&self.path)
+    }
+
+    /// [`changed`](Self::changed), except that a file that was missing when the
+    /// stamp was taken and is still missing has not changed. A configuration
+    /// reads such files (`assemblies.xml`) only to see whether they exist.
+    pub fn differs(&self) -> bool {
+        self.state.differs(&self.path)
     }
 }
 
@@ -970,12 +977,15 @@ impl Session {
             .fs
             .with_decoding(pipeline.decoding)
             .unwrap_or_else(|| Arc::clone(&previous.fs));
+        let config_root = pipeline.config_root.clone();
+        let source_excludes = pipeline.source_excludes.clone();
         self.db.set_config(AnalysisConfig {
             fs,
             pipeline: Arc::new(pipeline),
             preprocess: previous.preprocess,
             index: Arc::clone(&previous.index),
         });
+        self.completion.set_excludes(config_root, source_excludes);
         self.sync_index_preprocessor();
         self.config_generation += 1;
         self.workspace = None;
@@ -985,6 +995,10 @@ impl Session {
     /// Replace the whole analysis configuration, for a caller that owns the
     /// filesystem too — the tests, and a client that supplies its own.
     pub fn install_analysis_config(&mut self, config: AnalysisConfig) {
+        self.completion.set_excludes(
+            config.pipeline.config_root.clone(),
+            config.pipeline.source_excludes.clone(),
+        );
         self.db.set_config(config);
         self.sync_index_preprocessor();
         self.config_generation += 1;

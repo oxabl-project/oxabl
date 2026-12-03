@@ -42,7 +42,7 @@ use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, FeaturesConfig, IncludeEntry, LintConfig, PreprocessorConfig,
+    EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig, PreprocessorConfig,
     SourceDecoding, WorkspaceConfig, default_root_extensions, default_run_extensions, dlc_sources,
     find_workspace_root, include_entry, normalize_root_extensions, normalize_run_extensions,
 };
@@ -100,6 +100,10 @@ pub enum ConfigWarning {
     /// group, or an override pattern that is not a valid glob. The entry is
     /// ignored and the rest of the table applies.
     Lint(String),
+
+    /// A `[workspace.sources].exclude` pattern that is not a glob. The pattern is
+    /// dropped and the rest of the list still applies.
+    SourceExclude(String),
 }
 
 impl std::fmt::Display for ConfigWarning {
@@ -117,6 +121,7 @@ impl std::fmt::Display for ConfigWarning {
                 "root_extensions: ignoring `{entry}`, which cannot be a root file extension"
             ),
             ConfigWarning::Lint(msg) => write!(f, "lint: {msg}"),
+            ConfigWarning::SourceExclude(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -154,6 +159,12 @@ pub struct ConfigOverrides {
 pub struct PipelineConfig {
     /// Absolute include search directories, first-match-wins, duplicate-free.
     pub include_paths: Vec<PathBuf>,
+
+    /// Directories under [`include_paths`](Self::include_paths) that came from a
+    /// `$DLC` entry (`$DLC` or `$DLC/...`). Class-listing walks skip them because
+    /// `$DLC` holds OpenEdge's shipped `.r` files and its classes are already
+    /// covered by the built-in catalog and shipped-namespace rules.
+    pub dlc_include_paths: Vec<PathBuf>,
 
     /// Search directories resolved against each root file's directory and
     /// searched before [`include_paths`](Self::include_paths)
@@ -206,12 +217,38 @@ pub struct PipelineConfig {
     /// dot (`[workspace.sources].root_extensions`). Default `p`, `w`, `cls`, `v`.
     pub root_extensions: Vec<String>,
 
+    /// The files and directories a workspace walk skips
+    /// (`[workspace.sources].exclude`), relative to
+    /// [`config_root`](Self::config_root). Empty when no `oxabl.toml` was found.
+    pub source_excludes: Excludes,
+
+    /// The directory that holds the `oxabl.toml` this configuration came from.
+    /// `None` when no config file was found. The patterns of
+    /// [`source_excludes`](Self::source_excludes) are relative to it.
+    pub config_root: Option<PathBuf>,
+
     /// Which features the project uses (`[workspace.features]`). Both on
     /// without an `oxabl.toml` (off for an editor, see
     /// [`resolve_for_editor`](Self::resolve_for_editor)), both off with one that
     /// was rejected. Read by every client: the CLI, the language server and the
     /// daemon.
     pub features: FeaturesConfig,
+
+    /// Whether the workspace may name .NET assemblies (`-assemblies` in a
+    /// command or a parameter file it names, or an `assemblies.xml` file in the
+    /// workspace root). A parameter file that cannot be read counts as one that
+    /// names assemblies.
+    pub has_assemblies: bool,
+
+    /// Whether `[workspace.sources].include_paths` names an entry that oxabl
+    /// cannot list: a `$LIB:<name>` with no usable `[workspace.libraries]`
+    /// declaration, or an unresolved `$DLC` entry.
+    pub has_unlisted_include_paths: bool,
+
+    /// Lower-cased class name prefixes from `[build.external_packages]` and
+    /// from the declared libraries of `[workspace.libraries]` that external
+    /// libraries may supply.
+    pub external_packages: Vec<String>,
 }
 
 impl Default for PipelineConfig {
@@ -228,6 +265,7 @@ impl Default for PipelineConfig {
     fn default() -> Self {
         PipelineConfig {
             include_paths: Vec::new(),
+            dlc_include_paths: Vec::new(),
             root_relative_include_paths: Vec::new(),
             lint_severities: LintConfig::default().to_severity_map(),
             style: StyleGuide::default_base(),
@@ -238,12 +276,24 @@ impl Default for PipelineConfig {
             case_insensitive_lookup: false,
             decoding: SourceDecoding::default(),
             root_extensions: default_root_extensions(),
+            source_excludes: Excludes::default(),
+            config_root: None,
             features: FeaturesConfig::default(),
+            has_assemblies: false,
+            has_unlisted_include_paths: false,
+            external_packages: Vec::new(),
         }
     }
 }
 
 impl PipelineConfig {
+    /// The directory the `[workspace.sources].exclude` patterns are relative to.
+    /// `fallback` is the workspace root a caller walks, used when this
+    /// configuration came from no `oxabl.toml`.
+    pub fn exclude_root<'a>(&'a self, fallback: &'a Path) -> &'a Path {
+        self.config_root.as_deref().unwrap_or(fallback)
+    }
+
     /// The disk filesystem for this configuration: every file it reads is decoded
     /// as [`decoding`](Self::decoding).
     pub fn file_system(&self) -> EncodedFileSystem {
@@ -257,6 +307,23 @@ impl PipelineConfig {
     /// alone with no file or no root-relative path.
     pub fn include_paths_for(&self, file: Option<&Path>, source: &str) -> Cow<'_, [PathBuf]> {
         self.include_paths_from(self.search_base(file, source).as_deref())
+    }
+
+    /// The search paths of `file` to walk when listing workspace `.cls` files:
+    /// [`include_paths_for`](Self::include_paths_for) without directories that
+    /// came from `$DLC`.
+    pub fn class_listing_paths_for(&self, file: Option<&Path>, source: &str) -> Cow<'_, [PathBuf]> {
+        if self.dlc_include_paths.is_empty() {
+            return self.include_paths_for(file, source);
+        }
+        let entries = self.include_paths_for(file, source);
+        let kept: Vec<PathBuf> = entries
+            .iter()
+            .filter(|path| !self.dlc_include_paths.contains(*path))
+            .cloned()
+            .collect();
+        assert!(kept.len() <= entries.len());
+        Cow::Owned(kept)
     }
 
     /// The directory the root-relative paths of the file at `file` with the
@@ -288,6 +355,13 @@ impl PipelineConfig {
     /// one.
     pub fn searches_any_path(&self) -> bool {
         !self.include_paths.is_empty() || !self.root_relative_include_paths.is_empty()
+    }
+
+    /// Whether the workspace can hold classes that oxabl cannot see through its
+    /// source listing: .NET assemblies or unlisted include path entries
+    /// (an undeclared `$LIB:` or an unresolved `$DLC`).
+    pub fn class_listing_opaque(&self) -> bool {
+        self.has_assemblies || self.has_unlisted_include_paths
     }
 
     /// Resolve configuration for a run anchored at `anchor`, which may be the
@@ -377,7 +451,8 @@ pub struct ConfigInputs {
     /// Nearest ancestor directory holding `oxabl.toml`, if any.
     pub config_root: Option<PathBuf>,
     /// Files and directories consulted during resolution (`oxabl.toml`,
-    /// configured schema entries, and expanded `.df` files).
+    /// configured schema entries, expanded `.df` files, and the parameter files
+    /// of the commands).
     pub paths: Vec<PathBuf>,
 }
 
@@ -390,10 +465,14 @@ impl ConfigInputs {
     }
 }
 
-/// Collect the filesystem paths that [`resolve_at`] reads for `root` and the
-/// schema `expansion` of its parsed configuration, without re-parsing any `.df`
-/// file.
-fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion>) -> ConfigInputs {
+/// Collect the filesystem paths that [`resolve_at`] reads for `root`, the
+/// schema `expansion` of its parsed configuration and the parameter files its
+/// commands name, without re-parsing any `.df` file.
+fn collect_config_inputs(
+    root: Option<&Path>,
+    expansion: Option<&SchemaExpansion>,
+    parameter_files: &[PathBuf],
+) -> ConfigInputs {
     let mut paths = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push_unique = |path: PathBuf| {
@@ -403,6 +482,7 @@ fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion
     };
     if let Some(root) = root {
         push_unique(root.join("oxabl.toml"));
+        push_unique(root.join("assemblies.xml"));
         if let Some(expansion) = expansion {
             for entry in &expansion.entries {
                 push_unique(entry.clone());
@@ -411,6 +491,9 @@ fn collect_config_inputs(root: Option<&Path>, expansion: Option<&SchemaExpansion
                 push_unique(file.clone());
             }
         }
+    }
+    for file in parameter_files {
+        push_unique(file.clone());
     }
     ConfigInputs {
         config_root: root.map(Path::to_path_buf),
@@ -478,13 +561,15 @@ fn resolve_at(
         Some((root, Ok(config))) => {
             let expansion = (schema == SchemaLoading::Load)
                 .then(|| SchemaExpansion::of(&config, root, overrides.schema_path.as_ref()));
-            let inputs = collect_config_inputs(Some(root), expansion.as_ref());
+            let parameter_files = scan_assemblies(&config, root, &oxabl_workspace::RealFileSystem);
+            let inputs =
+                collect_config_inputs(Some(root), expansion.as_ref(), &parameter_files.files);
             let configured = if with_configured {
                 // The watch filter names the configured schema, not an override.
                 let shared = expansion
                     .as_ref()
                     .filter(|_| overrides.schema_path.is_none());
-                configured_inputs_of(&config, root, shared)
+                configured_inputs_of(&config, root, shared, &parameter_files.files)
             } else {
                 ConfiguredInputs::default()
             };
@@ -501,7 +586,7 @@ fn resolve_at(
         // configured surface to its default and report once — not once per
         // surface, which is what the three `resolved_*` helpers do today.
         Some((root, Err(message))) => {
-            let inputs = collect_config_inputs(Some(root), None);
+            let inputs = collect_config_inputs(Some(root), None, &[]);
             let (mut config, mut warnings) =
                 derive(&WorkspaceConfig::defaults(), root, overrides, schema);
             config.features = FeaturesConfig::OFF;
@@ -516,9 +601,12 @@ fn resolve_at(
         }
         // No config anywhere above the anchor: overrides only, silently.
         None => {
-            let inputs = collect_config_inputs(None, None);
-            let (config, warnings) =
+            let inputs = collect_config_inputs(None, None, &[]);
+            let (mut config, warnings) =
                 derive(&WorkspaceConfig::defaults(), &start_dir, overrides, schema);
+            // There is no `oxabl.toml` whose directory the exclude patterns
+            // could be relative to.
+            config.config_root = None;
             Resolution {
                 config,
                 warnings,
@@ -584,17 +672,55 @@ fn derive(
     // is not stat'd twice per include lookup.
     let mut include_paths: Vec<PathBuf> = overrides.include_paths.iter().map(absolutize).collect();
     let dlc = dlc_sources(config.workspace.sources.dlc.as_deref(), root);
-    include_paths.extend(
-        config
-            .workspace
-            .sources
-            .include_paths
-            .iter()
-            .filter_map(|entry| match include_entry(root, dlc.as_deref(), entry) {
-                IncludeEntry::Directory(directory) => Some(directory),
-                IncludeEntry::UnresolvedDlc | IncludeEntry::Library(_) => None,
-            }),
-    );
+    let mut has_unlisted_include_paths = false;
+    let mut non_dlc: std::collections::HashSet<PathBuf> =
+        overrides.include_paths.iter().map(absolutize).collect();
+    let mut dlc_candidates: Vec<PathBuf> = Vec::new();
+    let mut library_packages: Vec<String> = Vec::new();
+    for entry in &config.workspace.sources.include_paths {
+        match include_entry(root, dlc.as_deref(), entry) {
+            IncludeEntry::Directory(directory) => {
+                include_paths.push(directory.clone());
+                if is_dlc_include_entry(entry) {
+                    dlc_candidates.push(directory);
+                } else {
+                    non_dlc.insert(directory);
+                }
+            }
+            IncludeEntry::UnresolvedDlc => has_unlisted_include_paths = true,
+            IncludeEntry::Library(name) => {
+                match config
+                    .workspace
+                    .libraries
+                    .get(&name)
+                    .and_then(library_package_prefixes)
+                {
+                    Some(prefixes) => library_packages.extend(prefixes),
+                    None => has_unlisted_include_paths = true,
+                }
+            }
+        }
+    }
+    // A path named both as `$DLC/...` and as a workspace directory stays listed.
+    let mut dlc_include_paths: Vec<PathBuf> = Vec::new();
+    for directory in dlc_candidates {
+        if !non_dlc.contains(&directory) && !dlc_include_paths.contains(&directory) {
+            dlc_include_paths.push(directory);
+        }
+    }
+    let has_assemblies =
+        scan_assemblies(config, root, &oxabl_workspace::RealFileSystem).has_assemblies;
+    let mut external_packages: Vec<String> = config
+        .build
+        .external_packages
+        .keys()
+        .map(|prefix| prefix.to_ascii_lowercase())
+        .collect();
+    for prefix in library_packages {
+        if !external_packages.contains(&prefix) {
+            external_packages.push(prefix);
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     include_paths.retain(|p| seen.insert(p.clone()));
 
@@ -632,6 +758,18 @@ fn derive(
             .map(ConfigWarning::RootExtension),
     );
     let root_extensions = root_extensions.extensions;
+    let mut exclude_warnings = Vec::new();
+    let source_excludes = Excludes::new_lenient(
+        "[workspace.sources].exclude",
+        &config.workspace.sources.exclude,
+        |message| exclude_warnings.push(message),
+    );
+    warnings.extend(
+        exclude_warnings
+            .into_iter()
+            .map(ConfigWarning::SourceExclude),
+    );
+    let config_root = Some(root.to_path_buf());
     let decoding = config.workspace.sources.decoding();
 
     let schema_path = match schema_loading {
@@ -642,6 +780,7 @@ fn derive(
             return (
                 PipelineConfig {
                     include_paths,
+                    dlc_include_paths,
                     root_relative_include_paths: config
                         .workspace
                         .sources
@@ -656,7 +795,12 @@ fn derive(
                     case_insensitive_lookup: config.workspace.sources.case_insensitive_lookup,
                     decoding,
                     root_extensions,
+                    source_excludes,
+                    config_root,
                     features: config.workspace.features,
+                    has_assemblies,
+                    has_unlisted_include_paths,
+                    external_packages,
                 },
                 warnings,
             );
@@ -675,6 +819,7 @@ fn derive(
     (
         PipelineConfig {
             include_paths,
+            dlc_include_paths,
             root_relative_include_paths: config
                 .workspace
                 .sources
@@ -689,10 +834,67 @@ fn derive(
             case_insensitive_lookup: config.workspace.sources.case_insensitive_lookup,
             decoding,
             root_extensions,
+            source_excludes,
+            config_root,
             features: config.workspace.features,
+            has_assemblies,
+            has_unlisted_include_paths,
+            external_packages,
         },
         warnings,
     )
+}
+
+/// Whether an entry of `[workspace.sources].include_paths` names `$DLC` or a
+/// directory below it.
+fn is_dlc_include_entry(entry: &Path) -> bool {
+    entry
+        .to_str()
+        .is_some_and(|text| text == "$DLC" || text.starts_with("$DLC/"))
+}
+
+/// The lower-cased package prefixes a declared `$LIB:` library supplies, each
+/// with a trailing `.`, or `None` when an entry is empty or only dots: such a
+/// library is not described, so it stays unlisted and the caller fails closed.
+fn library_package_prefixes(library: &oxabl_workspace::LibraryConfig) -> Option<Vec<String>> {
+    library
+        .packages
+        .iter()
+        .map(|entry| {
+            let package = entry.trim().trim_end_matches('.');
+            if package.is_empty() {
+                return None;
+            }
+            let mut prefix = package.to_ascii_lowercase();
+            prefix.push('.');
+            assert!(!prefix.is_empty());
+            assert!(prefix.ends_with('.'));
+            Some(prefix)
+        })
+        .collect()
+}
+
+/// Whether the commands of `config` or the root directory may name .NET
+/// assemblies: `-assemblies` in a command or in a parameter file it names, a
+/// parameter file that cannot be read or exceeds the scan bounds, or an
+/// `assemblies.xml` file in the root. The parameter files are read through
+/// `fs`, and each one is reported in `PfScan::files`, read or not.
+fn scan_assemblies(
+    config: &WorkspaceConfig,
+    root: &Path,
+    fs: &dyn oxabl_workspace::FileSystem,
+) -> crate::pf::PfScan {
+    let mut scan = crate::pf::scan_commands(
+        &[
+            &config.build.workers.command,
+            &config.run.parameters,
+            &config.run.command,
+        ],
+        root,
+        fs,
+    );
+    scan.has_assemblies |= fs.exists(&root.join("assemblies.xml"));
+    scan
 }
 
 static SCHEMA_CACHE: OnceLock<Box<dyn SchemaCache>> = OnceLock::new();
@@ -845,8 +1047,9 @@ pub(crate) fn schema_sources(anchor: &Path) -> SchemaSources {
 /// include paths and the files under the workspace root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfiguredInputs {
-    /// The `.df` files and schema directories, and the directories walked for
-    /// root files, anchored. Each may lie outside the workspace root.
+    /// The `.df` files and schema directories, the directories walked for root
+    /// files, and the parameter files of the commands, anchored. Each may lie
+    /// outside the workspace root.
     pub paths: Vec<PathBuf>,
     /// A root-relative search path is absolute or leaves the directory of its
     /// root file, so no fixed list of directories says what the analysis reads.
@@ -867,6 +1070,7 @@ fn configured_inputs_of(
     config: &WorkspaceConfig,
     root: &Path,
     shared: Option<&SchemaExpansion>,
+    parameter_files: &[PathBuf],
 ) -> ConfiguredInputs {
     let mut inputs = ConfiguredInputs::default();
     let own;
@@ -883,6 +1087,7 @@ fn configured_inputs_of(
         .extend(sources.directories.iter().map(|dir| anchor_to(root, dir)));
     inputs.paths.extend(schema.entries.iter().cloned());
     inputs.paths.extend(schema.files.iter().cloned());
+    inputs.paths.extend(parameter_files.iter().cloned());
     inputs.unbounded = sources.root_relative_include_paths.iter().any(|path| {
         path.is_absolute()
             || path
@@ -961,6 +1166,9 @@ impl PipelineConfig {
             "workspace root must not be empty"
         );
         let mut warnings = Vec::new();
+        // `assemblies.xml` and the parameter files are read through the same file
+        // system as the schema.
+        self.has_assemblies = scan_assemblies(config, root, fs).has_assemblies;
         let files = schema_files_from_fs(config, root, fs, &mut warnings);
         if files.is_empty() {
             self.schema = Schema::empty();
@@ -1300,7 +1508,14 @@ mod tests {
 
         let (_, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
         assert_eq!(stamps.config_root.as_deref(), Some(root));
-        assert_eq!(stamps.paths, [root.join("oxabl.toml"), a.clone()]);
+        assert_eq!(
+            stamps.paths,
+            [
+                root.join("oxabl.toml"),
+                root.join("assemblies.xml"),
+                a.clone()
+            ]
+        );
         let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
         assert_eq!(places.paths, [root.join("src"), a.clone(), a.clone()]);
 
@@ -1311,7 +1526,11 @@ mod tests {
         let (_, _, stamps) = PipelineConfig::resolve_with_inputs(root, &over);
         assert_eq!(
             stamps.paths,
-            [root.join("oxabl.toml"), root.join("db/b.df")]
+            [
+                root.join("oxabl.toml"),
+                root.join("assemblies.xml"),
+                root.join("db/b.df")
+            ]
         );
         let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &over);
         assert_eq!(places.paths, [root.join("src"), a.clone(), a]);
@@ -2044,6 +2263,28 @@ mod tests {
     }
 
     #[test]
+    fn source_excludes_are_compiled_and_a_bad_pattern_warns() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("oxabl.toml"),
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\nexclude = [\"**/templates\", \"a/[\"]\n",
+        )
+        .unwrap();
+        let (config, warnings) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        assert_eq!(config.config_root.as_deref(), Some(root));
+        assert!(config.source_excludes.excludes("src/templates/T.cls"));
+        assert!(!config.source_excludes.excludes("src/app/T.cls"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            matches!(&warnings[0], ConfigWarning::SourceExclude(message)
+                if message.contains("[workspace.sources].exclude") && message.contains("a/[")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
     fn run_extensions_are_normalized_and_a_bad_entry_warns() {
         let parsed = WorkspaceConfig::from_toml(
             "[workspace]\nname = \"p\"\n\
@@ -2131,6 +2372,80 @@ mod tests {
     }
 
     #[test]
+    fn class_listing_paths_leave_out_directories_that_came_from_dlc() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\n\
+             include_paths = [\".\", \"$DLC/tty\", \"$DLC/src\", \"$DLC\"]\n\
+             dlc = \"/fake/dlc\"\n",
+        );
+        let (config, _) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        let dlc = PathBuf::from("/fake/dlc");
+        assert_eq!(
+            config.include_paths,
+            [
+                root.join("."),
+                dlc.join("tty"),
+                dlc.join("src"),
+                dlc.clone()
+            ]
+        );
+        assert_eq!(
+            config.dlc_include_paths,
+            [dlc.join("tty"), dlc.join("src"), dlc]
+        );
+        assert_eq!(
+            config.class_listing_paths_for(None, "").into_owned(),
+            [root.join(".")]
+        );
+    }
+
+    #[test]
+    fn class_listing_paths_match_the_include_paths_without_dlc_entries() {
+        let config = PipelineConfig {
+            include_paths: vec![PathBuf::from("/inc")],
+            ..PipelineConfig::default()
+        };
+        assert!(matches!(
+            config.class_listing_paths_for(Some(Path::new("/app/main.p")), ""),
+            Cow::Borrowed(paths) if paths == [PathBuf::from("/inc")]
+        ));
+        assert_eq!(
+            config.class_listing_paths_for(Some(Path::new("/app/main.p")), ""),
+            config.include_paths_for(Some(Path::new("/app/main.p")), "")
+        );
+    }
+
+    #[test]
+    fn an_explicit_workspace_path_that_matches_a_dlc_directory_stays_listed() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [workspace.sources]\ninclude_paths = [\"$DLC/tty\", \"dlc/tty\"]\n\
+             dlc = \"dlc\"\n",
+        );
+        let (config, _) = PipelineConfig::resolve(root, &ConfigOverrides::default());
+        let directory = root.join("dlc/tty");
+        assert_eq!(config.include_paths, std::slice::from_ref(&directory));
+        assert!(
+            config.dlc_include_paths.is_empty(),
+            "{:?}",
+            config.dlc_include_paths
+        );
+        assert_eq!(
+            config.class_listing_paths_for(None, "").into_owned(),
+            [directory]
+        );
+    }
+
+    #[test]
     fn without_root_relative_paths_every_file_searches_the_include_paths() {
         let config = PipelineConfig {
             include_paths: vec![PathBuf::from("/inc")],
@@ -2146,6 +2461,97 @@ mod tests {
         };
         assert!(none.searches_any_path());
         assert!(!PipelineConfig::default().searches_any_path());
+    }
+
+    #[test]
+    fn assemblies_xml_is_read_through_the_file_system() {
+        let ws = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        let load = |fs: &oxabl_workspace::InMemoryFileSystem| {
+            let (mut config, _) =
+                resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+            config.load_schema_from_fs(&ws, Path::new("/ws"), fs);
+            config.has_assemblies
+        };
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        assert!(!load(&fs));
+        fs.insert(PathBuf::from("/ws/assemblies.xml"), "<assemblies/>");
+        assert!(load(&fs));
+    }
+
+    #[test]
+    fn a_parameter_file_in_a_command_may_name_assemblies() {
+        let has = |toml: &str| {
+            let ws = WorkspaceConfig::from_toml(toml).unwrap();
+            let (config, _) =
+                resolve_from_config_deferred(&ws, Path::new("/ws"), &ConfigOverrides::default());
+            config.has_assemblies
+        };
+        assert!(!has(
+            "[workspace]\nname = \"p\"\n[run]\nparameters = [\"-b\"]\n"
+        ));
+        for toml in [
+            "[workspace]\nname = \"p\"\n[build.workers]\ncommand = [\"prowin\", \"-pf\", \"env.pf\"]\n",
+            "[workspace]\nname = \"p\"\n[run]\nparameters = [\"-PF env.pf\"]\n",
+            "[workspace]\nname = \"p\"\n[run]\ncommand = [\"x\", \"-pf\", \"a.pf\"]\n",
+        ] {
+            assert!(has(toml), "{toml}");
+        }
+    }
+
+    #[test]
+    fn a_readable_parameter_file_without_assemblies_is_an_input() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n\
+             [build.workers]\ncommand = [\"prowin\", \"-pf\", \"connect.pf\"]\n",
+        );
+        write(root, "connect.pf", "-db mydb -S 50000\n");
+        let none = ConfigOverrides::default();
+
+        let (config, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(!config.has_assemblies);
+        assert!(
+            stamps.paths.contains(&root.join("connect.pf")),
+            "{stamps:?}"
+        );
+
+        let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
+        assert!(
+            places.paths.contains(&root.join("connect.pf")),
+            "{places:?}"
+        );
+    }
+
+    #[test]
+    fn a_parameter_file_outside_the_workspace_root_is_an_input() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let name = root.file_name().unwrap().to_string_lossy();
+        let outside = root.parent().unwrap().join(format!("{name}-pf"));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("connect.pf"), "-db mydb\n").unwrap();
+        let relative = format!("../{name}-pf/connect.pf");
+        write(
+            root,
+            "oxabl.toml",
+            &format!(
+                "[workspace]\nname = \"p\"\n\
+                 [build.workers]\ncommand = [\"prowin\", \"-pf\", \"{relative}\"]\n"
+            ),
+        );
+        let none = ConfigOverrides::default();
+        let expected = root.join(&relative);
+
+        let (config, _, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(!config.has_assemblies);
+        assert!(stamps.paths.contains(&expected), "{stamps:?}");
+        let (_, _, places) = PipelineConfig::resolve_for_editor_with_inputs(root, &none);
+        assert!(places.paths.contains(&expected), "{places:?}");
+
+        fs::remove_dir_all(&outside).unwrap();
     }
 
     #[test]
@@ -2294,5 +2700,74 @@ mod tests {
                 .any(|w| matches!(w, ConfigWarning::Schema(d) if d.code.0 == "SCHEMA0001")),
             "expected SCHEMA0001 warning, got {missing_warnings:?}"
         );
+    }
+
+    fn derived(toml: &str) -> PipelineConfig {
+        let parsed =
+            WorkspaceConfig::from_toml(&format!("[workspace]\nname = \"p\"\n{toml}")).unwrap();
+        resolve_from_config(&parsed, Path::new("/ws"), &ConfigOverrides::default()).0
+    }
+
+    #[test]
+    fn an_undeclared_library_include_path_stays_unlisted() {
+        let config = derived("[workspace.sources]\ninclude_paths = [\"$LIB:vendor\"]\n");
+        assert!(config.has_unlisted_include_paths);
+    }
+
+    #[test]
+    fn declared_libraries_supply_their_packages_as_external() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\", \"$LIB:OpenEdge.Net\"]\n\
+             [workspace.libraries]\n\
+             vendor = { packages = [\"vendor\", \"VENDOR.\"] }\n\
+             \"OpenEdge.Net\" = { packages = [\"OpenEdge.Net.\"] }\n",
+        );
+        assert!(!config.has_unlisted_include_paths);
+        assert_eq!(
+            config
+                .external_packages
+                .iter()
+                .filter(|prefix| *prefix == "vendor.")
+                .count(),
+            1,
+            "{:?}",
+            config.external_packages
+        );
+        assert!(
+            config
+                .external_packages
+                .contains(&"openedge.net.".to_string()),
+            "{:?}",
+            config.external_packages
+        );
+    }
+
+    #[test]
+    fn a_procedure_only_library_is_listed() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:procs\"]\n\
+             [workspace.libraries]\nprocs = { packages = [] }\n",
+        );
+        assert!(!config.has_unlisted_include_paths);
+    }
+
+    #[test]
+    fn a_library_with_a_blank_package_entry_fails_closed() {
+        for entry in ["", ".", "  ", " . "] {
+            let config = derived(&format!(
+                "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\"]\n\
+                 [workspace.libraries]\nvendor = {{ packages = [\"{entry}\"] }}\n"
+            ));
+            assert!(config.has_unlisted_include_paths, "entry {entry:?}");
+        }
+    }
+
+    #[test]
+    fn one_undeclared_library_beside_a_declared_one_fails_closed() {
+        let config = derived(
+            "[workspace.sources]\ninclude_paths = [\"$LIB:vendor\", \"$LIB:other\"]\n\
+             [workspace.libraries]\nvendor = { packages = [\"vendor\"] }\n",
+        );
+        assert!(config.has_unlisted_include_paths);
     }
 }

@@ -64,6 +64,8 @@ pub struct ClassDecl {
     pub selection: Span,
     /// Its methods, in declaration order.
     pub methods: Vec<MethodDecl>,
+    /// Its properties, in declaration order.
+    pub properties: Vec<MethodDecl>,
 }
 
 /// The class a class file declares, from its text. `None` when the text
@@ -142,10 +144,26 @@ fn class_of(symbol: &OutlineSymbol) -> Option<ClassDecl> {
                 selection: child.selection_span,
             })
             .collect(),
+        properties: symbol
+            .children
+            .iter()
+            .filter(|child| child.kind == OutlineKind::Property)
+            .map(|child| MethodDecl {
+                name: child.name.clone(),
+                selection: child.selection_span,
+            })
+            .collect(),
     })
 }
 
 impl ClassDecl {
+    /// The properties of `name`, in declaration order.
+    pub fn properties_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a MethodDecl> {
+        self.properties
+            .iter()
+            .filter(move |property| property.name.eq_ignore_ascii_case(name))
+    }
+
     /// The methods of `name`, in declaration order.
     pub fn methods_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a MethodDecl> {
         self.methods

@@ -338,9 +338,9 @@ same time.
   a statement, an argument in a name, and the symbol limit.
 - `crates/oxabl_lsp/tests/integration/document_symbol_e2e.rs` tests the answer of the server
   for one file.
-- `crates/oxabl/tests/outline_lsp.rs` tests deep outlines through the real
+- `crates/oxabl/tests/lsp_tests/outline_lsp.rs` tests deep outlines through the real
   `oxabl lsp` and its daemon.
-- `crates/oxabl/tests/outline_includes_lsp.rs` tests the include symbols through
+- `crates/oxabl/tests/lsp_tests/outline_includes_lsp.rs` tests the include symbols through
   the same: the temp-table and the procedure of an include, nesting, where a
   symbol goes in a tree and in a flat list, a marker, the setting, an `&IF`, a
   cycle, an unsaved include, a deep chain of includes, one include read 600

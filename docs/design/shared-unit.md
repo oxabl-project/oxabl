@@ -288,7 +288,7 @@ fn raw_unit(db, buffer) -> Option<Arc<RawUnit>>            // reads buffer.text
   `unit.rs` fails the build when a field of a unit stops being so.
 - Each query makes its unit with `parse_between` and the checkpoint
   `unwind_if_revision_cancelled`, so an edit stops a long parse at the next
-  statement (`crates/oxabl/tests/edit_waits_lsp.rs`). A lex or a parse that
+  statement (`crates/oxabl/tests/lsp_tests/edit_waits_lsp.rs`). A lex or a parse that
   panics gives `None`; the reader then runs on the text alone, and its own
   guard reports the panic as before. `catch_panic` lets salsa's `Cancelled`
   unwind pass, because its payload is not a message.
@@ -322,7 +322,14 @@ fn raw_unit(db, buffer) -> Option<Arc<RawUnit>>            // reads buffer.text
   and uses it only when the buffer holds the same text (`RawUnits` in
   `crates/oxabl_lsp/src/lib.rs`). The pipeline entry points are `outline_of`,
   `document_syntax_of` and `FormatPipeline::format_unit`.
-- Completion keeps its own bases (`oxabl_daemon::completion`).
+- Completion keeps its own bases (`oxabl_daemon::completion`). A client that
+  declares `textDocument.completion` makes one at each open, in the background
+  (`docs/design/completion.md`, "The first base"). That is one more parse and
+  two more lexes of the buffer, and one more navigation model (25 to 60 ms for
+  10,000 lines in a release build). `lex_parse_counts_lsp.rs` counts them
+  (2 parses and 3 lexes for a client that completes, with the text of the
+  buffer). Bounds: a text over 1 MiB gets no base, and a base that no request
+  has read stays for the newest 4 documents only, about 160 MB at most.
 - **Not shared, and why.** The diagnostics run the typed semantic pass with no
   navigation sites, and the navigation model runs the untyped pass with its
   sites; the database hints build the scopes of the strict rules. They are three
@@ -353,7 +360,7 @@ A test build counts what it lexes and parses: `oxabl_lexer`'s `test-counters`
 feature counts the bytes that each lexer is given, and `oxabl_parser`'s
 `test-counters` feature counts the calls of `parse_program` and the bytes that
 their tokens cover. With `OXABL_TEST_LEX_PARSE` set, the `oxabl` binary prints
-the counts. `crates/oxabl/tests/check_lex_parse_counts.rs` runs `oxabl check`
+the counts. `crates/oxabl/tests/cli_tests/check_lex_parse_counts.rs` runs `oxabl check`
 and fails when:
 
 - a root that expands to itself and is formatted is lexed more than once
@@ -374,7 +381,7 @@ separate stages, that a root with an include does not make its raw unit for the
 analysis, that a unit serves only its own text, and that the format through a
 unit equals the format of the text.
 
-`crates/oxabl/tests/lex_parse_counts_lsp.rs` guards the daemon. A test build
+`crates/oxabl/tests/lsp_tests/lex_parse_counts_lsp.rs` guards the daemon. A test build
 answers the request `oxabl/testLexParseCounts` with the counts of the daemon's
 process. The test opens a buffer and asks, one and three times, for the
 outline, folding and selection ranges, semantic tokens (full and range),

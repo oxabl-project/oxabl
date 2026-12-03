@@ -302,8 +302,21 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   }
   ```
 
-  The extension needs no other setting. `oxabl fix --keyword-case` and
-  `oxabl fix --expand-abbreviations` make the same edits in CI.
+  **Organize USINGs** (`source.organizeImports`, also the editor's
+  "Organize Imports" command) sorts the `USING` statements, removes those that
+  nothing uses and adds those that a `NEW` needs and one class resolves. It
+  keeps a `USING` that a string, `DYNAMIC-NEW`, `DYNAMIC-CAST`, `Class:GetClass`,
+  an include that did not resolve or a macro may need, and the action title
+  says why. It never changes the order of wildcards, because the compiler takes
+  the first import that gives a name.
+  **Strip AppBuilder markup** (`source.stripAppBuilder.oxabl`) removes the
+  `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME` lines and the other AppBuilder
+  markers of a file that has them, and keeps all code. The file no longer opens
+  in the AppBuilder after it.
+
+  The extension needs no other setting. `oxabl fix --keyword-case`,
+  `oxabl fix --expand-abbreviations`, `oxabl fix --organize-usings` and
+  `oxabl fix --strip-appbuilder` make the same edits in CI.
 - **Live diagnostics.** Lint and semantic diagnostics show in the Problems
   panel. The rule severities come from `oxabl.toml`. An edit to `oxabl.toml`
   applies at once, with no reload. A finding of the `strict.handles` and
@@ -380,6 +393,17 @@ A folder with an `oxabl.toml` is a project. A project also gets:
   or `editor.semanticHighlighting.enabled` to `false` for every extension.
   Preprocessor names (`{&name}`) are not tokens yet. See
   `docs/design/semantic-tokens.md` in the repository.
+- **Diff views.** The two sides of a Git diff get the same highlighting. The
+  old side is a read-only `git:` document (a `gitlens:` document too), and the
+  server gives it the same semantic tokens as the file, from its own text: the
+  includes, the schema and the `oxabl.toml` are those of the workspace folder
+  of the file, and the file need not exist now. The old side also has document
+  links, an outline and folds. It has no diagnostics (it adds nothing to the
+  Problems panel), no code action, no formatting, and no hover, completion or
+  go to definition yet. A document of a file outside every workspace folder
+  keeps the colours of the grammar. The server serves at most 32 such
+  documents at once; older ones go back to the grammar. See
+  `docs/design/read-only-documents.md`.
 - **Database inlay hints.** Short labels in the code show the database facts
   that ABL does not show. `index <name>` after a search (with `WHOLE-INDEX` when
   no condition brackets the index) shows in every project, with no strict rule.
@@ -495,13 +519,27 @@ managed. Otherwise one message says that it needs a newer oxabl.
 
 Only Linux x86_64 binaries are released.
 
+## Documentation view
+
+The extension reads the Progress documentation for you, in the editor. It sends a request to the Progress documentation site only when you open a page, a table of contents or a search, as a browser does. It never fetches pages ahead, and it ships no page. A page that you open is saved on your machine, in the extension's storage, and nowhere else.
+
+- **At the cursor.** Put the cursor on a keyword, a built-in function, a system handle, an attribute or method of a handle, a built-in class, or a member of a built-in class, and press `Shift+F1` (or use **oxabl: Open Documentation at Cursor**, also in the editor context menu). The language server says what the name is, so the page is the one for that name, not for the word. A name of your own code has no page.
+- **The right version.** The page comes from the documentation of the OpenEdge version of the project: `proversion` of `[workspace.preprocessor]` in `oxabl.toml`. **oxabl: Switch Documentation Version** or `oxabl.docs.version` picks another one. A page that the version does not have says so and offers the nearest versions.
+- **The tree.** The **ABL Documentation** view in the Explorer shows the table of contents of the version, once you load it. It reads the saved copy and sends nothing.
+- **Search.** **oxabl: Search the Documentation** finds a keyword, a class or a member as you type, with one typo allowed, from the saved table of contents. It works offline once the table is saved.
+- **Hover.** Hover on a built-in shows its title and the link. Once you have opened its page in the view, hover also shows the first sentence of the saved page. Hover never fetches a page. `oxabl.docs.hover` turns the line off.
+- **Offline.** A saved page shows with a note when the site cannot be reached. A page that is not saved says that the view is offline and keeps a link to the website.
+- **The cache.** A saved page is requested again after `oxabl.docs.cacheDays` days. The cache holds at most 64 MiB. **oxabl: Clear the Documentation Cache** empties it.
+
+The page is shown with no script from the page: the view allows only its own script and writes only safe tags. See `docs/design/documentation-view.md` in the repository.
+
 ## Coding agents
 
 The command **oxabl: Install agent skill** runs `oxabl skill install` with the oxabl binary that the extension uses. It installs the skill for your user, not for a project: one copy in `${XDG_DATA_HOME:-~/.local/share}/oxabl/skills/oxabl/`, linked from `~/.agents/skills/oxabl` and `~/.claude/skills/oxabl`, so coding agents know how to run `oxabl check`, `format`, `build` and the other commands in every project. A message shows the path and state of the store and of each link, or the error. The extension never installs the skill by itself and asks no question. An entry that oxabl did not install is not replaced; run `oxabl skill install --force` in a terminal to move it to `~/.local/share/oxabl/skill-backups/` (outside the skills folders) and install. The command needs an oxabl with `oxabl skill` (6.1.0 or newer).
 
 ### Language model tools
 
-The extension gives agents in the editor (Copilot agent mode and others) seven tools that ask oxabl. They need VS Code 1.95 or newer and the oxabl language server. Pick them in the tools list of the chat, or write `#oxablCheck` and the like in a prompt. They answer from the same analysis as the editor, over your unsaved text, and give the answers of `oxabl mcp`.
+The extension gives agents in the editor (Copilot agent mode and others) eleven tools that ask oxabl. They need VS Code 1.95 or newer and the oxabl language server. Pick them in the tools list of the chat, or write `#oxablCheck` and the like in a prompt. They answer from the same analysis as the editor, over your unsaved text, and give the answers of `oxabl mcp`.
 
 | Tool | Reference | What it gives the agent |
 | --- | --- | --- |
@@ -511,9 +549,15 @@ The extension gives agents in the editor (Copilot agent mode and others) seven t
 | `oxabl_expand` | `#oxablExpand` | The file after preprocessing: includes, `&IF` branches and `{&name}` references resolved. |
 | `oxabl_references` | `#oxablReferences` | Where a name is used. Give `path`, `line` and `column`, or the `name` (with `path`, its first appearance in that file; without, its declaration in the workspace). |
 | `oxabl_definition` | `#oxablDefinition` | Where a name is declared. Same inputs as `oxabl_references`. |
-| `oxabl_build` | `#oxablBuild` | The messages of the OpenEdge compiler for one file. It writes no r-code. |
+| `oxabl_compile` | `#oxablCompile` | The messages of the OpenEdge compiler for one file. It writes no r-code. |
+| `oxabl_xref`, `oxabl_listing`, `oxabl_debug_listing` | `#oxablXref`, `#oxablListing`, `#oxablDebugListing` | The XREF (text), the compiler listing or the debug listing of one file from the OpenEdge compiler. They write no r-code. |
+| `oxabl_build` | `#oxablBuild` | Builds the project with `oxabl build`, as the build loop does, and writes r-code. Optional `files`: files to treat as changed, and the units that reach them compile too. It gives the counts (compiled, fetched from a cache, up to date, failed) and the compiler messages of each failed unit. A second call with nothing changed compiles nothing. |
 
-`oxabl_build` runs the worker command of `[build.workers]` in `oxabl.toml`, so it asks you to confirm each call. The question names the file, the folder and the command. It does not run in an untrusted workspace, and it does not compile a file outside the workspace folder (a link to one counts as outside). When no worker command is configured, its answer says so and points to `oxabl_check`, which needs no OpenEdge. The other tools work in an untrusted workspace and in a folder with no `oxabl.toml` (they use the defaults).
+`oxabl_compile`, the three views and `oxabl_build` run the worker command of `[build.workers]` in `oxabl.toml`, so each asks you to confirm each call. The question of the first four names the file, the folder, and the command and the environment variables that the language server reports. The question of `oxabl_build` names the project folder, the command that `oxabl build --print-config` reports with your `oxabl.build.args`, the environment variables of that command, where the r-code goes and the files it treats as changed. `oxabl_build` builds only what the question named: when the project, its command or its environment changed after the question (also while the call waited for another build), the list of environment variables was too long to show, or the setup could not be read, it builds nothing and says so. The question is a confirmation of one call, not a lock on `oxabl.toml`: an agent that can edit that file can change what the build loop runs. None runs in an untrusted workspace, and none uses a file outside the workspace folder (a link to one counts as outside).
+
+`oxabl_build` is the build of the editor: it uses the project's `oxabl.toml`, its output, its store and its cache, shows its progress in the status bar and its messages in the Problems panel, and never runs beside another build of the project. When the build loop has a build running, the call waits for it and then builds what is left; a second `oxabl_build` call for the same project while one runs is told that a build is running. A file change does not stop a tool build. **oxabl: Cancel Build** and the cancel of the agent stop it as they stop a build of the editor, also while the call still waits for the loop's build. A window with several projects needs `files` of one project, or a `folder` that holds one.
+
+When no worker command is configured, the answer says so and points to `oxabl_check`, which needs no OpenEdge. When no worker command is configured, its answer says so and points to `oxabl_check`, which needs no OpenEdge. The other tools work in an untrusted workspace and in a folder with no `oxabl.toml` (they use the defaults).
 
 A `path` is absolute or relative to the workspace folder. When a tool reads the file itself (a `name` with a `path`), the file must be below the folder. A window with several folders needs an absolute `path`, or the `folder` input with the name of the folder. An answer holds at most 32 KiB, with at most 300 characters in a line, and says when it is cut. An input that does not fit the tool (a missing `path`, a `line` below 1) gives an error that names the input.
 
@@ -559,7 +603,9 @@ few compiles.
 - The extension starts `oxabl build` with `--yield`. If you start `oxabl
   build` in a terminal while the extension builds, your build stops the
   extension's build and the extension builds again after yours. A build that
-  you start without `--yield` is never stopped.
+  you start without `--yield` is never stopped. Two windows on one folder do
+  not stop each other: the build of the second window waits for the first, then
+  finds its work up to date.
 - A folder builds only when `oxabl build --print-config --json` shows
   `build.workers.command` and a place for the r-code: `build.output`, or
   `build.rcode = "beside-source"`. The extension reads this again when
@@ -607,8 +653,11 @@ it. The report of each build (`--report`) says which units have none. When
 the reason names a setting that is missing, such as `[workspace.sources].dlc`,
 or when a tenth of the workspace has no key, one warning names the count and
 the reason. It shows once for each project and reason, not at every start of
-VS Code: the setup of the project is not complete. A few units
-of encrypted source show only in the tooltip and the build log. The variables
+VS Code: the setup of the project is not complete. A unit of
+encrypted source has a key from every file below the workspace root and below
+the `$DLC` directories of its PROPATH, so a change of any file there compiles
+it again. A few encrypted units with no key (for example when a directory cannot
+be listed) show only in the tooltip and the build log. The variables
 of a login profile reach the build only through VS Code: after you change
 `OXABL_DLC_SOURCES`, start VS Code again from a session that has it.
 
@@ -624,9 +673,180 @@ count = 16
 Each worker is one OpenEdge batch client with its own database connections,
 so the databases must accept that many more connections.
 
+## Run a program and open the OpenEdge tools
+
+**oxabl: Run Program** (also the play button in the title bar of a `.p` or `.w`
+file) runs the active program in a new OpenEdge session in a terminal. **oxabl:
+Run Startup Procedure** runs the `startup` of the `[run]` table. **oxabl: Open
+Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** open the
+OpenEdge tools with the same settings. The terminal keeps the output and says
+the exit code, then waits for Enter. `oxabl run` is for Linux, macOS and WSL. The
+graphical client (`gui` mode) and the AppBuilder are not available.
+
+The session uses the settings of the workers: the command of
+`[build.workers]` (its `.pf` connects the databases), its `env`, and a PROPATH
+made from the r-code directory and `include_paths`. A `[run]` table holds only
+what differs:
+
+```toml
+[run]
+mode = "batch"          # or "character"
+startup = "main.p"
+parameters = ["-param", "demo"]
+```
+
+The first run of a command from `oxabl.toml` shows the command and asks. A
+second program of the same command starts with no question, and a change of
+the command, its variables, its directory or the content of a `-pf` file asks
+again. **oxabl: Forget Approved Run Commands** makes each command ask again. A
+workspace that is not trusted runs nothing. Without OpenEdge (`DLC` is not set
+and `_progres` is not on the `PATH` or in `$DLC/bin`), one message says what to
+install or set.
+
+The OpenEdge runtime runs the r-code of a program before its source. A run waits
+for the build of the project to end, and warns when the r-code that it finds
+first is older than its source (the message names both files). Build the project
+again to fix it. The same session starts from a terminal with `oxabl run`, which
+prints the same warning. See `docs/design/build-tool/config.md` (the `[run]` table) and
+`docs/design/vscode-extension.md`.
+
 The commands **oxabl: Build**, **oxabl: Cancel Build** and **oxabl: Show Build
 Log** do what their names say. The build log is the output channel `oxabl
 build`.
+
+## Debug a program
+
+**oxabl: Debug Program** (also the debug entry next to the play button in the
+title bar of a `.p` or `.w` file, and F5) starts the active program in a new
+OpenEdge session under the debugger. Set a breakpoint in any ABL file first. The
+session stops at the breakpoint and the editor shows the line and the call
+stack. Continue, Pause, Step Over, Step Into, Step Out and Stop work. The
+variables come in a later step, so the Variables view is empty. The Debug
+Console shows the output of the program. Stop ends the OpenEdge session, and so
+does the end of the program.
+
+The debugger is `oxabl debug-adapter`, a Debug Adapter Protocol server, run with
+the binary that the extension already found. The AVM needs debugging enabled for
+its installation (`proDebugEnable -enable-all`, run once by an administrator).
+See `docs/design/debugger.md`.
+
+The command comes from `oxabl.toml`, as for **Run Program**: the command of
+`[build.workers]` (its `.pf` connects the databases), its `env`, its root and
+the PROPATH. The extension asks `oxabl run --print-command --json --mode batch`,
+puts the debugger's wrapper program in the place of the program, and gives the
+adapter the result. Behind `docker exec` or `podman exec`, it also gives the
+container the PROPATH (`-e PROPATH={propath}`), because the variables of the
+process do not reach it. The debugger ends an AVM in a container with `kill
+-KILL` when the protocol cannot stop it; `terminateCommand` sets another command.
+
+When `[build.workers].command` is `docker exec` or `podman exec`, a launch without `launch.json`
+cannot work: the AVM in the container cannot read the wrapper that the debugger writes in the
+temporary directory of this machine. The debugger refuses it before it starts, and asks for a
+`launch.json` configuration with `wrapperPath`, `wrapperAvmPath`, `host` and `port`, starting from
+the "Debug in a container" example below (Add Configuration gives the "oxabl: Launch in a container"
+snippet).
+
+A breakpoint can have a condition, a hit count and a log message (right-click the
+red circle, **Edit Breakpoint**). A condition compares variables, parameters,
+fields of the current record and array items with literals, with `AND`, `OR` and
+`NOT` (`ipNum > 3 AND ttItem.itemName = "one"`). Text that differs from its literal
+only in case is not decided, because the debugger cannot see whether a variable is
+`CASE-SENSITIVE`: the program stops and the Debug Console says why. The hit count is `= n`, `>= n` or
+`% n`. A message has `{expression}` parts, and the breakpoint with a message
+writes it to the Debug Console and never stops. The debugger reads these texts
+itself and never runs program code to decide a stop. A text that it does not read
+(a function, a method, a property) is not set, and the breakpoint says why. In a
+class file a condition cannot read a value. See `docs/design/debugger.md`.
+
+You can debug more than one program at once, for example with a compound launch.
+Each session has its own debug port, wrapper and Debug Console. Two configurations
+that name the same `port` or `wrapperPath` cannot run together.
+
+F5 with no `launch.json` debugs the active file. A `launch.json` with
+`"type": "oxabl"` sets more. Its snippets (**Add Configuration**) give a launch
+with the command of `oxabl.toml`, a class, a command of your own, a command in a
+container, and an attach.
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "oxabl",
+      "request": "launch",
+      "name": "Debug the current program",
+      "program": "${file}",
+      "stopOnEntry": false
+    },
+    {
+      "type": "oxabl",
+      "request": "launch",
+      "name": "Debug in a container",
+      "command": ["docker", "exec", "-i", "-e", "PROPATH={propath}", "-w", "{root}", "dev", "_progres", "-b", "-p", "{wrapper}"],
+      "program": "${file}",
+      "root": "/work",
+      "propath": ["/work"]
+    },
+    {
+      "type": "oxabl",
+      "request": "attach",
+      "name": "Attach to an AVM with -debugReady",
+      "host": "127.0.0.1",
+      "port": 9999
+    }
+  ]
+}
+```
+
+To debug code that a PASOE agent runs, set `pasoe` in the configuration:
+
+```json
+{
+  "type": "oxabl",
+  "request": "launch",
+  "name": "Debug with the erp agent",
+  "program": "${file}",
+  "pasoe": { "instance": "/psc/wrk/erp", "application": "erp" }
+}
+```
+
+The debugger reads `conf/openedge.properties` in the instance directory (and only reads: it starts,
+stops and changes nothing, and it does not attach to the agent). The AVM that it starts gets the PROPATH
+of the agent (after the entries of `propath`), the startup parameters of the agent (`agentStartupParam`,
+with its `-pf` files and `-db` connections) and runs `program` or `class` under the debugger. The
+dialog of the first launch shows what it read: the file, the PROPATH and its section, the parameters
+(the value of `-P` is hidden), the connections, the `-pf` files and the lines that it did not
+understand. A `-pf` file that this machine cannot read (an instance in a container) is named, and the
+dialog asks at every launch. `avmInstance` is the instance directory as the AVM sees it (for
+`${CATALINA_BASE}`); `variables` gives a value for any other `${NAME}` of the file, and a reference with
+no value stops the launch; so does a value that the reader could not split the same way as the agent (a comma in a PROPATH entry, white space or a quote in a startup parameter). The AVM keeps the first connection of a database and only warns about a second one, so with a command from `oxabl.toml` the extension leaves out its `-pf` and `-db` words (the dialog lists them) and the agent's parameters connect the databases. In a `command` of `launch.json`, the words stay and the command's connection wins over the agent's. The extension also gives the adapter the hash of the file that the dialog showed, and the launch fails when the file changed after the question.
+
+A field that you set wins over the command of `oxabl.toml`; `env` adds to it. With
+`command` set, nothing is read from `oxabl.toml`. `program` is a procedure (a
+file of the workspace, or a name on the PROPATH); `class` starts a class with
+`NEW`. **Debug Program** does not start a `.cls` file on its own.
+
+The first launch of a command asks, in a modal dialog that shows what runs: the
+command with `{wrapper}`, `{root}` and `{propath}` replaced as the adapter
+replaces them, the variables the process gets, the directory, `root`,
+`wrapperPath`, `wrapperAvmPath`, the `host` the debugger connects to, the
+PROPATH and, when set, the terminate command. It says whether the command comes
+from `oxabl.toml` or from `launch.json`. The program is not part of the
+question, so the same command debugs another program with no question. A change
+of the command, a variable, the directory, `root`, the wrapper paths, the `host`,
+the `-pf` content or the terminate command asks again, and so does a change of
+the PROPATH when a command word uses `{propath}`, `env` names a `PROPATH`, or the
+command is in `launch.json`. `cwd` and `wrapperPath` must be absolute, and the directory of `wrapperPath` must be yours and closed to
+your group and to others. The content of the `-pf` files that a `-pf` file names, and of the file of a
+`PROSTARTUP` in `env`, is part of the key too. A file that this machine cannot read (a path inside a
+container), a `-pf` or a `PROSTARTUP` inside a shell string, or too many nested files, cannot be
+checked: the dialog says so, asks at every launch and keeps no approval. The adapter removes an
+existing file at `wrapperPath` only when it is an old wrapper of its own; any other file stops the
+launch. An attach to a `host` other than this machine asks first (host and port); an attach to
+`127.0.0.1`, `localhost` or `::1` asks nothing. **oxabl: Forget
+Approved Run Commands** makes each run and debug command ask again. A workspace
+that is not trusted starts no debugger, no adapter and no AVM; an attach is
+refused too.
 
 ## Updates
 
@@ -708,6 +928,11 @@ itself once a day when you run it.
 | `oxabl.inlayHints.scope` | `true` | Show where a raised buffer scope starts and ends. |
 | `oxabl.inlayHints.transactions` | `true` | Show where an implicit transaction starts and ends. |
 | `oxabl.inlayHints.parameters` | `false` | Show the name of the parameter before each argument of a call that resolves to one declaration. |
+
+| `oxabl.docs.enable` | `true` | Show the ABL Documentation view in the Explorer. The commands work with it off. |
+| `oxabl.docs.version` | `auto` | The OpenEdge version of the documentation: `auto` (the `proversion` of the project), `12.2`, `12.8` or `13`. |
+| `oxabl.docs.hover` | `true` | Show one line of a saved documentation page in the hover of a built-in. Hover never fetches a page. |
+| `oxabl.docs.cacheDays` | `30` | Days before a saved page or table of contents is requested again. |
 
 Lint and style rules are not VS Code settings. They live in `oxabl.toml`.
 

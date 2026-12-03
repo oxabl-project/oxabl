@@ -2,6 +2,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::key::tree::ReadSet;
+
 /// Maps the names the compiler reports to canonical paths and checks them
 /// against a closure.
 pub struct Reads<'a> {
@@ -70,13 +72,19 @@ impl<'a> Reads<'a> {
         canonical_name(name, &self.worker_dlc, &self.worker_root)
     }
 
-    /// `Ok` when every name is the unit or in its closure. R-code under the
+    /// `Ok` when every name is the unit, in its closure or in the read set
+    /// `set` of a unit that reaches encrypted source. R-code under the
     /// output directory and members of a library are skipped when the closure
     /// holds a class: class resolution is protected by the plan rules. With
     /// no output directory no r-code is skipped: a compile names no class
     /// file, so r-code it names is not one. `Err` names the first file that
     /// is neither.
-    pub fn check(&self, unit: u32, closure: &[u32], listed: &[String]) -> Result<(), String> {
+    pub fn check(
+        &self,
+        unit: u32,
+        closure: &[u32],
+        (listed, set): (&[String], Option<&ReadSet>),
+    ) -> Result<(), String> {
         let allowed: FxHashSet<u32> = closure.iter().copied().chain([unit]).collect();
         let class_in_closure = allowed
             .iter()
@@ -88,6 +96,9 @@ impl<'a> Reads<'a> {
             if let Some(id) = self.nodes.get(canonical.as_str())
                 && allowed.contains(id)
             {
+                continue;
+            }
+            if set.is_some_and(|set| set.contains(&canonical)) {
                 continue;
             }
             let rcode = canonical.ends_with(".r")

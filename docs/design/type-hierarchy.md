@@ -363,7 +363,7 @@ fact of the workspace.
 | A header names a supertype that did not resolve, spelled like a class of the answer (the last segment of the name is the same): it can extend that class | This answer |
 | A subtype declares the method with parameters oxabl cannot compare, or has members that an `{include}` or `&IF` hides | This answer |
 | A class file cannot be read, or the header of the item cannot be read | This answer or a standing gap |
-| Files of the workspace that the pass could not analyse | Standing |
+| Class files of the workspace that the pass could not analyse | Standing |
 | Any other header names a supertype that did not resolve: a class that extends it can be missed | Standing |
 | The supertypes of a built-in type are what the table gives | This answer |
 | A parent on the walk of an interface implementation does not resolve, or a built-in or .NET parent may declare the method | This answer |
@@ -477,7 +477,7 @@ same request with root-relative paths and 9.0 s for the subtypes of
 
 ## Tests
 
-`crates/oxabl/tests/hierarchy_lsp.rs` runs the real `oxabl lsp` over stdio
+`crates/oxabl/tests/lsp_tests/hierarchy_lsp.rs` runs the real `oxabl lsp` over stdio
 with synthetic classes and interfaces in files that are not open: an
 interface with implementing classes in other files, an interface that extends
 another, an abstract method, an override chain of three levels walked down
@@ -506,12 +506,18 @@ buffer whose name, or whole definition, a preprocessor name writes; a
 method that the outline does not list, alone or with an overload it lists; an enum; a protected method that does not implement
 an interface method; and a list cut at `MAX_LISTED`.
 
-`crates/oxabl/tests/hierarchy_index_lsp.rs` tests the kept index and the
+`crates/oxabl/tests/lsp_tests/hierarchy_index_lsp.rs` tests the kept index and the
 progress through the real `oxabl lsp`. A test build of the daemon writes a line
 to stderr for each build as it ends (`built`, `stopped` or `failed`; `built` is
 an index that is kept), and one when a build waits at a class file that has
 `OXABL-TEST-HOLD:daemon.hierarchy-index@<ms>` (with `OXABL_TEST_INDEX_COUNTS`
-set), and the tests count these lines. A class file with
+set), and the tests count these lines. The line of a build is written before
+the requests that wait for it wake, so a test that reads the lines after an
+answer finds the line of the build that answer waited for, and no test waits
+for a time. A class file with
+`OXABL-TEST-HOLD:daemon.finished-hierarchy-index@<ms>` makes the build wait at
+its end, after its outcome is set and before it wakes the requests, so a test
+shows that a request which polls finds the line. A class file with
 `OXABL-TEST-PANIC:daemon.hierarchy-index` makes the build panic. They test:
 
 - a pass of a session that asked for no index builds none, and the first

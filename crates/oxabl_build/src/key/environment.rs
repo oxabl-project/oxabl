@@ -8,10 +8,11 @@ use super::parameters::Parameter;
 use super::schema_image::SchemaImage;
 
 /// The `ENV` field names, in the order of the protocol document.
-pub const FIELD_NAMES: [&str; 19] = [
+pub const FIELD_NAMES: [&str; 20] = [
     "program",
     "dlc",
     "dlc_version",
+    "dlc_real",
     "proversion",
     "opsys",
     "window_system",
@@ -97,6 +98,15 @@ pub struct Library {
     pub digest: FileDigest,
 }
 
+/// The startup program of `[build.workers].startup` and its digest, as the
+/// worker hashed the file it ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Startup {
+    /// The path as configured.
+    pub path: String,
+    pub digest: FileDigest,
+}
+
 /// What a worker reports about a database cheaply: the database's GUID and
 /// the stamp of its last schema change, `?` when unavailable. The stamp has a
 /// resolution of one second and not every schema change moves it, so it only
@@ -128,6 +138,8 @@ pub struct Profile {
     pub unknown: Vec<String>,
     /// One fingerprint per database, in connection order.
     pub fingerprints: Vec<Fingerprint>,
+    /// The startup program the worker ran, when one is configured.
+    pub startup: Option<Startup>,
 }
 
 fn database_key(info: &DatabaseInfo) -> (String, &str, Vec<String>) {
@@ -153,7 +165,13 @@ impl Profile {
         for (name, value) in self.facts.fields() {
             let relevant = !matches!(
                 name,
-                "program" | "dlc" | "dlc_version" | "startup_parameters" | "propath" | "cwd"
+                "program"
+                    | "dlc"
+                    | "dlc_version"
+                    | "dlc_real"
+                    | "startup_parameters"
+                    | "propath"
+                    | "cwd"
             );
             if relevant {
                 pairs.push((name.into(), value.into()));
@@ -191,6 +209,12 @@ impl Profile {
                 library.digest.word().into(),
             ));
         }
+        if let Some(startup) = &self.startup {
+            pairs.push((
+                format!("startup {}", startup.path),
+                startup.digest.word().into(),
+            ));
+        }
         pairs.push(("unknown".into(), self.unknown.join(", ")));
         pairs
     }
@@ -222,6 +246,7 @@ pub struct Environment {
     pub databases: Vec<Database>,
     pub libraries: Vec<Library>,
     pub unknown: Vec<String>,
+    pub startup: Option<Startup>,
 }
 
 impl Environment {
@@ -233,6 +258,7 @@ impl Environment {
             libraries,
             unknown,
             fingerprints,
+            startup,
         } = profile;
         let databases = facts
             .databases
@@ -252,6 +278,7 @@ impl Environment {
             databases,
             libraries,
             unknown,
+            startup,
         }
     }
 
@@ -292,6 +319,13 @@ impl Environment {
                 e.str(alias);
             }
             e.hash(&database.schema.identity());
+        }
+        // A section only a project with a startup program has, so that the
+        // identity of every other project stays as it was.
+        if let Some(startup) = &self.startup {
+            e.section("startup")
+                .str(&startup.path)
+                .str(startup.digest.word());
         }
         derive(ENVIRONMENT_CONTEXT, &e.finish())
     }

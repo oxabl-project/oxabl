@@ -11,7 +11,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Two tiers. A pull request runs the fast tier: the jobs that `cargo xtask ci --changed --list`
-# selects for its changed paths. The merge queue (`merge_group`) runs every job. A push to master
+# selects for its changed paths. The merge queue (`merge_group`) runs every job, unless the
+# diff only bumps versions: then it runs the lint jobs only. A push to master
 # runs no job here: every master commit is a merge group that passed the full suite, and
 # `cache.yml` saves the caches of master. `workflow_dispatch` runs every job on request. The job
 # `CI` is the one required check.
@@ -35,6 +36,7 @@ jobs:
     outputs:
       jobs: ${{ steps.select.outputs.jobs }}
       scoped: ${{ steps.select.outputs.scoped }}
+      test_shards: ${{ steps.select.outputs.test_shards }}
     steps:
       # The merge base of the branch needs the whole history.
       - uses: actions/checkout@v6
@@ -44,33 +46,47 @@ jobs:
         with:
           toolchain: stable
       # Every job on a merge group and on request, and on a pull request with the label
-      # `full-ci`. The release pull request gets the lint jobs only. Any other pull request
-      # gets the jobs of its changed paths (xtask/src/changed.rs).
+      # `full-ci`. A diff that only bumps versions (a release pull request, also as a merge
+      # group) gets the lint jobs only: the decision reads the content of the diff
+      # (xtask/src/version_only.rs). Any other pull request gets the jobs of its changed paths
+      # (xtask/src/changed.rs).
       - id: select
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
-          HEAD: ${{ github.head_ref }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
         run: |
           set -euo pipefail
+          base="origin/$BASE"
+          if [ "$EVENT" = merge_group ]; then base="$MERGE_BASE"; fi
+          full=false
+          if [ "$EVENT" = workflow_dispatch ] || [[ " $LABELS " == *" full-ci "* ]]; then full=true; fi
           scoped=true
-          if [ "$EVENT" != pull_request ] || [[ " $LABELS " == *" full-ci "* ]]; then
+          if [ "$full" = false ] && cargo xtask ci --is-version-only --base "$base"; then
+            list=$(cargo xtask ci --changed --lint-only --base "$base" --list)
+          elif [ "$full" = false ] && [ "$EVENT" = pull_request ]; then
+            list=$(cargo xtask ci --changed --base "$base" --list)
+          else
             scoped=false
             list=$(cargo xtask ci --list)
-          elif [[ "$HEAD" == release-please--* ]]; then
-            list=$(cargo xtask ci --changed --lint-only --base "origin/$BASE" --list)
-          else
-            list=$(cargo xtask ci --changed --base "origin/$BASE" --list)
           fi
           echo "$list"
-          echo "jobs=$(jq -Rsc 'split("\n") | map(select(length > 0))' <<<"$list")" >> "$GITHUB_OUTPUT"
-          echo "scoped=$scoped" >> "$GITHUB_OUTPUT"
+          if [ "$scoped" = true ]; then
+            test_shards='[1]'
+          else
+            test_shards='[1, 2, 3]'
+          fi
+          {
+            echo "jobs=$(jq -Rsc 'split("\n") | map(select(length > 0))' <<<"$list")"
+            echo "scoped=$scoped"
+            echo "test_shards=$test_shards"
+          } >> "$GITHUB_OUTPUT"
 
   check:
     name: Check
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'check'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'check'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -81,34 +97,72 @@ jobs:
       # The steps are in xtask/src/jobs.rs.
       - run: cargo xtask ci check
 
-  test:
-    name: Test
+  test-archive:
+    name: Test archive
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'test'))
+    if: github.event.action != 'closed' && needs.changes.outputs.scoped != 'true' && (contains(fromJSON(needs.changes.outputs.jobs), 'test'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-      # A pull request runs the tests of its changed area; the merge queue runs them all.
+          bins: cargo-nextest@0.9.152
+      # Full runs compile every test binary once and pack a nextest archive, plus run doctests
+      # while `target/` is hot. Sharded `test` runners extract the archive without recompiling.
+      - run: cargo xtask ci test
+        env:
+          OXABL_NEXTEST_BUILD_ARCHIVE: target/nextest.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: target/nextest.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  test:
+    name: Test (${{ matrix.shard }})
+    needs: [changes, test-archive]
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.changes.result == 'success' && (needs.test-archive.result == 'success' || needs.test-archive.result == 'skipped') && (contains(fromJSON(needs.changes.outputs.jobs), 'test')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.test_shards) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # A scoped run needs the merge base; 0 is falsy in an expression, so test the other way.
+          fetch-depth: ${{ needs.changes.outputs.scoped != 'true' && 1 || 0 }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-nextest@0.9.152
+      - uses: actions/download-artifact@v4
+        if: needs.changes.outputs.scoped != 'true'
+        with:
+          name: nextest-archive
+          path: target
+      # A pull request runs the tests of its changed area directly; full runs fan out across
+      # three shards from the prebuilt nextest archive.
       - env:
           SCOPED: ${{ needs.changes.outputs.scoped }}
           BASE: ${{ github.base_ref }}
+          SHARD: ${{ matrix.shard }}
         run: |
           if [ "$SCOPED" = true ]; then
             cargo xtask ci --changed --base "origin/$BASE" test
           else
-            cargo xtask ci test
+            OXABL_NEXTEST_ARCHIVE=target/nextest.tar.zst OXABL_NEXTEST_PARTITION="count:${SHARD}/3" cargo xtask ci test
           fi
 
   remote-cache:
     name: Remote cache
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'remote-cache'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'remote-cache'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -128,7 +182,7 @@ jobs:
   self-update:
     name: Self-update
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'self-update'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'self-update'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -144,7 +198,7 @@ jobs:
   install-script:
     name: Install script
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'install-script'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'install-script'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -157,7 +211,7 @@ jobs:
   musl-binary:
     name: Static Linux binary
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'musl-binary'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'musl-binary'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -182,7 +236,7 @@ jobs:
   windows-binary:
     name: Windows binary
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'windows-binary'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'windows-binary'))
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -197,7 +251,7 @@ jobs:
   fmt:
     name: Format
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'fmt'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'fmt'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -211,7 +265,7 @@ jobs:
   clippy:
     name: Clippy
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'clippy'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'clippy'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -225,7 +279,7 @@ jobs:
   fuzz-targets:
     name: Fuzz targets
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'fuzz-targets'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'fuzz-targets'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -242,7 +296,7 @@ jobs:
   wasm:
     name: WebAssembly client
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'wasm'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'wasm'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -256,7 +310,7 @@ jobs:
   schema-drift:
     name: Schema drift
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'schema-drift'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'schema-drift'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -271,7 +325,7 @@ jobs:
   grammar-drift:
     name: Grammar drift
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'grammar-drift'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'grammar-drift'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -286,7 +340,7 @@ jobs:
   vscode-client:
     name: VS Code client
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'vscode-client'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'vscode-client'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -310,12 +364,12 @@ jobs:
           path: clients/vscode/dist/
           if-no-files-found: error
 
-  vscode-e2e:
-    name: VS Code end-to-end
+  vscode-e2e-build:
+    name: VS Code end-to-end build
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || contains(fromJSON(needs.changes.outputs.jobs), 'vscode-e2e'))
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'vscode-e2e'))
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
@@ -330,45 +384,88 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
+      # Build `oxabl` (with test hooks) and package the VSIX once for all E2E shards.
+      - run: cargo xtask ci vscode-e2e
+        env:
+          OXABL_E2E_PREPARE_ONLY: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode-e2e-inputs
+          path: |
+            target/debug/oxabl
+            clients/vscode/dist/*.vsix
+          retention-days: 1
+          if-no-files-found: error
+
+  vscode-e2e:
+    name: VS Code end-to-end (${{ matrix.shard }}/4)
+    needs: [changes, vscode-e2e-build]
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'vscode-e2e'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/download-artifact@v4
+        with:
+          name: vscode-e2e-inputs
+          path: .
       # The suite downloads the VS Code version pinned in test/e2e/lib/vscode.mjs.
       - uses: actions/cache@v6
         with:
           path: clients/vscode/.vscode-test
           key: vscode-test-${{ runner.os }}-${{ hashFiles('clients/vscode/test/e2e/lib/vscode.mjs') }}
-      # The job builds oxabl (the outline scenario runs the real language server), then
-      # runs the packaged VSIX in a real VS Code.
-      - run: cargo xtask ci vscode-e2e
-        env:
+      # Run this shard of scenarios against the prebuilt `oxabl` and VSIX in a real VS Code.
+      - env:
           OXABL_E2E_RUNTIME: /tmp/oxrt
+          OXABL_E2E_SHARD: ${{ matrix.shard }}/4
+        run: |
+          set -euo pipefail
+          chmod +x target/debug/oxabl
+          shopt -s nullglob
+          vsix_files=("$PWD"/clients/vscode/dist/*.vsix)
+          test "${#vsix_files[@]}" -eq 1
+          OXABL_E2E_OXABL="$PWD/target/debug/oxabl" OXABL_E2E_VSIX="${vsix_files[0]}" cargo xtask ci vscode-e2e
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: vscode-e2e-screenshots
+          name: vscode-e2e-screenshots-${{ matrix.shard }}
           path: clients/vscode/test/e2e/screenshots/
           if-no-files-found: ignore
 
-  # The one required check. It passes when `changes` succeeded, every selected job succeeded
-  # and no other job failed or was cancelled. A merge group or a run on request must have run
-  # every job: a skipped job is not a pass there.
+  # The one required check. It passes when `changes` succeeded, the selection is not empty,
+  # every selected job succeeded and no other job failed or was cancelled. A job that `changes`
+  # did not select is skipped, and a skipped job passes only then. A merge group or a run on
+  # request selects every job, so every job must have run there.
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test, remote-cache, self-update, install-script, musl-binary, windows-binary, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e]
+    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           NEEDS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
           SELECTED: ${{ needs.changes.outputs.jobs }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          accept='success'
-          if [ "$EVENT" = pull_request ]; then accept='success|skipped'; fi
-          jq -e --arg accept "$accept" --argjson selected "${SELECTED:-[]}" '
+          jq -e --argjson selected "${SELECTED:-[]}" '
             . as $needs
             | .changes.result == "success"
-            and ([to_entries[] | .value.result] | all(test("^(" + $accept + ")$")))
+            and ($selected | length) > 0
+            and ([to_entries[] | .value.result] | all(test("^(success|skipped)$")))
             and all($selected[]; . as $job | $needs[$job].result == "success")
           ' <<<"$NEEDS" > /dev/null

@@ -95,8 +95,13 @@ fn handshake_advertises_only_incremental_sync_and_push_diagnostics() {
     let completion = caps.completion_provider.expect("completion is advertised");
     assert_eq!(completion.resolve_provider, Some(true));
     assert!(completion.trigger_characters.is_some());
+    // Rename is advertised with `prepareRename`.
+    match caps.rename_provider {
+        Some(OneOf::Right(options)) => assert_eq!(options.prepare_provider, Some(true)),
+        other => panic!("expected rename options with prepare support, got {other:?}"),
+    }
     // No other feature advertised.
-    assert!(caps.rename_provider.is_none());
+    assert!(caps.type_definition_provider.is_none());
 
     // Clean shutdown.
     client

@@ -4,10 +4,12 @@ mod config;
 mod discovery;
 mod encoding;
 mod encrypted;
+mod exclude;
 mod file_system;
 mod include_paths;
 mod observations;
 mod observing;
+mod run_config;
 mod workspace;
 
 pub use build_config::{
@@ -16,15 +18,16 @@ pub use build_config::{
 };
 pub use cached::CachedFileSystem;
 pub use config::{
-    FeaturesConfig, LintConfig, LintOverride, LintRuleSettings, LintSeverity, PreprocessorConfig,
-    RejectedLintPattern, RunExtensions, StatedEnvironment, WorkspaceConfig,
+    FeaturesConfig, LibraryConfig, LintConfig, LintOverride, LintRuleSettings, LintSeverity,
+    PreprocessorConfig, RejectedLintPattern, RunExtensions, StatedEnvironment, WorkspaceConfig,
     default_root_extensions, default_run_extensions, normalize_root_extensions,
     normalize_run_extension, normalize_run_extensions,
 };
 pub use discovery::{
     DiscoveredPath, ROOT_EXTENSIONS, discover_path, discover_path_in, discover_path_in_detailed,
-    is_include_fragment, is_root_file, is_root_file_in, walk_directory, walk_directory_in,
-    walk_include_fragments,
+    discover_path_in_detailed_excluding, discover_path_in_excluding, is_include_fragment,
+    is_root_file, is_root_file_in, walk_directory, walk_directory_excluding, walk_directory_in,
+    walk_directory_in_excluding, walk_include_fragments, walk_include_fragments_excluding,
 };
 pub use encoding::{DecodedSource, SourceDecoding, SourceEncoding};
 pub use encrypted::{
@@ -32,6 +35,7 @@ pub use encrypted::{
     include_note as encrypted_include_note, is_encrypted, looks_encrypted, may_be_encrypted,
     read_head as read_encrypted_head,
 };
+pub use exclude::{Excludes, relative_path as relative_glob_path};
 pub use file_system::{
     DirEntry, EncodedFileSystem, FileSystem, InMemoryFileSystem, RealFileSystem,
 };
@@ -40,4 +44,5 @@ pub use include_paths::{
 };
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;
+pub use run_config::{RunConfig, RunMode};
 pub use workspace::Workspace;

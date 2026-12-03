@@ -200,8 +200,8 @@ The remote cache needs an `oxabl` binary that was built with the `remote-cache` 
 oxabl build --root <root> --config-overlay <file> --events --report <file>
 ```
 
-- Run one build for each workspace at a time. A second build stops with exit code 3 and the process id of the first. `--wait-lock <seconds>` waits for the lock instead.
-- An editor or a wrapper that builds in the background runs `oxabl build --events --yield --wait-lock 3600`. A build from a terminal or an agent then does not wait for it: it stops the `--yield` build with one `SIGINT`, and that build exits with 130. A `--yield` build never stops a build that has no `--yield`. See [The lock and `--yield`](build-output.md#the-lock-and---yield).
+- Run one build for each workspace at a time. A second build stops with exit code 3 and the process id of the first. `--wait-lock <seconds>` waits for the lock instead, and a build without `--yield` stops a first build that yields (see below).
+- An editor or a wrapper that builds in the background runs `oxabl build --events --yield --wait-lock 3600`. A build from a terminal or an agent then does not wait for it: it stops the `--yield` build with one `SIGINT`, and that build exits with 130. A `--yield` build never stops another build: with `--wait-lock` it waits for a `--yield` build of another window, or for a build that has no `--yield`, until the lock is free. See [The lock and `--yield`](build-output.md#the-lock-and---yield).
 - Read **stdout** for the events and keep **stderr** for the human text. Read stdout until it closes.
 - Keep the report file. It has the result of each unit.
 - Use the exit code of the process to decide what to do (see [Exit codes](build-output.md#exit-codes)). The `summary` event has the same code.
@@ -210,7 +210,7 @@ oxabl build --root <root> --config-overlay <file> --events --report <file>
 
 ## An example wrapper
 
-This script is a small `acme-build`. It writes an overlay, runs `oxabl build`, reads the events line by line and prints one line for each event that matters. It then checks the report. It uses only `bash`. A real wrapper can parse each line with a JSON library instead. The tests of oxabl run this script.
+This script is a small `acme-build`. It writes an overlay, runs `oxabl build`, reads the events line by line and prints one line for each event that matters. It then checks the report. It uses only `bash` 4.4 or later. A real wrapper can parse each line with a JSON library instead. The tests of oxabl run this script.
 
 ```bash
 #!/usr/bin/env bash
@@ -246,13 +246,16 @@ count = 2
 unit_timeout = "2m"
 TOML
 
-coproc BUILD {
+# A process substitution gives the script its own descriptor before the build
+# can end. A `coproc` array is unset when the coprocess exits, so a build that
+# ends before the loop reads would leave the script with no descriptor.
+exec {events}< <(
   "$oxabl" build --root "$root" --config-overlay "$state/overlay.toml" \
     --events --report "$state/report.json" 2>"$state/oxabl.log"
-}
-build=$BUILD_PID
+)
+build=$!
 
-while IFS= read -r line <&"${BUILD[0]}"; do
+while IFS= read -r line <&"$events"; do
   [[ $line =~ \"event\":\"([a-z-]+)\" ]] || continue
   event=${BASH_REMATCH[1]}
   path=
@@ -276,6 +279,7 @@ while IFS= read -r line <&"${BUILD[0]}"; do
       ;;
   esac
 done
+exec {events}<&-
 
 status=0
 wait "$build" || status=$?

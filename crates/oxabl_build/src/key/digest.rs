@@ -5,20 +5,59 @@ use sha2::{Digest, Sha256};
 /// The answer to one `HASH`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDigest {
-    File { size: u64, sha256: String },
+    File {
+        size: u64,
+        sha256: String,
+    },
     Dir,
     Absent,
+    /// There is a file, and the worker could not read it.
+    Unreadable,
 }
 
 impl FileDigest {
-    /// The word a `HASHSET` list line holds: the digest, `dir` or `none`.
+    /// The word a `HASHSET` list line holds: the digest, `dir`, `none` or
+    /// `unreadable`.
     pub fn word(&self) -> &str {
         match self {
             FileDigest::File { sha256, .. } => sha256,
             FileDigest::Dir => "dir",
             FileDigest::Absent => "none",
+            FileDigest::Unreadable => "unreadable",
         }
     }
+}
+
+/// One regular file below a directory that a worker listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeFile {
+    /// The path below the listed directory, `/`-separated.
+    pub path: String,
+    pub size: u64,
+    /// The modification time in seconds since 1970: the local time of the
+    /// file less the worker's offset today, which is UTC only in the
+    /// daylight-saving period of today. It keys a cache row with the size, so
+    /// a change of that offset reads each file again and never keys wrongly.
+    pub modified: i64,
+}
+
+/// The answer to one `HASHTREE`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeAnswer {
+    Files {
+        files: Vec<TreeFile>,
+        /// The worker's clock, in the frame of `modified`.
+        now: i64,
+    },
+    /// The path is not a directory.
+    Absent,
+    /// The directory holds more files than the limit of the request.
+    Limit,
+    /// A directory lies deeper than the depth limit of the request: a link
+    /// loop, or a tree no installation has.
+    Deep,
+    /// The listing cannot be used: a name the worker's code page cannot give.
+    Failed(String),
 }
 
 /// The digest a worker answers to a `HASHSET` of `entries`, which must be

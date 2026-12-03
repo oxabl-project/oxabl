@@ -205,8 +205,33 @@ they leave out or date the whole search of other files.
 says that only a part of the search can be short:
 
 - Files of the workspace that could not be analysed, or whose dependency set
-  is incomplete (a recovered parse, an include that was not found): they can
-  hold a reference that the graph does not show.
+  is incomplete: they can hold a reference that the graph does not show. Each
+  standing line names the first three files with their reason in plain words
+  and `and N more`. When the search asks only which units include include
+  files (a non-routine, non-member name declared in or placed in an include),
+  only files that can hide a missing include edge to those files count
+  (`ReverseGraph::include_blockers`): unanalysed files, files with an
+  unreadable include (`UnreadableInclude`) or preprocessor loss
+  (`PreprocessorLoss`), and every file with an unresolved include
+  (`UnresolvedInclude`). The name of an unresolved include never narrows the
+  answer: the file that it names is outside the view of oxabl, and it can
+  include any of the edited include files, directly or through other files.
+  The reason names the include as written. Files degraded only by
+  `ParseRecovered` or `UnmodelledStatement` do not count for that question
+  because include edges come from the preprocessor, which ran to the end.
+  The set does not depend on which include files the search read, so an
+  include place that only a remote unit shows adds no file to it, and a rename
+  and find references report the same files for the same workspace. Searches that read
+  program, routine, class, member or table edges still count every unanalysed
+  and every degraded file of the workspace.
+- The files among them that oxabl knows it cannot read in full are one line
+  of their own, `N file(s) of the workspace cannot be read in full`: an
+  encrypted or unreadable file, a file with an include that is encrypted or
+  unreadable, and a file with an include written as a plain name that no
+  include path holds (`BlockingFile::unreadable`). An include whose name a
+  preprocessor value computes, or that does not close, is a doubt and stays
+  on the other lines. A rename skips these files and names them
+  (`docs/design/rename.md`).
 - For an internal procedure or function: a `RUN ... IN h` where a file gets
   `h` from somewhere else (a parameter, a shared variable, `SESSION`) is not
   followed.
@@ -291,6 +316,8 @@ eight internal procedures):
 A real program is larger than these, so a search over 2,000 real files takes
 longer. The limit bounds the work of one request.
 
+Rename uses this search and refuses on any of its gaps (`docs/design/rename.md`).
+
 ## Reference-count lenses
 
 The code lenses with the count of references (`docs/design/reference-lenses.md`)
@@ -303,7 +330,7 @@ these marks.
 
 ## Tests
 
-`crates/oxabl/tests/references_lsp.rs` runs the real `oxabl lsp` over stdio:
+`crates/oxabl/tests/lsp_tests/references_lsp.rs` runs the real `oxabl lsp` over stdio:
 local names and names declared in an include, a program, an internal procedure
 and a method in files that are not open, the call hierarchy in both
 directions, dynamic calls as unresolved items, enum members, members and

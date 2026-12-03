@@ -4664,7 +4664,9 @@ impl Parser<'_> {
             // A lone name directly before `(` would read as a call.
             if open == start + 1 && Self::can_be_identifier(self.peek().kind) {
                 let id = self.parse_identifier().ok()?;
-                return Some(self.expr(ExpressionKind::Identifier(id)));
+                // This path skips the expression funnels that set a span.
+                let (lo, hi) = (id.span.start, id.span.end);
+                return Some(self.spanned_expr(lo, hi, ExpressionKind::Identifier(id)));
             }
             match self.parse_expression() {
                 Ok(e) if self.current == open => Some(e),
@@ -7655,21 +7657,8 @@ impl Parser<'_> {
 
         // Optional USING or EXCEPT clause (field list to include/exclude)
         // Appears BEFORE the TO keyword: BUFFER-COPY src [USING|EXCEPT] f1 f2 TO target
-        // Field names may be qualified: USING table.field or buf.field
         if self.check(Kind::Using) || self.check(Kind::Except) {
-            let lo = self.current;
-            self.advance(); // consume USING/EXCEPT
-            while Self::can_be_identifier(self.peek().kind) {
-                self.advance(); // consume field name (or table/buffer qualifier)
-                // Consume optional .field qualifier on same line
-                if self.check(Kind::Period) && self.is_field_access_ahead() {
-                    self.advance(); // consume '.'
-                    if Self::can_be_identifier(self.peek().kind) {
-                        self.advance(); // consume field name
-                    }
-                }
-            }
-            self.note_dropped(lo);
+            self.skip_buffer_field_list()?;
         }
 
         self.expect_kind(Kind::To, "Expected TO after source buffer in BUFFER-COPY")?;
@@ -7697,19 +7686,14 @@ impl Parser<'_> {
         ))
     }
 
-    // BUFFER-COMPARE source TO target [SAVE RESULT IN lvar] [NO-ERROR].
+    // BUFFER-COMPARE source [USING|EXCEPT field...] TO target [BINARY] [SAVE ...] [NO-ERROR].
     fn parse_buffer_compare(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume BUFFER-COMPARE
         let source = self.parse_record_name()?;
 
-        // Optional USING or EXCEPT field-list clause (field1 field2 ...) before TO
+        // Optional USING or EXCEPT field-list clause (field1 field2[n] ...) before TO.
         if self.check(Kind::Using) || self.check(Kind::Except) {
-            let lo = self.current;
-            self.advance(); // consume USING/EXCEPT
-            while Self::can_be_identifier(self.peek().kind) {
-                self.advance(); // consume each field name
-            }
-            self.note_dropped(lo);
+            self.skip_buffer_field_list()?;
         }
 
         self.expect_kind(
@@ -7746,6 +7730,39 @@ impl Parser<'_> {
             result_var,
             no_error,
         }))
+    }
+
+    /// Skip the field list of `BUFFER-COMPARE` or `BUFFER-COPY` `... USING|EXCEPT field ...`.
+    ///
+    /// Each entry is a field name, optionally qualified (`buf.field`) and
+    /// optionally subscripted (`field[expr]`). The compiler accepts array
+    /// subscripts here and ignores them, with warning 5377 for `BUFFER-COMPARE`
+    /// and 5376 for `BUFFER-COPY`; the tokens stay recorded in
+    /// `SkippedTail::dropped`.
+    fn skip_buffer_field_list(&mut self) -> ParseResult<()> {
+        assert!(self.check(Kind::Using) || self.check(Kind::Except));
+        let lo = self.current;
+        self.advance(); // consume USING/EXCEPT
+        while Self::can_be_identifier(self.peek().kind) {
+            self.advance(); // consume field name (or buffer qualifier)
+            if self.check(Kind::Period) && self.is_field_access_ahead() {
+                self.advance(); // consume '.'
+                if Self::can_be_identifier(self.peek().kind) {
+                    self.advance(); // consume field name
+                }
+            }
+            if self.check(Kind::LeftBracket) {
+                self.advance(); // consume '['
+                self.parse_expression()?;
+                self.expect_kind(
+                    Kind::RightBracket,
+                    "Expected ']' after field subscript in USING or EXCEPT list",
+                )?;
+            }
+        }
+        assert!(self.current > lo);
+        self.note_dropped(lo);
+        Ok(())
     }
 
     // ── Event system parsing ────────────────────────────────────────

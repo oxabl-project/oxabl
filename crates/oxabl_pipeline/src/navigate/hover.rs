@@ -449,6 +449,19 @@ impl Navigation<'_, '_> {
         span: VirtualSpan,
         virt: u32,
     ) -> Option<String> {
+        self.builtin_function_doc(node, name, span, virt)
+            .map(doc_markdown)
+    }
+
+    /// The documentation entry of the built-in function that the call at
+    /// `virt` names, under the rules of [`Self::builtin_function_hover`].
+    pub(super) fn builtin_function_doc(
+        &self,
+        node: oxabl_ast::NodeId,
+        name: &str,
+        span: VirtualSpan,
+        virt: u32,
+    ) -> Option<&'static KeywordDoc> {
         let token = self.token_at(virt)?;
         if token.start != span.start {
             return None;
@@ -466,7 +479,7 @@ impl Navigation<'_, '_> {
         if !doc.reserved && self.may_hide_routines(node) {
             return None;
         }
-        Some(doc_markdown(doc))
+        Some(doc)
     }
 
     /// Whether a routine that this unit cannot see may have the name of the
@@ -481,6 +494,12 @@ impl Navigation<'_, '_> {
 
     /// The statement whose head holds the token at `virt`.
     fn statement_hover(&self, virt: u32) -> Option<String> {
+        self.statement_doc(virt).map(doc_markdown)
+    }
+
+    /// The documentation entry of the statement whose head holds the token at
+    /// `virt`.
+    pub(super) fn statement_doc(&self, virt: u32) -> Option<&'static KeywordDoc> {
         let parsed = self.parsed();
         let source = Source::new(&self.expanded.text, parsed.tokens, &parsed.program.pools);
         let words: Vec<&Token> = parsed
@@ -493,7 +512,7 @@ impl Navigation<'_, '_> {
         for first in (at.saturating_sub(MAX_HEAD)..=at).rev() {
             if starts.binary_search(&{ words[first].start }).is_ok() {
                 let (doc, end) = longest_statement(&source, &words[first..])?;
-                return (at < first + end).then(|| doc_markdown(doc));
+                return (at < first + end).then_some(doc);
             }
         }
         None

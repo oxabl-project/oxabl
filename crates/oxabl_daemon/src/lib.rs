@@ -58,11 +58,11 @@ pub mod methods;
 mod pass;
 pub mod references;
 pub mod registry;
+pub mod rename;
 #[cfg(unix)]
 pub mod root_watch;
 pub mod server;
 pub mod session;
-#[cfg(unix)]
 pub mod stderr;
 mod subtypes;
 pub mod tools;

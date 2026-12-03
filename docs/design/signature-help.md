@@ -406,11 +406,11 @@ expansion that is built once).
 
 ## Tests
 
-`crates/oxabl/tests/signature_help_lsp.rs` runs the real server over stdio. It
+`crates/oxabl/tests/lsp_tests/signature_help_lsp.rs` runs the real server over stdio. It
 has a test for each acceptance criterion of the issue, and each fail-closed
 case of this document.
 
-`crates/oxabl/tests/signature_help_include_lsp.rs` tests the parameter
+`crates/oxabl/tests/lsp_tests/signature_help_include_lsp.rs` tests the parameter
 includes: a method, a constructor, a program, a procedure of a handle and the
 routines of the unit; the active parameter in and after the include, with
 plain arguments and with an include of arguments; the hints; the hover; and

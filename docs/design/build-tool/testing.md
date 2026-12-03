@@ -28,13 +28,15 @@ Part of [the oxabl build PRD](../build-tool.md).
 | --- | --- |
 | Observed analysis (slice 1) | `crates/oxabl_pipeline/tests/integration/observations.rs` |
 | CLI build and plan | `crates/oxabl/tests/build_*.rs`, one file per behaviour group |
-| Golden key vectors | `crates/oxabl/tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
+| Golden key vectors | `crates/oxabl/tests/build_tests/build_key_vectors.rs` with `crates/oxabl_build/tests/key_vectors.json`; they pin the worker digest of release 5.3.2 |
 | Worker program: golden digest of the compile part, the alias, the driver lint | `crates/oxabl_build/tests/worker_program.rs` |
-| Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_compile_messages.rs` |
+| The startup program (`[build.workers].startup`): run once for each worker (also a replacement and a view worker) before the first compile, a failing program, its output, its PROPATH, the key | `crates/oxabl/tests/build_tests/build_startup.rs` and `crates/oxabl_build/tests/worker_startup_frames.rs`; the real-AVM cases are in `crates/oxabl/tests/build_openedge/startup.rs` |
+| Compiler messages without a position, and the `DONE` message count | `crates/oxabl/tests/build_tests/build_compile_messages.rs` |
 | Remote cache | `crates/oxabl/tests/build_remote_*.rs` (only the package that owns the `oxabl` binary gets `CARGO_BIN_EXE_oxabl`) |
 | OpenEdge suite | `crates/oxabl/tests/build_openedge.rs` and `crates/oxabl/tests/build_openedge_scratch.rs` |
-| The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
-| R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
+| The fake runtime and the shared case table of the runtime rule | `crates/oxabl/tests/build_tests/build_runtime_fake.rs` with `crates/oxabl/tests/common/runtime_cases.rs` |
+| R-code beside the source (`[build].rcode = "beside-source"`), asked of the fake runtime | `crates/oxabl/tests/build_tests/build_beside_source.rs`; the manifest, orphans, mode switches, intact check and kills: `build_beside_source_owned.rs`; the caches and the keys of the two modes: `build_beside_source_cache.rs` |
+| `oxabl run`: the command of a session from `[build.workers]` and `[run]`, the runtime PROPATH, the tools, a missing installation | `crates/oxabl/tests/build_tests/build_run_cli.rs` (the fake AVM is the runtime) |
 | Parity | `scripts/plan-parity.sh` |
 
 ## The fake AVM
@@ -79,6 +81,24 @@ the protocol says; the fake implements that on its own.
   source) by class name while the PROPATH of the requests stays the same and the bound file
   does not change. A request with another PROPATH empties it. So stray r-code bound once
   stays bound, and the rebind before a later pass over a cycle is needed in the fake too.
+- **Startup program.** A `HELLO` with a third field names a program, and one with a fourth the private
+  directory for its copy. The fake writes the bytes it read to `oxstartup<id><extension>` there, with
+  the extension of the file, removes the copy after the run and logs `startup copy <path>`; a `HELLO`
+  with no directory fails. The program is below the working directory
+  or on the `propath` of the environment, which the fake reads once (it reports the size and the
+  SHA-256 of those bytes in `STARTUP begin`) and then line by line: `FAKE-ALIAS <alias> <ldb>`
+  makes an alias (it is in the `DB` line of the database), `FAKE-FAIL <text>` fails with that
+  text, `FAKE-FAIL-HEX <hex>` with those bytes (in the `cpinternal` of the environment),
+  `FAKE-STOP` raises `STOP`, `FAKE-QUIT` ends the process after `STARTUP begin`, `FAKE-OUT
+  <text>` prints a line, `FAKE-PUT <text>` text with no line feed and `FAKE-APPEND <file> <text>` adds a
+  line to a file, as an editor that saves it during the build does. A line may start with `//`: the plan
+  reads the program, so a test writes valid ABL and an effect goes in a comment. Like the worker, the fake
+  fails the program when a line of its output starts with `**` or ends with a number in
+  parentheses. The fake models the rule, not the AVM: that the AVM sends the messages of a
+  failed `FIND` to the redirected output, and that the copy of a `.r` file keeps its extension in the ABL, are facts that only the real-AVM cases show. The fake
+  logs `startup <path>` to `FAKE_AVM_LOG` when it runs, so a test sees the order against the
+  compiles, and `startup propath <entries>` when the `HELLO` brings a PROPATH. Its not-found
+  text is the driver's, and a test compares the two.
 - **Startup parameters.** `FAKE_AVM_ENV` gives the command-line parameters and the `.pf`
   contents separately; the fake reports `startup_parameters` with `.pf` contents expanded,
   `-pf <path>` and `(end .pf)` items, as the AVM does.
@@ -170,9 +190,13 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 
 ### Slice 2: store, refresh, `--plan --files`
 
-- Edit an include: the plan lists exactly its includers, reason `dependency-changed`.
-- No change: the second plan reports nothing changed, and `--plan --json` shows the same
-  store generation as the first.
+- Build, then edit an include: the plan lists exactly its includers, reason
+  `dependency-changed`.
+- Build, then no change: the plan reports nothing changed, and `--plan --json` shows the
+  same store generation as the plan before.
+- No build: two plans in a row both say `rebuild`, reason `new`, for each unit, and the
+  output directory does not exist (`build_plan_never_compiled.rs`). The build then compiles
+  the units that the plans listed, and after an edit the plan and the build agree.
 - Create a file that shadows an include: its includers are analysed again and listed with
   `closure-changed`.
 - Delete an include: its includers are listed; their edge sets are now degraded.
@@ -192,7 +216,14 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
   `--since HEAD` names the right units with `named` reasons.
 - `--json` shape: field names and types, `format: 1`.
 - `scripts/plan-parity.sh` on a synthetic pair of plans reports a planted miss and exits 1;
-  with no miss it exits 0 and lists extras by reason.
+  with no miss it exits 0 and lists extras by reason. `scripts/parity/run.sh` builds the
+  corpus first, with a worker from `OXABL_BUILD_OVERLAY`, and stops with exit 2 when the
+  plan after that build holds anything but the unit that fails on purpose. A scenario can
+  list `<path> <reason kind>` lines in `reasons.txt`: `include-appears` wants
+  `closure-changed` on the unit that was `failed`, so it cannot pass on the baseline failure
+  alone.
+- On a store with no build, `--since` and `--files` give each unit that the change reaches a
+  `named` reason after `new` (JSON and text).
 
 ### Slice 4: worker protocol
 
@@ -458,7 +489,7 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 
 ### The observed closure
 
-`crates/oxabl/tests/build_observed.rs`, with a unit that starts with bytes the analysis
+`crates/oxabl/tests/build_tests/build_observed.rs`, with a unit that starts with bytes the analysis
 cannot parse (as an encrypted source looks to it) and that the fake compiles:
 
 - It compiles in the first build and is not cached; the plan then keys it with
@@ -487,6 +518,61 @@ cannot parse (as an encrypted source looks to it) and that the fake compiles:
   keys the unit.
 - A file that the refresh did not hash and that changed just before the build gives no key
   after the first compile; the second compile, under a key made before it, does.
+
+### Encrypted source
+
+`crates/oxabl/tests/build_tests/build_encrypted.rs`, with synthetic bytes that start with the encrypted
+header (`oxabl_workspace::looks_encrypted`) and with the fake AVM. `key/tree.rs` has unit tests
+of the scan, of the hash cache and of the check after a compile (it reads the bytes that the cache
+file vouched for).
+
+- An encrypted unit has `closure: "propath-tree"`; the second build compiles nothing; with a
+  cache, the compile is stored and a build with the r-code removed fetches it.
+- A change of any file below the root (an include, a file of any extension, a file in a new
+  directory, a deleted file, a file that `..` reaches beside the PROPATH entry, r-code that the
+  build does not write) compiles the unit again. The state, the output, `.gitignore` of the build
+  and the r-code that the build writes beside the source are not in the tree. The fake worker
+  keeps its log and state outside the root (`Built::aside`).
+- A `$DLC` directory on the worker PROPATH (a directory outside the root, listed by the fake
+  worker's `HASHTREE`): the unit has a key; a change, an addition and a removal of a file there
+  change it; a file changed in the same second is read again; a settled file with the same size
+  and time keeps its hash; a damaged cache file costs a read and not a wrong key; the cache file
+  of an installation is shared by workspaces with new state directories and never by another
+  installation (`OXABL_DLC_CACHE_DIR` names its directory in a test; with none, a test build and a mode
+  other than `developer` use the state directory; two installations behind one `$DLC` value are
+  told apart by `dlc_real`); a plan of other directories keeps the rows of the first; a file that the worker
+  cannot read, and a name that the code page cannot give, give no key for the units that use the
+  directory and never an error of the build; a directory over the limit gives no key; a link loop (`a/loop -> ..`, and two links that
+  branch back) gives no key, bounded by the depth and by the count (the fake follows the ABL rule,
+  which does not resolve links); a startup library that the worker cannot read gives no key.
+- A unit that includes an encrypted file, and a user of a class that includes one, take the tree
+  key. A listed class that has another reason takes it away.
+- No key and a reason for: an entry outside the root, an entry inside a directory that the walk
+  skips, a library directory, a walk of the root or of
+  a `$DLC` directory cut by `OXABL-TEST-BOUND:build.tree-files@<n>` in the root path, a
+  directory or file that cannot be read. A link to nothing does not.
+- A damaged hash cache gives the same key.
+- Declared reads: only declared files change the key (and the classes of the PROPATH, and r-code
+  with no source); `[]` keys by the unit alone; a missing file gives no key; an encrypted file
+  that is not declared keeps the tree; a declared file that is itself encrypted needs a
+  declaration, down the chain; so does an encrypted file that a plain declared file includes, and
+  the includes of a plain declared file are in the key; a declared file whose includes depend on
+  the context (arguments, `&GLOBAL-DEFINE`, a computed or missing name) takes the tree; an overlay
+  and a path outside the root are usage errors. The set under a declared key is never offered to a
+  remote tier and never fetched from one (`build_cache_seam_api.rs`).
+- The cache write is blocked when a file appears on the PROPATH during the compile (V1), and when
+  the compiler opens a file outside the tree or the declared files (V3).
+- An encrypted unit starts after every class unit.
+
+The opt-in test `an_encrypted_program_is_compiled_again_when_its_include_changes`
+(`build_openedge/encrypted.rs`) encrypts a program with the `xcode` utility of the installation
+and runs `oxabl build` on a real AVM with a local cache: a build stores every compiled unit, the
+encrypted one too (the read checks pass on a real worker), a change of its plain include compiles
+it again and changes its r-code. It prints the time of a plan with no encrypted unit, of the first
+and the second plan with the tree, and of a build with nothing to do, so that the cost of the
+`$DLC` listing can be judged. `an_include_that_only_the_worker_directory_holds_is_in_the_key`
+asserts that the compiler does not find an include that only the working directory of the worker
+holds (error 293).
 
 ### Slice 8: remote cache
 
@@ -691,6 +777,14 @@ tick of the last hash leaves every stat field equal, and no black-box test can m
 | `the_trigger_directory_changes_no_rcode_and_no_key` (scratch) | A table with a create and a delete trigger: a unit that creates and deletes its rows, and a trigger procedure, give r-code equivalent to the build without `-trig` with the trigger directory and with a directory of broken triggers, and the same keys. Pins `-trig` in the drop list. |
 | `the_raw_digest_on_a_served_database` (scratch) | `proutil idxactivate` changes the digest; on a served database the digest equals the single-user one and is the same for 1, 2 and 8 workers; the second build reuses the image; an SQL `CREATE TABLE` (`sqlexp` over TCP) changes the digest. |
 | `startup_pf` | A parameter set only in a `.pf` is in the probe, and its canonical form equals the same parameter on the command line. |
+| `startup_alias` | A program that uses a table through an alias made at run time compiles when `[build.workers].startup` makes the alias (`CREATE ALIAS`), and has a key; the same build without the startup program fails with errors 855 and 725 and the plan names `startup` in the environment change. Measured on OpenEdge 12.8.9: a relative name given to `FILE-INFO:FILE-NAME` is searched on the PROPATH, so the worker writes the path below its working directory out. |
+| `startup_failure` | A startup program that ends with `RETURN ERROR` stops the build with exit code 2 before any compile, and the message holds the program's text. |
+| `startup_stale_rcode` | A `.r` of an older startup program beside its source does not run: the alias of the new source exists and a user of it compiles. Measured on OpenEdge 12.8.9: `RUN` of a full path to a `.p` and a PROPATH run both execute a stale `.r` beside it. |
+| `startup_rcode` | A startup program that is r-code (its source is gone) runs from a copy that keeps `.r`, makes the alias, and gives a key. |
+| `startup_find_error` | A `FIND` that fails in the main block of the startup program prints error 565 and the program goes on, and `RUN ... NO-ERROR` has `ERROR-STATUS:ERROR = no`; the worker reads the redirected output, fails the build with exit code 2 and the message holds `(565)`. |
+| `startup_alias_for_a_database_that_is_not_connected` | `CREATE ALIAS ... FOR DATABASE <not connected>` prints error 1660 and the program goes on; the build fails with exit code 2. |
+| `startup_output_without_a_line_feed` | A program that ends with `PUT "x".` and has a handled `FIND ... NO-ERROR` starts, and a user of its alias compiles. |
+| `startup_include` | An include of the startup program resolves on the build PROPATH, and a change of it changes the key. |
 | `param_file_hash` | Changing the bytes of a `-compileroptionsfile` file changes the environment identity. The AVM reads that file at its start and refuses a line that is not an option (error 18408), so the test changes a `#` comment line. |
 | `library_hash` | `HASH` gives the SHA-256 of a `.pl`; a changed `.pl` changes the keys of its users. |
 | `dlc_default_entries` | A unit that uses an `OpenEdge.*` class compiles with no `$DLC` entry in `include_paths`. |

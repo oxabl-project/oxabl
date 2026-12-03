@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use oxabl_workspace::{BuildConfig, RcodePlace, WorkspaceConfig, dlc_sources};
@@ -19,8 +20,13 @@ pub struct BuildSettings {
     /// The directories walked for compile units, absolute.
     pub unit_directories: Vec<PathBuf>,
     pub excludes: Excludes,
+    /// `[workspace.sources].exclude` alone: the files that are no source of
+    /// the workspace, which no class listing of a key holds.
+    pub source_excludes: Excludes,
     /// The `[build.workers].command`, empty when unset.
     pub worker_command: Vec<String>,
+    /// `[build].encrypted_reads` with every path in its canonical form.
+    pub encrypted_reads: BTreeMap<String, Vec<String>>,
 }
 
 impl BuildSettings {
@@ -50,8 +56,18 @@ impl BuildSettings {
                 under_root(root, key, directory)?;
             }
         }
-        let excludes = Excludes::new(&build.exclude).map_err(BuildError::Usage)?;
+        if !config.run.command.is_empty() {
+            crate::worker::command::validate_names(
+                &config.run.command,
+                &crate::launch::RUN_PLACEHOLDERS,
+            )
+            .map_err(|error| BuildError::Usage(format!("[run].command {error}")))?;
+        }
         let sources = &config.workspace.sources;
+        let source_excludes = Excludes::new(&sources.exclude).map_err(BuildError::Usage)?;
+        let build_excludes =
+            Excludes::new_for("[build].exclude", &build.exclude).map_err(BuildError::Usage)?;
+        let excludes = source_excludes.merged(&build_excludes);
         let unit_directories = if sources.directories.is_empty() {
             vec![root.to_path_buf()]
         } else {
@@ -64,7 +80,9 @@ impl BuildSettings {
             dlc: dlc_sources(sources.dlc.as_deref(), root),
             unit_directories,
             excludes,
+            source_excludes,
             worker_command: build.workers.command.clone(),
+            encrypted_reads: declared_reads(&build.encrypted_reads)?,
         })
     }
 }
@@ -92,4 +110,38 @@ fn outside(key: &str, path: &Path) -> BuildError {
         "{key} = \"{}\" must be a directory under the workspace root",
         path.display()
     ))
+}
+
+/// The canonical form of a root-relative file path in `[build].encrypted_reads`:
+/// `/` as the separator, no `.` component, nothing absolute and no `..`.
+fn declared_path(key: &str, path: &str) -> Result<String, BuildError> {
+    let parts: Vec<&str> = path
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .collect();
+    let plain = !path.starts_with(['/', '$']) && !path.contains('\\');
+    match plain && !parts.is_empty() && !parts.contains(&"..") {
+        true => Ok(parts.join("/")),
+        false => Err(BuildError::Usage(format!(
+            "[build.encrypted_reads] {key}: `{path}` must be a file path below the workspace root, written with `/`"
+        ))),
+    }
+}
+
+/// Lowers `[build].encrypted_reads`: each key is the file that is encrypted,
+/// each value the files it reads, all root-relative.
+fn declared_reads(
+    declared: &BTreeMap<String, Vec<String>>,
+) -> Result<BTreeMap<String, Vec<String>>, BuildError> {
+    let mut lowered = BTreeMap::new();
+    for (file, reads) in declared {
+        let mut paths = reads
+            .iter()
+            .map(|path| declared_path(file, path))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort();
+        paths.dedup();
+        lowered.insert(declared_path(file, file)?, paths);
+    }
+    Ok(lowered)
 }

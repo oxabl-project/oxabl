@@ -1,15 +1,16 @@
 //! The request loop of one fake worker.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::compile::Compiler;
 use crate::faults::Faults;
 use crate::frame::{self, Line, emit};
-use crate::hashing::{self, Hashed};
+use crate::hashing::{self, Hashed, Listed};
 use crate::log;
 use crate::model::Model;
 use crate::schema;
+use crate::startup::{self, Outcome};
 
 pub struct Session {
     pub model: Model,
@@ -23,6 +24,7 @@ const ENV_FIELDS: &[&str] = &[
     "program",
     "dlc",
     "dlc_version",
+    "dlc_real",
     "proversion",
     "opsys",
     "window_system",
@@ -87,7 +89,108 @@ impl Session {
         Ok(())
     }
 
-    fn handshake(&self, out: &mut impl Write, request: &Line) -> io::Result<()> {
+    /// Runs the startup program the `HELLO` names, with the PROPATH `entries`
+    /// when there are some. `None` ends the session: the program failed or
+    /// quit. Otherwise the aliases it made.
+    fn run_startup(
+        &self,
+        out: &mut impl Write,
+        path: &str,
+        dir: &str,
+        entries: &[String],
+    ) -> io::Result<Option<Vec<(String, String)>>> {
+        log::append(self.faults.log.as_deref(), &format!("startup {path}"));
+        if !entries.is_empty() {
+            let line = format!("startup propath {}", entries.join(","));
+            log::append(self.faults.log.as_deref(), &line);
+        }
+        fn begin(out: &mut impl Write, size: usize, sha256: &str) -> io::Result<()> {
+            let size = size.to_string();
+            emit(
+                out,
+                "STARTUP",
+                &[b"begin", size.as_bytes(), sha256.as_bytes()],
+            )
+        }
+        let session_path: Vec<String> = self
+            .field("propath")
+            .split(',')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect();
+        let log = self.faults.log.as_deref();
+        let mut copied = |copy: &Path| {
+            let name = copy.file_name().map(|n| n.to_string_lossy().into_owned());
+            log::append(
+                log,
+                &format!("startup copy {dir}/{}", name.unwrap_or_default()),
+            );
+        };
+        if dir.is_empty() {
+            let codepage = self.field("cpinternal");
+            let text = b"HELLO names no private directory for the program";
+            emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), text])?;
+            return Ok(None);
+        }
+        match startup::run(path, &session_path, Path::new(dir), &mut copied) {
+            Outcome::Done {
+                size,
+                sha256,
+                aliases,
+            } => {
+                begin(out, size, &sha256)?;
+                Ok(Some(aliases))
+            }
+            Outcome::Failed { size, sha256, text } => {
+                begin(out, size, &sha256)?;
+                let codepage = self.field("cpinternal");
+                emit(out, "STARTUP", &[b"failed", codepage.as_bytes(), &text])?;
+                Ok(None)
+            }
+            Outcome::Quit { size, sha256 } => {
+                begin(out, size, &sha256)?;
+                std::process::exit(0);
+            }
+            Outcome::NotFound => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                let text = format!(
+                    "the program is not below {} and not on the PROPATH",
+                    cwd.display()
+                );
+                let codepage = self.field("cpinternal");
+                emit(
+                    out,
+                    "STARTUP",
+                    &[b"failed", codepage.as_bytes(), text.as_bytes()],
+                )?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Answers `HELLO`; `false` when the session ends with it.
+    fn handshake(&self, out: &mut impl Write, request: &Line) -> io::Result<bool> {
+        let made = match request.fields.get(2) {
+            Some(path) => match self.run_startup(
+                out,
+                &String::from_utf8_lossy(path),
+                &request
+                    .fields
+                    .get(3)
+                    .map_or_else(String::new, |dir| String::from_utf8_lossy(dir).into_owned()),
+                &request
+                    .fields
+                    .get(4..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|entry| String::from_utf8_lossy(entry).into_owned())
+                    .collect::<Vec<_>>(),
+            )? {
+                Some(aliases) => aliases,
+                None => return Ok(false),
+            },
+            None => Vec::new(),
+        };
         let token = request.fields.get(1).cloned().unwrap_or_default();
         let echoed = if self.faults.bad_token {
             b"0".repeat(32)
@@ -112,12 +215,24 @@ impl Session {
                     (index + 1).to_string().as_bytes(),
                     database.ldb.as_bytes(),
                     database.dbtype.as_bytes(),
-                    database.aliases.join(",").as_bytes(),
+                    database
+                        .aliases
+                        .iter()
+                        .chain(
+                            made.iter()
+                                .filter(|(_, ldb)| ldb.eq_ignore_ascii_case(&database.ldb))
+                                .map(|(alias, _)| alias),
+                        )
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                        .as_bytes(),
                 ],
             )?;
             count += 1;
         }
-        emit(out, "ENV-END", &[count.to_string().as_bytes()])
+        emit(out, "ENV-END", &[count.to_string().as_bytes()])?;
+        Ok(true)
     }
 
     fn text(line: &Line, index: usize) -> String {
@@ -137,6 +252,7 @@ impl Session {
             ),
             Hashed::Dir => emit(out, "HASHED", &[id, b"dir", b"-", b"-"]),
             Hashed::None => emit(out, "HASHED", &[id, b"none", b"-", b"-"]),
+            Hashed::Unreadable => emit(out, "HASHED", &[id, b"unreadable", b"-", b"-"]),
         }
     }
 
@@ -167,7 +283,9 @@ impl Session {
                         let _ = std::fs::write(marker, b"");
                         std::process::exit(1);
                     }
-                    self.handshake(out, &line)?;
+                    if !self.handshake(out, &line)? {
+                        return Ok(());
+                    }
                     handshook = true;
                 }
                 "FINGERPRINT" if handshook => {
@@ -286,6 +404,37 @@ impl Session {
                     let id = Self::text(&line, 0);
                     let path = Self::text(&line, 1);
                     Self::hashed(out, &id, hashing::hash(&path, &self.dlc()))?;
+                }
+                "HASHTREE" if handshook => {
+                    let id = Self::text(&line, 0);
+                    let limit: usize = Self::text(&line, 2).parse().unwrap_or(0);
+                    let depth: usize = Self::text(&line, 3).parse().unwrap_or(0);
+                    let id = id.as_bytes();
+                    match hashing::list_tree(&Self::text(&line, 1), limit, depth, &self.dlc()) {
+                        Listed::None => emit(out, "TREE", &[id, b"none", b"0", b"0"])?,
+                        Listed::Limit => emit(out, "TREE", &[id, b"limit", b"0", b"0"])?,
+                        Listed::Deep => emit(out, "TREE", &[id, b"deep", b"0", b"0"])?,
+                        Listed::Files { files, now } => {
+                            let count = files.len().to_string();
+                            emit(
+                                out,
+                                "TREE",
+                                &[id, b"tree", count.as_bytes(), now.to_string().as_bytes()],
+                            )?;
+                            for file in files {
+                                emit(
+                                    out,
+                                    "TREE-FILE",
+                                    &[
+                                        id,
+                                        &file.path,
+                                        file.size.to_string().as_bytes(),
+                                        file.modified.to_string().as_bytes(),
+                                    ],
+                                )?;
+                            }
+                        }
+                    }
                 }
                 "HASHSET" if handshook => {
                     let id = Self::text(&line, 0);

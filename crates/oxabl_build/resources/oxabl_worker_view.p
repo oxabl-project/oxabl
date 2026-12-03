@@ -30,6 +30,12 @@ PROCEDURE writeViewer:
         WHEN "xref" THEN cStatement = cStatement + " XREF VALUE(pcOut)".
         WHEN "xref-xml" THEN cStatement = cStatement + " XREF-XML VALUE(pcOut)".
         WHEN "preprocess" THEN cStatement = cStatement + " PREPROCESS VALUE(pcOut)".
+        /* A bare COMPILE is not a syntax check. OpenEdge aborts it with error
+           468 when the r-code of the source exists, as it does beside a source
+           that a build compiled, and it leaves the r-code untouched only when
+           no such file exists. LISTING runs the full compiler and writes no
+           r-code, so the check gets the real messages in both cases. */
+        WHEN "syntax" THEN cStatement = cStatement + " LISTING VALUE(pcOut)".
     END CASE.
     cStatement = cStatement + pcTail + " NO-ERROR.".
 
@@ -47,8 +53,9 @@ PROCEDURE writeViewer:
 END PROCEDURE.
 
 /* Compiles one unit for a view. pcKind is listing, debug-list, xref, xref-xml,
-   preprocess or syntax. The output file is <stage>/out/<kind>/<name>.out, and
-   syntax has none. plKnown is FALSE when the options id is not defined.
+   preprocess or syntax. The output file is <stage>/out/<kind>/<name>.out; the
+   caller of syntax reads none. plKnown is FALSE when the options id is not
+   defined.
    plRunFailed is TRUE when the compile procedure itself failed to run, with
    its first message in pcRunText. pcCompErr holds what the procedure collected
    from ERROR-STATUS. The messages of the compiler stay in COMPILER for the
@@ -84,10 +91,8 @@ PROCEDURE viewOne:
         CREATE ttView.
         ttView.cKey = cShape.
     END.
-    IF pcKind <> "syntax" THEN DO:
-        cOut = pcStage + "/out/" + pcKind + "/" + pcName + ".out".
-        RUN ensureDir(dirOf(cOut)).
-    END.
+    cOut = pcStage + "/out/" + pcKind + "/" + pcName + ".out".
+    RUN ensureDir(dirOf(cOut)).
 
     RUN VALUE(gcCwd + "/" + cGen)
         (INPUT pcName, INPUT cOut, OUTPUT pcCompErr) NO-ERROR.

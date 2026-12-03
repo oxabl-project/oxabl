@@ -1,0 +1,8 @@
+CLASS SetBase:
+    DEFINE PRIVATE VARIABLE Tag AS INTEGER NO-UNDO.
+
+    METHOD PUBLIC INTEGER Show():
+        Tag = 5.
+        RETURN Tag.
+    END METHOD.
+END CLASS.

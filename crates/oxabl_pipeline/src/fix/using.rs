@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use oxabl_lexer::Lexer;
-use oxabl_semantic::builtin_has_simple_name;
+use oxabl_semantic::all_builtin_classes;
 
 use crate::completion::ClassCatalog;
 use crate::completion::case::Case;
@@ -39,34 +39,40 @@ pub struct UsingEdit {
 /// The `USING` that makes the simple name `name` mean its one class in the
 /// file `text`, or `None` when it is not certain:
 ///
-/// - the listing is not whole, or no class or more than one has the name;
-/// - a built-in class has the same simple name;
+/// - the listing is not whole, or no class or more than one has the name across
+///   the workspace listing and the built-in class catalog;
 /// - a `USING` of the file already names a class of that name;
 /// - oxabl cannot tell where a `USING` is valid in the text (an include or a
 ///   directive comes before the first statement).
 pub fn using_for(text: &str, name: &str, lookup: UsingLookup<'_>) -> Option<UsingEdit> {
-    if name.contains('.') || builtin_has_simple_name(name) {
+    if name.contains('.') {
         return None;
     }
     let listed = lookup.catalog.classes(lookup.entries);
     if !listed.complete {
         return None;
     }
+    let workspace = listed
+        .lists
+        .iter()
+        .flat_map(|list| list.iter())
+        .map(|class| class.name.as_str());
+    let builtins = all_builtin_classes().iter().map(|class| class.name);
     let mut found: Option<&str> = None;
-    for class in listed.lists.iter().flat_map(|list| list.iter()) {
-        let simple = class.name.rsplit('.').next().unwrap_or(&class.name);
+    for candidate in workspace.chain(builtins) {
+        let simple = candidate.rsplit('.').next().unwrap_or(candidate);
         if !simple.eq_ignore_ascii_case(name) {
             continue;
         }
         match found {
-            // The first entry that holds a name wins, so a later entry can
-            // list the same class again.
-            Some(earlier) if earlier.eq_ignore_ascii_case(&class.name) => {}
+            // The first entry that holds a name wins, so a later entry or the
+            // built-in catalog can list the same qualified class again.
+            Some(earlier) if earlier.eq_ignore_ascii_case(candidate) => {}
             Some(_) => return None,
-            None => found = Some(&class.name),
+            None => found = Some(candidate),
         }
     }
-    let qualified = found?;
+    let qualified = found.filter(|qualified| qualified.contains('.'))?;
     let preamble = Preamble::read(text, Lexer::new(text));
     if preamble.names_class(name) {
         return None;

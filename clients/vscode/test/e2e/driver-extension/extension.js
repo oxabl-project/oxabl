@@ -16,7 +16,12 @@ async function answer(request) {
         .map(({ name, description, inputSchema, tags }) => ({ name, description, inputSchema, tags })),
     };
   }
-  const result = await vscode.lm.invokeTool(request.name, { input: request.input, toolInvocationToken: undefined });
+  // `cancelAfterMs` cancels the call after that long, as an agent that gives up on a tool does.
+  const source = new vscode.CancellationTokenSource();
+  if (request.cancelAfterMs !== undefined) {
+    setTimeout(() => source.cancel(), request.cancelAfterMs);
+  }
+  const result = await vscode.lm.invokeTool(request.name, { input: request.input, toolInvocationToken: undefined }, source.token);
   return {
     text: result.content.map((part) => (part instanceof vscode.LanguageModelTextPart ? part.value : "")).join(""),
     parts: result.content.length,

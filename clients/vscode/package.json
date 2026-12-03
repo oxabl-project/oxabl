@@ -2,7 +2,7 @@
   "name": "oxabl",
   "displayName": "oxabl — ABL tooling",
   "description": "Progress ABL for VS Code: syntax highlighting, plus format-on-save and live diagnostics from the oxabl language server, driven from oxabl.toml.",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "publisher": "oxabl-project",
   "license": "MIT",
   "repository": {
@@ -24,7 +24,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Building and compiling run the worker command from oxabl.toml, so no build and no compile view runs in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
+      "description": "Building, compiling, running and debugging OpenEdge start the worker command from oxabl.toml, so no build, no compile view, no run and no debug session happens in an untrusted workspace. Highlighting, formatting and diagnostics still work. The settings that name a program or its arguments are not read until you trust the workspace.",
       "restrictedConfigurations": [
         "oxabl.server.path",
         "oxabl.build.args"
@@ -38,6 +38,14 @@
     "onCommand:oxabl.checkForUpdates",
     "onCommand:oxabl.installCli",
     "onCommand:oxabl.installSkill",
+    "onCommand:oxabl.run",
+    "onCommand:oxabl.debug",
+    "onCommand:oxabl.runStartup",
+    "onCommand:oxabl.open.dictionary",
+    "onCommand:oxabl.open.editor",
+    "onCommand:oxabl.clearRunApprovals",
+    "onCommand:oxabl.open.proenv",
+    "onDebugResolve:oxabl",
     "onCommand:oxabl.build",
     "onCommand:oxabl.selectIncluderContext",
     "onCommand:oxabl.showExpandedUnit",
@@ -58,7 +66,17 @@
     "onLanguageModelTool:oxabl_expand",
     "onLanguageModelTool:oxabl_references",
     "onLanguageModelTool:oxabl_definition",
-    "onLanguageModelTool:oxabl_build"
+    "onLanguageModelTool:oxabl_build",
+    "onLanguageModelTool:oxabl_compile",
+    "onLanguageModelTool:oxabl_xref",
+    "onLanguageModelTool:oxabl_listing",
+    "onLanguageModelTool:oxabl_debug_listing",
+    "onView:oxabl.docs",
+    "onCommand:oxabl.docs.openAtCursor",
+    "onCommand:oxabl.docs.search",
+    "onCommand:oxabl.docs.switchVersion",
+    "onCommand:oxabl.docs.loadContents",
+    "onCommand:oxabl.docs.clearCache"
   ],
   "contributes": {
     "commands": [
@@ -77,6 +95,36 @@
       {
         "command": "oxabl.installSkill",
         "title": "oxabl: Install agent skill"
+      },
+      {
+        "command": "oxabl.run",
+        "title": "oxabl: Run Program",
+        "icon": "$(play)"
+      },
+      {
+        "command": "oxabl.debug",
+        "title": "oxabl: Debug Program",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "oxabl.runStartup",
+        "title": "oxabl: Run Startup Procedure"
+      },
+      {
+        "command": "oxabl.open.dictionary",
+        "title": "oxabl: Open Data Dictionary"
+      },
+      {
+        "command": "oxabl.open.editor",
+        "title": "oxabl: Open Procedure Editor"
+      },
+      {
+        "command": "oxabl.clearRunApprovals",
+        "title": "oxabl: Forget Approved Run Commands"
+      },
+      {
+        "command": "oxabl.open.proenv",
+        "title": "oxabl: Open ProEnv"
       },
       {
         "command": "oxabl.build",
@@ -165,6 +213,38 @@
         "title": "Show Table Details",
         "category": "oxabl",
         "icon": "$(preview)"
+      },
+      {
+        "command": "oxabl.docs.openAtCursor",
+        "title": "oxabl: Open Documentation at Cursor"
+      },
+      {
+        "command": "oxabl.docs.search",
+        "title": "oxabl: Search the Documentation",
+        "shortTitle": "Search",
+        "icon": "$(search)"
+      },
+      {
+        "command": "oxabl.docs.switchVersion",
+        "title": "oxabl: Switch Documentation Version",
+        "shortTitle": "Version",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "oxabl.docs.loadContents",
+        "title": "oxabl: Load Documentation Contents",
+        "shortTitle": "Load Contents",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "oxabl.docs.clearCache",
+        "title": "oxabl: Clear the Documentation Cache",
+        "shortTitle": "Clear Cache",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "oxabl.docs.openPage",
+        "title": "oxabl: Open Documentation Page"
       }
     ],
     "languages": [
@@ -319,6 +399,40 @@
           "type": "boolean",
           "default": true,
           "description": "Dim the `&IF`, `&ELSEIF` and `&ELSE` branches that the preprocessor does not compile with the current configuration, or in the selected include context. A branch whose condition oxabl cannot decide is never dimmed. Applied automatically when changed."
+        },
+        "oxabl.docs.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the ABL Documentation view in the Explorer. The commands of the documentation view work with the setting off; it only hides the tree."
+        },
+        "oxabl.docs.version": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "12.2",
+            "12.8",
+            "13"
+          ],
+          "enumDescriptions": [
+            "Follow `proversion` of `[workspace.preprocessor]` in `oxabl.toml`: the bundle of that OpenEdge version, or the nearest one.",
+            "OpenEdge 12.2",
+            "OpenEdge 12.8",
+            "OpenEdge 13 (the latest bundle)"
+          ],
+          "default": "auto",
+          "description": "The OpenEdge version of the documentation that the documentation view opens. The command `oxabl: Switch Documentation Version` changes it for the window."
+        },
+        "oxabl.docs.cacheDays": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "maximum": 365,
+          "description": "How many days a page or a table of contents of the documentation stays in the local cache before the view asks the Progress documentation site again. A page that cannot be refreshed is shown from the cache with a note."
+        },
+        "oxabl.docs.hover": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show one line of description in the hover of a built-in, from a page of the documentation view that is already saved on this machine. Hover never fetches a page."
         }
       }
     },
@@ -372,6 +486,14 @@
           "icon": "$(database)",
           "contextualTitle": "oxabl",
           "when": "oxabl.schema.available"
+        },
+        {
+          "id": "oxabl.docs",
+          "name": "ABL Documentation",
+          "icon": "$(book)",
+          "contextualTitle": "oxabl",
+          "when": "oxabl.docs.enabled",
+          "visibility": "collapsed"
         }
       ]
     },
@@ -381,6 +503,11 @@
           "command": "oxabl.goToSuperMethod",
           "when": "editorLangId == abl",
           "group": "navigation@10"
+        },
+        {
+          "command": "oxabl.docs.openAtCursor",
+          "when": "editorLangId == abl",
+          "group": "navigation@11"
         }
       ],
       "view/title": [
@@ -398,6 +525,26 @@
           "command": "oxabl.schema.refresh",
           "when": "view == oxabl.schema",
           "group": "navigation@3"
+        },
+        {
+          "command": "oxabl.docs.search",
+          "when": "view == oxabl.docs",
+          "group": "navigation@1"
+        },
+        {
+          "command": "oxabl.docs.switchVersion",
+          "when": "view == oxabl.docs",
+          "group": "navigation@2"
+        },
+        {
+          "command": "oxabl.docs.loadContents",
+          "when": "view == oxabl.docs",
+          "group": "navigation@3"
+        },
+        {
+          "command": "oxabl.docs.clearCache",
+          "when": "view == oxabl.docs",
+          "group": "overflow@1"
         }
       ],
       "view/item/context": [
@@ -447,6 +594,22 @@
         {
           "command": "oxabl.schema.clearFilter",
           "when": "oxabl.schema.filtered"
+        },
+        {
+          "command": "oxabl.docs.openPage",
+          "when": "false"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "oxabl.run",
+          "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
+          "group": "navigation@1"
+        },
+        {
+          "command": "oxabl.debug",
+          "when": "isWorkspaceTrusted && resourceExtname =~ /^\\.(p|w)$/i",
+          "group": "navigation@2"
         }
       ]
     },
@@ -689,11 +852,11 @@
         }
       },
       {
-        "name": "oxabl_build",
-        "toolReferenceName": "oxablBuild",
+        "name": "oxabl_compile",
+        "toolReferenceName": "oxablCompile",
         "displayName": "Compile ABL File",
         "userDescription": "Compile one ABL file with OpenEdge and return the compiler messages.",
-        "modelDescription": "Compile one ABL file with the OpenEdge compiler and return its messages, for the code that oxabl cannot judge by itself. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, and writes no r-code. When no worker command is configured the answer says so: use oxabl_check then.",
+        "modelDescription": "Compile one ABL file with the OpenEdge compiler and return its messages, for the code that oxabl cannot judge by itself. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, and writes no r-code (use oxabl_build to build). When no worker command is configured the answer says so: use oxabl_check then.",
         "canBeReferencedInPrompt": true,
         "icon": "$(symbol-misc)",
         "tags": [
@@ -720,6 +883,539 @@
           ],
           "additionalProperties": false
         }
+      },
+      {
+        "name": "oxabl_build",
+        "toolReferenceName": "oxablBuild",
+        "displayName": "Build ABL Project",
+        "userDescription": "Build the ABL project with OpenEdge and write r-code, as the oxabl build does.",
+        "modelDescription": "Build the ABL project with `oxabl build`, the build of the editor: compile the units that changed and the units that depend on them, and write r-code to the project's output (`[build]` in oxabl.toml). It runs the worker command of `[build.workers]` (an OpenEdge AVM, which can take a license seat), can take minutes, and asks the person first. `files` names files to treat as changed; the units that reach them compile too. The answer counts the units compiled, fetched from a cache, up to date and failed, and lists the compiler messages of each failed unit. A second call with nothing changed compiles nothing. Only one build of a project runs at a time: a call waits for the build of the editor. When no worker command is configured the answer says so: use oxabl_check then.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "maxItems": 200,
+              "description": "Files to treat as changed, absolute or relative to the workspace folder. Default: only what changed on disk."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_xref",
+        "toolReferenceName": "oxablXref",
+        "displayName": "Show ABL XREF",
+        "userDescription": "The XREF of one ABL file from the OpenEdge compiler.",
+        "modelDescription": "The cross-reference (XREF, text) of one ABL file from the OpenEdge compiler: each name the program uses, with its line and what it is. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_listing",
+        "toolReferenceName": "oxablListing",
+        "displayName": "Show ABL Listing",
+        "userDescription": "The compiler listing of one ABL file from OpenEdge.",
+        "modelDescription": "The compiler listing (LISTING) of one ABL file from the OpenEdge compiler: the source with its line numbers and the block table. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_debug_listing",
+        "toolReferenceName": "oxablDebugListing",
+        "displayName": "Show ABL Debug Listing",
+        "userDescription": "The debug listing of one ABL file from OpenEdge.",
+        "modelDescription": "The debug listing (DEBUG-LIST) of one ABL file from the OpenEdge compiler: the source with the includes expanded and each line numbered, the numbers a stack trace names. It runs the worker command of `[build.workers]` in oxabl.toml, takes seconds, writes no r-code and asks the person first. When no worker command is configured the answer says so.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "description": "File path, absolute or relative to the workspace folder."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "viewsWelcome": [
+      {
+        "view": "oxabl.docs",
+        "contents": "The documentation is read from the Progress documentation site when you open a page, and saved on this machine.\n[Load the table of contents](command:oxabl.docs.loadContents)\n[Search the documentation](command:oxabl.docs.search)",
+        "when": "!oxabl.docs.tocLoaded"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "oxabl.docs.openAtCursor",
+        "key": "shift+f1",
+        "when": "editorTextFocus && editorLangId == abl"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "oxabl",
+        "label": "oxabl (OpenEdge ABL)",
+        "languages": [
+          "abl"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
+                "default": "${file}"
+              },
+              "class": {
+                "type": "string",
+                "description": "The type name of a class to start with NEW, for example `app.Main`. Exactly one of `program` and `class`."
+              },
+              "command": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The AVM command, as a list. When it is missing, the command comes from [build.workers] and [run] of oxabl.toml. {wrapper} is the wrapper program, {root} the work directory and {propath} the PROPATH, as the AVM sees them. The debugger adds `-debugReady <port> -param <program>` at the end."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The directory of the AVM process on this machine. Default: the project root.",
+                "default": "${workspaceFolder}"
+              },
+              "root": {
+                "type": "string",
+                "description": "The work directory as the AVM sees it, for {root} in `command`. Default: `cwd`."
+              },
+              "propath": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The PROPATH entries as the AVM sees them. Default: the runtime PROPATH of oxabl.toml. Behind `docker exec`, give the command `-e PROPATH={propath}` (the derived command has it)."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "More variables for the AVM process, on top of those of oxabl.toml."
+              },
+              "wrapperPath": {
+                "type": "string",
+                "description": "Where the debugger writes its wrapper program on this machine. Default: a new private directory of the temporary directory."
+              },
+              "wrapperAvmPath": {
+                "type": "string",
+                "description": "The path of the wrapper as the AVM sees it. Default: `wrapperPath`."
+              },
+              "host": {
+                "type": "string",
+                "description": "The host of the debug port, as this machine reaches it. Default: this machine."
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "The debug port. Default: a free port of this machine. For an AVM in a container, give the port that the container publishes."
+              },
+              "encoding": {
+                "type": "string",
+                "enum": [
+                  "utf-8",
+                  "latin1"
+                ],
+                "default": "utf-8",
+                "description": "The code page of the AVM's stream (`-cpinternal`)."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop before the first statement."
+              },
+              "startTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 60,
+                "description": "How long to wait for the first stop."
+              },
+              "pasoe": {
+                "type": "object",
+                "required": [
+                  "instance",
+                  "application"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "instance": {
+                    "type": "string",
+                    "description": "The directory of the PASOE instance on this machine. The debugger reads `conf/openedge.properties` in it. It only reads: it never starts, stops or changes the instance."
+                  },
+                  "application": {
+                    "type": "string",
+                    "description": "The ABL application of the instance, a name of `applications` in the `[AppServer]` section."
+                  },
+                  "avmInstance": {
+                    "type": "string",
+                    "description": "The instance directory as the AVM sees it, for `${CATALINA_BASE}` and `${catalina.base}`. Default: `instance`."
+                  },
+                  "variables": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Values for the `${NAME}` references of the file that the debugger cannot know (it reads no environment). A reference with no value stops the launch."
+                  },
+                  "expectSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$",
+                    "description": "The SHA-256 of `openedge.properties` that was approved. The extension sets it after its question; the launch fails when the file has another hash."
+                  },
+                  "expectParameterFiles": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "description": "The `-pf` files of the agent that were approved: the path of each with its SHA-256, or `null` for a file that was not read. The extension sets it after its question; the launch fails when the agent names other files, or a file has another hash or another state (read or not read)."
+                  }
+                },
+                "description": "Run with the PROPATH, the startup parameters (`agentStartupParam`, with its `-pf` files and `-db` connections) and the database connections of the agent of an ABL application of a PASOE instance, read from `openedge.properties`. The entries of `propath` go in front of the agent's PROPATH. The `-pf` and `-db` words and a `PROSTARTUP` of a command that comes from `oxabl.toml` are left out, because the agent connects the databases. In a `command` of this file they stay: the AVM keeps the first connection of a database and only warns about the second, so the command's connection wins. It does not attach to the agent."
+              },
+              "terminateCommand": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The command that kills the AVM by its process id ({pid}) when the debug protocol cannot stop it. Default: `docker exec [-u <user>] <container> kill -KILL {pid}` for a `docker exec` command; none for any other."
+              },
+              "pathMappings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "localRoot",
+                    "remoteRoot"
+                  ],
+                  "properties": {
+                    "localRoot": {
+                      "type": "string",
+                      "description": "A directory on this machine."
+                    },
+                    "remoteRoot": {
+                      "type": "string",
+                      "description": "The same directory as the AVM names it."
+                    }
+                  }
+                },
+                "description": "The path map for an AVM in a container, on another machine or on Windows: each pair is a directory of this machine and the same directory as the AVM names it. It maps breakpoints, stack frames, `source` requests, the output and `program`. With no map, the editor names the files as the AVM sees them. `cwd` and `root` make no pair."
+              },
+              "localRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `remoteRoot`: a directory of this machine. Set both or neither."
+              },
+              "remoteRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `localRoot`: the same directory as the AVM names it. Set both or neither."
+              }
+            }
+          },
+          "attach": {
+            "required": [
+              "port"
+            ],
+            "properties": {
+              "host": {
+                "type": "string",
+                "description": "The host of the debug port, as this machine reaches it. Default: this machine.",
+                "default": "127.0.0.1"
+              },
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "The port that `-debugReady` gave the AVM. The AVM must stop when a client connects (it runs a wrapper that has read its key)."
+              },
+              "encoding": {
+                "type": "string",
+                "enum": [
+                  "utf-8",
+                  "latin1"
+                ],
+                "default": "utf-8",
+                "description": "The code page of the AVM's stream (`-cpinternal`)."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false,
+                "description": "Stop before the first statement."
+              },
+              "startTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 60,
+                "description": "How long to wait for the first stop."
+              },
+              "root": {
+                "type": "string",
+                "description": "The work directory of the AVM, as the AVM names it. A relative path of a stack frame (`./a.p`, which a relative PROPATH entry gives) is resolved in it."
+              },
+              "propath": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The PROPATH of the AVM, as it names the entries. It lets the debugger find the source of r-code."
+              },
+              "pathMappings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "localRoot",
+                    "remoteRoot"
+                  ],
+                  "properties": {
+                    "localRoot": {
+                      "type": "string",
+                      "description": "A directory on this machine."
+                    },
+                    "remoteRoot": {
+                      "type": "string",
+                      "description": "The same directory as the AVM names it."
+                    }
+                  }
+                },
+                "description": "The path map for an AVM in a container, on another machine or on Windows: each pair is a directory of this machine and the same directory as the AVM names it. It maps breakpoints, stack frames, `source` requests, and the output. With no map, the editor names the files as the AVM sees them. `cwd` and `root` make no pair."
+              },
+              "localRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `remoteRoot`: a directory of this machine. Set both or neither."
+              },
+              "remoteRoot": {
+                "type": "string",
+                "description": "One pair of the path map, with `localRoot`: the same directory as the AVM names it. Set both or neither."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "oxabl",
+            "request": "launch",
+            "name": "Debug the current program",
+            "program": "${file}"
+          },
+          {
+            "type": "oxabl",
+            "request": "attach",
+            "name": "Attach to an AVM with -debugReady",
+            "host": "127.0.0.1",
+            "port": 9999
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "oxabl: Launch a program",
+            "description": "Debug a procedure with the command of oxabl.toml.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:the current program}",
+              "program": "${2:\\${file}}",
+              "stopOnEntry": false
+            }
+          },
+          {
+            "label": "oxabl: Launch a class",
+            "description": "Debug a class that the AVM starts with NEW. The command comes from oxabl.toml.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a class}",
+              "class": "${2:app.Main}"
+            }
+          },
+          {
+            "label": "oxabl: Launch with a command",
+            "description": "Debug a procedure with a command of your own.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program}",
+              "command": [
+                "${2:_progres}",
+                "-b",
+                "-pf",
+                "${3:connect.pf}",
+                "-p",
+                "{wrapper}"
+              ],
+              "program": "${4:\\${file}}",
+              "cwd": "\\${workspaceFolder}",
+              "propath": [
+                "\\${workspaceFolder}"
+              ]
+            }
+          },
+          {
+            "label": "oxabl: Launch with the agent of a PASOE instance",
+            "description": "Debug a procedure in a classic AVM with the PROPATH and database connections of a PASOE agent.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program} with the ${2:erp} agent",
+              "program": "${3:\\${file}}",
+              "pasoe": {
+                "instance": "${4:/path/to/instance}",
+                "application": "${2:erp}"
+              }
+            }
+          },
+          {
+            "label": "oxabl: Launch in a container",
+            "description": "Debug a procedure in an AVM that `docker exec` starts.",
+            "body": {
+              "type": "oxabl",
+              "request": "launch",
+              "name": "Debug ${1:a program} in ${2:container}",
+              "command": [
+                "docker",
+                "exec",
+                "-i",
+                "-e",
+                "PROPATH={propath}",
+                "-w",
+                "{root}",
+                "${2:container}",
+                "_progres",
+                "-b",
+                "-p",
+                "{wrapper}"
+              ],
+              "program": "${3:\\${file}}",
+              "cwd": "\\${workspaceFolder}",
+              "root": "${4:/work}",
+              "pathMappings": [
+                {
+                  "localRoot": "\\${workspaceFolder}",
+                  "remoteRoot": "${4:/work}"
+                }
+              ],
+              "propath": [
+                "${4:/work}"
+              ],
+              "terminateCommand": [
+                "docker",
+                "exec",
+                "${2:container}",
+                "kill",
+                "-KILL",
+                "{pid}"
+              ]
+            }
+          },
+          {
+            "label": "oxabl: Attach to an AVM",
+            "description": "Attach to an AVM that runs with -debugReady.",
+            "body": {
+              "type": "oxabl",
+              "request": "attach",
+              "name": "Attach to ${1:an AVM}",
+              "host": "${2:127.0.0.1}",
+              "port": 9999
+            }
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "abl"
       }
     ]
   },

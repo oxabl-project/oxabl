@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.11.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.10.0...oxabl_build-v0.11.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639))
+
+### Features
+
+* **build:** compile views (listing, debug list, XREF, preprocess) and check syntax ([#691](https://github.com/oxabl-project/oxabl/issues/691)) ([da52980](https://github.com/oxabl-project/oxabl/commit/da5298038b0788db7254a09787351b624426d065))
+* **build:** key encrypted units by the files they could read ([#719](https://github.com/oxabl-project/oxabl/issues/719)) ([4a02a38](https://github.com/oxabl-project/oxabl/commit/4a02a38e42a0dfc023b01ea328ab06959f617b39))
+* **build:** run an optional startup program in each build worker ([#730](https://github.com/oxabl-project/oxabl/issues/730)) ([8954534](https://github.com/oxabl-project/oxabl/commit/895453431630d89c450bd842e167dcf4e3cc7b43))
+* **release:** a Windows x86_64 binary and a PowerShell installer ([#689](https://github.com/oxabl-project/oxabl/issues/689)) ([b52fbc6](https://github.com/oxabl-project/oxabl/commit/b52fbc69778f66cf7ac841c1e39563f47f7bb3b8))
+* **tools:** let agents build and read compile views ([#720](https://github.com/oxabl-project/oxabl/issues/720)) ([7264dab](https://github.com/oxabl-project/oxabl/commit/7264daba07b20037a50b65ca3d58d87a43f57e13))
+* **vscode:** run a program and open the OpenEdge tools ([#726](https://github.com/oxabl-project/oxabl/issues/726)) ([d3bb0f2](https://github.com/oxabl-project/oxabl/commit/d3bb0f23fbc684ba469b2ff17a4198266d83bbdc))
+
+
+### Bug Fixes
+
+* **build:** plan a unit that no build compiled as new in every plan ([#732](https://github.com/oxabl-project/oxabl/issues/732)) ([1208f7b](https://github.com/oxabl-project/oxabl/commit/1208f7bb7db1a946a754edf43e07fdab93f5f83c))
+* v0.16.0 follow-ups, and rename skips files that oxabl cannot read ([#838](https://github.com/oxabl-project/oxabl/issues/838)) ([2be3cc5](https://github.com/oxabl-project/oxabl/commit/2be3cc588f86da7a40de8febc14c11f5f0ebce52))
+
+
+### Performance Improvements
+
+* **lexer:** make Token a 12-byte Copy span and lex from bytes ([#639](https://github.com/oxabl-project/oxabl/issues/639)) ([f4e468c](https://github.com/oxabl-project/oxabl/commit/f4e468ca780c3c4cde278ad19ef34ee7af19855d)), closes [#503](https://github.com/oxabl-project/oxabl/issues/503)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_effects bumped from 0.4.0 to 0.5.0
+    * oxabl_index bumped from 8.0.0 to 9.0.0
+    * oxabl_pipeline bumped from 6.0.0 to 7.0.0
+    * oxabl_semantic bumped from 8.0.0 to 9.0.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+
 ## [0.10.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.9.2...oxabl_build-v0.10.0) (2026-11-27)
 
 

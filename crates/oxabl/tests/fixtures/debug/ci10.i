@@ -1,0 +1,10 @@
+iSeen = 1.
+iSeen = 2.
+iSeen = 3.
+iSeen = 4.
+/* five */
+/* six */
+iSeen = 7.
+iSeen = 8.
+iSeen = 9.
+iSeen = 10.

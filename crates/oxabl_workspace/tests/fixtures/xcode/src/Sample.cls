@@ -1,0 +1,5 @@
+CLASS Sample:
+  METHOD PUBLIC CHARACTER Name():
+    RETURN "sample".
+  END METHOD.
+END CLASS.

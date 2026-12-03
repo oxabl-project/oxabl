@@ -7,6 +7,9 @@
 import * as cp from "node:child_process";
 import * as path from "node:path";
 
+import { parsePasoeAgent, readPasoeArgs, type PasoeAgent, type PasoeConfig } from "./debugModel";
+import { launchError, parseLaunch, type Launch } from "./runModel";
+
 export interface CliOutput {
   stdout: string;
   stderr: string;
@@ -45,6 +48,35 @@ export async function supportsYield(binary: string): Promise<boolean> {
     return (await runCli(binary, ["build", "--help"], 15_000)).stdout.includes("--yield");
   } catch {
     return false;
+  }
+}
+
+/** Whether `binary` has `oxabl debug-adapter` (a binary from before the debugger has not). */
+export async function supportsDebugAdapter(binary: string): Promise<boolean> {
+  try {
+    await runCli(binary, ["debug-adapter", "--help"], 15_000);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `binary` can read the agent of a PASOE instance (`oxabl debug-adapter --read-pasoe`). */
+export async function supportsReadPasoe(binary: string): Promise<boolean> {
+  try {
+    return (await runCli(binary, ["debug-adapter", "--help"], 15_000)).stdout.includes("--read-pasoe");
+  } catch {
+    return false;
+  }
+}
+
+/** The agent of a PASOE instance as the binary reads it, or why it cannot. The instance is only read. */
+export async function readPasoe(binary: string, pasoe: PasoeConfig): Promise<{ agent?: PasoeAgent; error?: string }> {
+  try {
+    const agent = parsePasoeAgent((await runCli(binary, readPasoeArgs(pasoe), 15_000)).stdout);
+    return agent ? { agent } : { error: "oxabl gave an answer about the PASOE instance that the extension does not know. Update the extension." };
+  } catch (err) {
+    return { error: (err instanceof Error ? err.message : String(err)).replace(/^oxabl debug-adapter: /, "") };
   }
 }
 
@@ -87,11 +119,30 @@ export function parseUpdateCheck(stdout: string): CliUpdateCheck | undefined {
 export interface RootConfig {
   /** Absolute directories whose changes never trigger a build. */
   ignore: string[];
+  /** The worker command of the root (`[build.workers].command`), with its placeholders. */
+  command: string[];
+  /** The extra environment of the worker command (`[build.workers].env`). */
+  env: Record<string, string>;
+  /** Where the r-code goes: a directory (as written, relative to the root), or `undefined` for beside the sources. */
+  output: string | undefined;
 }
 
 function textValue(settings: Record<string, { value?: unknown } | undefined>, key: string): string | undefined {
   const value = settings[key]?.value;
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+const ENV_PREFIX = "build.workers.env.";
+
+/** The `[build.workers].env` entries of a `--print-config` document, which lists each one as `build.workers.env.<NAME>`. */
+function workerEnv(settings: Record<string, { value?: unknown } | undefined>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, setting] of Object.entries(settings)) {
+    if (key.startsWith(ENV_PREFIX) && typeof setting?.value === "string") {
+      env[key.slice(ENV_PREFIX.length)] = setting.value;
+    }
+  }
+  return env;
 }
 
 /**
@@ -123,7 +174,22 @@ export function parsePrintConfig(stdout: string, root: string): RootConfig | und
     textValue(settings, "build.outputs.debug_list"),
     textValue(settings, "build.outputs.listing"),
   ];
-  return { ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])) };
+  return {
+    ignore: dirs.flatMap((d) => (d ? [path.resolve(root, d)] : [])),
+    command: command.filter((part): part is string => typeof part === "string"),
+    env: workerEnv(settings),
+    output,
+  };
+}
+
+/** What `oxabl run --print-command --json` gave: the command of a session, or why there is none. */
+export async function readLaunch(binary: string, args: string[]): Promise<{ launch?: Launch; error?: string }> {
+  try {
+    const launch = parseLaunch((await runCli(binary, args, 30_000)).stdout);
+    return launch ? { launch } : { error: "oxabl run gave an answer that the extension does not know. Update the extension." };
+  } catch (err) {
+    return { error: launchError(err instanceof Error ? err.message : String(err)) };
+  }
 }
 
 /**

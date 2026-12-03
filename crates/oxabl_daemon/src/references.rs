@@ -22,8 +22,9 @@ use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
 use oxabl_pipeline::{
-    CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, ReferenceMemo, Referent,
-    Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
+    RenameSubject, ReverseGraph, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    includers_of,
 };
 
 use crate::SessionHost;
@@ -51,6 +52,15 @@ pub enum ReferenceQuery {
     Program,
     /// The call hierarchy items at byte `offset` of `file`.
     Prepare { file: PathBuf, offset: u32 },
+    /// What a rename of the name at byte `offset` of `file` to `new_name` edits:
+    /// the references, with the declarations, and the reasons the rename is
+    /// not safe (`docs/design/rename.md`). With no new name, the name is
+    /// checked as it is: the question of `prepareRename`.
+    Rename {
+        file: PathBuf,
+        offset: u32,
+        new_name: Option<String>,
+    },
     /// The callers of an item.
     Incoming(CallItem),
     /// The callees of an item.
@@ -84,6 +94,29 @@ pub struct ReferenceAnswer {
     /// The workspace pass the search read, for [`Pass::is_current`]. `None`
     /// when the answer read no pass.
     pub pass: Option<Pass>,
+    /// For a rename: why the name at the cursor cannot be renamed, from its
+    /// kind alone.
+    pub refusal: Option<String>,
+    /// For a rename: what can reach the referent and that no search follows.
+    pub hidden: Vec<String>,
+    /// The name of the referent, as declared.
+    pub name: String,
+    /// For a rename: the kind of the declaration, and each declaration of the
+    /// referent at its name.
+    pub rename_kind: Option<oxabl_pipeline::OutlineKind>,
+    pub declarations: Vec<Target>,
+    /// For a rename: places that spell the name and that a unit binds to
+    /// another declaration.
+    pub elsewhere: Vec<oxabl_pipeline::OtherBinding>,
+    /// For a rename: the places that each unit binds to the referent.
+    pub bound_here: Vec<oxabl_pipeline::OtherBinding>,
+    /// Workspace files that can hide a dependency edge of this search, in full,
+    /// formatted as `<path>: <reason>` for logging.
+    pub blocking_files: Vec<String>,
+    /// Workspace files that oxabl knows it cannot read and that can hide a
+    /// dependency edge of this search, in full, formatted as `<path>:
+    /// <reason>`. A rename skips them and names them.
+    pub skipped_files: Vec<String>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -130,6 +163,8 @@ pub enum ReferenceError {
     Failed(String),
     /// The client cancelled the request.
     Cancelled,
+    /// A rename that is not safe, and why: it makes no edit.
+    Refused(String),
 }
 
 /// What the unit that asked gives.
@@ -137,7 +172,35 @@ enum Local {
     /// The whole answer.
     Done(ReferenceAnswer),
     /// The referent, and what this unit holds of it, with the texts it read.
-    Search(Referent, Part, HashMap<PathBuf, Arc<str>>),
+    Search(Referent, Part, HashMap<PathBuf, Arc<str>>, Option<Rename>),
+}
+
+/// The new name of a rename, with what a unit needs to check it.
+#[derive(Clone)]
+struct Rename {
+    subject: RenameSubject,
+    new_name: String,
+}
+
+impl Rename {
+    /// Why the new name is unsafe for the workspace as a whole: a routine that
+    /// takes the name of a string that a callback, an event or a computed
+    /// `RUN` can read as a routine name.
+    fn workspace_reasons(&self, dynamic: &oxabl_index::calls::DynamicCalls) -> Vec<String> {
+        let routine = matches!(
+            self.subject.kind,
+            oxabl_pipeline::OutlineKind::Procedure | oxabl_pipeline::OutlineKind::Function
+        );
+        let new = &self.new_name;
+        let same = new.eq_ignore_ascii_case(&self.subject.referent.name);
+        if routine && !same && dynamic.string_names(new) {
+            return vec![format!(
+                "a string of the workspace is the name `{new}`: a callback, an event or a \
+                 `RUN VALUE` that names it would run the renamed routine"
+            )];
+        }
+        Vec::new()
+    }
 }
 
 /// Answer `query` for the unit `root` of the workspace at `session_root`.
@@ -207,25 +270,34 @@ pub fn answer_batch(
     for (at, local) in locals.into_iter().enumerate() {
         match local {
             Local::Done(answer) => answers[at] = Some(Ok(answer)),
-            Local::Search(referent, part, texts) => searches.push(Pending {
-                at,
-                incoming: matches!(part, Part::Incoming(..)),
-                include_declaration: matches!(
-                    queries[at],
-                    ReferenceQuery::References {
-                        include_declaration: true,
-                        ..
-                    }
-                ),
-                gaps: referent.gaps.clone(),
-                referent,
-                local: Some(part),
-                texts,
-                units: Vec::new(),
-                volatile: false,
-                pass: None,
-                count_reasons: Vec::new(),
-            }),
+            Local::Search(mut referent, part, texts, rename) => {
+                if rename.is_some() {
+                    reach_includers(&mut referent, &part);
+                }
+                searches.push(Pending {
+                    at,
+                    incoming: matches!(part, Part::Incoming(..)),
+                    include_declaration: matches!(
+                        queries[at],
+                        ReferenceQuery::References {
+                            include_declaration: true,
+                            ..
+                        } | ReferenceQuery::Rename { .. }
+                    ),
+                    rename,
+                    hidden: Vec::new(),
+                    gaps: referent.gaps.clone(),
+                    referent,
+                    local: Some(part),
+                    texts,
+                    units: Vec::new(),
+                    volatile: false,
+                    pass: None,
+                    count_reasons: Vec::new(),
+                    blocking_files: Vec::new(),
+                    skipped_files: Vec::new(),
+                });
+            }
         }
     }
     if searches.is_empty() {
@@ -238,6 +310,7 @@ pub fn answer_batch(
         };
     }
     let cancelled = || every(ReferenceError::Cancelled);
+    let mut pass_graph: Option<Arc<ReverseGraph>> = None;
     if searches.iter().any(|search| !search.referent.is_local()) {
         if stop() {
             return cancelled();
@@ -256,12 +329,26 @@ pub fn answer_batch(
                 Ok(Ok(graph)) => {
                     search.volatile = !graph.gaps.is_empty();
                     search.pass = Some(Pass(Arc::downgrade(&graph.graph)));
+                    pass_graph = Some(Arc::clone(&graph.graph));
                     search
                         .gaps
                         .extend(graph.gaps.iter().cloned().map(Gap::of_referent));
-                    let found = search.referent.search(&graph.graph, root, MAX_UNITS);
+                    let found = search.referent.search_in(
+                        &graph.graph,
+                        root,
+                        Some(session_root),
+                        MAX_UNITS,
+                    );
                     search.gaps.extend(found.gaps);
                     search.count_reasons = found.counts;
+                    search.hidden = found.hidden;
+                    search.blocking_files = found.blocking_files;
+                    search.skipped_files = found.skipped;
+                    if let Some(rename) = &search.rename {
+                        search
+                            .hidden
+                            .extend(rename.workspace_reasons(graph.graph.dynamic_calls()));
+                    }
                     search.units = found.units;
                 }
                 Ok(Err(reason)) => {
@@ -302,10 +389,16 @@ pub fn answer_batch(
         unit_of.push(mine);
     }
     drop(at_unit);
-    let referents: Arc<Vec<(Referent, bool)>> = Arc::new(
+    let referents: Arc<Vec<(Referent, bool, Option<Rename>)>> = Arc::new(
         searches
             .iter()
-            .map(|search| (search.referent.clone(), search.incoming))
+            .map(|search| {
+                (
+                    search.referent.clone(),
+                    search.incoming,
+                    search.rename.clone(),
+                )
+            })
             .collect(),
     );
     let units = Arc::new(units);
@@ -314,7 +407,7 @@ pub fn answer_batch(
         wanted[at]
             .iter()
             .map(|&s| {
-                let (referent, incoming) = &referents[s];
+                let (referent, incoming, rename) = &referents[s];
                 // A panic costs this referent in this unit, not the others.
                 let part = oxabl_common::catch_panic(|| {
                     if oxabl_common::INJECTION_ENABLED {
@@ -327,7 +420,13 @@ pub fn answer_batch(
                             &unit.source,
                         );
                     }
-                    unit_part(unit, referent, *incoming, &mut read, &mut memo)
+                    unit_part(
+                        unit,
+                        (referent, rename.as_ref()),
+                        *incoming,
+                        &mut read,
+                        &mut memo,
+                    )
                 })
                 .map_err(|panic| {
                     // What the panic left behind is not trusted.
@@ -373,6 +472,16 @@ pub fn answer_batch(
             }
         }
         let at = search.at;
+        let mut search = search;
+        if let (Some(rename), Some(graph)) = (&search.rename, &pass_graph) {
+            let analysed: Vec<&Path> = std::iter::once(root)
+                .chain(search.units.iter().map(PathBuf::as_path))
+                .collect();
+            let local = search.local.iter();
+            let parts: Vec<&Part> = local.chain(remote.iter().map(|(part, _)| part)).collect();
+            let reasons = unreached_includers(graph, &analysed, &parts, &rename.subject);
+            search.hidden.extend(reasons);
+        }
         answers[at] = Some(Ok(search.finish(remote, failed)));
     }
     BatchAnswer {
@@ -384,6 +493,67 @@ pub fn answer_batch(
     }
 }
 
+/// A rename edits a place in an include for each unit that expands it, so
+/// each unit that includes a file that holds a place of the referent can
+/// bind that place to another declaration. Make those units part of the
+/// search.
+fn reach_includers(referent: &mut Referent, part: &Part) {
+    let Part::References(found) = part else {
+        return;
+    };
+    for occurrence in &found.occurrences {
+        let path = &occurrence.place.path;
+        let reach = Reach::Included {
+            include: path.clone(),
+            kind: oxabl_pipeline::OutlineKind::Variable,
+        };
+        if oxabl_workspace::is_include_fragment(path) && !referent.reach.contains(&reach) {
+            referent.reach.push(reach);
+        }
+    }
+}
+
+/// A place of the name in an include that a unit includes and that no search
+/// of the rename analysed: that unit can bind the place to another
+/// declaration, and the edit would break it. `parts` are the units the search
+/// analysed.
+fn unreached_includers(
+    graph: &ReverseGraph,
+    analysed: &[&Path],
+    parts: &[&Part],
+    subject: &RenameSubject,
+) -> Vec<String> {
+    let mut includes: Vec<&Path> = Vec::new();
+    for part in parts {
+        if let Part::References(found) = part {
+            for occurrence in &found.occurrences {
+                let path = occurrence.place.path.as_path();
+                if oxabl_workspace::is_include_fragment(path) && !includes.contains(&path) {
+                    includes.push(path);
+                }
+            }
+        }
+    }
+    let mut reasons = Vec::new();
+    for include in includes {
+        let missed: Vec<PathBuf> = includers_of(graph, include)
+            .into_iter()
+            .filter(|includer| !analysed.contains(&includer.as_path()))
+            .collect();
+        if let Some(first) = missed.first() {
+            reasons.push(format!(
+                "`{}` is written in the include {}, which {} unit(s) also include and no search \
+                 of this rename read, such as {}: one of them can bind it to another declaration",
+                subject.referent.name,
+                include.file_name().unwrap_or_default().to_string_lossy(),
+                missed.len(),
+                first.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    reasons
+}
+
 /// A query whose referent other files can name, while its search runs.
 struct Pending {
     /// The index of the query.
@@ -393,6 +563,8 @@ struct Pending {
     include_declaration: bool,
     /// What the unit that asked holds of the referent.
     local: Option<Part>,
+    rename: Option<Rename>,
+    hidden: Vec<String>,
     texts: HashMap<PathBuf, Arc<str>>,
     gaps: Vec<Gap>,
     /// The other files to search, in their order.
@@ -400,6 +572,8 @@ struct Pending {
     volatile: bool,
     pass: Option<Pass>,
     count_reasons: Vec<String>,
+    blocking_files: Vec<String>,
+    skipped_files: Vec<String>,
 }
 
 impl Pending {
@@ -434,6 +608,8 @@ impl Pending {
                 Part::References(found) => {
                     unresolved += found.unresolved_calls;
                     gaps.extend(found.gaps);
+                    answer.elsewhere.extend(found.elsewhere);
+                    answer.bound_here.extend(found.bound_here);
                     answer
                         .locations
                         .extend(kept_locations(found.occurrences, include_declaration));
@@ -490,6 +666,12 @@ impl Pending {
         answer.volatile = self.volatile;
         answer.member = referent.is_member();
         answer.pass = self.pass;
+        answer.hidden = std::mem::take(&mut self.hidden);
+        answer.name = referent.name.clone();
+        answer.rename_kind = self.rename.as_ref().map(|rename| rename.subject.kind);
+        answer.declarations = referent.declarations();
+        answer.blocking_files = std::mem::take(&mut self.blocking_files);
+        answer.skipped_files = std::mem::take(&mut self.skipped_files);
         answer
     }
 }
@@ -518,7 +700,7 @@ fn report_tally(label: &str) {
 /// referents.
 fn unit_part(
     unit: &NavigationUnit<'_, '_, '_>,
-    referent: &Referent,
+    (referent, rename): (&Referent, Option<&Rename>),
     incoming: bool,
     read: &mut HashMap<PathBuf, Option<Arc<str>>>,
     memo: &mut ReferenceMemo,
@@ -531,7 +713,31 @@ fn unit_part(
         }
         Part::Incoming(found)
     } else {
-        let found = unit.navigation.references_with(referent, memo);
+        let found = match rename {
+            Some(rename) => {
+                let navigation = unit.navigation;
+                let mut found =
+                    navigation.rename_references(&rename.subject, &rename.new_name, memo);
+                found.gaps.extend(navigation.rename_definition_gaps(
+                    &rename.subject.referent.name,
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found.gaps.extend(navigation.rename_inactive_gaps(
+                    &[&rename.subject.referent.name, &rename.new_name],
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found.gaps.extend(navigation.rename_label_gaps(
+                    &rename.subject,
+                    &found.occurrences,
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found
+            }
+            None => unit.navigation.references_with(referent, memo),
+        };
         for occurrence in &found.occurrences {
             read_into(unit, read, &mut texts, &occurrence.place.path);
         }
@@ -582,26 +788,56 @@ fn local_answer(
         ReferenceQuery::References { file, offset, .. } => {
             match navigation.referent_at(&unit.spelled(file), *offset) {
                 Some(referent) => {
-                    let (part, texts) = unit_part(unit, &referent, false, read, memo);
-                    Local::Search(referent, part, texts)
+                    let (part, texts) = unit_part(unit, (&referent, None), false, read, memo);
+                    Local::Search(referent, part, texts, None)
                 }
                 None => Local::Done(answer),
             }
         }
+        ReferenceQuery::Rename {
+            file,
+            offset,
+            new_name,
+        } => rename_answer(unit, (file, *offset, new_name.as_deref()), read, memo),
         ReferenceQuery::Program => match navigation.program_referent() {
             Some(referent) => {
-                let (part, texts) = unit_part(unit, &referent, false, read, memo);
-                Local::Search(referent, part, texts)
+                let (part, texts) = unit_part(unit, (&referent, None), false, read, memo);
+                Local::Search(referent, part, texts, None)
             }
             None => Local::Done(answer),
         },
         ReferenceQuery::Incoming(item) => match navigation.referent_of(item) {
             Some(referent) => {
-                let (part, texts) = unit_part(unit, &referent, true, read, memo);
-                Local::Search(referent, part, texts)
+                let (part, texts) = unit_part(unit, (&referent, None), true, read, memo);
+                Local::Search(referent, part, texts, None)
             }
             None => Local::Done(answer),
         },
+    }
+}
+
+/// The answer within the unit for a rename: the references of the name with
+/// the checks of the new name, or the reason the name cannot be renamed.
+fn rename_answer(
+    unit: &NavigationUnit<'_, '_, '_>,
+    (file, offset, new_name): (&Path, u32, Option<&str>),
+    read: &mut HashMap<PathBuf, Option<Arc<str>>>,
+    memo: &mut ReferenceMemo,
+) -> Local {
+    match unit.navigation.rename_subject(&unit.spelled(file), offset) {
+        Ok(subject) => {
+            let rename = Rename {
+                new_name: new_name.map_or_else(|| subject.referent.name.clone(), str::to_string),
+                subject,
+            };
+            let referent = rename.subject.referent.clone();
+            let (part, texts) = unit_part(unit, (&referent, Some(&rename)), false, read, memo);
+            Local::Search(referent, part, texts, Some(rename))
+        }
+        Err(reason) => Local::Done(ReferenceAnswer {
+            refusal: Some(reason),
+            ..ReferenceAnswer::default()
+        }),
     }
 }
 

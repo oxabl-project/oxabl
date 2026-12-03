@@ -52,9 +52,13 @@ has counted its lens. The search counts all lenses at the same time. After the
 search, the batch gives the answers of the lenses that a resolve waits for
 first, and does the override check (see below) for them first. The batch keeps
 every title that it can keep (see "Cost"), so a later resolve of another lens
-of the file is a lookup. A batch is for one version of the text, one unit and
-one state of the session: a resolve after an edit, a change of the
-configuration or schema, or a change on disk starts a new batch. The lenses of
+of the file is a lookup. A title that the batch cannot keep (its answer can
+change with no edit, as when the workspace pass is not ready) is given only to
+the resolves that wait for it: a resolve that comes after the answer starts a
+new search, even in the short time before the batch closes. A batch is for one
+version of the text, one unit and one state of the session: a resolve after an
+edit, a change of the configuration or schema, or a change on disk starts a new
+batch. The lenses of
 a batch come from the outline cache of the server, which
 `textDocument/codeLens` filled for the same version of the text, so a new
 batch does not parse the text again. The server makes the list of lenses
@@ -144,8 +148,9 @@ and keeps which of these exist:
 | Class, interface | A `DYNAMIC-PROPERTY` | `a DYNAMIC-PROPERTY can name it` |
 | Method, property | A `DYNAMIC-INVOKE` or a `CREATE CALL` | `a DYNAMIC-INVOKE can call it` |
 | Method, property | A `DYNAMIC-PROPERTY` | `a DYNAMIC-PROPERTY can name it` |
-| Class, interface, method, property | A `Progress.Lang.Class` call that gives a class or a member by a name (`GetClass`, `GetMethod`, `GetProperty`, `GetConstructor`, `GetEvent`) | `a class reflection call can reach it` |
-| Method, property | A `Subscribe` or `Unsubscribe` of a class event with the method name as a string (`Subscribe(THIS-OBJECT, "OnChanged")`): marks the method of that name, or every member when the name is computed | `a class event Subscribe can call it` |
+| Class, interface | A `Progress.Lang.Class` call that gives a class by a name (`GetClass`, `GetConstructor`, `GetConstructors`) or reaches a member by a name | `a class reflection call can reach it` |
+| Method, property | A reflection call that reaches a member by a name or lists the members (`GetMethod`, `GetMethods`, `GetProperty`, `GetProperties`, `GetEvent`, `GetEvents`, `GetVariable`, `GetVariables`, `Invoke`, `GetPropertyValue`, `SetPropertyValue`). `GetClass` alone reaches no member | `a class reflection call can reach it` |
+| Method, property | A `Subscribe` or `Unsubscribe` of a class event with the method name as a string (`Subscribe(THIS-OBJECT, "OnChanged")`): marks the method of that name, or every member when the name is computed. A call with three or more arguments is a method of another class: a class event's `Subscribe` takes one or two | `a class event Subscribe can call it` |
 | Method | It overrides a method (`OVERRIDE`, also of a `Progress.Lang.Object` method such as `ToString`) or implements an interface method, or oxabl cannot tell (a supertype that it cannot resolve or read, an overload it cannot match) | `calls through a supertype are not counted` |
 | Property | Its class names a parent or an interface | `calls through a supertype are not counted` |
 | Program, class, interface, method, property | A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide (an `&IF` on `PROVERSION` with no `proversion` set) | `a file oxabl cannot read can reach it` |
@@ -277,7 +282,7 @@ support the refresh shows an old count and list until the file changes.
 
 ## Tests
 
-`crates/oxabl/tests/reference_lens_lsp.rs` runs the real `oxabl lsp` over
+`crates/oxabl/tests/lsp_tests/reference_lens_lsp.rs` runs the real `oxabl lsp` over
 stdio. It checks that every count equals the length of find references for
 the same symbol, and that the lens leaves out the declaration. It also checks
 the counts of a program, procedures, a class, an interface, a property and

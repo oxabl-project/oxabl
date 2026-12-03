@@ -582,11 +582,10 @@ read six files through its own includes, and every `INCLUDE` reference of its `X
 from an unencrypted include). A definitions-only include made there leaves no trace at all,
 so the observed closure of such a unit can miss a file it read. A unit whose source, or any
 file of whose closure, looks encrypted gets no observed closure: the compile records none
-(the note says the file looks encrypted), and a stored closure gives
-`observed-encrypted: <path>`. A file looks encrypted when its first 512 bytes hold a control
-byte other than tab, line feed, carriage return and form feed: encrypted files start with
-one (measured: `0x11` and `0x13`), and plain source has none there. A file that cannot be
-read counts as encrypted. Such a unit compiles at each build.
+(the note says the file looks encrypted). A file looks encrypted when its first 512 bytes hold
+a control byte other than tab, line feed, carriage return and form feed: encrypted files start
+with one (measured: `0x11` and `0x13`), and plain source has none there. A file that cannot be
+read counts as encrypted. Such a unit has another kind of key: [the PROPATH tree](#encrypted-source-the-propath-tree).
 
 ### Which units qualify
 
@@ -641,8 +640,25 @@ a failed compile records nothing. Any other read of the file is covered by its b
 key. Otherwise no unit on that
 PROPATH gets a key from an observed closure: `observed-class: <class>: <reason>`. A listed
 class that oxabl did not analyse (a `.cls` outside `[workspace.sources].directories` that no
-analysis reaches) gives `observed-class-unanalysed: <class>`, and a directory that cannot be
-listed gives `observed-classes-unlisted: <why>`.
+analysis reaches, or one that `[build].exclude` matches) gives
+`observed-class-unanalysed: <class>`, and a directory that cannot be listed gives
+`observed-classes-unlisted: <why>`.
+
+The listing leaves out each class source that `[workspace.sources].exclude` matches. That
+list says that a file is no source of the workspace (a code-generator template, for example),
+so no compile of a unit can read it. `[build].exclude` says less: a file is no unit, and a
+compile may still read it. The build does not trust the exclude list alone:
+
+- an observed closure must name only the unit, its includes and listed classes ([What a
+  compile records](#what-a-compile-records), step 2), so a compile that reads an excluded class
+  records nothing and the unit has no key;
+- the tree of a unit that reaches encrypted source holds the bytes of an excluded class and
+  of its r-code, as of every file below the root
+  ([Encrypted source](#encrypted-source-the-propath-tree)), so a change of the class changes
+  the key;
+- the V3 check stops a cache write when the compiler opens a file that is in no tree and in
+  no closure, such as an excluded class under a declared key, or a file outside the root that
+  an excluded class includes.
 
 Classes under `$DLC` entries and in `$LIB:` libraries are not listed. They have the trust
 that a parsed closure gives them, and no more: the digests of the PROPATH entries, the
@@ -688,7 +704,8 @@ material: they are checked. The unit has no key when:
   (`observed-unreadable: <path>`);
 - a path of the absent set holds something now (`observed-shadowed: <path>`): an include can
   resolve to it first;
-- the unit or a file of the closure looks encrypted (`observed-encrypted: <path>`);
+- the unit or a file of the closure looks encrypted (`observed-encrypted: <path>`; the unit then
+  takes [the tree key](#encrypted-source-the-propath-tree) before this check runs);
 - the listing now differs from the stored one (`observed-classes-changed: +<class>` or
   `-<class>`);
 - the class part has a reason (see above).
@@ -747,6 +764,212 @@ A compile with no key before it is never written to a cache.
   tests `xref_xml_observed_closure` and `xref_text_observed_closure`
   ([testing.md](testing.md#tests)) pin it.
 
+## Encrypted source: the PROPATH tree
+
+A unit whose source looks encrypted, or whose closure reaches a file that does (an include, or
+a class that includes one), reads includes that nothing reports: oxabl does not see them, and
+the compiler's cross-reference does not list them. So the key of such a unit holds **every file
+that an include name can reach**, and a change of any of them compiles the unit again. A class
+unit never takes this key: it keeps its other reasons and compiles at each build.
+
+The key is the material of [the key](#the-key) with the section `propath-tree` in place of
+`closure`:
+
+```text
+section("propath-tree")  list(entry, closure files sorted by path bytes)     as for `closure`
+                         list(tree, the root, then each $DLC directory of the PROPATH in search order)
+                         tree = str(entry) u64(number of files) hash(digest)
+digest = derive_key("oxabl 2026-11 propath tree v1",
+                    u64(n) || for each file sorted by path bytes: str(path) hash(hash of the bytes))
+```
+
+The closure files are the files that oxabl read for the unit (the unit's analysis, its
+includes, the classes it names), as for a parsed closure. There are two kinds of tree.
+
+**The root.** One tree holds each regular file below the **workspace root**, at any depth and
+with any name, because an include name can have any extension. It is not limited to the
+PROPATH entries: the compiler joins an entry and an include name, so `{../shared/x.i}` under
+the entry `src` opens `<root>/shared/x.i`, and no scan of the entry sees that file. The hash of a
+file is its BLAKE3. The tree holds the paths, so a new file, a removed file and a renamed file
+change it. It never holds:
+
+- r-code that the build writes: the r-code of each unit when `[build].rcode` is `beside-source`,
+  every path of the `<state>/installed` manifest, the output directories, and the temporary
+  files of an install. R-code that the build does not write is in the tree: a compile binds the
+  r-code of a class that has no source on the PROPATH (vendor r-code), and no analysis sees the
+  class name inside encrypted source, so a change of that `.r` file must change the key;
+- the `.gitignore` that the build writes, `.git`, `.hg`, `.svn` and `.oxabl` directories,
+  and the state, store and output directories of the build;
+- a link to nothing. A link to a file counts by the bytes of its target.
+
+**A `$DLC` directory.** An installation puts directories under `$DLC` on the PROPATH of the
+worker (`$DLC/tty`, `$DLC/src`, `$DLC`, `$DLC/bin`), and the compile PROPATH keeps them. The
+workers hash them, in the [DLC hash phase](worker-protocol.md#hashing-worker-side-files): one
+tree for each `$DLC` directory entry of the PROPATH, over every regular file below it (any
+extension, with its path below `$DLC`), as the worker sees the files. A worker lists the
+directory with `HASHTREE`, and the workers hash with SHA-256 the files that the cache file
+does not know. The worker's `FULL-PATHNAME` does not resolve a symbolic link, so a link back to a
+directory above (`a/loop -> ..`) has a new path name at each level and the worker cannot see that
+it read the directory before. The walk is bounded instead: a directory more than 32 levels below
+the entry fails the listing (`$DLC/tty has a directory more than 32 levels down (a link loop?)`),
+and so does a count of directories and files over the file limit. Either way the units that use
+the directory get no key (K12). The cache file is one for each installation, not for each workspace:
+`<user cache directory>/oxabl/dlc/dlc-<hash>.bin` (`OXABL_DLC_CACHE_DIR` names another
+directory). In a mode other than `developer` (`ci`, `read-only`), and in a test build with no
+`OXABL_DLC_CACHE_DIR`, the file is in the state directory instead, as the hashes of the root are,
+so a CI job that keeps its state directory keeps the hashes; a job that does not keep it can set
+`OXABL_DLC_CACHE_DIR` to a directory that its cache restores, or it reads the whole installation at
+each plan and build. Its header holds the real path of `$DLC` (the worker's `FILE-INFO:FULL-PATHNAME`
+of `$DLC`, which resolves a link: two installations behind one `/usr/dlc` have two files) and the
+version (the first line of `$DLC/version`), and a file of another installation, or a damaged one (it has a checksum and bounds on
+every length), gives an empty cache and never another key. It keeps the SHA-256 of each file with
+its size and modification time (local time less the offset of today, see below), and a file that was changed 2 s or more before the listing
+keeps its hash, so a build with no change lists the directory and reads no file. A plan that
+lists some `$DLC` directories replaces only the rows of those directories. The first build on an
+installation reads every file once, and a real installation holds many (the `$DLC` entry itself
+holds the installation); every workspace after it, and every new state directory, reuses the
+rows. A listing is not free: the worker runs it in ABL, one `FILE-INFO` for each entry, at each
+plan and build that has a tree key, even when no byte is read. The OpenEdge test
+`an_encrypted_program_is_compiled_again_when_its_include_changes` prints the time of a plan with
+no encrypted unit, of the first and of the second plan with the tree, and of a build with
+nothing to do.
+`.pl` and `.apl` entries stay hashed as files. A change of any file under such a directory changes
+the key. The rows are keyed by size and by the modification time in whole seconds; the file
+system gives no better in ABL, and the time is the local time of the file less the offset that
+the session has today. It is not UTC: `FILE-MOD-TIME` is local time with the daylight-saving state
+of the file's own date, and ABL gives no offset for a past date. So when the offset of the session
+changes (a daylight-saving change, or a new time zone), each row misses and the worker's files are
+read again once; the key stays correct. Two instants that a change of daylight saving time repeats
+have one value (a same-size rewrite of an installed file in that hour passes as the old file; no
+build writes there). V1 does not check
+these trees again: the installation does not change while a build runs. A file that the worker
+cannot read, or that changes while it is hashed, gives no key for the units that use that
+directory, with the reason (`<path>: the worker cannot read it`), and so does a name that the
+code page of the worker cannot give or a directory that cannot be listed.
+
+**What `$DLC` and `$DLC/bin` on the PROPATH cost.** On OpenEdge 12.8.9 the compile PROPATH of a
+worker holds the output directory, the workspace entries, `$DLC/tty` with its `.apl` and `.pl`
+libraries, `$DLC/src`, `$DLC` and `$DLC/bin`. The tree of a unit then holds the whole
+installation: the licence file, the `properties` files, logs and anything else that is written
+at run time. So a tree key depends on the machine. Two machines never share it, so a remote
+cache does not serve an encrypted unit (a local cache does). A file that a server of the
+installation writes (a log, a property file) compiles every encrypted unit again at each build,
+and one that changes while the build hashes it gives no key (`it changed while the build hashed
+it`). The result is correct and the cache is little help. To get stable keys, declare what each
+encrypted file reads ([declared reads](#declared-reads)): a declared key holds no `$DLC` file, or
+start the worker with a PROPATH that has no `$DLC` and `$DLC/bin` entry.
+
+The key also holds what a parsed closure's key holds: the PROPATH with its digests, the
+environment (schema included), the compile options and the worker program, and the **class part**
+of the PROPATH as for an observed closure: every class source below the entries and every class
+unit, each judged by the rules of the key, except the sources that `[workspace.sources].exclude`
+matches (their bytes stay in the tree). A class that only has an include oxabl cannot read,
+or an unresolved include that stays below the root (what encrypted source causes), does not take
+the key away: the tree holds its bytes and every file it could include. An unresolved include
+by an absolute name, a name with `..` or a name that starts at `$` or `~` does, because the
+file may be outside the root. Any other reason of a listed class does. An encrypted unit
+compiles after every class unit of the build, as a unit with an observed closure does.
+
+The root tree comes from a scan of its own, not from the store: the store tracks only the files
+that an analysis read, and a row for every file of the root would grow it and mix with the
+graph. `<state>/tree-hashes.bin` keeps the BLAKE3 of each file with its `stat`. A
+file whose `stat` is the same, and was last changed 2 s or more before the hash was taken, keeps
+its hash, so a no-change build reads no byte of a file and only `stat`s it. The file is a cache:
+a damaged or missing one gives a new scan and never another key. It is read as untrusted input
+(a checksum, bounds on every length).
+
+A tree that holds the whole root has a cost. Any file below the root that is not skipped
+compiles every encrypted unit again when it changes, and two machines whose roots differ by an
+untracked file get different keys, so a remote cache does not serve them. For a root with much
+noise, or for a unit that should not depend on its neighbours, declare what the encrypted file
+reads ([declared reads](#declared-reads)).
+
+**Fail closed.** The unit has no key, compiles at each build, and the plan says why, when:
+
+| Rule | Condition | Reason text |
+| --- | --- | --- |
+| K12 | A PROPATH entry is an absolute path, or a directory outside `$DLC` and the root that the build does not hash. | `encrypted-propath: <why>`, `outside-workspace: <entry>` |
+| K12 | A directory of the tree cannot be listed, a file cannot be read, a file name is not UTF-8, or the root or one `$DLC` directory holds more than 1,000,000 files. | `encrypted-propath: <why>` |
+| K12 | A worker cannot list a `$DLC` directory (also a file name it cannot give), cannot read a file of it, or a file of it changes while the build hashes it. | `encrypted-propath: <why>` |
+| K12 | A PROPATH entry is inside a directory that the walk skips (`.git`, `.hg`, `.svn`, `.oxabl`, or a state, store or output directory of the build), so the tree would not see its files. | `encrypted-propath: <entry> is inside <directory>, which the key does not read` |
+| K12 | A PROPATH entry is a library directory with no digest. | `unhashable-library: $LIB:<name>` (K6) |
+| K12 | A class that the compile could read has a reason that the tree does not cover. | `observed-class: <class>: <reason>` |
+
+A relative PROPATH entry has no working directory to depend on: the build sets the PROPATH of
+each worker, every entry is made from the root or from `$DLC`, and an `include_paths` entry that is
+neither is a usage error. The startup PROPATH of a worker is not on the compile PROPATH, apart
+from the directories under `$DLC` above (the build warns about the startup entries outside
+`$DLC` that it leaves out). The working directory of a worker is the workspace root, and on
+OpenEdge 12.8.9 it is **not** a read path: an include that only the working directory holds is
+not found, and the compile fails with error 293. So no key needs to cover it. The opt-in
+OpenEdge test `an_include_that_only_the_worker_directory_holds_is_in_the_key` asserts the
+failed compile and its error number; it goes red on a compiler that finds the file.
+
+**What this cannot see.** A file that no walk of the root and no `$DLC` directory reaches: an
+include given by an absolute path outside the root, a name with `..` that climbs out of the
+root, and a link that leaves the root. The key does not change when such a file does. The plan
+cannot say so for a unit, because oxabl cannot read the encrypted text. The way to key such a
+unit is to declare what it reads, below. Do this for every encrypted unit that includes a file
+outside the root.
+
+**Why this is sound.** A compile is a function of the unit, the files it opens and the
+environment. An include name that the compiler searches opens a file below a PROPATH entry or
+a path that the name gives. The tree holds every file below the root and below each `$DLC`
+directory of the PROPATH; a library is in the key by its digest; so a name that resolves through
+the PROPATH, also through `..` inside the root, reads a file that the key holds, and a name that
+resolves to nothing fails the compile, which no cache stores. The V1 check scans the root tree
+again after the compile, reading the bytes of every file the first time (the hashes of the cache
+file are not trusted for it), and a file that was added, removed or changed while the unit
+compiled stops the cache write. The V3 check accepts a file that the compiler opened only
+when it is in a tree or in the closure.
+
+### Declared reads
+
+`[build].encrypted_reads` names, for an encrypted file, the files that it reads:
+
+```toml
+[build.encrypted_reads]
+"src/pay/pay.p" = ["src/inc/rates.i", "src/inc/common.i"]
+"src/ar/vendor.p" = []
+```
+
+The key is the key of a unit with the section `declared-reads`: the closure files, then the
+declared files, each by path and BLAKE3, and no tree. A change to an undeclared file does
+not compile the unit; a change to a declared one does. An empty list says that the file reads
+nothing. A unit that reaches several encrypted files takes this key only when **every** one of
+them is declared, with the union of the lists; otherwise it takes the tree. A declared file that
+is itself encrypted needs a declaration of its own, down the chain (the key holds the union),
+for it reads files that only its own list names; one that has none gives the tree.
+
+The list names the files that the encrypted file reads, not the files below them. A declared
+file that is not encrypted reads more files through its own `{name}` references, and oxabl reads
+those: the key holds the include closure of each declared file, found on the unit PROPATH. An
+encrypted file in that closure needs a declaration of its own, as a declared one does. The key
+takes the tree when oxabl cannot say what a declared file reads: a reference with arguments
+(`{x.i &A=1}`, `{1}`), a preprocessor name (`{&name}`, `&GLOBAL-DEFINE`, `DEFINED(`), a name that
+is computed, a name that leaves the root, an include that no workspace directory of the PROPATH
+holds (it may be under `$DLC`), or a `$DLC` or library entry before the directory that holds it.
+
+The key also holds the class part of the PROPATH, as the tree does: a list cannot name the
+classes that encrypted source binds, and each class source below the entries is in the key
+(except those that `[workspace.sources].exclude` matches: the V3 check stops a cache write when
+a compile reads one), and
+so is each `.r` file below the workspace directories of the PROPATH that the build does not
+write (r-code with no source). An entry inside a skipped directory gives no key, as for the tree.
+
+A set under a declared key stays in the local cache. It is never given to a remote cache and
+never fetched from one ([cache.md](cache.md)): the key leaves every undeclared file out, so a
+wrong or out-of-date list, or an uncommitted edit of an undeclared file, on one machine would
+put r-code in the cache that another machine takes as its own.
+
+This trusts the configuration: oxabl cannot check what an encrypted file reads, and a wrong list
+gives stale r-code. So it is never the default and an overlay cannot set it. The V3 check
+stops a cache write when the compiler opens a file that is neither declared nor in the closure
+of the unit (it names the file). The paths are root-relative, written with `/`, and below the
+root. A declared file that is missing or cannot be read gives no key
+(`encrypted-reads: <path> cannot be read: <why>`). The plan shows `"closure": "declared-reads"`
+for these units and `"propath-tree"` for the others.
+
 ## Environment identity
 
 The environment identity is a hash of what the AVM session brings to the compile. It comes
@@ -780,6 +1003,31 @@ section("databases")   list(database, databases)      database = str(logical_nam
 | `parameters` | `SESSION:STARTUP-PARAMETERS` | See [Startup parameters](#startup-parameters). |
 | `databases` | `NUM-DBS`, `LDBNAME(i)`, `DBTYPE(i)`, `NUM-ALIASES`, `ALIAS(j)` | In connection order. Logical names and aliases in ASCII lower case. Aliases of the database sorted by bytes. |
 | `schema_identity` | The schema image of the database | See [Schema identity](#schema-identity). |
+
+### The startup program
+
+With `[build.workers].startup` set, the identity has one more section, `startup`, which holds
+the configured path and the SHA-256 of the bytes the worker ran (the worker hashes the bytes
+it read and runs a private copy of them, so the digest names what ran). The section exists only for such a project, so no other
+identity moves. The plan then folds the files that the program includes into the identity: it
+finds the program in the refreshed graph and takes its closure, each file by its BLAKE3 hash
+and the program itself too (`crates/oxabl_build/src/key/startup.rs`). The identity of the key
+is `derive(environment identity, startup reads)`. So a change of the program, of an include
+of it, of its path or of the aliases it makes changes the key of every unit. The aliases that
+the program makes are in the `databases` section as for an alias of the `.pf`; they are read
+after the program ran. The stored environment record lists `startup: <path>` and one
+`startup reads: <file>` for each file.
+
+The environment is unknown (K6, with the reason `startup-untracked: <path>`,
+`unreadable-startup-read: <file>` or `startup-changed: <path>`) when the program is not a
+source file below the root that the refresh tracks (a `.r` file is the exception: it includes
+nothing; a program that the worker finds only on its PROPATH is untracked), when a file it
+includes cannot be read, when the analysis of the program holds a `RUN` of a program file or is
+not complete (the program that it runs is not in the key, and its `.r` may run), or when the
+SHA-256 of the file on the host is not the digest the worker reported (the file changed after
+the worker read it). No unit gets a key then. The worker runs the program on the PROPATH that
+the plan resolves its includes with, so the includes that the plan hashes are the includes that
+the program reads; an include that resolves in the OpenEdge installation is not hashed.
 
 ### Startup parameters
 
@@ -1046,11 +1294,12 @@ a separate private compile instead.
 
 ## Worker program
 
-The worker program has three parts ([worker-protocol.md](worker-protocol.md#three-parts)). Only
+The worker program has four parts ([worker-protocol.md](worker-protocol.md#four-parts)). Only
 the **compile part** decides how a unit compiles, so the worker section is
 `hash(BLAKE3(bytes of the compile part))`. A change to the compile part changes every key.
-A change to the driver part (the protocol, the schema image, the messages) or to the view part
-(the compile of a view, which is never cached) changes none.
+A change to the driver part (the protocol, the schema image, the messages), to the view part
+(the compile of a view, which is never cached) or to the startup part (it only runs the
+project's startup program, which the environment identity holds) changes none.
 
 **The alias.** Before the split, the section held the BLAKE3 hash of the whole program of
 release 5.3.2. The compile part of the split is, statement for statement, what compiled in
@@ -1063,7 +1312,7 @@ compile should.
 
 **The guards.** The golden digest of the compile part and the lint of the driver part
 (`crates/oxabl_build/tests/worker_program.rs`) are described in
-[worker-protocol.md](worker-protocol.md#three-parts). The golden vectors pin the digest that
+[worker-protocol.md](worker-protocol.md#four-parts). The golden vectors pin the digest that
 release 5.3.2 put in the keys, so a worker program that moves a key fails them.
 
 The stored schema images stay bound to the hash of the whole program, because the driver part
@@ -1076,7 +1325,9 @@ material =
     section("unit")         str(unit_path) str(compile_name) hash(content(unit))
     section("closure")      list(entry, closure sorted by path bytes)
                             entry = str(path) str(algorithm) hash(content(path))
-                            (section("observed-closure") for the observed closure)
+                            (section("observed-closure") for the observed closure,
+                             section("propath-tree") and section("declared-reads") for
+                             [encrypted source](#encrypted-source-the-propath-tree))
     section("propath")      list(propath_entry, unit PROPATH in search order)
                             propath_entry = str(entry) str(digest)
     section("environment")  hash(environment_identity)
@@ -1089,7 +1340,8 @@ compile_key = derive_key("oxabl 2026-11 compile key v1", material)
 
 `unit_path` and each closure path are canonical paths. The unit path is in the key, because
 the r-code names its source. For a unit keyed by [the observed closure](#the-observed-closure),
-the closure is the observed one and the section is named `observed-closure`.
+the closure is the observed one and the section is named `observed-closure`. The three kinds
+of section never give equal keys.
 
 ### What the key leaves out, and why
 
@@ -1116,16 +1368,18 @@ specification.
 A unit is **unkeyable** when any of these is true. An unkeyable unit has no key. It is never
 fetched from a cache and never written to a cache. It compiles on every build, and the plan
 gives each reason. The one exception is a unit that has no key only because oxabl cannot
-read its closure: [the observed closure](#the-observed-closure) can key it.
+read its closure: [the observed closure](#the-observed-closure) can key it, and
+[the PROPATH tree](#encrypted-source-the-propath-tree) keys a unit that reaches encrypted
+source.
 
 | Rule | Condition | Reason text |
 | --- | --- | --- |
-| K1 | The unit, or a class source in its closure, has a degraded edge set. | `degraded: <path>: <reason>` |
+| K1 | The unit, or a class source in its closure, has a degraded edge set. For `unmodelled-statement`, the reason also lists the `file:line:column` of each place the analysis could not attribute, at most eight, sorted by file, line and column. | `degraded: <path>: <reason>` (`degraded: <path>: unmodelled-statement (<file>:<line>:<column>, ...)`) |
 | K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason). | `unresolved-include: <name> in <path>` |
 | K3 | ... has an unresolved class, unless its reason is *absent from workspace* or *external*, its name starts with a prefix of `[build.external_packages]` (compared ignoring ASCII case), and one of the library entries listed for that prefix is on the unit PROPATH (so the library's bytes are in the key). | `unresolved-class: <name> in <path>` |
 | K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
 | K5 | A file in the closure, or the unit, is absent, cannot be read, or has no canonical path. | `outside-workspace: <path>`, `unreadable: <path>` |
-| K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database). | `environment-unknown` |
+| K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database), or the startup program is not a source file below the root, runs a program file, or changed after the worker read it, or a file it includes cannot be read ([The startup program](#the-startup-program)). | `environment-unknown`, `startup-untracked: <path>`, `startup-changed: <path>`, `unreadable-startup-read: <path>` |
 | K7 | The unit is skipped (`not-on-propath`, `shadowed-by`, `output-collision`, `package-mismatch`, `package-root-not-on-propath`). | the skip reason |
 | K8 | The unit's closure holds a class name that K3 accepted as external, and a class unit or class edge target in the whole graph has that name ([Class conflicts](#class-conflicts)). | `class-conflict: <name>` |
 | K9 | The build has more than one PROPATH id, the unit is a class unit or its closure reaches a class source, and a named edge it reaches is not uniform ([Per-unit PROPATH classes](#per-unit-propath-classes)). | `per-unit-propath-classes: <name> (<files>)`, `per-unit-propath-classes: {<include>} in <class> (<files>)` |

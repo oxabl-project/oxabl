@@ -835,6 +835,7 @@ impl<'a> Parser<'a> {
         // contract even though block bodies now recover instead of bubbling.
         debug_assert_eq!(self.scratch.len(), kept, "a block left ids on the stack");
         let statements = self.finish_stmts(top_base);
+        self.debug_assert_expression_spans();
         let comments = self.collect_comments();
         let pools = AstPools {
             names: std::mem::take(&mut self.names).finish(),
@@ -848,6 +849,19 @@ impl<'a> Parser<'a> {
             comments,
             unclosed_blocks: std::mem::take(&mut self.unclosed_blocks),
         }
+    }
+
+    /// Every expression the parser built carries the span of its text. A node
+    /// made with [`expr`](Self::expr) outside the funnels that stamp a span
+    /// keeps `Span::DUMMY`, and every feature that finds a use by span then
+    /// puts it at byte 0. This catches a new site in any test or fuzz target
+    /// built with debug assertions.
+    fn debug_assert_expression_spans(&self) {
+        debug_assert!(
+            self.exprs.iter().all(|e| e.span != Span::DUMMY),
+            "an expression has no span: {:?}",
+            self.exprs.iter().find(|e| e.span == Span::DUMMY)
+        );
     }
 
     /// Collect every `Kind::Comment` token into a sorted, classified comment

@@ -56,7 +56,7 @@ Its tooltip says that no lint rule reports it. The tests compare it with
 - `oxabl_analyze::database_hints_from_expanded` builds the analysis context
   with the same function as the lint run (`lint_context`).
 
-`crates/oxabl/tests/inlay_hints_lsp.rs` compares them black-box. Over a
+`crates/oxabl/tests/lsp_tests/inlay_hints_lsp.rs` compares them black-box. Over a
 synthetic program it asks `oxabl lsp` for the hints, and compares them with the
 findings of `oxabl check --json`, the findings the server publishes, and the
 index choices of `oxabl explain --json`.
@@ -215,7 +215,17 @@ test build (the `test-panics` feature of `oxabl_common`), the comment
 hints wait the same time while it holds its snapshot (`@600` after the name
 sets the time in ms). Just before it waits, the server sends the client the log
 message `OXABL-TEST-HOLD started: lsp.parameter-hints`, so a test acts when the
-hold is on and not after a guessed delay.
+hold is on and not after a guessed delay. The database analysis writes the line
+`OXABL-TEST-HOLD started: lsp.inlay-hints` to the daemon's stderr when it
+starts to wait. `a_burst_of_edits_runs_one_analysis_at_a_time` sends the first
+request of its burst, waits for that line, and only then sends the rest, so the
+request in its analysis is known. It asserts the property: every other request
+but the newest is cancelled, and the analyses that began are those of the
+opening request, the first one and the newest one. It does not count how many
+edits the server read before the worker took a job, because that depends on the
+speed of the machine. It does assume that the server reads the rest of the
+burst while the first analysis holds (3 s): a server that is slower than that
+makes the test fail.
 
 `crates/oxabl_pipeline/benches/hints_bench.rs` measures the analysis of a
 procedure file of about 5,400 lines. On a loaded development machine it took

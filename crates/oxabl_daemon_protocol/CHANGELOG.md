@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon_protocol-v0.5.0...oxabl_daemon_protocol-v0.6.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **vscode:** language model tools for agents ([#708](https://github.com/oxabl-project/oxabl/issues/708))
+
+### Features
+
+* **mcp:** an MCP server over the daemon for coding agents ([#683](https://github.com/oxabl-project/oxabl/issues/683)) ([09d5165](https://github.com/oxabl-project/oxabl/commit/09d5165443dbb0b5c87ba8556ca4d0b06c91ed3b))
+* **vscode:** language model tools for agents ([#708](https://github.com/oxabl-project/oxabl/issues/708)) ([09c0908](https://github.com/oxabl-project/oxabl/commit/09c090804493e4792acd2066de13173c1aa376db))
+
 ## [0.5.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon_protocol-v0.4.1...oxabl_daemon_protocol-v0.5.0) (2026-11-27)
 
 

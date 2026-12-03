@@ -12,12 +12,17 @@
 //!   every job. Documents select the format check only.
 
 use crate::jobs::JOB_NAMES;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
+/// Rust files that the VS Code client tests read: a change of one selects `vscode-client`.
+const CLIENT_READS_RUST: [&str; 1] = ["crates/oxabl_dap/src/args.rs"];
+/// The ABL file extensions that the grammar corpus and fuzz tests tokenize.
+const CLIENT_ABL_EXTENSIONS: [&str; 6] = ["p", "w", "cls", "i", "v", "abl"];
+
 /// The jobs that a local run leaves to CI.
 pub const HEAVY_JOBS: [&str; 3] = ["musl-binary", "windows-binary", "vscode-e2e"];
 
@@ -36,11 +41,13 @@ const NODE_JOBS: [(&str, &str); 3] = [
 
 /// Crates with code that differs by platform, or that the Windows binary needs a `cfg` for:
 /// a change builds the Windows binary. The umbrella crate selects it through the release area.
-const WINDOWS_CRATES: [&str; 9] = [
+const WINDOWS_CRATES: [&str; 11] = [
     "oxabl_common",
     "oxabl_build",
     "oxabl_build_remote",
     "oxabl_daemon",
+    "oxabl_dap",
+    "oxabl_debug",
     "oxabl_daemon_protocol",
     "oxabl_lsp",
     "oxabl_pipeline",
@@ -100,9 +107,11 @@ pub const AREAS: [Area; 4] = [
     Area {
         name: "cli",
         patterns: &[
+            "cli_tests",
             "*_cli",
             "!build_*",
             "check_*",
+            "debug_openedge",
             "skill_*",
             "class_members_ws",
             "analyze_collector",
@@ -170,7 +179,7 @@ const EVERY_JOB_FILES: [&str; 9] = [
     "clippy.toml",
     ".clippy.toml",
 ];
-const EVERY_JOB_DIRECTORIES: [&str; 3] = [".github/", "xtask/", ".cargo/"];
+const EVERY_JOB_DIRECTORIES: [&str; 4] = [".github/", "xtask/", ".cargo/", ".config/"];
 
 /// A crate of the workspace, or the fuzz crate that sits outside it.
 #[derive(Debug, Clone)]
@@ -406,9 +415,12 @@ impl Workspace {
                     "oxabl_build",
                     "oxabl_build_remote",
                 ];
+                // The fake AVM is a dev-dependency of the umbrella, and `debug_adapter_cli` runs
+                // on it: a change of the fake must select it.
                 own.unwrap_or_default()
                     .into_iter()
                     .filter(|name| !others.contains(&name.as_str()))
+                    .chain(std::iter::once("oxabl_fake_avm".to_owned()))
                     .collect()
             }
             _ => BTreeSet::new(),
@@ -470,10 +482,13 @@ pub fn homes_of(entry: &str) -> Vec<Home> {
 /// The files and directories of `crates/oxabl/tests/`, and the tests that need a feature.
 #[derive(Debug, Clone, Default)]
 pub struct UmbrellaTests {
-    /// File stems of the top-level test targets.
+    /// Names of Cargo integration test targets: top-level `*.rs` stems and directories
+    /// containing `main.rs` (such as `build_tests`, `lsp_tests`, `cli_tests`).
     pub files: BTreeSet<String>,
-    /// Names of the directories.
+    /// Names of helper and fixture directories (those without `main.rs`).
     pub directories: BTreeSet<String>,
+    /// Consolidated submodule stem to its integration test target name.
+    pub modules: BTreeMap<String, String>,
     /// Entries that are neither a Rust file nor a directory.
     pub strays: BTreeSet<String>,
     /// Tests that `required-features` keeps out of a plain `cargo test`.
@@ -506,6 +521,31 @@ fn gated_tests(manifest: &str) -> BTreeSet<String> {
     gated
 }
 
+fn load_target_modules(
+    target_directory: &Path,
+    target_name: &str,
+    modules: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    assert!(!target_name.is_empty(), "a target has a name");
+    let listing = std::fs::read_dir(target_directory)
+        .map_err(|error| format!("cannot read {}: {error}", target_directory.display()))?;
+    for entry in listing {
+        let entry = entry.map_err(|error| format!("cannot list {target_name}: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "main.rs" {
+            continue;
+        }
+        if let Some(stem) = name.strip_suffix(".rs") {
+            let previous = modules.insert(stem.to_owned(), target_name.to_owned());
+            assert!(
+                previous.is_none(),
+                "duplicate consolidated test module `{stem}`"
+            );
+        }
+    }
+    Ok(())
+}
+
 impl UmbrellaTests {
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
         let directory = root.join(TESTS_DIRECTORY);
@@ -519,7 +559,13 @@ impl UmbrellaTests {
                 .file_type()
                 .map_err(|error| format!("cannot stat {name}: {error}"))?;
             if kind.is_dir() {
-                tests.directories.insert(name);
+                let path = entry.path();
+                if path.join("main.rs").is_file() {
+                    load_target_modules(&path, &name, &mut tests.modules)?;
+                    tests.files.insert(name);
+                } else {
+                    tests.directories.insert(name);
+                }
             } else if let Some(stem) = name.strip_suffix(".rs") {
                 tests.files.insert(stem.to_owned());
             } else {
@@ -592,6 +638,20 @@ struct Accumulator {
     umbrella_targets: BTreeSet<String>,
 }
 
+/// An ABL file below a `tests` directory of a crate: the grammar tests of the
+/// VS Code client tokenize it. `inside` is the path within the crate.
+fn is_grammar_corpus_file(inside: &str) -> bool {
+    let mut parts: Vec<&str> = inside.split('/').collect();
+    let Some(file) = parts.pop() else {
+        return false;
+    };
+    let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+    parts.contains(&"tests")
+        && CLIENT_ABL_EXTENSIONS
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(extension))
+}
+
 fn static_job(name: &str) -> &'static str {
     match JOB_NAMES.iter().find(|job| **job == name) {
         Some(job) => job,
@@ -646,7 +706,8 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
-        let homes = homes_of(entry);
+        let target = tests.modules.get(entry).map_or(entry, String::as_str);
+        let homes = homes_of(target);
         if homes.is_empty() {
             self.every_job = true;
             return;
@@ -656,8 +717,8 @@ impl Accumulator {
                 Home::Shared => self.every_area(),
                 Home::Area(index) => {
                     self.area_jobs(index);
-                    if tests.files.contains(entry) || !tests.directories.contains(entry) {
-                        self.umbrella_targets.insert(entry.to_owned());
+                    if tests.files.contains(target) || !tests.directories.contains(target) {
+                        self.umbrella_targets.insert(target.to_owned());
                     } else {
                         let all = tests.in_area(index);
                         self.umbrella_targets.extend(all);
@@ -699,6 +760,9 @@ impl Accumulator {
         }
         if GENERATED_FILES.contains(&path) {
             self.job("grammar-drift");
+        }
+        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) {
+            self.job("vscode-client");
         }
     }
 
@@ -955,8 +1019,8 @@ mod tests {
         );
         assert_eq!(packages(&selection), ["oxabl_daemon", "oxabl_lsp"]);
         assert_eq!(umbrella_targets(&selection), files_of("lsp", &tests));
-        assert!(umbrella_targets(&selection).contains("daemon_exit_lsp"));
-        assert!(!umbrella_targets(&selection).contains("build_compile_basic"));
+        assert!(umbrella_targets(&selection).contains("lsp_tests"));
+        assert!(!umbrella_targets(&selection).contains("build_tests"));
     }
 
     #[test]
@@ -969,7 +1033,7 @@ mod tests {
     #[test]
     fn a_document_that_a_test_reads_selects_that_test() {
         let selection = select_paths(&["docs/build-wrapper.md"]);
-        assert!(umbrella_targets(&selection).contains("build_wrapper"));
+        assert!(umbrella_targets(&selection).contains("build_tests"));
         let selection = select_paths(&["docs/overview.md"]);
         assert!(packages(&selection).contains(&"oxabl_lint".to_owned()));
     }
@@ -985,12 +1049,45 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_the_adapter_arguments_selects_the_client_tests_that_read_them() {
+        let selection = select_paths(&["crates/oxabl_dap/src/args.rs"]);
+        assert!(selection.jobs.contains("vscode-client"));
+        let selection = select_paths(&["crates/oxabl_dap/src/book.rs"]);
+        assert!(!selection.jobs.contains("vscode-client"));
+    }
+
+    #[test]
+    fn an_abl_fixture_of_a_crate_selects_the_client_grammar_tests() {
+        for path in [
+            "crates/oxabl_parser/tests/fixtures/a.p",
+            "crates/oxabl/tests/fixtures/debug/deep/B.CLS",
+            "crates/oxabl_lexer/tests/x.i",
+            "crates/oxabl_lint/tests/x.abl",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is tokenized by the grammar corpus"
+            );
+        }
+        for path in [
+            "crates/oxabl_parser/tests/fixtures/a.txt",
+            "crates/oxabl_parser/src/a.p",
+            "crates/oxabl_parser/tests/p",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is not read by the grammar tests"
+            );
+        }
+    }
+
+    #[test]
     fn a_snippet_change_also_selects_the_drift_job_and_its_test() {
         let selection = select_paths(&["clients/vscode/snippets/abl.json"]);
         assert!(selection.jobs.contains("grammar-drift"));
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from(["vscode_snippets".to_owned()])
+            BTreeSet::from(["cli_tests".to_owned()])
         );
     }
 
@@ -999,10 +1096,7 @@ mod tests {
         let selection = select_paths(&["clients/vscode/package.json"]);
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from([
-                "semantic_tokens_lsp".to_owned(),
-                "vscode_lm_tools".to_owned()
-            ])
+            BTreeSet::from(["cli_tests".to_owned(), "lsp_tests".to_owned()])
         );
     }
 
@@ -1034,10 +1128,10 @@ mod tests {
 
     #[test]
     fn one_umbrella_test_file_selects_that_file_only() {
-        let selection = select_paths(&["crates/oxabl/tests/format_cli.rs"]);
+        let selection = select_paths(&["crates/oxabl/tests/cli_tests/format_cli.rs"]);
         assert_eq!(
             umbrella_targets(&selection),
-            BTreeSet::from(["format_cli".to_owned()])
+            BTreeSet::from(["cli_tests".to_owned()])
         );
         assert!(packages(&selection).is_empty());
         assert_eq!(
@@ -1100,6 +1194,12 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_the_fake_avm_selects_the_debug_adapter_test_that_runs_on_it() {
+        let selection = select_paths(&["crates/oxabl_fake_avm/src/debug/server.rs"]);
+        assert!(umbrella_targets(&selection).contains("cli_tests"));
+    }
+
+    #[test]
     fn a_crate_that_a_job_builds_alone_selects_that_job() {
         assert!(
             select_paths(&["crates/oxabl_build_remote/src/lib.rs"])
@@ -1153,6 +1253,8 @@ mod tests {
             "crates/oxabl_build/src/lib.rs",
             "crates/oxabl/tests/check_cli.rs",
             "crates/oxabl_preprocessor/src/lib.rs",
+            "crates/oxabl_dap/src/ports.rs",
+            "crates/oxabl_debug/src/lib.rs",
         ] {
             assert!(
                 select_paths(&[path]).jobs.contains("windows-binary"),
@@ -1391,6 +1493,74 @@ mod tests {
             assert!(
                 selection.tests != Tests::Nothing,
                 "{document} is read by Rust code and selects no test"
+            );
+        }
+    }
+
+    /// The paths into `crates/` that the code of a client script names, also as a
+    /// `path.join` list of strings. The JSON fixtures are data: they name Rust
+    /// counterparts in a comment.
+    fn client_crate_paths(directory: &Path, found: &mut BTreeSet<String>) {
+        let Ok(listing) = std::fs::read_dir(directory) else {
+            return;
+        };
+        for entry in listing.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    client_crate_paths(&path, found);
+                }
+                continue;
+            }
+            let known = ["ts", "mjs", "js"];
+            if !path
+                .extension()
+                .is_some_and(|e| known.iter().any(|k| e == *k))
+            {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            // A comment may name a Rust counterpart that the test never reads.
+            let code: Vec<&str> = text
+                .lines()
+                .filter(|l| {
+                    let l = l.trim_start();
+                    !(l.starts_with("//") || l.starts_with('*') || l.starts_with("/*"))
+                })
+                .collect();
+            let text = code.join("\n").replace("\", \"", "/").replace("\",\"", "/");
+            for (at, _) in text.match_indices("crates/") {
+                let name: String = text[at..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c))
+                    .collect();
+                let name = name.trim_end_matches(['.', '/']);
+                let file = name.rsplit('/').next().unwrap_or("");
+                if name.matches('/').count() >= 2 && file.contains('.') {
+                    found.insert(name.to_string());
+                }
+            }
+        }
+    }
+
+    /// A path into `crates/` in a client file is a file that its tests may read:
+    /// it must select the client tests when it changes.
+    #[test]
+    fn the_crate_files_that_the_client_names_select_the_client_tests() {
+        let mut found = BTreeSet::new();
+        for folder in ["src", "test"] {
+            client_crate_paths(&root().join("clients/vscode").join(folder), &mut found);
+        }
+        assert!(
+            found.contains("crates/oxabl_dap/src/args.rs"),
+            "the scan finds the known reader"
+        );
+        for path in found {
+            assert!(
+                CLIENT_READS_RUST.contains(&path.as_str()),
+                "{path} is named by a client file and is not in CLIENT_READS_RUST"
             );
         }
     }

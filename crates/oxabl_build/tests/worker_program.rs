@@ -2,7 +2,8 @@
 //! it leaves out.
 
 use oxabl_build::worker::program::{
-    COMPILE_PART, DRIVER_PART, VIEW_PART, compile_digest, hash, key_digest, key_digest_of, source,
+    COMPILE_PART, DRIVER_PART, STARTUP_PART, VIEW_PART, compile_digest, hash, key_digest,
+    key_digest_of, source,
 };
 use oxabl_lexer::{Kind, tokenize};
 
@@ -57,12 +58,14 @@ fn any_other_compile_part_stands_for_itself_in_the_key() {
 }
 
 #[test]
-fn the_program_is_the_header_and_the_three_parts_in_order() {
+fn the_program_is_the_header_and_the_four_parts_in_order() {
     let text = source();
     assert!(text.starts_with("/* oxabl-worker protocol 1 */\n"));
     assert_eq!(
         text,
-        format!("/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{DRIVER_PART}")
+        format!(
+            "/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{DRIVER_PART}"
+        )
     );
     assert_eq!(hash(), blake3::hash(text.as_bytes()));
     assert_ne!(
@@ -233,6 +236,30 @@ fn the_view_part_makes_no_rcode() {
     );
 }
 
+/// A bare `COMPILE` without `SAVE` is not a syntax check: OpenEdge aborts it
+/// with error 468 when the r-code of the source exists, as it does after a
+/// build with `[build].rcode = "beside-source"`. The syntax shape must
+/// compile with an output phrase that writes no r-code, and `LISTING` runs
+/// the full compiler.
+#[test]
+fn the_syntax_shape_compiles_with_a_listing_and_no_save() {
+    let upper = VIEW_PART.to_ascii_uppercase();
+    let syntax = upper
+        .find("WHEN \"SYNTAX\"")
+        .expect("the view part has a syntax shape");
+    let branch = &upper[syntax..];
+    let end = branch.find("END CASE").expect("the CASE ends");
+    let branch = &branch[..end];
+    assert!(
+        branch.contains("LISTING VALUE(PCOUT)"),
+        "the syntax shape compiles with LISTING: {branch}"
+    );
+    assert!(
+        !branch.contains("SAVE"),
+        "the syntax shape names no SAVE: {branch}"
+    );
+}
+
 /// The one `RUN VALUE` of the view part: it runs the procedure that the view
 /// writes. Every build worker loads the view part, so no other statement
 /// that can change a compile may sit in it.
@@ -331,4 +358,42 @@ fn a_statement_outside_a_procedure_of_the_view_part_is_found() {
     }
     let inside = format!("{VIEW_PART}\nPROCEDURE other:\n    DISPLAY \"x\".\nEND PROCEDURE.\n");
     assert_eq!(top_level_statements(&inside), Vec::<String>::new());
+}
+
+/// The one `RUN VALUE` of the startup part: it runs the project's startup
+/// program. The compile key does not hash the part, so no other statement
+/// that can change a compile may sit in it: the program's own effects reach
+/// the key through the environment identity.
+const STARTUP_RUN: &str = "RUN VALUE(pcPrivate) NO-ERROR";
+
+#[test]
+fn the_startup_part_runs_the_startup_program_with_exactly_one_run_value() {
+    assert_eq!(STARTUP_PART.matches(STARTUP_RUN).count(), 1);
+    let without = STARTUP_PART.replace(STARTUP_RUN, "RUN other");
+    assert_eq!(violations(&without), Vec::<&str>::new());
+    assert_eq!(top_level_statements(STARTUP_PART), Vec::<String>::new());
+}
+
+#[test]
+fn each_rule_trips_on_a_statement_added_to_the_startup_part() {
+    for rule in DENY {
+        for snippet in rule.snippets {
+            let part = STARTUP_PART.replace(STARTUP_RUN, "RUN other");
+            let part = format!("{part}\nPROCEDURE other:\n    {snippet}\nEND PROCEDURE.\n");
+            assert!(
+                violations(&part).contains(&rule.name),
+                "`{snippet}` in a procedure of the startup part must trip `{}`",
+                rule.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_startup_part_changes_the_program_hash_and_not_the_key_digest() {
+    assert_ne!(
+        hash(),
+        blake3::hash(format!("{COMPILE_PART}{VIEW_PART}{DRIVER_PART}").as_bytes())
+    );
+    assert_eq!(key_digest().to_hex().as_str(), RELEASED_PROGRAM_DIGEST);
 }

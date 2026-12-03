@@ -1,5 +1,7 @@
 //! The class sources a compile of a unit that oxabl cannot read could use.
 
+use oxabl_workspace::Excludes;
+
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, is_class_unit};
 
@@ -7,12 +9,15 @@ use crate::paths::propath::{OUT, is_class_unit};
 /// every class unit of the workspace, whose r-code lands in `$OUT`: sorted
 /// canonical paths. Entries under `$DLC` and `$LIB:` entries are not listed;
 /// their classes have the trust of the PROPATH digests, as in a parsed
-/// closure. A directory that cannot be read, or a name that is not UTF-8,
-/// is an error: nothing is guessed.
+/// closure. A source that `[workspace.sources].exclude` (`excluded`) matches
+/// is not listed: the configuration says it is no source of the workspace. A
+/// directory that cannot be read, or a name that is not UTF-8, is an error:
+/// nothing is guessed.
 pub fn class_listing<'a>(
     paths: &PathMap,
     propath: &[String],
     class_units: impl Iterator<Item = &'a str>,
+    excluded: &Excludes,
 ) -> Result<Vec<String>, String> {
     let mut found: Vec<String> = class_units.map(str::to_string).collect();
     let mut entries: Vec<&str> = propath
@@ -28,7 +33,18 @@ pub fn class_listing<'a>(
             continue;
         }
         for item in walkdir::WalkDir::new(&directory).follow_links(true) {
-            let item = item.map_err(|error| format!("cannot list {entry}: {error}"))?;
+            let item = match item {
+                Ok(item) => item,
+                // A link to nothing is no class source.
+                Err(error)
+                    if error
+                        .io_error()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(format!("cannot list {entry}: {error}")),
+            };
             if !item.file_type().is_file() {
                 continue;
             }
@@ -41,6 +57,9 @@ pub fn class_listing<'a>(
             let canonical = paths.canonical(item.path());
             if canonical.starts_with('/') || canonical.starts_with('$') {
                 return Err(format!("{name} has no canonical path"));
+            }
+            if excluded.excludes(&canonical) {
+                continue;
             }
             found.push(canonical);
         }

@@ -111,6 +111,14 @@ program that includes it. An open include with a selected include context (see
 declares has a token in the include. An include that the root reads twice gives
 each name once.
 
+## Read-only documents
+
+The old side of a diff is a document of another URI scheme (`git:`). The client
+names the file it shows, and the server gives the tokens of its text as the
+unsaved text at that path, in the root of that path. It never uses the
+analysis that an open buffer keeps, and it keeps none for the document. See
+[read-only-documents.md](read-only-documents.md).
+
 ## Position encoding
 
 A token has a line, a column and a length. The column and the length are in the
@@ -229,7 +237,7 @@ answer.
 
 ## Tests
 
-- `crates/oxabl/tests/semantic_tokens_lsp.rs` runs the real `oxabl lsp` and its
+- `crates/oxabl/tests/lsp_tests/semantic_tokens_lsp.rs` runs the real `oxabl lsp` and its
   daemon over stdio. It pins:
   - the tokens of one file with each kind of name, and a name that does not
     resolve;
@@ -252,7 +260,7 @@ answer.
   - the refresh request after an edit to an open include, also with the
     diagnostics off, and after an edit to an include that the context of an
     open include reads.
-- `crates/oxabl/tests/navigation_sweep_lsp.rs` asks for the tokens of the files
+- `crates/oxabl/tests/lsp_tests/navigation_sweep_lsp.rs` asks for the tokens of the files
   full of awkward names that the navigation sweep uses. Each token must be
   inside its file, on one line, one name and in order. The ranges of the lines,
   one by one, must give the tokens of the whole file.

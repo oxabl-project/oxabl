@@ -26,7 +26,9 @@ use lsp_types::{
     CodeActionParams, CodeActionProviderCapability, CodeActionTriggerKind, PositionEncodingKind,
     TextEdit, Uri, WorkspaceEdit,
 };
-use oxabl_pipeline::{FormatPipeline, KeywordFixFailure, RawUnit, SourceAction};
+use oxabl_pipeline::{
+    FormatPipeline, KeywordFixFailure, RawUnit, SourceAction, appbuilder, usings,
+};
 use oxabl_workspace::FeaturesConfig;
 
 use crate::Server;
@@ -54,6 +56,9 @@ pub(crate) struct ActionContext<'a> {
     /// fix, or `None` when the listing cannot tell which class is meant.
     /// Present only when a fix in the request range waits.
     pub fill: Option<&'a FillFix<'a>>,
+    /// The session's class listing inputs, made when a provider that lists
+    /// classes will run.
+    pub using: Option<&'a UsingInputs>,
     /// The requested range as bytes of the buffer.
     pub range: Range<usize>,
     /// The kinds the client wants, or `None` for any kind.
@@ -127,8 +132,12 @@ pub(crate) trait ActionProvider: Sync {
 }
 
 /// The providers, in the order their actions are listed.
-pub(crate) const PROVIDERS: [&dyn ActionProvider; 2] =
-    [&quick_fix::QuickFixProvider, &SourceProvider];
+pub(crate) const PROVIDERS: [&dyn ActionProvider; 4] = [
+    &quick_fix::QuickFixProvider,
+    &SourceProvider,
+    &OrganizeProvider,
+    &StripProvider,
+];
 
 /// The `codeActionProvider` value: every kind of every provider.
 pub fn capability() -> CodeActionProviderCapability {
@@ -180,6 +189,118 @@ impl ActionProvider for SourceProvider {
     }
 }
 
+/// Organize USINGs: sort them, remove those that nothing uses and add those that
+/// one class resolves (`oxabl_pipeline::usings`). It rewrites the whole file's
+/// `USING` block, so it ignores a selection.
+struct OrganizeProvider;
+
+impl ActionProvider for OrganizeProvider {
+    fn kinds(&self) -> Vec<CodeActionKind> {
+        vec![
+            CodeActionKind::new(usings::PARENT_KIND),
+            CodeActionKind::new(usings::KIND),
+        ]
+    }
+
+    fn needs_unit(&self) -> bool {
+        true
+    }
+
+    fn provide(&self, ctx: &ActionContext<'_>, out: &mut Offered) {
+        let (Some(unit), Some((bases, config, watched, path, overlay, deadline))) = (
+            ctx.unit.filter(|_| ctx.features.format && ctx.explicit),
+            ctx.using,
+        ) else {
+            return;
+        };
+        if !ctx.wants(usings::KIND) {
+            return;
+        }
+        let catalog = oxabl_daemon::completion::WaitingCatalog {
+            bases,
+            fs: &config.fs,
+            watched: watched.as_deref(),
+            deadline: *deadline,
+            wait_for_stale: false,
+        };
+        // An include that is open in an editor is read as the editor has it.
+        let fs = oxabl_daemon::db::OverlayFs {
+            overlay: overlay.clone(),
+            inner: std::sync::Arc::clone(&config.fs),
+        };
+        let request = usings::OrganizeRequest {
+            unit,
+            path: Some(path),
+            config: &config.pipeline,
+            fs: &fs,
+            preprocess: config.preprocess,
+            catalog: Some(&catalog),
+        };
+        match usings::organize_usings(&request) {
+            Ok(organized) => {
+                for note in organized.messages() {
+                    out.refusals.push(Refusal {
+                        message: format!("oxabl: {note}"),
+                        defect: false,
+                    });
+                }
+                if !organized.edits.is_empty() {
+                    out.actions.push(CodeAction {
+                        title: organized.title(),
+                        kind: Some(CodeActionKind::new(usings::KIND)),
+                        edit: Some(ctx.workspace_edit(text_edits(ctx, organized.edits))),
+                        ..CodeAction::default()
+                    });
+                }
+            }
+            Err(refused) => out.refusals.push(Refusal {
+                message: format!("oxabl: {TITLE_ORGANIZE} was not offered: {refused}"),
+                defect: refused.defect,
+            }),
+        }
+    }
+}
+
+const TITLE_ORGANIZE: &str = "Organize USINGs";
+
+/// Strip AppBuilder markup: remove the lines that the AppBuilder reads, keep all
+/// code (`oxabl_pipeline::appbuilder`). Offered only for a file that has them.
+struct StripProvider;
+
+impl ActionProvider for StripProvider {
+    fn kinds(&self) -> Vec<CodeActionKind> {
+        vec![CodeActionKind::new(appbuilder::KIND)]
+    }
+
+    fn needs_unit(&self) -> bool {
+        true
+    }
+
+    fn provide(&self, ctx: &ActionContext<'_>, out: &mut Offered) {
+        let Some(unit) = ctx.unit.filter(|_| ctx.features.format && ctx.explicit) else {
+            return;
+        };
+        if !ctx.wants(appbuilder::KIND) {
+            return;
+        }
+        let selection = std::slice::from_ref(&ctx.range);
+        let selected = (!ctx.whole_file()).then_some(selection);
+        match appbuilder::strip_edits(unit, selected) {
+            Ok(edits) if edits.is_empty() => {}
+            Ok(edits) => out.actions.push(CodeAction {
+                title: appbuilder::title(selected.is_some()).to_string(),
+                kind: Some(CodeActionKind::new(appbuilder::KIND)),
+                edit: Some(ctx.workspace_edit(text_edits(ctx, edits))),
+                ..CodeAction::default()
+            }),
+            Err(refused) => out.refusals.push(Refusal {
+                message: format!("oxabl: Strip AppBuilder markup was not offered: {refused}"),
+                defect: refused.defect,
+            }),
+        }
+    }
+}
+
 fn refusal(action: SourceAction, failure: &KeywordFixFailure) -> Refusal {
     Refusal {
         message: format!("oxabl: {} was not offered: {failure}", action.title(false)),
@@ -204,17 +325,20 @@ fn text_edits(ctx: &ActionContext<'_>, edits: Vec<oxabl_pipeline::RangeEdit>) ->
 /// Fills a fix that waits for the class listing.
 pub(crate) type FillFix<'a> = dyn Fn(&oxabl_common::Fix) -> Option<oxabl_common::Fix> + 'a;
 
-/// How long a request waits for the class listing of a session that is still
-/// being made.
-const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+/// How long a request waits for a class listing of a session that is not made
+/// yet. A request never waits for a listing that is stale.
+pub(crate) const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// The session's bases and configuration, the watched folder, and the path of
-/// the document.
-type UsingInputs = (
+/// The session's bases and configuration, the watched folder, the path of the
+/// document, the text of the open buffers, and the time at which the request
+/// stops waiting: one for the whole request.
+pub(crate) type UsingInputs = (
     std::sync::Arc<oxabl_daemon::completion::Bases>,
     oxabl_daemon::db::AnalysisConfig,
     Option<std::path::PathBuf>,
     std::path::PathBuf,
+    HashMap<std::path::PathBuf, std::sync::Arc<str>>,
+    std::time::Instant,
 );
 
 /// Whether the client asked in a way that makes the server compute: it named a
@@ -222,6 +346,31 @@ type UsingInputs = (
 /// a light bulb sends at each cursor move, does not.
 fn worth_computing(context: &CodeActionContext) -> bool {
     context.only.is_some() || context.trigger_kind != Some(CodeActionTriggerKind::AUTOMATIC)
+}
+
+/// `fix`, a deferred `USING` fix, placed with the classes that the session
+/// lists, or `None` when they cannot tell which class is meant.
+fn fill_using(
+    inputs: &UsingInputs,
+    text: &str,
+    fix: &oxabl_common::Fix,
+) -> Option<oxabl_common::Fix> {
+    let (bases, config, watched, path, _, deadline) = inputs;
+    let catalog = oxabl_daemon::completion::WaitingCatalog {
+        bases,
+        fs: &config.fs,
+        watched: watched.as_deref(),
+        deadline: *deadline,
+        wait_for_stale: false,
+    };
+    let entries = config.pipeline.class_listing_paths_for(Some(path), text);
+    let lookup = oxabl_pipeline::fix::UsingLookup {
+        catalog: &catalog,
+        entries: &entries,
+    };
+    let mut placer =
+        oxabl_pipeline::fix::Placer::new(text, config.pipeline.style.keyword_case, Some(lookup));
+    placer.place(oxabl_pipeline::ROOT_FILE_ID, fix.clone())
 }
 
 impl Server<'_> {
@@ -286,30 +435,17 @@ impl Server<'_> {
         let kept = self.kept_fixes(uri, doc.version);
         // A fix that waits for the class listing needs it now: the listing of
         // the session, which a request waits for a short time if it is made.
-        let inputs = kept
-            .filter(|kept| kept.waits_in(&params.range))
-            .and_then(|_| self.using_inputs(uri));
+        let organizes = explicit
+            && self.features.format
+            && wanted
+                .iter()
+                .any(|p| p.kinds().iter().any(|k| k.as_str() == usings::KIND));
+        let waits = kept.is_some_and(|kept| kept.waits_in(&params.range));
+        let inputs = (waits || organizes)
+            .then(|| self.using_inputs(uri))
+            .flatten();
         let text = doc.rope.to_string();
-        let fill = |fix: &oxabl_common::Fix| {
-            let (bases, config, watched, path) = inputs.as_ref()?;
-            let catalog = oxabl_daemon::completion::WaitingCatalog {
-                bases,
-                fs: &config.fs,
-                watched: watched.as_deref(),
-                limit: USING_WAIT,
-            };
-            let entries = config.pipeline.include_paths_for(Some(path), &text);
-            let lookup = oxabl_pipeline::fix::UsingLookup {
-                catalog: &catalog,
-                entries: &entries,
-            };
-            let mut placer = oxabl_pipeline::fix::Placer::new(
-                &text,
-                config.pipeline.style.keyword_case,
-                Some(lookup),
-            );
-            placer.place(oxabl_pipeline::ROOT_FILE_ID, fix.clone())
-        };
+        let fill = |fix: &oxabl_common::Fix| fill_using(inputs.as_ref()?, &text, fix);
         let ctx = ActionContext {
             uri,
             doc,
@@ -318,7 +454,8 @@ impl Server<'_> {
             features: self.features,
             kept,
             document_changes: self.document_changes,
-            fill: inputs.is_some().then_some(&fill),
+            fill: (waits && inputs.is_some()).then_some(&fill),
+            using: inputs.as_ref(),
             range: start.min(end)..start.max(end),
             only,
             formatter: &self.formatter,
@@ -344,6 +481,8 @@ impl Server<'_> {
                     .files_watched()
                     .then(|| session.root().to_path_buf()),
                 path,
+                session.buffer_overlay(),
+                std::time::Instant::now() + USING_WAIT,
             ))
         })
     }

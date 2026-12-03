@@ -13,12 +13,16 @@ import {
 } from "./clients";
 import { shouldRestartForConfigChange } from "./config";
 import { CompileViews } from "./compileViews";
+import { registerEvaluatableExpressions } from "./evaluatable";
+import { DocsView } from "./docsView";
 import { VIEWS, type ViewName } from "./compileViewModel";
 import { ExpandedUnits } from "./expandedUnit";
 import { InactiveRegions } from "./inactiveRegions";
 import { IncluderContexts } from "./includerContext";
 import { registerLmTools, schemasOf } from "./lmTools";
 import { installRecordPath, isManaged } from "./install";
+import { Debugger } from "./debug";
+import { Runner, TOOLS, type ToolName } from "./run";
 import { SHOW_REFERENCES, readPlaces } from "./referenceLens";
 import { SchemaBrowser } from "./schemaView";
 import { registerSnippets } from "./snippetCompletion";
@@ -30,12 +34,15 @@ let clients: Clients;
 let context: vscode.ExtensionContext;
 let log: vscode.LogOutputChannel;
 let builds: BuildController;
+let runner: Runner;
+let debuggerOfAbl: Debugger;
 let cli: CliManager;
 let includerContexts: IncluderContexts;
 let expandedUnits: ExpandedUnits;
 let compileViews: CompileViews;
 let inactiveRegions: InactiveRegions;
 let schema: SchemaBrowser;
+let docs: DocsView;
 /** `path@version` of binaries known to support `--yield`. */
 const capable = new Set<string>();
 /** `path@version` of binaries that were too old, for which the message was shown. */
@@ -60,6 +67,24 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     storageDir: context.globalStorageUri.fsPath,
     memory: context.workspaceState,
   });
+  runner = new Runner({
+    log,
+    binary: () => {
+      const found = resolveBinary();
+      return found.kind === "found" ? found.command : undefined;
+    },
+    memory: context.workspaceState,
+    settled: (root) => builds.settled(root),
+  });
+  debuggerOfAbl = new Debugger({
+    log,
+    binary: () => {
+      const found = resolveBinary();
+      return found.kind === "found" ? found.command : undefined;
+    },
+    memory: context.workspaceState,
+    settled: (root) => builds.settled(root),
+  });
   clients = new Clients(log, {
     attach: (client) => inactiveRegions.attach(client),
     started: (folder) => {
@@ -72,6 +97,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     },
     layoutChanged: () => schema.layoutChanged(),
     loadedFolders: () => schema.loadedFolders(),
+    describeHover: (markdown, uri) => docs?.describeHover(markdown, uri) ?? Promise.resolve(markdown),
   });
   expandedUnits = new ExpandedUnits((uri) => clients.forUri(uri));
   compileViews = new CompileViews((uri) => clients.forUri(uri));
@@ -81,6 +107,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     (uri) => expandedUnits.refreshSource(uri),
   );
   schema = new SchemaBrowser(clients);
+  docs = new DocsView(context, log, (uri) => clients.forUri(uri));
   context.subscriptions.push(
     log,
     clients,
@@ -88,8 +115,10 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     compileViews,
     inactiveRegions,
     schema,
+    docs,
     includerContexts,
-    ...registerLmTools(clients, schemasOf(context.extension.packageJSON)),
+    registerEvaluatableExpressions(),
+    ...registerLmTools(clients, schemasOf(context.extension.packageJSON), builds),
     vscode.commands.registerCommand("oxabl.showExpandedUnit", () => expandedUnits.show()),
     ...(Object.keys(VIEWS) as ViewName[]).map((view) =>
       vscode.commands.registerCommand(VIEWS[view].command, () => compileViews.show(view)),
@@ -106,6 +135,14 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.restartServer", restartServer),
     vscode.commands.registerCommand("oxabl.installCli", () => cli.installOrUpdate()),
     vscode.commands.registerCommand("oxabl.installSkill", installSkillCommand),
+    vscode.commands.registerCommand("oxabl.run", () => runner.runActiveFile()),
+    vscode.commands.registerCommand("oxabl.runStartup", () => runner.runStartup()),
+    vscode.commands.registerCommand("oxabl.debug", () => debuggerOfAbl.debugActiveFile()),
+    ...debuggerOfAbl.register(),
+    vscode.commands.registerCommand("oxabl.clearRunApprovals", () => runner.clearApprovals(() => debuggerOfAbl.forgetApprovals())),
+    ...(Object.keys(TOOLS) as ToolName[]).map((tool) =>
+      vscode.commands.registerCommand(`oxabl.open.${tool}`, () => runner.openTool(tool)),
+    ),
     vscode.commands.registerCommand("oxabl.build", () => builds.buildNow()),
     vscode.commands.registerCommand("oxabl.cancelBuild", () => builds.cancelBuilds()),
     vscode.commands.registerCommand("oxabl.showBuildLog", () => builds.showLog()),

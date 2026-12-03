@@ -87,6 +87,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 
+pub mod appbuilder;
 mod builtin_signatures;
 mod effects;
 mod explain;
@@ -107,14 +108,17 @@ mod outline;
 mod outline_includes;
 #[cfg(test)]
 mod parity;
+mod pf;
 pub mod position;
 mod references;
+mod rename;
 mod reverse;
 pub mod schema_hover;
 mod schema_view;
 mod source_actions;
 mod syntax;
 mod unit;
+pub mod usings;
 
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
@@ -132,29 +136,32 @@ pub use lint::{
     encrypted_root_diagnostics,
 };
 pub use navigate::{
-    ArgumentKeyword, CallAt, Callee, CalleeParameter, Highlight, Hover, Link, Navigation,
-    NavigationModel, SemanticKind, SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo,
-    Target, close_open_call,
+    ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
+    DocMemberKind, Highlight, Hover, Link, Navigation, NavigationModel, SemanticKind,
+    SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
 };
 pub use outline::{OutlineKind, OutlineSymbol, outline, outline_of};
 pub use outline_includes::{
     IncludeFile, IncludeOutline, MAX_INCLUDED_SYMBOLS, OutlineNode, marker as outline_marker,
     outline_with_includes, outline_with_includes_of,
 };
+pub use oxabl_workspace::Excludes;
 // Re-exported so a client of navigation and the call hierarchy can name the
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
 pub use references::{
-    CallItem, CallItemKind, Gap, IncomingCall, ItemKey, Occurrence, Outgoing, OutgoingCall, Reach,
-    ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
+    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, OtherBinding,
+    Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
+    dedupe_spans, fold_gaps, includers_of,
 };
+pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
     SchemaTable, SchemaView, TextPosition, TextRange, schema_database, schema_table, schema_view,
     schema_view_table, schema_view_until,
 };
 pub use source_actions::{
-    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, SourceAction,
+    KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, Refused, SourceAction,
 };
 // Re-exported so a consumer of `LintResult::include_origin` can name its rows.
 pub use oxabl_analyze::{IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep};
@@ -162,8 +169,9 @@ pub use position::{
     Position, ResolvedSpan, resolve_diagnostic, resolve_file_span, resolve_offset, resolve_offsets,
 };
 pub use reverse::{
-    AnalysedPart, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId, ReverseGraph,
-    Subject, Unanalysed, UnnameableEdge, UnresolvedRow, dependency_section,
+    AnalysedPart, BlockingFile, Degraded, Dependent, Dependents, FileEdge, FilePart, GraphFileId,
+    MAX_SHOWN_BLOCKERS, ReverseGraph, Subject, Unanalysed, UnnameableEdge, UnresolvedRow,
+    dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
 pub use unit::{ExpandedUnit, LazyRawUnit, RawUnit, lex_parse_counts};
@@ -173,7 +181,7 @@ pub use oxabl_index::{
     BranchKind, ClosureReference, Completeness, ConditionalBranch, ConditionalInclude,
     ConditionalIncludeClosure, ConditionalReference, DeferredProducers, DegradedReason,
     DependencyEdge, DependencyEdges, EdgeKind, EdgeTarget, IncludeContext, ReferenceSyntax,
-    SharedFacts, SharedProducers, UnresolvedReference, definitions_in,
+    SharedFacts, SharedProducers, UnmodelledSite, UnresolvedReference, definitions_in,
 };
 
 use oxabl_common::FileId;

@@ -58,6 +58,7 @@ use oxabl_index::{
     DegradedReason, DependencyEdges, EdgeKind, EdgeTarget, UnresolvedReference,
     search::normalize_lexically,
 };
+use oxabl_semantic::UnresolvedReason;
 
 use crate::LintPipeline;
 
@@ -208,8 +209,24 @@ pub struct UnnameableEdge {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Unanalysed {
     pub file: PathBuf,
-    /// A short reason, for reporting rather than matching.
+    /// A short reason, for reporting. Match it only through
+    /// [`cannot_be_read`](Self::cannot_be_read).
     pub reason: String,
+}
+
+/// The reason of an unanalysed file whose bytes are encrypted source.
+const ENCRYPTED_REASON: &str = "encrypted";
+/// The start of the reason of an unanalysed file that the file system could
+/// not read.
+const UNREADABLE_REASON: &str = "unreadable: ";
+
+impl Unanalysed {
+    /// Whether oxabl could not read the file at all: it is encrypted source,
+    /// or the file system refused it. Any other reason is a failure of the
+    /// analysis of text that oxabl read.
+    pub fn cannot_be_read(&self) -> bool {
+        self.reason == ENCRYPTED_REASON || self.reason.starts_with(UNREADABLE_REASON)
+    }
 }
 
 /// A file whose edge set is known to be incomplete, and why.
@@ -223,6 +240,68 @@ pub struct Degraded {
     pub file: PathBuf,
     /// Sorted, with no repeats, and never empty.
     pub reasons: Vec<DegradedReason>,
+}
+
+/// A workspace file whose analysis gap can hide a dependency edge, with a
+/// plain-words reason for reporting to a person.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BlockingFile {
+    pub file: PathBuf,
+    pub reason: String,
+    /// Whether oxabl knows that it cannot read the file or a part of it: the
+    /// file is encrypted or unreadable, or it includes a file that is
+    /// encrypted, unreadable, or written as a plain name that no include path
+    /// holds. Such a file is no doubt about the text that oxabl reads, and a
+    /// rename skips it and names it (`docs/design/rename.md`).
+    pub unreadable: bool,
+}
+
+/// How many blocking files a concise summary names before saying "and N more".
+pub const MAX_SHOWN_BLOCKERS: usize = 3;
+
+/// Format `blockers` into a concise summary naming at most
+/// [`MAX_SHOWN_BLOCKERS`] files and a full per-file list for logging.
+pub fn format_blocking_files(
+    header: &str,
+    blockers: &[BlockingFile],
+    root: Option<&Path>,
+) -> (String, Vec<String>) {
+    assert!(!header.is_empty(), "blocker header must not be empty");
+    assert!(!blockers.is_empty(), "blocking file list must not be empty");
+    let normalized_root = root.map(normalize_lexically);
+    let full: Vec<String> = blockers
+        .iter()
+        .map(|entry| {
+            format!(
+                "{}: {}",
+                display_blocker_path(&entry.file, normalized_root.as_deref()),
+                entry.reason
+            )
+        })
+        .collect();
+    let shown = full
+        .iter()
+        .take(MAX_SHOWN_BLOCKERS)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let summary = if full.len() > MAX_SHOWN_BLOCKERS {
+        let more = full.len() - MAX_SHOWN_BLOCKERS;
+        format!("{header}: {shown}, and {more} more")
+    } else {
+        format!("{header}: {shown}")
+    };
+    (summary, full)
+}
+
+/// Display `file` relative to `root` when it sits under `root`, else as stored.
+fn display_blocker_path(file: &Path, root: Option<&Path>) -> String {
+    if let Some(root) = root
+        && let Ok(relative) = file.strip_prefix(root)
+    {
+        return relative.display().to_string();
+    }
+    file.display().to_string()
 }
 
 /// The answer to "who depends on this".
@@ -975,8 +1054,18 @@ impl ReverseGraph {
         let source = match pipeline.file_system().read(path) {
             Ok(source) => source,
             Err(error) => {
-                let outcome = Err(format!("unreadable: {error}"));
-                return (FilePart { file, outcome }, None);
+                let reason = if oxabl_workspace::is_encrypted(&error) {
+                    ENCRYPTED_REASON.to_string()
+                } else {
+                    format!("{UNREADABLE_REASON}{error}")
+                };
+                return (
+                    FilePart {
+                        file,
+                        outcome: Err(reason),
+                    },
+                    None,
+                );
             }
         };
 
@@ -1320,18 +1409,24 @@ impl ReverseGraph {
     /// read, a parse error, or text that the preprocessor dropped without the
     /// facts to decide, can hold any of them.
     pub fn dynamic_calls_unknown(&self) -> bool {
-        !self.unanalysed.is_empty()
-            || self.degraded.iter().any(|file| {
-                file.reasons.iter().any(|reason| {
-                    matches!(
-                        reason,
-                        DegradedReason::UnresolvedInclude
-                            | DegradedReason::UnreadableInclude
-                            | DegradedReason::PreprocessorLoss
-                            | DegradedReason::ParseRecovered
-                    )
-                })
+        !self.unanalysed.is_empty() || self.degraded.iter().any(hides_calls)
+    }
+
+    /// [`dynamic_calls_unknown`](Self::dynamic_calls_unknown) with only the
+    /// files that oxabl read and could not follow: a file that oxabl knows it
+    /// cannot read ([`BlockingFile::unreadable`]) is left out, because a
+    /// rename names it as skipped.
+    pub fn dynamic_calls_unsure(&self) -> bool {
+        self.unanalysed.iter().any(|file| !file.cannot_be_read()) || {
+            let include_rows = self.include_unresolved_by_file();
+            self.degraded.iter().any(|file| {
+                let rows = self
+                    .file_id(&file.file)
+                    .and_then(|id| include_rows.get(&id))
+                    .map_or(&[][..], Vec::as_slice);
+                hides_calls(file) && !degraded_unreadable(file, rows)
             })
+        }
     }
 
     /// Files the pass could not analyse. Never folded into "depends on nothing".
@@ -1347,6 +1442,94 @@ impl ReverseGraph {
     /// because these files do appear in [`dependents`](Self::dependents).
     pub fn degraded(&self) -> &[Degraded] {
         &self.degraded
+    }
+
+    /// Workspace files that can hide an include edge to an include file.
+    ///
+    /// Only gaps that can hide a missing include edge count: unanalysed files,
+    /// unreadable includes, preprocessor loss, and every unresolved include.
+    /// An unresolved include names a file that oxabl cannot see, and that file
+    /// can include any edited include, so its name never narrows the answer and
+    /// the set does not depend on which include files the question is about.
+    /// `ParseRecovered` and `UnmodelledStatement` run after the preprocessor
+    /// finishes and cannot hide an include edge.
+    pub fn include_blockers(&self) -> Vec<BlockingFile> {
+        let include_rows = self.include_unresolved_by_file();
+        let mut blockers = self.unanalysed_blockers();
+        for entry in &self.degraded {
+            let rows = self
+                .file_id(&entry.file)
+                .and_then(|id| include_rows.get(&id))
+                .map_or(&[][..], Vec::as_slice);
+            if let Some(reason) = degraded_reason(entry, rows, DegradedScope::IncludeEdges) {
+                blockers.push(BlockingFile {
+                    file: entry.file.clone(),
+                    reason,
+                    unreadable: degraded_unreadable(entry, rows),
+                });
+            }
+        }
+        sort_blockers(&mut blockers);
+        blockers
+    }
+
+    /// Every unanalysed file of the workspace as a [`BlockingFile`].
+    pub fn unanalysed_blockers(&self) -> Vec<BlockingFile> {
+        let mut blockers: Vec<BlockingFile> = self
+            .unanalysed
+            .iter()
+            .map(|entry| BlockingFile {
+                file: entry.file.clone(),
+                reason: format!("could not be analysed ({})", entry.reason),
+                unreadable: entry.cannot_be_read(),
+            })
+            .collect();
+        sort_blockers(&mut blockers);
+        blockers
+    }
+
+    /// Every degraded file of the workspace as a [`BlockingFile`], for queries
+    /// where any incomplete dependency set can hide an edge.
+    pub fn degraded_blockers(&self) -> Vec<BlockingFile> {
+        let include_rows = self.include_unresolved_by_file();
+        let mut blockers: Vec<BlockingFile> = self
+            .degraded
+            .iter()
+            .map(|entry| {
+                let rows = self
+                    .file_id(&entry.file)
+                    .and_then(|id| include_rows.get(&id))
+                    .map_or(&[][..], Vec::as_slice);
+                BlockingFile {
+                    file: entry.file.clone(),
+                    reason: degraded_reason(entry, rows, DegradedScope::Any)
+                        .unwrap_or_else(|| "incomplete dependency set".to_string()),
+                    unreadable: degraded_unreadable(entry, rows),
+                }
+            })
+            .collect();
+        sort_blockers(&mut blockers);
+        blockers
+    }
+
+    /// Unresolved include rows grouped by the file that wrote them, sorted by
+    /// name for deterministic reporting.
+    fn include_unresolved_by_file(&self) -> FxHashMap<GraphFileId, Vec<&UnresolvedReference>> {
+        let mut by_file: FxHashMap<GraphFileId, Vec<&UnresolvedReference>> = FxHashMap::default();
+        for entries in self.unresolved_by_name.values() {
+            for entry in entries.iter() {
+                if entry.reference.kind.is_include() {
+                    by_file
+                        .entry(entry.file)
+                        .or_default()
+                        .push(&entry.reference);
+                }
+            }
+        }
+        for rows in by_file.values_mut() {
+            rows.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        by_file
     }
 
     /// Edges whose target the pass could not name, so a consumer can say the
@@ -1464,5 +1647,117 @@ impl ReverseGraph {
             return 0.0;
         }
         part as f64 / total as f64
+    }
+}
+
+/// Sort `blockers` by normalized path then reason, and remove duplicates.
+/// A file is one part of the graph, so it is one blocker.
+fn sort_blockers(blockers: &mut Vec<BlockingFile>) {
+    blockers.sort_by(|a, b| cmp_paths(&a.file, &b.file).then_with(|| a.reason.cmp(&b.reason)));
+    blockers.dedup();
+}
+
+/// Whether a degraded file can hide a dynamic call: an include that did not
+/// resolve or could not be read, a parse error, or text that the preprocessor
+/// dropped without the facts to decide.
+fn hides_calls(file: &Degraded) -> bool {
+    file.reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            DegradedReason::UnresolvedInclude
+                | DegradedReason::UnreadableInclude
+                | DegradedReason::PreprocessorLoss
+                | DegradedReason::ParseRecovered
+        )
+    })
+}
+
+/// Whether oxabl knows that it cannot read a part of a degraded file
+/// ([`BlockingFile::unreadable`]): an include that it found and could not
+/// read, or an include written as a plain name that no include path holds,
+/// which the compiler cannot find either. A name that a preprocessor value
+/// computes or that never closes is a doubt, not a known gap, and so is a
+/// file that is degraded for another reason only. `include_rows` are the
+/// file's unresolved include rows.
+fn degraded_unreadable(entry: &Degraded, include_rows: &[&UnresolvedReference]) -> bool {
+    if entry.reasons.contains(&DegradedReason::UnreadableInclude) {
+        return true;
+    }
+    entry.reasons.contains(&DegradedReason::UnresolvedInclude)
+        && !include_rows.is_empty()
+        && include_rows
+            .iter()
+            .all(|row| row.reason != UnresolvedReason::Unknowable)
+}
+
+/// Which degradations of a file a question counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DegradedScope {
+    /// Only what can hide an include edge.
+    IncludeEdges,
+    /// Every degradation.
+    Any,
+}
+
+/// Plain-words reason for a degraded file, or `None` when the scope counts
+/// none of its degradations.
+fn degraded_reason(
+    entry: &Degraded,
+    include_rows: &[&UnresolvedReference],
+    scope: DegradedScope,
+) -> Option<String> {
+    assert!(!entry.reasons.is_empty());
+    let mut parts: Vec<String> = Vec::new();
+    for reason in &entry.reasons {
+        match reason {
+            DegradedReason::ParseRecovered => {
+                if scope == DegradedScope::Any {
+                    parts.push("parse error".to_string());
+                }
+            }
+            DegradedReason::UnmodelledStatement => {
+                if scope == DegradedScope::Any {
+                    parts.push("unmodelled statement".to_string());
+                }
+            }
+            DegradedReason::UnreadableInclude => {
+                parts.push(format_unreadable_include_reason(include_rows));
+            }
+            DegradedReason::PreprocessorLoss => {
+                parts.push("preprocessing was incomplete".to_string());
+            }
+            DegradedReason::UnresolvedInclude => {
+                let hit = include_rows
+                    .iter()
+                    .copied()
+                    .find(|row| row.reason != UnresolvedReason::PresentButUnusable);
+                match hit {
+                    Some(row) => parts.push(format_unresolved_include_reason(row)),
+                    None => parts.push("an include did not resolve".to_string()),
+                }
+            }
+            _ => parts.push("incomplete dependency set".to_string()),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" and "))
+}
+
+fn format_unresolved_include_reason(row: &UnresolvedReference) -> String {
+    assert!(row.kind.is_include());
+    if row.name.is_empty() {
+        "an include with an empty name did not resolve".to_string()
+    } else {
+        format!("include `{}` did not resolve", row.name)
+    }
+}
+
+fn format_unreadable_include_reason(include_rows: &[&UnresolvedReference]) -> String {
+    match include_rows
+        .iter()
+        .copied()
+        .find(|row| row.reason == UnresolvedReason::PresentButUnusable)
+    {
+        Some(row) if !row.name.is_empty() => format!("include `{}` could not be read", row.name),
+        _ => "an include could not be read".to_string(),
     }
 }

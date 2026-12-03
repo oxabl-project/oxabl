@@ -143,9 +143,9 @@ oxabl's initial formatter is safe by design and doesn't re-write code. It only c
 
 The formatter is non-destructive, never rewrites or changes code, and will refuse to change the file if the formatted code differs from the original in anything other than layout and keyword spelling.
 
-`oxabl fix` applies only the keyword part, with stricter proof that a word is a keyword: `oxabl fix --keyword-case` writes keywords in the `keyword_case` of the style, and `oxabl fix --expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. The language server offers the same two edits as source actions, for the file or for a selection.
+`oxabl fix` applies only the keyword part, with stricter proof that a word is a keyword: `oxabl fix --keyword-case` writes keywords in the `keyword_case` of the style, and `oxabl fix --expand-abbreviations` writes `DEF VAR` as `DEFINE VARIABLE`. The language server offers the same two edits as source actions, for the file or for a selection. `oxabl fix --organize-usings` sorts the `USING` statements, removes those that nothing uses and adds those that a `NEW` needs and one class resolves. It keeps a `USING` that a string, a dynamic call, an include that did not resolve or a macro may need, and says why. `oxabl fix --strip-appbuilder` removes the `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME` lines and the other AppBuilder markers, and keeps all code.
 
-Future versions will support line wrapping, sorting USINGs, and rewriting comment text.
+Future versions will support line wrapping and rewriting comment text.
 
 ### Flexible Clients
 
@@ -164,6 +164,7 @@ LSP features:
 - Workspace symbols
 - Go to definition
 - Find references and call hierarchy
+- Rename symbol, which refuses when the list of uses can be short
 - Go to implementation, go to super method and type hierarchy (classes and interfaces, across files that are not open; an answer that can be short says so)
 - Signature help and parameter-name inlay hints
 - Clickable links on {includes}, RUN targets, and USING

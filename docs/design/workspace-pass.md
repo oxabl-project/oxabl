@@ -318,7 +318,7 @@ about 17 ms after, on one thread):
 
 ## Tests
 
-`crates/oxabl/tests/incremental_pass_lsp.rs` runs the real `oxabl lsp`. A test
+`crates/oxabl/tests/lsp_tests/incremental_pass_lsp.rs` runs the real `oxabl lsp`. A test
 build of the daemon writes one line to stderr for each pass when
 `OXABL_TEST_PASS_COUNTS` is set: `oxabl-test: workspace pass analysed <n> of
 <m> files, kept <bytes> bytes, file list <kept|walked>`. The tests check:
@@ -351,7 +351,7 @@ build of the daemon writes one line to stderr for each pass when
   files run is parsed once for the facts of the pass, so it fails when the
   pipelines of the threads stop sharing them.
 
-`crates/oxabl/tests/watched_files_scope_lsp.rs` sends the events of a sibling
+`crates/oxabl/tests/lsp_tests/watched_files_scope_lsp.rs` sends the events of a sibling
 folder (a program, an include, a `.df` file and an `oxabl.toml`) and checks
 that the server publishes nothing, runs no pass and sends no `workspace/*/refresh`
 request (the session advertises every refresh capability; a control test shows
@@ -364,7 +364,7 @@ black-box test shows the registry of files an analysis read (`has_read`) alone:
 an open buffer is analysed in the same session. The place rules are also tested
 one by one in `watch_scope.rs`.
 
-`crates/oxabl/tests/incremental_pass_script_lsp.rs` runs a series of edits
+`crates/oxabl/tests/lsp_tests/incremental_pass_script_lsp.rs` runs a series of edits
 (a buffer edit, a write, a removal, a buffer opened or closed) through the
 real `oxabl lsp`, and compares the references after each step with a new
 daemon on the same text. It tests:

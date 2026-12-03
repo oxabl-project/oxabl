@@ -144,9 +144,20 @@
           },
           "description": "Options of the `COMPILE` statement."
         },
+        "encrypted_reads": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "The files each encrypted file reads, by the root-relative path of the encrypted file. An empty list says it reads none. The build trusts this list, so it keys the unit by those files only, in place of every file on the PROPATH.",
+          "type": "object"
+        },
         "exclude": {
           "default": [],
-          "description": "Glob patterns, relative to the root, of files that are not compile units. `**` crosses directories; a pattern that matches a directory excludes every file under it.",
+          "description": "Glob patterns, relative to the root, of files that are not compile units. `**` crosses directories; a pattern that matches a directory excludes every file under it. `[workspace.sources].exclude` applies to the build as well.",
           "items": {
             "type": "string"
           },
@@ -243,6 +254,7 @@
             "env": {},
             "root": null,
             "start_timeout": "1m",
+            "startup": null,
             "unit_timeout": "10m"
           },
           "description": "How workers start."
@@ -374,6 +386,14 @@
           "default": "1m",
           "description": "Time for one handshake. Default `60s`."
         },
+        "startup": {
+          "default": null,
+          "description": "An ABL program that each worker runs once, after it starts and before its first compile, to set up the session: a `CREATE ALIAS`, for example. Relative to the worker root, ASCII. A failing program, or one that prints an error message, fails the worker. A program that is not a source file below the root gives no compile key. Default: none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "unit_timeout": {
           "allOf": [
             {
@@ -447,6 +467,21 @@
         "Preserve"
       ],
       "type": "string"
+    },
+    "LibraryConfig": {
+      "additionalProperties": false,
+      "description": "The packages a `$LIB:<name>` procedure library supplies (`[workspace.libraries]`).\n\nDeclaring a library here states that every class in the library lives under one of `packages`, with no root-level classes. A procedure-only library declares `packages = []`.",
+      "properties": {
+        "packages": {
+          "default": [],
+          "description": "Class package prefixes held by this library (for example `[\"acme\"]` or `[\"OpenEdge.Net\"]`). A trailing `.` is optional. An empty or blank entry keeps the library unlisted (fail closed).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "LintConfig": {
       "additionalProperties": {
@@ -626,6 +661,65 @@
         }
       ]
     },
+    "RunConfig": {
+      "additionalProperties": false,
+      "description": "The `[run]` table.",
+      "properties": {
+        "command": {
+          "default": [],
+          "description": "The whole command, for a session that cannot come from `[build.workers].command` (a container exec that needs a terminal, for one). Placeholders: `{root}` (the workspace root as the session sees it), `{propath}` (the runtime PROPATH) and `{program}` (the startup procedure). `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/RunMode"
+            }
+          ],
+          "default": "batch",
+          "description": "The kind of session: `batch` (default, `-b`) or `character`. The graphical client is not available."
+        },
+        "parameters": {
+          "default": [],
+          "description": "Startup parameters added after the command, for example `[\"-param\", \"demo\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "startup": {
+          "default": null,
+          "description": "The procedure that `oxabl run` starts when no program is named, as a path below the workspace root or a name on the PROPATH.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunMode": {
+      "description": "The kind of OpenEdge session that a run starts.",
+      "oneOf": [
+        {
+          "description": "A batch session (`-b`): no terminal screen, output on standard output.",
+          "enum": [
+            "batch"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The character client, which needs a terminal.",
+          "enum": [
+            "character"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "SchemaConfig": {
       "additionalProperties": false,
       "description": "The `[workspace.schema]` section.",
@@ -711,6 +805,14 @@
           "default": "utf-8",
           "description": "The character encoding of source files: `\"utf-8\"` (the default), `\"iso-8859-1\"` or `\"windows-1252\"`. `\"utf8\"`, `\"latin1\"` and `\"cp1252\"` are accepted as aliases.\n\nIt applies to every file read from disk: roots, include files, classes and `.df` schema files, and `oxabl format` writes a file back in the same encoding. A UTF-8 byte order mark always means UTF-8 and is removed, whatever this says. `\"utf-8\"` rejects a file with invalid UTF-8; see `fallback_encoding`."
         },
+        "exclude": {
+          "default": [],
+          "description": "Glob patterns, relative to the directory holding `oxabl.toml`, of files and directories that no workspace walk reads. Default empty.\n\nWrite them with `/`. `*` stays inside one directory, `**` crosses directories, and a pattern that matches a directory excludes every file under it. A directory is not entered at all. `oxabl check`, `oxabl check --watch`, `oxabl format`, the language server, the class listing and `oxabl build` all apply the list, so generated `.cls` templates can be kept out of the workspace while they stay on disk. A file named on the command line is still read.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "fallback_encoding": {
           "anyOf": [
             {
@@ -725,7 +827,7 @@
         },
         "include_paths": {
           "default": [],
-          "description": "Include search paths, searched in order (PROPATH equivalent).\n\nAn entry that starts with `$DLC/` (or is `$DLC`) names a directory under [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of `[build.libraries]`; it holds r-code, so the analysis does not search it.",
+          "description": "Include search paths, searched in order (PROPATH equivalent).\n\nAn entry that starts with `$DLC/` (or is `$DLC`) names a directory under [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of `[build.libraries]`; it holds r-code, so the analysis does not search it. `[workspace.libraries]` declares the class packages such a library holds.",
           "items": {
             "type": "string"
           },
@@ -1113,6 +1215,14 @@
           ],
           "description": "Which oxabl features the project uses (`[workspace.features]`)."
         },
+        "libraries": {
+          "additionalProperties": {
+            "$ref": "#/definitions/LibraryConfig"
+          },
+          "default": {},
+          "description": "Package declarations for `$LIB:<name>` procedure libraries (`[workspace.libraries]`).",
+          "type": "object"
+        },
         "lint": {
           "allOf": [
             {
@@ -1165,6 +1275,7 @@
             "directories": [],
             "dlc": null,
             "encoding": "utf-8",
+            "exclude": [],
             "fallback_encoding": null,
             "include_paths": [],
             "root_extensions": [
@@ -1289,6 +1400,7 @@
           "stream_io": false,
           "v6frame": false
         },
+        "encrypted_reads": {},
         "exclude": [],
         "external_packages": {
           "OpenEdge.": [
@@ -1322,10 +1434,25 @@
           "env": {},
           "root": null,
           "start_timeout": "1m",
+          "startup": null,
           "unit_timeout": "10m"
         }
       },
       "description": "How `oxabl build` keeps state and compiles (`[build]`)."
+    },
+    "run": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/RunConfig"
+        }
+      ],
+      "default": {
+        "command": [],
+        "mode": "batch",
+        "parameters": [],
+        "startup": null
+      },
+      "description": "What differs when `oxabl run` starts a session for a person (`[run]`)."
     },
     "workspace": {
       "$ref": "#/definitions/WorkspaceSection"

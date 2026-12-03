@@ -497,6 +497,9 @@ struct RecordLinks {
     fields: FxHashMap<SymbolId, ScopeId>,
     /// A `TempTable` symbol → the record its `LIKE` clause copies.
     like: FxHashMap<SymbolId, RecordSource>,
+    /// The temp-tables and buffers whose `LIKE` or `FOR` names a record the
+    /// declare pass could not resolve.
+    unlinked: FxHashSet<SymbolId>,
 }
 
 /// The `SymbolTable` side maps only a class-bearing file or an index-backed run
@@ -615,6 +618,21 @@ struct SymbolSideMaps {
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
+    /// Declared class type names (`AS <name>`, `VAR <name>`, `RETURNS <name>`,
+    /// `METHOD ... <name>`, `CATCH ... AS <name>`, generic type arguments) that
+    /// resolved to no class. Empty on clean files.
+    unresolved_types: Vec<UnresolvedTypeRef>,
+}
+
+/// A class type name in a declaration that resolved to no class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedTypeRef {
+    /// The class name as written in the source.
+    pub name: String,
+    /// Byte span of the type name in the expanded text.
+    pub span: oxabl_ast::Span,
+    /// Why the name did not resolve.
+    pub reason: crate::UnresolvedReason,
 }
 
 /// Where the file names something, and the files behind synthesized symbols.
@@ -1064,6 +1082,14 @@ impl SymbolTable {
             .is_some_and(|side| !side.unattributed_unmodelled_uses.is_empty())
     }
 
+    /// Every place an unmodelled statement may name a class this table has no
+    /// record of, in walk order, in expanded coordinates.
+    pub fn unattributed_unmodelled_uses(&self) -> &[VirtualSpan] {
+        self.side
+            .as_deref()
+            .map_or(&[], |side| &side.unattributed_unmodelled_uses)
+    }
+
     /// Record a navigation site. Only the resolve pass calls this, and only when
     /// the context records sites.
     pub(crate) fn record_site(&mut self, site: Site) {
@@ -1253,6 +1279,20 @@ impl SymbolTable {
         }
     }
 
+    /// Record that the `LIKE` or `FOR` of `sym` names a record that did not
+    /// resolve.
+    pub(crate) fn record_unlinked(&mut self, sym: SymbolId) {
+        self.records_mut().unlinked.insert(sym);
+    }
+
+    /// Whether the `LIKE` or `FOR` of the temp-table or buffer `sym` names a
+    /// record that did not resolve, so what it reads is not known.
+    pub fn is_unlinked(&self, sym: SymbolId) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| records.unlinked.contains(&sym))
+    }
+
     /// The record buffer-like symbol `sym` reads from: its schema table, the
     /// temp-table itself, or the temp-table a buffer was defined for. `None`
     /// for a buffer whose table is unknown.
@@ -1286,6 +1326,43 @@ impl SymbolTable {
     /// The record `temp_table`'s `LIKE` clause copies, when it names one.
     pub fn temp_table_like(&self, temp_table: SymbolId) -> Option<RecordSource> {
         self.records.as_deref()?.like.get(&temp_table).copied()
+    }
+
+    /// Record a declared class type that resolved to no class.
+    pub(crate) fn record_unresolved_type(&mut self, entry: UnresolvedTypeRef) {
+        assert!(!entry.name.is_empty());
+        assert!(entry.span.start < entry.span.end);
+        let side = self.side_mut();
+        // The names of a `VAR` list each find the one type.
+        if side
+            .unresolved_types
+            .iter()
+            .all(|seen| seen.span != entry.span)
+        {
+            side.unresolved_types.push(entry);
+        }
+    }
+
+    /// Declared class type names that resolved to no class, in walk order.
+    pub fn unresolved_types(&self) -> &[UnresolvedTypeRef] {
+        self.side
+            .as_deref()
+            .map_or(&[], |side| side.unresolved_types.as_slice())
+    }
+
+    /// Soften unqualified misses in an include fragment opened alone, whose
+    /// includer may supply a `USING`.
+    pub(crate) fn soften_fragment_type_misses(&mut self) {
+        let Some(side) = self.side.as_deref_mut() else {
+            return;
+        };
+        for entry in &mut side.unresolved_types {
+            if entry.reason == crate::UnresolvedReason::AbsentFromWorkspace
+                && !entry.name.contains('.')
+            {
+                entry.reason = crate::UnresolvedReason::External;
+            }
+        }
     }
 }
 

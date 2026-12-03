@@ -694,6 +694,7 @@ impl<'a> Reader<'a> {
             labels,
             help,
             fixes: Vec::new(),
+            needs_complete_class_listing: false,
         })
     }
 }

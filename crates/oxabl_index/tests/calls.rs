@@ -17,6 +17,14 @@ fn calls(source: &str) -> FileCalls {
     FileCalls::extract(program.statements, &program.pools, source, &tokens)
 }
 
+/// The calls of a source that the parser reads with errors: the facts of the
+/// tokens do not depend on the tree.
+fn calls_recovered(source: &str) -> FileCalls {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
+    FileCalls::extract(program.statements, &program.pools, source, &tokens)
+}
+
 fn targets(source: &str) -> Vec<(CallKind, CallTarget)> {
     calls(source)
         .sites
@@ -215,7 +223,15 @@ fn dynamic_calls_are_read_by_kind() {
     // A call through a handle or a super procedure is no fact of this kind:
     // it can reach only a routine.
     assert!(dynamic("RUN doWork IN h.\nRUN SUPER.\nRUN VALUE(c) IN h.\n").run_value);
-    assert!(dynamic("RUN doWork IN h.\nRUN SUPER.\n").is_empty());
+    let handled = dynamic("RUN doWork IN h.\nRUN SUPER.\n");
+    assert!(!handled.run_value && !handled.dynamic_function && !handled.dynamic_invoke);
+    // The names of such calls are kept for a rename, which refuses on them.
+    assert!(handled.unfollowed_names("DOWORK") && handled.unfollowed_any);
+    let named = dynamic("RUN doWork IN h.\n");
+    assert!(named.unfollowed_names("dowork") && !named.unfollowed_names("other"));
+    assert!(!named.unfollowed_any);
+    assert!(dynamic("MESSAGE DYNAMIC-FUNCTION(c).\n").dynamic_function);
+    assert!(!dynamic("RUN doWork.\n").unfollowed_names("doWork"));
 
     // A persistent trigger can run a program by a computed name.
     let trigger = dynamic("DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN VALUE(c).\n");
@@ -232,12 +248,14 @@ fn dynamic_calls_are_read_by_kind() {
     let property = dynamic("x = DYNAMIC-PROPERTY(o, \"Total\").\n");
     assert!(property.dynamic_property && !property.dynamic_invoke);
     // A DYNAMIC-FUNCTION can reach only a function, and every routine is
-    // marked anyway.
-    assert!(dynamic("x = DYNAMIC-FUNCTION(\"f\", 1).\n").is_empty());
+    // marked anyway. A rename counts it.
+    let function = dynamic("x = DYNAMIC-FUNCTION(\"f\", 1).\n");
+    assert!(function.dynamic_function && !function.run_value && !function.dynamic_invoke);
 
     // A reflection call, by any method that gives a class or a member.
     for call in [
         "o = Progress.Lang.Class:GetClass(\"a.B\"):New().\n",
+        "c = Progress.Lang.Class:GetClass(cName).\n",
         "o:GetClass():Invoke(o, \"Go\").\n",
         "m = c:GetMethod(\"Go\").\n",
         "m = c:GETPROPERTY(\"Total\").\n",
@@ -245,6 +263,26 @@ fn dynamic_calls_are_read_by_kind() {
         let found = dynamic(call);
         assert!(found.reflection, "{call}");
         assert!(!found.dynamic_new && !found.run_value, "{call}");
+    }
+    // `GetClass` gives a class and reaches no member by name.
+    let class_only = dynamic("c = Progress.Lang.Class:GetClass(cName).\n");
+    assert!(!class_only.member_reflection, "{class_only:?}");
+    // Each call that reaches a member by a computed name, or lists them.
+    for call in [
+        "o:GetClass():Invoke(o, cName).\n",
+        "m = c:GetMethod(cName).\n",
+        "a = c:GetMethods().\n",
+        "p = c:GetProperty(cName).\n",
+        "a = c:GetProperties().\n",
+        "e = c:GetEvent(cName).\n",
+        "a = c:GetEvents().\n",
+        "v = c:GetVariable(cName).\n",
+        "a = c:GetVariables().\n",
+        "x = c:GetPropertyValue(o, cName).\n",
+        "c:SetPropertyValue(o, cName, 1).\n",
+    ] {
+        let found = dynamic(call);
+        assert!(found.member_reflection && found.reflection, "{call}");
     }
     // The string form of a class event's Subscribe names a method.
     let named = dynamic(
@@ -255,14 +293,134 @@ fn dynamic_calls_are_read_by_kind() {
     let computed = dynamic("p:Changed:Subscribe(THIS-OBJECT, cName).\n");
     assert!(computed.subscribed_computed && computed.subscribes("anything"));
     // The symbolic form names no string.
-    assert!(dynamic("p:Changed:Subscribe(OnSym).\n").is_empty());
+    let sym = dynamic("p:Changed:Subscribe(OnSym).\n");
+    assert!(
+        sym.subscribed.is_empty() && !sym.subscribed_computed,
+        "{sym:?}"
+    );
+    // A class event's Subscribe takes at most two arguments: a call with
+    // three is a method of another class that has the name.
+    let method = dynamic("o:Unsubscribe(cCompany, cUser, ROWID(prospect)).\n");
+    assert!(
+        method.subscribed.is_empty() && !method.subscribed_computed,
+        "{method:?}"
+    );
+    let two = dynamic("o:Unsubscribe(cCompany, ROWID(prospect)).\n");
+    assert!(two.subscribed_computed, "{two:?}");
 
     // A method of another name is no reflection.
-    assert!(dynamic("x = o:GetName().\nGetClass = 1.\n").is_empty());
+    let other = dynamic("x = o:GetName().\nGetClass = 1.\n");
+    assert!(!other.reflection, "{other:?}");
 
     // A CALL object runs a program or a method by a name it computes.
     let call = dynamic("DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE CALL h.\n");
     assert!(call.run_value && call.dynamic_invoke && !call.dynamic_new);
+}
+
+#[test]
+fn event_statements_and_super_procedures_are_read_for_a_rename() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    let subscribed = dynamic(
+        "SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\n\
+         SUBSCRIBE TO \"evt\" IN h.\n\
+         PUBLISH \"Fired\".\n",
+    );
+    for name in ["onsaved", "EVT", "fired"] {
+        assert!(subscribed.names_event(name), "{name}");
+    }
+    assert!(!subscribed.names_event("third") && !subscribed.event_computed);
+    // The local name of a subscription is a character expression: a string
+    // is the name, any other token is a computed one.
+    let local = calls_recovered("SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE \"OnOther\".\n").dynamic;
+    assert!(local.names_event_string("onother") && !local.event_computed);
+    let local = dynamic("SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE cProc.\n");
+    assert!(local.event_computed && !local.names_event_string("cproc"));
+    // A subscription by a computed name can run any routine; a publication
+    // or an unsubscription runs none by its own name.
+    assert!(dynamic("SUBSCRIBE PROCEDURE h TO VALUE(c) ANYWHERE.\n").event_computed);
+    assert!(!dynamic("PUBLISH VALUE(c).\nUNSUBSCRIBE TO ALL.\n").event_computed);
+    // The method of a class event is no event statement.
+    let method = dynamic("p:Changed:Subscribe(OnSym).\n");
+    assert!(method.event_names.is_empty() && !method.event_computed);
+    // A statement ends at its period, not at one inside a name.
+    let split = dynamic("SUBSCRIBE PROCEDURE o.h TO \"onSaved\" ANYWHERE.\n");
+    assert!(split.names_event("onsaved"));
+
+    // A super procedure supplies a routine that a program runs and does not
+    // declare.
+    let supers = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\nRUN doWork.\n");
+    assert!(supers.supplied_by_super("DOWORK") && !supers.supplied_by_super("other"));
+    assert!(!dynamic("RUN doWork.\n").supplied_by_super("doWork"));
+    assert!(!dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n").supplied_by_super("doWork"));
+    // A routine that the file declares is no plain program run.
+    let declared = dynamic(
+        "SESSION:ADD-SUPER-PROCEDURE(h).\nPROCEDURE doWork:\nEND PROCEDURE.\nRUN doWork.\n",
+    );
+    assert!(!declared.supplied_by_super("doWork"));
+    let mut joined = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n");
+    joined.absorb(&dynamic("RUN doWork.\nPUBLISH \"x\".\n"));
+    assert!(joined.supplied_by_super("doWork") && joined.names_event("x"));
+}
+
+#[test]
+fn an_event_statement_that_starts_a_block_body_is_read() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    // The colon of a block header is not the colon of a method call.
+    for (what, src) in [
+        (
+            "DO",
+            "IF TRUE THEN DO:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND.\n",
+        ),
+        (
+            "FOR EACH",
+            "FOR EACH t:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND.\n",
+        ),
+        (
+            "PROCEDURE",
+            "PROCEDURE p:\n  SUBSCRIBE PROCEDURE h TO \"onSaved\" ANYWHERE.\nEND PROCEDURE.\n",
+        ),
+        ("PUBLISH", "DO:\n  PUBLISH \"onSaved\".\nEND.\n"),
+    ] {
+        assert!(dynamic(src).names_event("onsaved"), "{what}");
+    }
+    let computed = dynamic("DO:\n  SUBSCRIBE PROCEDURE h TO VALUE(c) ANYWHERE.\nEND.\n");
+    assert!(computed.event_computed);
+    // A method of an object, with no space after the colon, is no statement.
+    let method = dynamic("o:Subscribe(OnSym).\nx = o:Publish.\n");
+    assert!(method.event_names.is_empty() && !method.event_computed);
+}
+
+#[test]
+fn the_strings_and_the_callbacks_that_can_name_a_routine_are_read() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    // A string that is a name, or a list of names with no space.
+    let strings = dynamic("MESSAGE \"onEnd\" \"a,B\" \"not a name\" \"x.p\".\n");
+    assert!(
+        strings.string_names("ONEND") && strings.string_names("a") && strings.string_names("b")
+    );
+    assert!(!strings.string_names("not") && !strings.string_names("x"));
+    // A callback or an event procedure with a name that is not a string.
+    for computed in [
+        "hQ:SET-CALLBACK(\"OFF-END\", cProc, hA).\n",
+        "hQ:SET-CALLBACK-PROCEDURE(\"OFF-END\", cProc).\n",
+        "hQ:SET-CALLBACK(\"OFF-END\", \"a\" + c, hA).\n",
+        "hS:SET-READ-RESPONSE-PROCEDURE(cProc).\n",
+        "hS:SET-CONNECT-PROCEDURE(cProc, hA).\n",
+        "RUN x.p ON SERVER hS ASYNCHRONOUS SET hR EVENT-PROCEDURE cProc IN hA.\n",
+        "hR:EVENT-PROCEDURE = cProc.\n",
+    ] {
+        assert!(dynamic(computed).event_computed, "{computed}");
+    }
+    for named in [
+        "hQ:SET-CALLBACK(\"OFF-END\", \"onEnd\", hA).\n",
+        "hS:SET-READ-RESPONSE-PROCEDURE(\"onRead\").\n",
+        "RUN x.p ON SERVER hS ASYNCHRONOUS SET hR EVENT-PROCEDURE \"onDone\" IN hA.\n",
+        "hR:EVENT-PROCEDURE = \"onDone\".\n",
+        "x = hQ:SET-CALLBACK-FOO(cProc).\n",
+    ] {
+        assert!(!dynamic(named).event_computed, "{named}");
+    }
+    assert!(dynamic("hQ:SET-CALLBACK(\"OFF-END\", \"onEnd\", hA).\n").string_names("onEnd"));
 }
 
 #[test]
