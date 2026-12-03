@@ -14,7 +14,9 @@ Run the second line from `clients/vscode`. The scenarios that use a real `oxabl`
 
 `update-skip` edits VS Code's state database with `node:sqlite` (Node 22.13 or newer, no flag) while VS Code is closed. While VS Code runs, it only reads the database, to wait until the stored skip is there before the scenario closes VS Code.
 
-The run needs a display and fails with a message when it has none. The first
+On Windows, `cargo xtask ci vscode-e2e-windows` builds the binary and runs the unit tests and the scenarios that need no POSIX shell (`WINDOWS_E2E_SCENARIOS` in `xtask/src/jobs.rs`) with no display server. The harness starts the VS Code CLI as `Code.exe` on its `cli.js` (`cliCommand` in `lib/vscode.mjs`), because Node refuses a `.cmd` file without a shell.
+
+The run needs a display on Linux and fails with a message when it has none. The first
 run downloads VS Code (the version is `VSCODE_VERSION` in `lib/vscode.mjs`)
 into `.vscode-test/`.
 
