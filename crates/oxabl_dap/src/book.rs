@@ -174,16 +174,21 @@ impl Book {
     /// list is at its line, so the rule of the breakpoint decides it.
     ///
     /// `source` is a PROPATH entry joined with the name of the r-code, so its spelling may differ
-    /// from the editor's: on Windows the separators and the case are not part of the path.
+    /// from the editor's: on Windows the separators and the case are not part of the path. When the
+    /// editor sent one file in several spellings, the first one with a breakpoint on `line` counts.
     pub fn confirm_in_rcode(&mut self, source: &str, line: u32) -> Option<StopAt> {
-        let (path, set) = self
+        // The editor may name one file in two spellings: the first that holds the line counts.
+        let (path, entry) = self
             .files
             .iter()
-            .find(|(path, _)| same_path(path, source))?;
-        let entry = set
-            .lines
-            .iter()
-            .find(|entry| entry.number == line && entry.refusal.is_none())?;
+            .filter(|(path, _)| same_path(path, source))
+            .find_map(|(path, set)| {
+                let entry = set
+                    .lines
+                    .iter()
+                    .find(|entry| entry.number == line && entry.refusal.is_none())?;
+                Some((path, entry))
+            })?;
         let found = StopAt {
             key: (path.clone(), line),
             rule: entry.rule.clone(),
@@ -735,5 +740,28 @@ mod tests {
         book.set_file("/h/U3.p", Ok("/h/U3.p".to_string()), lines(&[5]), None)
             .unwrap();
         assert_eq!(book.confirm_in_rcode("/h/u3.p", 5), None);
+    }
+
+    /// The editor may send one Windows file in two spellings, each with its own lines. The stop
+    /// belongs to the spelling that has a breakpoint on its line, whatever the map order is.
+    #[test]
+    fn a_stop_in_rcode_takes_the_spelling_of_the_file_that_holds_the_line() {
+        let mut book = Book::default();
+        // `C:/w/u3.p` sorts before `c:/w/u3.p`.
+        book.set_file("C:/w/u3.p", Ok("C:/w/u3.p".to_string()), lines(&[5]), None)
+            .unwrap();
+        book.set_file("c:/w/u3.p", Ok("c:/w/u3.p".to_string()), lines(&[7]), None)
+            .unwrap();
+        let first = book.confirm_in_rcode(r"C:\w\u3.p", 5);
+        assert_eq!(
+            first.map(|stop| stop.key),
+            Some(("C:/w/u3.p".to_string(), 5))
+        );
+        let second = book.confirm_in_rcode(r"C:\w\u3.p", 7);
+        assert_eq!(
+            second.map(|stop| stop.key),
+            Some(("c:/w/u3.p".to_string(), 7))
+        );
+        assert_eq!(book.confirm_in_rcode(r"C:\w\u3.p", 6), None);
     }
 }
