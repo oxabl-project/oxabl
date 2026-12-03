@@ -33,21 +33,24 @@ pub const CLASS_PREFIX: &str = "class:";
 /// an AVM behind `docker exec` needs.
 pub const PROCESS_ID_MARKER: &str = "oxabl-debug-pid:";
 
-// The wrapper writes the process id of the AVM first. On Linux it reads `/proc/self/stat`;
-// elsewhere `SEARCH` gives `?`. On Windows the preprocessor keeps a call of `GetCurrentProcessId`
-// in `kernel32.dll`, which a Unix compile never sees. On another Unix no line is written.
+// The wrapper writes the process id of the AVM first, in the way of the system that the AVM runs
+// on, so no other system can decide it. On Unix it reads `/proc/self/stat`, and no line is written
+// where there is no such file. On Windows the preprocessor keeps a call of `GetCurrentProcessId`
+// in `kernel32.dll`, which a Unix compile never sees.
 const WRAPPER_SOURCE: &str = "/* The debug adapter runs the program of a launch request through this file. */\n\
 DEFINE VARIABLE cTarget AS CHARACTER NO-UNDO.\n\
 DEFINE VARIABLE cStat AS CHARACTER NO-UNDO.\n\
 DEFINE VARIABLE iPid AS INTEGER NO-UNDO.\n\
 DEFINE VARIABLE oTarget AS Progress.Lang.Object NO-UNDO.\n\
 cTarget = SESSION:PARAMETER.\n\
+&IF \"{&OPSYS}\" = \"UNIX\" &THEN\n\
 IF SEARCH(\"/proc/self/stat\") <> ? THEN DO:\n\
     INPUT FROM VALUE(\"/proc/self/stat\") NO-ECHO.\n\
     IMPORT UNFORMATTED cStat.\n\
     INPUT CLOSE.\n\
     MESSAGE \"oxabl-debug-pid:\" + ENTRY(1, cStat, \" \").\n\
 END.\n\
+&ENDIF\n\
 &IF \"{&OPSYS}\" = \"WIN32\" &THEN\n\
 RUN GetCurrentProcessId (OUTPUT iPid).\n\
 MESSAGE \"oxabl-debug-pid:\" + STRING(iPid).\n\
