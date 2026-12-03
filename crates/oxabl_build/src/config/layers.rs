@@ -107,9 +107,11 @@ impl Layers {
         }
         Value::Table(merged.clone())
             .try_into::<WorkspaceConfig>()
-            .map(|mut config| {
+            .map_err(|e| e.to_string())
+            .and_then(|mut config| {
                 config.note_stated(&merged);
-                config
+                config.apply_style_preset(&merged)?;
+                Ok(config)
             })
             .map_err(|e| {
                 let name = match self.base {
