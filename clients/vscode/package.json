@@ -5,6 +5,11 @@
   "version": "0.16.0",
   "publisher": "oxabl-project",
   "license": "MIT",
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0a0f0b",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/oxabl-project/oxabl"
