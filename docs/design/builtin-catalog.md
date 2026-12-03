@@ -30,20 +30,23 @@ What reflection does not give: the names of the type parameters of a generic typ
 
 ### The PROPATH
 
-The default PROPATH of the batch client holds `$DLC/tty` and the `.apl` libraries of `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin` and others. It does not hold `$DLC/tty/netlib/OpenEdge.Net.pl`, `$DLC/tty/messaging/OpenEdge.Messaging.pl` or `$DLC/tty/rules/OpenEdge.BusinessRules.pl`, so `OpenEdge.Net.*`, `OpenEdge.Messaging.*` and `OpenEdge.BusinessRules.*` do not load. The script sets the PROPATH to `$DLC/tty` and every procedure library under `$DLC/tty` that holds r-code of `OpenEdge/`, `Ccs/` or `Progress/`, and fails when it finds such a library that is not on the PROPATH.
+The default PROPATH of the batch client holds `$DLC/tty` and the `.apl` libraries of `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin` and others. It does not hold `$DLC/tty/netlib/OpenEdge.Net.pl`, `$DLC/tty/messaging/OpenEdge.Messaging.pl` or `$DLC/tty/rules/OpenEdge.BusinessRules.pl`, so `OpenEdge.Net.*`, `OpenEdge.Messaging.*` and `OpenEdge.BusinessRules.*` do not load.
+
+The script sets the PROPATH to `$DLC/tty` and the `.pl` libraries of a fixed list in the script. On 12.8.9 the list has eight libraries: `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin`, `messaging/OpenEdge.Messaging`, `netlib/OpenEdge.Net` and `rules/OpenEdge.BusinessRules`. It uses the `.pl` libraries and not the `.apl` libraries, because `prolib -list` cannot open an `.apl` file (error 20747), and the two kinds of library hold the same classes. The script lists every `.pl` library under `$DLC/tty` with `prolib -list`. It fails, and names the library, when a library holds r-code of `OpenEdge/`, `Ccs/` or `Progress/` and is not in the list, and when a library of the list is not in the installation. The runtime adds the ADE libraries and `$DLC` to the PROPATH by itself; the dump records the PROPATH that the runtime used.
 
 ### Types that do not load on 12.8.9 (Linux)
 
-44 of the 1,248 documented types do not load (15287, "Could not dynamically find class"):
+49 of the 1,253 documented types do not load. Each gives message 15287 ("Could not dynamically find class"), and no other message. The crawl of the documentation holds the 12.8 API reference and the 13.1 ABL reference, so a documented type can be newer than the runtime.
 
 | Types | Count | Why |
 | --- | --- | --- |
-| `Progress.Data.*` | 14 | .NET types of the GUI for .NET client (Windows). |
-| `Progress.Windows.*` | 12 | Same. |
-| `Progress.Util.*Helper` | 6 | Same. |
-| `OpenEdge.Security.*` (`PAMStatusEnum`, `Provider.*`, `STS.*`) | 12 | No procedure library of the installation holds them. |
+| `Progress.Data.*` | 14 | Types of the GUI for .NET client. `Progress.NetUI.Common.dll` and `Progress.NetUI.NetCore.dll` in `$DLC/bin` hold the names `Progress.Data`, `Progress.Util` and `BindingSource`, `EnumHelper` and `TypeHelper`. The Linux batch client does not load them. |
+| `Progress.Windows.*` | 12 | The same client. `Progress.Windows.Form` is documented as a subclass of `System.Windows.Forms.Form`, a Windows .NET class. |
+| `Progress.Util.*Helper` | 6 | The same client. For example `EnumHelper` documents static methods on `System.Enum`, a .NET type. |
+| `OpenEdge.Security.*` (`PAMStatusEnum`, `Provider.*`, `STS.*`) | 12 | No library, loose r-code or archive of the installation holds them. A search of `$DLC` and the management directory for the name `PAMStatusEnum` finds nothing, and the same search finds a class that does load (`HashAlgorithmEnum`) in the libraries. The classes are not part of this installation. Where they come from is not known. |
+| `Progress.Lang.Annotation`, `OpenEdge.Web.CatalogWebHandler`, `OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter`, `OpenAPI31ServiceWriter`, `OpenAPI32ServiceWriter` | 5 | No library of the installation holds the r-code of the four `OpenEdge.Web` types, and the runtime does not have `Progress.Lang.Annotation`. They are probably new in 13.x: the crawl does not record the bundle of a type. |
 
-The catalog writes each of them with the message number. The table keeps their documented members as documentation-only rows (see "The table").
+The catalog writes each of them with the message number. The table keeps their documented members as documentation-only rows (see "The table"). No library of this installation can be added to the PROPATH to load more of them. #857 tracks the reflection of the first three groups on Windows.
 
 ### The source of the `OpenEdge.*` and `Ccs.*` classes
 
@@ -68,13 +71,17 @@ The qualified names of the documented types, from `resources/progress_builtin_cl
 
 ### The program
 
-For each name, the program reflects:
+The program reads the list from the file in `OXABL_REFLECT_LIST`, writes the dump to the file in `OXABL_REFLECT_OUT`, and reads `$DLC/version` (the script sets `DLC`, `PROPATH` and the two variables). For each name, it reflects:
 
 1. A plain name: the name.
 2. A generic name with `n` parameters: the bare name, then two closed names. Run A puts `Progress.Lang.AppError`, `Progress.Lang.SysError`, `Progress.Lang.SoapFaultError` at parameters 1 to 3; run B puts `Progress.Json.ObjectModel.JsonObject`, `Progress.Json.ObjectModel.JsonArray`, `Progress.Lang.ParameterList`. More than three parameters is an error.
-3. Then each class name that a reflected type names (parent, interface, member type, parameter type) and that is not on the list, once, so the catalog is closed. The closure adds 6 types on 12.8.9. The program stops with an error after 3,000 types.
+3. Then each class name that a reflected type names (parent, interface, member type, parameter type) and that is not on the list, once, so the catalog is closed. The names fold to lower case before the comparison, so `Progress.Lang.error` is not a new type. A generic type in the closure is an error, because its type parameters come from the list: the type must be added to the crawl. The closure adds 6 types on 12.8.9 (`Progress.Database.DBConfig`, `Progress.Database.Storage`, `Progress.Web.AbstractWebRouter` and three `OpenEdge.Messaging.Internal.I*Delegate`). The program stops with an error after 3,000 types.
 
-It uses a named stream for its output, as `dump-metaschema.p` does, and `BLOCK-LEVEL ON ERROR UNDO, THROW`. A type that does not load gives a `NOTLOADED` line. Any other error stops the program with a non-zero exit, and the script then writes nothing.
+It uses a named stream for its output, as `dump-metaschema.p` does, and `BLOCK-LEVEL ON ERROR UNDO, THROW`. A type that does not load with message 15287 gives a `NOTLOADED` line. Any other error stops the program: it prints the request number and the messages, removes the dump and writes no `END` line. `QUIT` has no exit code, so the exit status of the batch client says nothing. The script reads the `END` line: a dump without it, or with a count that is not the number of `TYPE` lines, makes the script exit with 1, print the output of the batch client, and write no dump and no catalog. The program also stops when a field of a line would be empty or hold a TAB, a line end, `:` or `;` where the form does not allow it, and when a class is not the class that was asked for.
+
+The program asks for every access at once (`Public`, `Protected`, `Private`, `Package-Private`, `Package-Protected`, `Instance`, `Static`, `DeclaredOnly`) and sorts the members by their access: `Public` and `Protected` give a member line, the others a `HIDDEN` line. A constructor has no static form. The name of a hidden constructor is the simple name of its type.
+
+The script takes three options: `--dump FILE` keeps the dump in `FILE`, `--dump-only` stops after the dump, and `--out FILE` gives the path of the catalog to the import. A run on 12.8.9 takes about two seconds.
 
 ### The dump
 
@@ -107,7 +114,7 @@ The import reads these details. The program writes the same form, so that the im
 - **Header.** `OXABL-REFLECT`, `OPENEDGE`, `PROVERSION` and `PROPATH` come before the first `REQUEST`, each one time. `OPENEDGE` is the first line of `$DLC/version`; the import takes the word after `Release `. The import does not use `PROPATH`.
 - **Requests.** One `REQUEST` line starts a group. The group has one result: one `NOTLOADED` line, or one `TYPE` line with its member lines. A request for a plain name has the form `plain`, or `closure` for a name that a reflected type names and that the list does not hold. A generic type has three groups: the forms `bare`, `closed-a` and `closed-b`, in any order. The name of the `bare` group is the documented name with its parameters (`Progress.Collections.HashMap<K,V>`, 1 to 3 parameters), and the other two groups carry the same name. `TYPE` and `NOTLOADED` give the name without the parameters (`Progress.Collections.HashMap`), except the `TYPE` line of a closed run, which gives the closed name (`Progress.Collections.HashMap<Progress.Lang.AppError,Progress.Lang.SysError>`). A type that does not load has no member lines, and a generic type whose bare run does not load has `NOTLOADED` in its other groups too.
 - **Type line.** The flags are a comma list of `abstract`, `final`, `flagsenum`, `generic`, `serializable`, `statics` and `instantiable`, or `-`. `flagsenum` is for an `enum` only. The catalog keeps `abstract`, `final`, `flagsenum` and `generic`; the other three are in the dump for a person who reads it. An `ENUM` line is for an `enum` type only.
-- **Members.** A member flag list is a comma list of `static`, `abstract`, `final` and `override`, or `-`. A member line holds a `Public` or `Protected` member. A private or package member is a `HIDDEN` line (`<constructor | method | property | event | variable>`, a name and an access that is not `Public` or `Protected`). A constructor line has an access and its parameters only. A getter or setter access is the name of an access mode, or `-` for none.
+- **Members.** A member flag list is a comma list of `static`, `abstract`, `final` and `override`, or `-`. A member line holds a `Public` or `Protected` member. A private or package member is a `HIDDEN` line (`<constructor | method | property | event | variable>`, a name and an access that is not `Public` or `Protected`). A constructor line has an access and its parameters only. A getter or setter access is the name of an access mode, or `-` for none (the property cannot be read or written). Reflection gives an event no `final` flag and a variable no flag but `static`, so the program never writes them.
 - **Parameters.** The mode is the names of the `Progress.Reflect.ParameterMode` values that are set, separated by commas (`Input`, `Output`, `InputOutput`, and `Append`, `Bind`, `ByReference` with them: `Input,Bind`). One direction only. The mode is empty for a `BUFFER` parameter, and for no other.
 - **Data types.** The `DataType` is the name of a `Progress.Reflect.DataType` value, in any case. The catalog writes it as an ABL word (`COMHandle` is `COM-HANDLE`, `DateTimeTZ` is `DATETIME-TZ`, `DataSetHandle` is `DATASET-HANDLE`, `AnyType` is `ANY`, `UnsignedInt64` is `UNSIGNED-INT64`, `Integer` is `INTEGER`). A data type that the import does not know is an error. `Object` has a class name, and no other data type has one. An extent is `0`, a positive number or `?`.
 - **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`.
