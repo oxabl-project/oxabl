@@ -1125,6 +1125,34 @@ fn a_declared_read_set_is_not_a_setting_for_an_overlay_or_a_path_outside_the_roo
 }
 
 #[test]
+fn a_declared_read_set_names_no_absolute_path() {
+    let workspace = declared();
+    let absolute: &[&str] = match cfg!(windows) {
+        true => &["/vendor/x.i", "C:/vendor/x.i", "c:/vendor/x.i"],
+        false => &["/vendor/x.i"],
+    };
+    for path in absolute {
+        for body in [
+            format!("\"src/enc.p\" = [{path:?}]\n"),
+            format!("{path:?} = []\n"),
+        ] {
+            workspace.reconfigure(
+                "include_paths = [\"src\"]",
+                &format!("[build.encrypted_reads]\n{body}"),
+            );
+            let run = workspace.build_with(&["--plan"]);
+            assert_eq!(run.code, 2, "{path}: {}", run.stderr);
+            assert!(
+                run.stderr
+                    .contains("must be a file path below the workspace root"),
+                "{path}: {}",
+                run.stderr
+            );
+        }
+    }
+}
+
+#[test]
 fn an_encrypted_unit_compiles_after_every_class_unit_of_the_build() {
     let workspace = fresh();
     workspace.workers("count = 2");

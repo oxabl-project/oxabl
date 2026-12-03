@@ -83,7 +83,7 @@ fn unit_of(paths: &PathMap, file: &Path) -> Result<String, BuildError> {
         BuildError::Usage(format!("cannot resolve {}: {error}", file.display()))
     })?;
     let unit = paths.canonical(&absolute);
-    match unit.starts_with(['/', '$']) || crate::paths::windows::is_absolute(&unit) {
+    match crate::paths::windows::is_library_or_absolute(&unit) {
         true => Err(BuildError::Usage(format!(
             "{} is not below the workspace root {}",
             file.display(),

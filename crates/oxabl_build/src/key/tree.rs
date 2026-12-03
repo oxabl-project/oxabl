@@ -221,7 +221,7 @@ impl Scanner {
                 return Err(format!("a file name below {label} is not UTF-8"));
             }
             let canonical = paths.canonical(item.path());
-            if canonical.starts_with(['/', '$']) {
+            if crate::paths::windows::is_library_or_absolute(&canonical) {
                 return Err(format!("{canonical} has no canonical path"));
             }
             if is_rcode_name(name) && self.places.owned.contains(&canonical) {

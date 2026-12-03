@@ -5,6 +5,7 @@ use oxabl_workspace::{BuildConfig, RcodePlace, WorkspaceConfig, dlc_sources};
 
 use super::Excludes;
 use crate::error::BuildError;
+use crate::paths::windows::is_library_or_absolute;
 
 /// The settings of `oxabl build` that the store and the planner use, lowered
 /// from the `[build]` and `[workspace.sources]` tables.
@@ -119,7 +120,7 @@ fn declared_path(key: &str, path: &str) -> Result<String, BuildError> {
         .split('/')
         .filter(|part| !matches!(*part, "" | "."))
         .collect();
-    let plain = !path.starts_with(['/', '$']) && !path.contains('\\');
+    let plain = !is_library_or_absolute(path) && !path.contains('\\');
     match plain && !parts.is_empty() && !parts.contains(&"..") {
         true => Ok(parts.join("/")),
         false => Err(BuildError::Usage(format!(

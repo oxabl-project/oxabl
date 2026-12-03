@@ -12,7 +12,7 @@ use crate::error::BuildError;
 use crate::key::layout::search;
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, base_directory};
-use crate::paths::windows::worker_text;
+use crate::paths::windows::{is_library_or_absolute, worker_text};
 use crate::run::worker_entry;
 
 /// What `HELLO` carries for the startup program.
@@ -64,7 +64,7 @@ impl StartupSpec {
         ascii("the state directory", &dir)?;
         let paths = PathMap::new(&workspace.settings.root, workspace.settings.dlc.as_deref());
         let canonical = paths.canonical(&paths.root().join(Path::new(path)));
-        if canonical.starts_with(['/', '$']) || !paths.absolute(&canonical).is_file() {
+        if is_library_or_absolute(&canonical) || !paths.absolute(&canonical).is_file() {
             return Ok(StartupSpec {
                 path: path.to_string(),
                 dir,

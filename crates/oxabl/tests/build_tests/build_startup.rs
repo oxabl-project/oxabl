@@ -406,6 +406,27 @@ fn a_program_outside_the_root_runs_on_the_session_propath_and_gives_no_key() {
 }
 
 #[test]
+fn a_program_at_an_absolute_path_outside_the_root_runs_on_the_session_propath() {
+    let workspace = workspace(1);
+    let other = tempfile::tempdir().expect("a directory outside the root");
+    let program = other.path().join("elsewhere.p");
+    std::fs::write(&program, "// FAKE-ALIAS zz ledger\n").unwrap();
+    // On Windows this is `C:/...`: the AVM takes a slash, and a drive path is
+    // outside the root as a `/` path is on Unix.
+    let program = program.to_string_lossy().replace('\\', "/");
+    workspace.workers(&format!("count = 1\nstartup = {program:?}"));
+
+    workspace.build().succeeded();
+
+    assert_eq!(
+        propath_lines(&workspace),
+        Vec::<String>::new(),
+        "a program that is not below the root keeps the session PROPATH"
+    );
+    assert!(workspace.exists("build/r/a.r"));
+}
+
+#[test]
 fn a_view_runs_the_startup_program_before_it_compiles() {
     let workspace = workspace(1);
 
