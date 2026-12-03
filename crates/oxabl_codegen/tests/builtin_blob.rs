@@ -140,6 +140,31 @@ fn can_new_and_complete_follow_their_rules() {
         (false, false),
         "not reflected, a row of the documentation"
     );
+    assert_eq!(
+        flags("Demo.Abstract"),
+        (false, true),
+        "abstract, with a public constructor"
+    );
+    assert_eq!(
+        flags("Demo.Weird"),
+        (false, true),
+        "an enum with a public constructor"
+    );
+    assert_eq!(
+        flags("Demo.NotLoaded"),
+        (false, false),
+        "not reflected, no row"
+    );
+    assert_eq!(
+        flags("Demo.Annotated"),
+        (false, false),
+        "reflected, a row of the documentation"
+    );
+    assert_eq!(
+        flags("Demo.Pair"),
+        (false, true),
+        "a generic type with a plain parent, no constructor"
+    );
     assert_eq!(flags("Demo.Open"), (false, false), "lost a member");
     assert_eq!(
         flags("Demo.Sub"),

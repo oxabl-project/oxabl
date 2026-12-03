@@ -276,6 +276,10 @@ fn incomplete() -> Vec<TypeModel> {
     // A generic class that no signature uses.
     let mut pair = class_type("Demo.Pair", Some(OBJECT));
     pair.type_params = vec!["K".to_string(), "V".to_string()];
+    // An enum is not made with `NEW`, whatever its constructors.
+    let mut weird = TypeModel::new("Demo.Weird", ClassKind::Enum);
+    weird.parent = Some(ENUM.to_string());
+    weird.members = vec![constructor(vec![])];
     vec![
         ghost,
         open,
@@ -284,6 +288,7 @@ fn incomplete() -> Vec<TypeModel> {
         annotated,
         abstract_class,
         pair,
+        weird,
     ]
 }
 
