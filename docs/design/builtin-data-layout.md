@@ -274,7 +274,7 @@ pub struct BuiltinParam { pub mode: ParamMode, pub append: bool, pub bind: bool,
 
 `Catalog::decode` reads an untrusted blob, as the schema codec does. It never panics and gives `None` when any check fails. The tests (`crates/oxabl_codegen/tests/builtin_blob/decode.rs`) have a case for each check: a written blob is damaged in one place and the reader must refuse it.
 
-- the header checks above, and `source` and `name hash` that it knows;
+- the header checks above, and `source` and `name hash` that it knows; a blob over 64 MiB;
 - each count is within its bound;
 - each CSR start column starts at 0, never falls and ends at the count of its target;
 - each id is below its count, or is `0xFFFF` where the column allows none (the parent of a type);
@@ -284,11 +284,13 @@ pub struct BuiltinParam { pub mode: ParamMode, pub append: bool, pub bind: bool,
 - each type reference has a known kind, a payload in range for the kind, zero high bits, and a fixed extent only with the fixed kind of extent, and no extent on a kind that has none; an argument of a generic instance is not an instance; a generic instance has a generic base and an argument;
 - each parameter has no unused bit, and the direction none only for a `Shape(Buffer)`;
 - each type has known flags (no unused bit, a known kind, `flags_enum` only on an enum, `generic` exactly when it has type parameters, `complete` only with `reflected` and no generic ancestor, `can_new` as the rule says);
-- each parent chain ends within 32 steps (no cycle), an interface has no parent, the direct supertypes are distinct, each `ANCESTOR` list has at most 64 entries, is sorted, holds the parent and the interfaces, holds not the type, holds no type twice and is closed; each `SUBTYPE` list is sorted, and has the type in the list of each of its direct supertypes, and there is no other entry;
-- the rows of each type are laid out as above: the owner of each row is the type, the first rows are constructors and the next rows are enum values (as many as `TYPE_ENUM_START` says), no other row is of either kind, the implicit rows are last, and each part is sorted by name id;
+- each parent chain ends within 32 steps (no cycle), an interface has no parent, the direct supertypes are distinct, each `ANCESTOR` and `IFACE` list has at most 64 entries; each `ANCESTOR` list is sorted, holds the parent and the interfaces, holds not the type, holds no type twice and is closed (a search of a list is linear, so a list out of order fails the check of its order); each type is in the `SUBTYPE` list of each of its direct supertypes, and there is no other entry;
+- the rows of each type are laid out as above: the owner of each row is the type, the first rows are constructors and the next rows are enum values (as many as `TYPE_ENUM_START` says, and the two counts are within the rows of the type), no other row is an enum value, a row that is not implicit comes before the implicit rows, and the constructors, the enum values and the other members are each sorted by name id (the implicit rows are sorted by the check of the tails);
 - each row has no unused flag bit, a getter or a setter only on a property (and not the value 3), an implicit row only as a method, and the type `Void` for a constructor and an event;
 - each surface is sorted by name id, the name of each entry is the name of its member row, and an entry is not a constructor or an implicit row;
 - each tail is a range of rows, sorted by name id, and the rows of the enum tails are implicit and the rows of the object tail are not.
+
+Each check has a test that damages a blob in one way only, so that no other check refuses it, and a run that breaks each guard of the reader and the writer, one at a time, finds the test that fails (110 guards, all caught). A guard that a sibling check implies in every case is not in the code.
 
 Measured: 0.9 M instructions for the checks of the surface and member-name columns (222 KB). The whole blob is about 2 M (0.5 ms), once for each load of a file.
 
@@ -302,6 +304,7 @@ The steps (`builtin_blob/`): `index.rs` sorts the types and the names, `intern.r
 
 - **The same model gives the same bytes**, whatever the order of its types. The types are visited in the order of their folded names and the rows in the order of the columns.
 - **The writer refuses** a model that the format cannot hold, with an error that names it: more rows of a kind than the bound (`WriteError::TooMany`), a fixed extent of 0 or over 255 (`ExtentOutOfRange`), a name that is not a type of the model (`UnknownType`), two types with the same folded name (`DuplicateType`), and for `Invalid` a cycle of supertypes, a chain of parents over 32, a supertype twice, an enum value with no number, a number on another row, a constructor or an event with a type, a member that is not public or protected, and a generic instance in the argument of a generic instance.
+- **Test-only limits.** The bounds per type (`MAX_ANCESTORS`, `MAX_TYPE_PARAMS`) are fixed by the format. `write_with` and `write_unchecked` take other values (`Limits`, hidden from the documentation), so that a test makes a blob over a bound of the reader and sees that the reader refuses it. No other code calls them.
 - **The postcondition.** Before it returns, the writer decodes its own bytes. A blob that does not decode is `WriteError::SelfCheck`, a defect of the writer. So a blob that the writer returns is a blob that the reader accepts.
 
 The tests of `crates/oxabl_codegen/tests/builtin_blob.rs` write a synthetic catalog (an interface, a generic class, an enum, a flags enum, a protected member, a `BUFFER` parameter, an `Input,Bind` parameter, a fixed extent, a documentation-only row) and read it back through `Catalog::decode`: every stored fact survives, `members_named` equals a linear scan of the model (also on a seeded model of 1,000 types), no read allocates (a counting allocator), a blob with one byte changed never panics the reader, and the writer refuses each case above.

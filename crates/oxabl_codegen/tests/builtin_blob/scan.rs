@@ -55,11 +55,10 @@ pub fn scan(
             for member in &ty.members {
                 let kind_ok =
                     !matches!(member.kind, BuiltinMemberKind::Constructor) && !member.is_implicit;
-                if !is_shared && kind_ok && member.name.eq_ignore_ascii_case(name) {
-                    if !hiding || !hidden.contains(&key(member)) {
-                        out.push((distance, ty.name.clone(), member.clone()));
-                        found.push(key(member));
-                    }
+                let shown = !hiding || !hidden.contains(&key(member));
+                if !is_shared && kind_ok && member.name.eq_ignore_ascii_case(name) && shown {
+                    out.push((distance, ty.name.clone(), member.clone()));
+                    found.push(key(member));
                 }
             }
             for sup in ty.parent.iter().chain(&ty.interfaces) {
@@ -256,11 +255,11 @@ pub fn random_model(count: usize, seed: u64) -> CatalogModel {
         let mut own_depth = 0;
         if !is_interface {
             let parent = seed.next(index.max(1));
-            if let Some(&parent_depth) = depth.get(&parent) {
-                if parent_depth < 6 {
-                    ty.parent = Some(type_name(parent));
-                    own_depth = parent_depth + 1;
-                }
+            if let Some(&parent_depth) = depth.get(&parent)
+                && parent_depth < 6
+            {
+                ty.parent = Some(type_name(parent));
+                own_depth = parent_depth + 1;
             }
         }
         for _ in 0..seed.next(3) {
