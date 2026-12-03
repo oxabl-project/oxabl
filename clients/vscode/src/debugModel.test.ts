@@ -852,7 +852,9 @@ describe("the pasoe field", () => {
     const plain = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w" }, "oxabl.toml");
     expect(plain.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
     const withAgent = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe }, "oxabl.toml", [], agent);
-    expect(withAgent.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
+    // The agent gives a PROPATH, so on a Windows host the temporary wrapper also gets the ini file.
+    const ini = process.platform === "win32" ? `-basekey INI -ininame ${TEMPORARY_INI} (the ini file that holds the PROPATH), ` : "";
+    expect(withAgent.detail).toContain(`adds ${ini}-p <wrapper>, -debugReady <port> and -param <program> at the end`);
   });
 
   it("says when the command of the configuration connects databases too", () => {
