@@ -107,6 +107,7 @@ export function newerPlatformVsix(version, target = hostTarget()) {
   fs.symlinkSync(path.join(EXT_DIR, "node_modules"), path.join(tree, "node_modules"), "junction");
   fs.mkdirSync(path.join(tree, "server"));
   fs.writeFileSync(path.join(tree, "server", serverBinaryName()), "placeholder for the oxabl binary\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(tree, "server", "target"), `${target}\n`);
   const file = path.join(WORK_DIR, "vsix-newer-platform", `oxabl-vscode-${version}-${target}.vsix`);
   runPnpm(["exec", "vsce", "package", version, "--no-update-package-json", "--no-git-tag-version", "--no-dependencies", "--target", target, "--out", file], tree);
   return file;

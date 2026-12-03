@@ -11,7 +11,9 @@
 # With no option it writes the universal VSIX, which has no binary:
 #   <out-dir>/oxabl-vscode-<version>.vsix
 # With --target it writes a platform-specific VSIX that carries the binary as
-# server/oxabl (linux-x64, alpine-x64) or server/oxabl.exe (win32-x64):
+# server/oxabl (linux-x64, alpine-x64) or server/oxabl.exe (win32-x64), and the
+# target name in server/target (the extension reads it to keep the target on an
+# update):
 #   <out-dir>/oxabl-vscode-<version>-<target>.vsix
 # --binary is the binary itself, or for win32-x64 also the release zip
 # (oxabl-x86_64-pc-windows-msvc.zip), from which oxabl.exe is taken.
@@ -157,6 +159,8 @@ if [[ -n "$TARGET" ]]; then
   if [[ "$SERVER_NAME" == "oxabl" ]]; then
     chmod +x "server/$SERVER_NAME"
   fi
+  # The install records its own target, so an update keeps it (`targetRuleFor`).
+  printf '%s\n' "$TARGET" >server/target
 fi
 
 # The staged binary must run and name exactly the version that was meant.
@@ -215,10 +219,15 @@ if grep -E '^extension/(src|test|node_modules|scripts|\.vscode-test|dist)/' <<<"
   echo "!! $vsix ships development files (listed above)" >&2
   missing=1
 fi
-# Exactly the binary of the target is shipped, and nothing under server/ in the universal VSIX.
-shipped_server="$(grep -E '^extension/server/' <<<"$entries" || true)"
-if [[ "$shipped_server" != "${SERVER_NAME:+extension/server/$SERVER_NAME}" ]]; then
-  echo "!! $vsix has these entries under server/, expected ${SERVER_NAME:-none}: ${shipped_server:-none}" >&2
+# Exactly the binary of the target and its marker are shipped, and nothing under server/ in the
+# universal VSIX.
+shipped_server="$(grep -E '^extension/server/' <<<"$entries" | sort || true)"
+expected_server=""
+if [[ -n "$SERVER_NAME" ]]; then
+  expected_server="$(printf '%s\n' "extension/server/$SERVER_NAME" extension/server/target | sort)"
+fi
+if [[ "$shipped_server" != "$expected_server" ]]; then
+  echo "!! $vsix has these entries under server/: ${shipped_server:-none}; expected: ${expected_server:-none}" >&2
   missing=1
 fi
 if [[ "$missing" -ne 0 ]]; then

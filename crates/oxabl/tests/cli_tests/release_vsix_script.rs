@@ -364,7 +364,7 @@ impl Packaging {
         let pnpm = bin.join("pnpm");
         std::fs::write(
             &pnpm,
-            "#!/bin/sh\necho \"pnpm $*\" >>\"$PNPM_LOG\"\nls server >>\"$PNPM_LOG\"\nexit 42\n",
+            "#!/bin/sh\necho \"pnpm $*\" >>\"$PNPM_LOG\"\nls server >>\"$PNPM_LOG\"\ncat server/target >>\"$PNPM_LOG\"\nexit 42\n",
         )
         .unwrap();
         std::fs::set_permissions(&pnpm, std::os::unix::fs::PermissionsExt::from_mode(0o755))
@@ -466,7 +466,7 @@ fn a_binary_that_fails_on_version_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn the_exact_version_passes_for_linux_and_for_alpine_and_stages_server_oxabl() {
+fn the_exact_version_passes_for_linux_and_for_alpine_and_stages_the_binary_and_its_target() {
     for target in ["linux-x64", "alpine-x64"] {
         let packaging = Packaging::new();
         let binary = packaging.binary("oxabl 1.2.3");
@@ -482,9 +482,10 @@ fn the_exact_version_passes_for_linux_and_for_alpine_and_stages_server_oxabl() {
 
         // The stand-in `pnpm` ends the run with 42: the version check was passed.
         assert_eq!(output.status.code(), Some(42), "{}", text(&output.stderr));
+        // The staged folder holds the binary and the marker that names the target.
         assert_eq!(
             packaging.pnpm_log(),
-            "pnpm install --frozen-lockfile\noxabl\n"
+            format!("pnpm install --frozen-lockfile\noxabl\ntarget\n{target}\n")
         );
         assert!(!packaging.staged_dir_left());
     }
