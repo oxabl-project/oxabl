@@ -3,7 +3,7 @@
 //! in the workflow; everything else is here.
 
 use crate::Context;
-use crate::changed::{Tests, Umbrella, UmbrellaTests};
+use crate::changed::{CLI_TARGET, Tests, Umbrella, UmbrellaTests};
 use crate::checks::{self, Outcome};
 use crate::tools::{Need, find_on_path};
 use std::path::PathBuf;
@@ -801,7 +801,6 @@ fn windows_lsp(context: &Context) -> Job {
 /// leaves them out.
 const WINDOWS_BUILD_EXCLUDED: [&str; 2] = ["build_plan_parity", "build_wrapper"];
 const BUILD_TARGET: &str = "build_tests";
-const CLI_TARGET: &str = "cli_tests";
 
 /// The modules of one consolidated test target, sorted.
 fn modules_of(tests: &UmbrellaTests, target: &str) -> Vec<String> {
@@ -818,16 +817,16 @@ fn modules_of(tests: &UmbrellaTests, target: &str) -> Vec<String> {
 
 /// The modules of the `cli_tests` target that the `windows-build` job runs: the debug adapter
 /// on the fake AVM (`debug_*`).
-fn windows_debug_tests(tests: &UmbrellaTests) -> Vec<String> {
+pub(crate) fn windows_debug_tests(tests: &UmbrellaTests) -> Vec<String> {
     let mut names = modules_of(tests, CLI_TARGET);
-    names.retain(|name| name.starts_with("debug_"));
+    names.retain(|name| tests.is_windows_debug_module(name));
     names
 }
 
 /// The modules of the `build_tests` target that the `windows-build` job runs: the fake-AVM
 /// tests of `oxabl build`, `oxabl run` and the compile views. The remote cache has no Windows
 /// build, so no `build_remote_*` module runs.
-fn windows_build_tests(tests: &UmbrellaTests) -> Vec<String> {
+pub(crate) fn windows_build_tests(tests: &UmbrellaTests) -> Vec<String> {
     let mut names = modules_of(tests, BUILD_TARGET);
     names.retain(|name| {
         !name.starts_with("build_remote_") && !WINDOWS_BUILD_EXCLUDED.contains(&name.as_str())

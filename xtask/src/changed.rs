@@ -90,13 +90,8 @@ const WINDOWS_BUILD_CRATES: [&str; 6] = [
     "oxabl_fake_avm",
 ];
 
-/// Modules of the `cli_tests` target that the `windows-build` job also runs. They drive the
-/// debug adapter on the fake AVM, and `*_cli` files belong to the command line area.
-const WINDOWS_BUILD_TESTS: [&str; 3] = [
-    "debug_adapter_cli",
-    "debug_paths_cli",
-    "debug_variables_cli",
-];
+/// The consolidated test target of the command line tests.
+pub const CLI_TARGET: &str = "cli_tests";
 
 /// Crates that derive the schema of `oxabl.toml`, and the crates that feed its rule list.
 const SCHEMA_CRATES: [&str; 5] = [
@@ -587,6 +582,12 @@ fn load_target_modules(
 }
 
 impl UmbrellaTests {
+    /// A module of `cli_tests` that the `windows-build` job runs: the debug adapter on the fake
+    /// AVM (`debug_*`). The job and the selection both use this rule, so they cannot drift.
+    pub fn is_windows_debug_module(&self, name: &str) -> bool {
+        name.starts_with("debug_") && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
+    }
+
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
         let directory = root.join(TESTS_DIRECTORY);
         let listing = std::fs::read_dir(&directory)
@@ -752,7 +753,7 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
-        if WINDOWS_BUILD_TESTS.contains(&entry) {
+        if tests.is_windows_debug_module(entry) {
             self.job("windows-build");
         }
         let target = tests.modules.get(entry).map_or(entry, String::as_str);
@@ -793,7 +794,7 @@ impl Accumulator {
             let first = parts.next().unwrap_or(entry);
             let stem = first.strip_suffix(".rs").unwrap_or(first);
             // A module of a consolidated target goes by its own name, so that a job that names
-            // modules (`WINDOWS_BUILD_TESTS`) sees it. `umbrella_test` finds its target.
+            // modules (`UmbrellaTests::is_windows_debug_module`) sees it. `umbrella_test` finds its target.
             let module = parts
                 .next()
                 .and_then(|file| file.strip_suffix(".rs"))
@@ -1433,6 +1434,25 @@ mod tests {
         ] {
             assert!(
                 !select_paths(&[path]).jobs.contains("windows-build"),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_any_module_that_the_windows_build_job_runs_selects_it() {
+        let (_, tests) = setup();
+        let mut modules = jobs::windows_debug_tests(&tests);
+        modules.extend(jobs::windows_build_tests(&tests));
+        assert!(
+            modules.len() >= 6,
+            "the job runs the six debug modules and the build modules: {modules:?}"
+        );
+        for module in &modules {
+            let target = &tests.modules[module];
+            let path = format!("crates/oxabl/tests/{target}/{module}.rs");
+            assert!(
+                select_paths(&[&path]).jobs.contains("windows-build"),
                 "{path}"
             );
         }
