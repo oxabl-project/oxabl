@@ -552,9 +552,13 @@ person can set the value back in the settings.
     the proof there is the `.sha256` of the released zip.
     The script stages the binary in `clients/vscode/server/` (git-ignored),
     removes that directory on every exit and refuses to start when it exists.
-    `.vscodeignore` ships `server/oxabl` and `server/oxabl.exe` and nothing
+    The script also writes the target name (`linux-x64`, `alpine-x64` or
+    `win32-x64`) and a line feed in `server/target`: the install records its
+    own target, and the self-update reads it ("Self-update"). `.vscodeignore`
+    ships `server/oxabl`, `server/oxabl.exe` and `server/target` and nothing
     else of `server/`. The script checks that the VSIX holds exactly the
-    binary of its target (and none in the universal VSIX).
+    binary of its target and `server/target` (and nothing under `server/` in
+    the universal VSIX).
   The script reads the VSIX with Node (`scripts/zip-entries.mjs`), so it needs
   no `unzip`.
   CI runs the universal form on every pull request and keeps the VSIX as an
@@ -622,9 +626,16 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
    `win32-x64`. Any other host has no target.
    - **An install that carries a binary** (`server/oxabl[.exe]` exists) takes
      the VSIX of its own target, `oxabl-vscode-X.Y.Z-<target>.vsix`, or
-     nothing (`require`). An update never swaps the binary for the universal
-     VSIX. A release without that VSIX and its `.sha256` is "not complete
-     yet" (fail closed).
+     nothing (`require`). Its own target is the one that the VSIX recorded in
+     `server/target` when it was packaged (`targetRuleFor` in `host.ts`; the
+     text must be one of the three released targets). It does not depend on the
+     host, so a `linux-x64` install on a host with no target (linux arm64 under
+     emulation) keeps its binary, and a `linux-x64` install on an Alpine host
+     stays `linux-x64` (the binary is the same). When the marker is missing or
+     unreadable, as in a VSIX of an earlier release, the host target is used;
+     a host with no target then gets no rule, as before. An update never swaps
+     the binary for the universal VSIX. A release without that VSIX and its
+     `.sha256` is "not complete yet" (fail closed).
    - **A universal install on a host with a target** takes the platform VSIX
      of the newer version when the release has the whole pair, the VSIX and its
      `.sha256` (`prefer`). Otherwise it takes the universal VSIX. A platform
@@ -648,7 +659,8 @@ Marketplace needs a GitHub Enterprise plan. So the extension updates itself:
    (`highestInstalledVersion`) reads both forms. VS Code also installs a VSIX
    of any target from a file (a `linux-x64` VSIX on an Alpine host, seen with
    the VS Code server 1.1.3), so the target of an update comes from the
-   extension's own check (`targetRule`), not from VS Code.
+   extension's own check (`targetRule`: the marker `server/target`, then the
+   host), not from VS Code.
 
 The check runs at activation and then every 6 hours. The 24-hour stamp in
 `globalState` keeps it to one check a day. Each automatic check reads the
