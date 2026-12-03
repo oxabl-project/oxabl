@@ -17,6 +17,7 @@ fn fixture(name: &str) -> String {
 
 struct Run {
     code: Option<i32>,
+    stdout: String,
     stderr: String,
     out: PathBuf,
 }
@@ -56,8 +57,54 @@ impl Run {
     }
 }
 
-/// Run the import on `dump`. Each test has a directory of its own.
+/// A crawl that lists every member that `dump` reflects as public or protected, so the filter
+/// keeps all of them. A closure type has no page.
+fn full_crawl(dump: &str) -> Value {
+    let mut types = serde_json::Map::new();
+    let mut current: Option<String> = None;
+    for line in dump.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields[0] {
+            "REQUEST" if matches!(fields[2], "plain" | "bare") => {
+                let name = fields[1].to_string();
+                types.insert(
+                    name.clone(),
+                    serde_json::json!({
+                        "kind": "class", "package": "P", "page": "P.html",
+                        "methods": [], "properties": [], "events": [],
+                    }),
+                );
+                current = Some(name);
+            }
+            "REQUEST" => current = None,
+            "METHOD" | "PROPERTY" | "EVENT" | "VARIABLE" => {
+                let Some(name) = &current else { continue };
+                let list = match fields[0] {
+                    "METHOD" => "methods",
+                    "EVENT" => "events",
+                    _ => "properties",
+                };
+                types[name][list]
+                    .as_array_mut()
+                    .expect("a list")
+                    .push(serde_json::json!({"name": fields[1]}));
+            }
+            _ => {}
+        }
+    }
+    serde_json::json!({
+        "bundle_ids": [], "version": "12.8", "generated_at": "2026-01-01T00:00:00Z",
+        "packages": [], "types": types,
+    })
+}
+
+/// Run the import on `dump`, filtered by a crawl that lists all of its members.
 fn import(test: &str, dump: &str) -> Run {
+    import_with(test, dump, &full_crawl(dump))
+}
+
+/// Run the import on `dump`, filtered by `crawl`. Each test has a directory of its own.
+fn import_with(test: &str, dump: &str, crawl: &Value) -> Run {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("builtin_catalog")
         .join(test);
@@ -67,16 +114,21 @@ fn import(test: &str, dump: &str) -> Run {
     fs::create_dir_all(&dir).expect("make the test directory");
     let input = dir.join("dump.txt");
     let out = dir.join("catalog.json");
+    let crawl_path = dir.join("crawl.json");
     fs::write(&input, dump).expect("write the dump");
+    fs::write(&crawl_path, crawl.to_string()).expect("write the crawl");
     let result = Command::new(BIN)
         .args(["builtin-catalog"])
         .arg(&input)
         .arg("--out")
         .arg(&out)
+        .arg("--crawl")
+        .arg(&crawl_path)
         .output()
         .expect("run oxabl-codegen");
     Run {
         code: result.status.code(),
+        stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
         out,
     }
@@ -550,32 +602,20 @@ fn a_class_name_with_no_catalog_type_is_an_error() {
 }
 
 #[test]
-fn hidden_members_and_load_failures_are_written() {
+fn load_failures_are_written_and_no_hidden_name_is() {
     let run = import("hidden", &fixture("types.dump"));
     let catalog = run.json();
-    let object = type_of(&catalog, "Progress.Lang.Object");
-    assert_eq!(
-        object["hidden"],
-        serde_json::json!([
-            {"kind": "method", "name": "InternalReset", "access": "private"},
-            {"kind": "property", "name": "Prev-Sibling", "access": "package-private"},
-        ])
-    );
-    // They are names only: no member list holds them.
-    assert!(list(object, "methods", "InternalReset").is_empty());
-    assert!(list(object, "properties", "Prev-Sibling").is_empty());
-    let writer = type_of(&catalog, "OpenEdge.Core.Util.AnnotationWriter");
-    assert_eq!(
-        writer["hidden"],
-        serde_json::json!([
-            {"kind": "constructor", "name": "AnnotationWriter", "access": "package-protected"},
-            {"kind": "variable", "name": "mCache", "access": "private"},
-        ])
-    );
-    // The message number only.
+    for t in catalog["types"].as_array().unwrap() {
+        assert!(t.get("hidden").is_none(), "{t}");
+    }
+    let text = run.text();
+    for name in ["InternalReset", "Prev-Sibling", "mCache", "\"hidden\""] {
+        assert!(!text.contains(name), "the catalog holds {name}");
+    }
+    // The message number only, and no member: it is not complete.
     assert_eq!(
         type_of(&catalog, "Progress.Windows.Form"),
-        &serde_json::json!({"name": "Progress.Windows.Form", "not_loaded": 15287})
+        &serde_json::json!({"name": "Progress.Windows.Form", "not_loaded": 15287, "complete": false})
     );
     assert_eq!(
         type_of(&catalog, "Progress.Data.BindingSource")["not_loaded"],
@@ -856,4 +896,327 @@ fn the_command_needs_a_dump_and_knows_its_options() {
         .expect("run");
     assert_eq!(run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&run.stderr).contains("no-such-dump.txt"));
+}
+
+// The member filter (`docs/design/builtin-catalog.md`, "The filter"). Each dump has the type
+// `Progress.Lang.Object`, which every class names, and the groups that the test gives.
+
+const OBJECT_GROUP: &str = "REQUEST\tProgress.Lang.Object\tplain\n\
+    TYPE\tProgress.Lang.Object\tclass\tinstantiable\t-\n";
+
+/// A dump of `OBJECT_GROUP` and `groups`, each a block of lines with a `REQUEST` line first.
+fn dump_of(groups: &[&str]) -> String {
+    let mut text = String::from(
+        "OXABL-REFLECT\t1\nOPENEDGE\tOpenEdge Release 12.8.9 as of Mon Aug 11 16:51:41 EDT 2025\n\
+         PROVERSION\t12.8\nPROPATH\t,/dlc/tty\n",
+    );
+    text.push_str(OBJECT_GROUP);
+    for group in groups {
+        text.push_str(group);
+        text.push('\n');
+    }
+    let types = text.lines().filter(|l| l.starts_with("TYPE\t")).count();
+    text.push_str(&format!("END\t{types}\n"));
+    text
+}
+
+/// A crawl in which each type lists the given method names, and no constructor or other member.
+fn crawl_of(pages: &[(&str, &[&str])]) -> Value {
+    let mut types = serde_json::Map::new();
+    for (name, listed) in pages {
+        let methods: Vec<Value> = listed
+            .iter()
+            .map(|m| serde_json::json!({"name": m}))
+            .collect();
+        types.insert(
+            (*name).to_string(),
+            serde_json::json!({
+                "kind": "class", "package": "P", "page": "P.html", "methods": methods,
+            }),
+        );
+    }
+    serde_json::json!({
+        "bundle_ids": [], "version": "12.8", "generated_at": "2026-01-01T00:00:00Z",
+        "packages": [], "types": types,
+    })
+}
+
+fn member_names(t: &Value, key: &str) -> Vec<String> {
+    t[key]
+        .as_array()
+        .expect(key)
+        .iter()
+        .map(|m| m["name"].as_str().expect("a name").to_string())
+        .collect()
+}
+
+const OBJECT_PAGE: (&str, &[&str]) = ("Progress.Lang.Object", &[]);
+
+#[test]
+fn a_member_stays_when_the_page_of_its_type_lists_its_name() {
+    let dump = dump_of(&["REQUEST\tP.Own\tplain\n\
+        TYPE\tP.Own\tclass\tinstantiable\tProgress.Lang.Object\n\
+        METHOD\tListed\tPublic\t-\tVoid:-:0\t-\n\
+        METHOD\tUnlisted\tPublic\t-\tVoid:-:0\t-\n\
+        PROPERTY\tAlsoListed\tProtected\t-\tInteger:-:0\tPublic\t-\n\
+        PROPERTY\tAlsoUnlisted\tPublic\t-\tInteger:-:0\tPublic\t-"]);
+    // The page spells the names in another case.
+    let crawl = crawl_of(&[OBJECT_PAGE, ("P.Own", &["listed", "ALSOLISTED"])]);
+    let run = import_with("filter-own", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let own = type_of(&catalog, "P.Own");
+    assert_eq!(member_names(own, "methods"), ["Listed"]);
+    assert_eq!(member_names(own, "properties"), ["AlsoListed"]);
+    assert!(
+        !run.text().contains("Unlisted"),
+        "a dropped name is in the file"
+    );
+}
+
+#[test]
+fn a_member_stays_with_all_its_overloads_when_a_supertype_page_lists_its_name() {
+    let dump = dump_of(&[
+        "REQUEST\tP.Base\tplain\n\
+         TYPE\tP.Base\tclass\tinstantiable\tProgress.Lang.Object",
+        "REQUEST\tP.IFace\tplain\n\
+         TYPE\tP.IFace\tinterface\tabstract\t-",
+        "REQUEST\tP.Sub\tplain\n\
+         TYPE\tP.Sub\tclass\tinstantiable\tP.Base\n\
+         IMPLEMENTS\tP.IFace\n\
+         METHOD\tRun\tPublic\t-\tVoid:-:0\t-\n\
+         METHOD\tRun\tPublic\t-\tVoid:-:0\tInput:n:Integer:-:0\n\
+         METHOD\tPeek\tPublic\t-\tVoid:-:0\t-\n\
+         METHOD\tOther\tPublic\t-\tVoid:-:0\t-",
+        "REQUEST\tP.Leaf\tplain\n\
+         TYPE\tP.Leaf\tclass\tinstantiable\tP.Sub\n\
+         METHOD\tRun\tPublic\t-\tVoid:-:0\tInput:s:Character:-:0",
+    ]);
+    // `Run` is on the page of the class and `Peek` on the page of the interface; the page of
+    // `Sub` and of `Leaf` list nothing.
+    let crawl = crawl_of(&[
+        OBJECT_PAGE,
+        ("P.Base", &["Run"]),
+        ("P.IFace", &["Peek"]),
+        ("P.Sub", &[]),
+        ("P.Leaf", &[]),
+    ]);
+    let run = import_with("filter-super", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let sub = type_of(&catalog, "P.Sub");
+    assert_eq!(member_names(sub, "methods"), ["Peek", "Run", "Run"]);
+    let leaf = type_of(&catalog, "P.Leaf");
+    assert_eq!(
+        member_names(leaf, "methods"),
+        ["Run"],
+        "a supertype two levels up"
+    );
+}
+
+#[test]
+fn the_constructors_of_a_documented_type_stay_and_those_of_a_type_with_no_page_do_not() {
+    let dump = dump_of(&[
+        "REQUEST\tP.Made\tplain\n\
+         TYPE\tP.Made\tclass\tinstantiable\tProgress.Lang.Object\n\
+         CONSTRUCTOR\tPublic\t-\n\
+         CONSTRUCTOR\tProtected\tInput:n:Integer:-:0",
+        "REQUEST\tP.Named\tclosure\n\
+         TYPE\tP.Named\tclass\tinstantiable\tProgress.Lang.Object\n\
+         CONSTRUCTOR\tPublic\t-",
+    ]);
+    // The method of `Progress.Lang.Object` names `P.Named`, so the closure holds it.
+    let dump = dump.replace(
+        "TYPE\tProgress.Lang.Object\tclass\tinstantiable\t-\n",
+        "TYPE\tProgress.Lang.Object\tclass\tinstantiable\t-\n\
+         METHOD\tMake\tPublic\t-\tObject:P.Named:0\t-\n",
+    );
+    let crawl = crawl_of(&[("Progress.Lang.Object", &["Make"]), ("P.Made", &[])]);
+    let run = import_with("filter-ctor", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let made = type_of(&catalog, "P.Made");
+    let access: Vec<&str> = made["constructors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["access"].as_str().unwrap())
+        .collect();
+    assert_eq!(access, ["public", "protected"]);
+    let named = type_of(&catalog, "P.Named");
+    assert_eq!(named["documented"], false);
+    assert!(named["constructors"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn the_values_and_the_implicit_members_of_a_documented_enum_stay() {
+    let dump = dump_of(&[
+        "REQUEST\tP.Color\tplain\n\
+         TYPE\tP.Color\tenum\tfinal,statics\tProgress.Lang.Object\n\
+         ENUM\tRed\t1\n\
+         ENUM\tBlue\t2\n\
+         METHOD\tGetEnum\tPublic\tstatic\tObject:P.Color:0\tInput:v:Int64:-:0\n\
+         METHOD\tGetEnum\tPublic\tstatic\tObject:P.Color:0\tInput:v:Character:-:0\n\
+         METHOD\tSetFlag\tPublic\t-\tObject:P.Color:0\tInput:v:Object:P.Color:0\n\
+         METHOD\tExtra\tPublic\t-\tVoid:-:0\t-",
+        "REQUEST\tP.Bits\tplain\n\
+         TYPE\tP.Bits\tenum\tfinal,flagsenum,statics\tProgress.Lang.Object\n\
+         ENUM\tA\t1\n\
+         METHOD\tGetEnum\tPublic\tstatic\tObject:P.Bits:0\tInput:v:Int64:-:0\n\
+         METHOD\tSetFlag\tPublic\t-\tObject:P.Bits:0\tInput:v:Object:P.Bits:0\n\
+         METHOD\tUnsetFlag\tPublic\t-\tObject:P.Bits:0\tInput:v:Object:P.Bits:0\n\
+         METHOD\tToggleFlag\tPublic\t-\tObject:P.Bits:0\tInput:v:Object:P.Bits:0\n\
+         METHOD\tExtra\tPublic\t-\tVoid:-:0\t-",
+        // A class is no enum: its method of that name is not implicit.
+        "REQUEST\tP.Klass\tplain\n\
+         TYPE\tP.Klass\tclass\tinstantiable\tProgress.Lang.Object\n\
+         METHOD\tGetEnum\tPublic\t-\tVoid:-:0\t-",
+    ]);
+    let crawl = crawl_of(&[
+        OBJECT_PAGE,
+        ("P.Color", &[]),
+        ("P.Bits", &[]),
+        ("P.Klass", &[]),
+    ]);
+    let run = import_with("filter-enum", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let color = type_of(&catalog, "P.Color");
+    assert_eq!(member_names(color, "enum"), ["Red", "Blue"]);
+    // `SetFlag` is the member of a flags enum only.
+    assert_eq!(member_names(color, "methods"), ["GetEnum", "GetEnum"]);
+    let bits = type_of(&catalog, "P.Bits");
+    assert_eq!(member_names(bits, "enum"), ["A"]);
+    assert_eq!(
+        member_names(bits, "methods"),
+        ["GetEnum", "SetFlag", "ToggleFlag", "UnsetFlag"]
+    );
+    assert!(member_names(type_of(&catalog, "P.Klass"), "methods").is_empty());
+}
+
+#[test]
+fn a_type_with_a_dropped_member_or_a_supertype_with_one_is_not_complete() {
+    let dump = dump_of(&[
+        "REQUEST\tP.Gap\tplain\n\
+         TYPE\tP.Gap\tclass\tinstantiable\tProgress.Lang.Object\n\
+         METHOD\tShown\tPublic\t-\tVoid:-:0\t-\n\
+         PROPERTY\tSecret\tProtected\t-\tInteger:-:0\tPublic\t-",
+        "REQUEST\tP.UnderGap\tplain\n\
+         TYPE\tP.UnderGap\tclass\tinstantiable\tP.Gap\n\
+         METHOD\tAlso\tPublic\t-\tVoid:-:0\t-",
+        "REQUEST\tP.IGap\tplain\n\
+         TYPE\tP.IGap\tinterface\tabstract\t-\n\
+         VARIABLE\tHidden\tProtected\t-\tInteger:-:0",
+        "REQUEST\tP.Implements\tplain\n\
+         TYPE\tP.Implements\tclass\tinstantiable\tProgress.Lang.Object\n\
+         IMPLEMENTS\tP.IGap",
+        "REQUEST\tP.Clean\tplain\n\
+         TYPE\tP.Clean\tclass\tinstantiable\tProgress.Lang.Object\n\
+         METHOD\tShown\tPublic\t-\tVoid:-:0\t-",
+        "REQUEST\tP.UnderClean\tplain\n\
+         TYPE\tP.UnderClean\tclass\tinstantiable\tP.Clean",
+        "REQUEST\tP.Absent\tplain\n\
+         NOTLOADED\tP.Absent\t15287",
+        "REQUEST\tP.UnderAbsent\tplain\n\
+         TYPE\tP.UnderAbsent\tclass\tinstantiable\tProgress.Lang.Object\n\
+         IMPLEMENTS\tP.Absent",
+    ]);
+    let crawl = crawl_of(&[
+        OBJECT_PAGE,
+        ("P.Gap", &["Shown", "Also"]),
+        ("P.UnderGap", &["Also"]),
+        ("P.IGap", &[]),
+        ("P.Implements", &[]),
+        ("P.Clean", &["Shown"]),
+        ("P.UnderClean", &[]),
+        ("P.Absent", &[]),
+        ("P.UnderAbsent", &[]),
+    ]);
+    let run = import_with("filter-complete", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let complete = |name: &str| type_of(&catalog, name)["complete"].as_bool().unwrap();
+    assert!(complete("Progress.Lang.Object"));
+    assert!(complete("P.Clean"));
+    assert!(complete("P.UnderClean"), "a subtype of a complete type");
+    assert!(!complete("P.Gap"), "a dropped protected property");
+    assert!(
+        !complete("P.UnderGap"),
+        "a subtype of a type with a dropped member"
+    );
+    assert!(!complete("P.IGap"), "a dropped variable");
+    assert!(
+        !complete("P.Implements"),
+        "an interface with a dropped member"
+    );
+    assert!(!complete("P.Absent"), "a type that does not load");
+    assert!(
+        !complete("P.UnderAbsent"),
+        "a type whose supertype does not load"
+    );
+    assert!(
+        run.stdout.contains("dropped 2 public or protected members"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn a_type_that_no_page_documents_keeps_no_member_and_is_not_complete() {
+    // `P.Named` is on the list of the dump, and the crawl has no page for it.
+    let dump = dump_of(&[
+        "REQUEST\tP.Named\tplain\n\
+        TYPE\tP.Named\tclass\tinstantiable\tProgress.Lang.Object\n\
+        CONSTRUCTOR\tPublic\t-\n\
+        METHOD\tListed\tPublic\t-\tVoid:-:0\t-",
+        // No member to drop: the type is still not complete, because no page documents it.
+        "REQUEST\tP.Empty\tplain\n\
+         TYPE\tP.Empty\tclass\tabstract\tProgress.Lang.Object",
+    ]);
+    let run = import_with("filter-no-page", &dump, &crawl_of(&[OBJECT_PAGE]));
+    assert!(run.ok(), "{}", run.stderr);
+    let catalog = run.json();
+    let named = type_of(&catalog, "P.Named");
+    assert_eq!(named["documented"], false);
+    assert_eq!(named["complete"], false);
+    assert!(named["methods"].as_array().unwrap().is_empty());
+    assert!(named["constructors"].as_array().unwrap().is_empty());
+    assert_eq!(type_of(&catalog, "P.Empty")["complete"], false);
+}
+
+#[test]
+fn a_private_member_and_an_unlisted_one_are_counted_and_never_written() {
+    let dump = dump_of(&["REQUEST\tP.Own\tplain\n\
+        TYPE\tP.Own\tclass\tinstantiable\tProgress.Lang.Object\n\
+        METHOD\tListed\tPublic\t-\tVoid:-:0\t-\n\
+        METHOD\tNobodyListsThis\tPublic\t-\tVoid:-:0\t-\n\
+        HIDDEN\tmethod\tPrivateThing\tPrivate\n\
+        HIDDEN\tvariable\tPackageThing\tPackage-Private\n\
+        HIDDEN\tconstructor\tOwn\tPackage-Protected"]);
+    let crawl = crawl_of(&[OBJECT_PAGE, ("P.Own", &["Listed"])]);
+    let run = import_with("filter-private", &dump, &crawl);
+    assert!(run.ok(), "{}", run.stderr);
+    let text = run.text();
+    for name in [
+        "NobodyListsThis",
+        "PrivateThing",
+        "PackageThing",
+        "private",
+        "package",
+    ] {
+        assert!(!text.contains(name), "the catalog holds `{name}`");
+    }
+    assert!(!text.contains("\"hidden\""));
+    for t in run.json()["types"].as_array().unwrap() {
+        assert!(t.get("hidden").is_none());
+    }
+    // The counts go to stdout and never name a member.
+    assert!(
+        run.stdout.contains("dropped 1 public or protected members that no page lists and 3 private or package members"),
+        "{}",
+        run.stdout
+    );
+    for name in ["NobodyListsThis", "PrivateThing", "PackageThing"] {
+        assert!(!run.stdout.contains(name) && !run.stderr.contains(name));
+    }
 }

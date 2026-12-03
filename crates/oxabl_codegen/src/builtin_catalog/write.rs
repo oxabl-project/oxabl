@@ -1,7 +1,7 @@
 //! The catalog text: canonical class names, sorted members, one member on one line.
 
 use super::dump::{
-    Access, Data, Extent, Flags, Hidden, MemberKind, Mode, Node, Param, Reflected, Ty, fail, fold,
+    Access, Data, Extent, Flags, MemberKind, Mode, Node, Param, Reflected, Ty, fail, fold,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -111,17 +111,11 @@ struct EnumJson<'a> {
 }
 
 #[derive(Serialize)]
-struct HiddenJson<'a> {
-    kind: &'static str,
-    name: &'a str,
-    access: &'static str,
-}
-
-#[derive(Serialize)]
 struct HeadJson {
     name: String,
     kind: &'static str,
     documented: bool,
+    complete: bool,
     #[serde(rename = "abstract")]
     is_abstract: bool,
     #[serde(rename = "final")]
@@ -137,6 +131,7 @@ struct HeadJson {
 struct NotLoadedJson<'a> {
     name: &'a str,
     not_loaded: u32,
+    complete: bool,
 }
 
 /// One item of a section with the key it sorts by.
@@ -150,12 +145,21 @@ pub fn not_loaded_text(name: &str, number: u32) -> Result<String, String> {
     json(&NotLoadedJson {
         name,
         not_loaded: number,
+        // The members of a type that does not load are unknown.
+        complete: false,
     })
     .map(|text| format!("    {text}"))
 }
 
+/// The two facts of a type that the filter decides.
+#[derive(Clone, Copy)]
+pub struct Head {
+    pub documented: bool,
+    pub complete: bool,
+}
+
 /// The text of one loaded type, at an indent of four spaces.
-pub fn type_text(ctx: &Context, documented: bool, t: &Reflected) -> Result<String, String> {
+pub fn type_text(ctx: &Context, head: Head, t: &Reflected) -> Result<String, String> {
     let generic = !ctx.type_params.is_empty();
     assert_eq!(
         generic, t.flags.generic,
@@ -165,7 +169,8 @@ pub fn type_text(ctx: &Context, documented: bool, t: &Reflected) -> Result<Strin
     let head = HeadJson {
         name: spelled(ctx, line, &t.name)?,
         kind: t.kind.word(),
-        documented,
+        documented: head.documented,
+        complete: head.complete,
         is_abstract: t.flags.is_abstract,
         is_final: t.flags.is_final,
         flags_enum: t.flags.flags_enum,
@@ -187,7 +192,6 @@ pub fn type_text(ctx: &Context, documented: bool, t: &Reflected) -> Result<Strin
         section("events", members(ctx, t, MemberKind::Event)?),
         section("variables", members(ctx, t, MemberKind::Variable)?),
         section("enum", enum_items(t)?),
-        section("hidden", hidden_items(t)?),
     ];
     Ok(format!("    {open},\n{}}}", sections.join(",\n")))
 }
@@ -324,25 +328,6 @@ fn enum_items(t: &Reflected) -> Result<Vec<String>, String> {
             json(&EnumJson {
                 name,
                 value: *value,
-            })
-        })
-        .collect()
-}
-
-fn hidden_items(t: &Reflected) -> Result<Vec<String>, String> {
-    let mut keyed: Vec<(String, MemberKind, &Hidden)> = t
-        .hidden
-        .iter()
-        .map(|found| (fold(&found.value.name), found.value.kind, &found.value))
-        .collect();
-    keyed.sort_by_key(|(name, kind, hidden)| (name.clone(), *kind, hidden.access.word()));
-    keyed
-        .into_iter()
-        .map(|(_, _, hidden)| {
-            json(&HiddenJson {
-                kind: hidden.kind.word(),
-                name: &hidden.name,
-                access: hidden.access.word(),
             })
         })
         .collect()
