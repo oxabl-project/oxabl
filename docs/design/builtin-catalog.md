@@ -143,7 +143,7 @@ The repository ships only the documented surface of the built-in classes: the ty
 | A private or package member (a `HIDDEN` line) | Dropped. |
 | Any member of a type that no page documents (a type of the closure, or a type that the crawl does not list) | Dropped. |
 
-A type is documented when the dump asked for it by its documented name and the crawl has a page for it. The page of a generic type lists its members under the name with parameters (`List<T>`); the filter matches the name without them, in any case. A name on a page that is not an ABL name, or that has a `Type:` prefix, is read as the table of `builtin-class-table` reads it. The two assumptions of the enum rules (the values of a documented enum are documented, and the four implicit methods are documented) are the recommendation of the design; they are not confirmed by the maintainer.
+A type is documented when the dump asked for it by its documented name and the crawl has a page for it. The page of a generic type lists its members under the name with parameters (`List<T>`); the filter matches the name without them, in any case. A name on a page that is not an ABL name, or that has a `Type:` prefix, is read as the table of `builtin-class-table` reads it. The maintainer confirmed the enum rules: the values of a documented enum are documented, and the four implicit methods are documented.
 
 Each type gets a flag `complete`. It is true when the type, and every type its surface reaches (its supertypes, transitive), loads, is documented, and lost no public or protected member to the filter. A type that does not load is never complete. So an absence finding can never come from a member that oxabl does not ship: a reader treats a type that is not `complete` as open. The counts of the filter go to stdout and name no member: the members dropped (each one that no page lists, and the private and package members) and the types that are not complete. The names of the dropped members never reach a file.
 
@@ -253,133 +253,11 @@ Preliminary counts from the probe (by name, without the rules; the task replaces
 
 ## The version rule
 
-The `Progress.*` pages are the current documentation (13.1 when crawled); the reflection runs on 12.8. A documented member that 12.8 does not have is a `member-not-at-runtime` difference, and its entry has the reason `newer` and `since`: the version that the documentation names, or `">12.8"` when it names none. On 12.8.9 the 16 annotation methods are the only such members.
-
-The table keeps such a member as a documentation-only row with its `since`. The readers apply one rule, with `[workspace.preprocessor].proversion` as the project version (no value means the catalog version, 12.8):
-
-- Completion and hover show the member only when the project version is at least `since` (`">12.8"`: newer than 12.8).
-- `CL007` never reports a name that a `since` member has, whatever the version.
-- No check judges a documentation-only row (`CL006` reads only reflected rows).
+The `Progress.*` pages of the ABL Reference are the current documentation (13.1 when crawled); the reflection runs on 12.8. There is no version filter and no `since` field. A documented member of a page that is newer than the runtime, and that 12.8 does not have, is a documentation-only row of the shipped table: completion and hover show it, and no check judges it. The rule of the join is in `builtin-data-layout.md`, "The join".
 
 ## The table
 
-`cargo run -p oxabl_codegen -- builtin-class-table` reads the catalog, the crawl (page links, the type parameter names, and the members of the types that do not load) and the `since` entries of the reasons file. It writes `crates/oxabl_semantic/src/builtin_classes.rs`. The CI job `Grammar drift` already checks this file.
-
-### Layout
-
-Two forms were measured or estimated:
-
-| Form | Static data, raw | gzip -9 | Build of `oxabl_semantic` | Cost on the analysis path |
-| --- | --- | --- | --- | --- |
-| Master: one text line for each member, read on demand (crawl data) | 762 KB of text | 76 KB | as today | None until completion reads a type. |
-| #537: static flat tables of typed rows (crawl data) | 515 KB (prototype); `oxabl_wasm` +610 KB raw (+14.5%), +142 KB gzip (+12%) | | about +3 s | None until a member is used; no parse. |
-| Text lines, reflected data, qualified class names | 2.6 MB | 141 KB | as today | A line is parsed when it is read. |
-| Text lines, reflected data, catalog types as row references | 1.4 MB | 121 KB | as today | Same; no lookup by name for a catalog type. |
-
-The figures for reflected data come from the probe dump (16,878 lines). The choice is **text lines with row references**. Against #537, it adds about the same raw bytes to `oxabl_wasm` (+0.63 MB over master), a third of the compressed bytes (+45 KB), and no build time. A line is short (82 bytes on average), and the readers memoize the surface of a class per run, as for a workspace class. The pull request of #852 measures the `oxabl_wasm` size (raw and gzip), the build time of `oxabl_semantic` and the `builtin_classes` bench on master and on the branch, and states the numbers.
-
-### Type rows
-
-`BUILTIN_CLASSES` keeps one static row for each type, sorted by folded name, as today: the name, the kind, the type parameter names, the flags (`abstract`, `final`, `flags_enum`, `generic`, `documented`, `reflected`, `can_new`), the row of the parent, the rows of the interfaces, the page link, and the byte range of its lines in `BUILTIN_MEMBERS`.
-
-### Member lines
-
-One line for each constructor, method overload, property, event, variable and enum member. The text is ABL-like, so hover and signature help can show it after the row references are written as names:
-
-```text
-CONSTRUCTOR PROTECTED ()
-CONSTRUCTOR (INPUT pmValue AS MEMPTR)
-METHOD STATIC GetClass(INPUT typeName AS CHARACTER) AS @4b0
-METHOD PROTECTED RequestTraceStart(INPUT-OUTPUT pRequest AS @2f1) AS VOID
-METHOD GetNames() AS CHARACTER EXTENT
-METHOD Add(INPUT element AS %0) AS LOGICAL
-METHOD GetIterator() AS @4a7<%0>
-PROPERTY FINAL Value AS MEMPTR GET
-PROPERTY ExternalAllocation AS LOGICAL GET SET PRIVATE
-PROPERTY PROTECTED TraceData AS @2f9 EXTENT GET PROTECTED SET PROTECTED
-EVENT SaxReaderResolveEntity(INPUT phReader AS HANDLE, OUTPUT pcFilePath AS CHARACTER)
-VARIABLE PROTECTED Name AS CHARACTER
-ENUM SHA-256 = 2
-METHOD DOCS SINCE >12.8 GetAnnotations() AS ?
-```
-
-`@<hex>` is a row of `BUILTIN_CLASSES`, `%<n>` a type parameter of the type, a qualified name a type outside the catalog, `?` a type that the documentation does not give. `PUBLIC` is not written. `DOCS` marks a documentation-only row (a type that does not load, or a `since` member). A test parses every line of the table and fails on a line that the reader does not read.
-
-### The reader API
-
-The module `builtin_members.rs` of `oxabl_semantic` is the one reader. Every feature reads the same rows: the type check, the overload pick, completion, signature help, hover, the type hierarchy and `doc_entry`.
-
-```rust
-pub fn builtin_class(name: &str) -> Option<&'static BuiltinClass>;      // any case, generic arguments ignored
-pub fn builtin_class_named(imports: &ImportContext, raw: &str) -> Option<&'static BuiltinClass>;
-pub fn all_builtin_classes() -> &'static [BuiltinClass];
-pub fn builtin_has_simple_name(name: &str) -> bool;
-pub const BUILTIN_CATALOG_VERSION: &str;                              // "12.8"
-
-impl BuiltinClass {
-    pub fn name(&self) -> &'static str;
-    pub fn kind(&self) -> ClassKind;
-    pub fn type_params(&self) -> &'static [&'static str];
-    pub fn is_abstract(&self) -> bool;
-    pub fn is_final(&self) -> bool;
-    pub fn is_flags_enum(&self) -> bool;
-    pub fn is_documented(&self) -> bool;
-    pub fn is_reflected(&self) -> bool;                               // false: documentation-only rows, no checks
-    pub fn can_new(&self) -> bool;                                    // class, not abstract, public constructor
-    pub fn parent(&self) -> Option<&'static BuiltinClass>;            // None for Progress.Lang.Object and interfaces
-    pub fn interfaces(&self) -> impl Iterator<Item = &'static BuiltinClass>;
-    pub fn supertypes(&self) -> impl Iterator<Item = &'static BuiltinClass>; // parent chain, then interfaces, each once, bounded
-    pub fn subtypes(&self) -> impl Iterator<Item = &'static BuiltinClass>;   // direct only
-    pub fn constructors(&self) -> impl Iterator<Item = BuiltinMember>;
-    pub fn members(&self) -> impl Iterator<Item = BuiltinMember>;    // declared by this type, no constructors
-    pub fn members_named(&self, name: &str) -> impl Iterator<Item = BuiltinMember>;
-    pub fn enum_values(&self) -> impl Iterator<Item = (&'static str, i64)>;
-    pub fn docs_url(&self) -> Option<String>;
-}
-
-#[derive(Clone, Copy)]
-pub struct BuiltinMember { /* the parsed line */ }
-impl BuiltinMember {
-    pub fn owner(&self) -> &'static BuiltinClass;
-    pub fn kind(&self) -> BuiltinMemberKind;    // Constructor, Method, Property, Event, Variable, EnumValue
-    pub fn name(&self) -> &'static str;
-    pub fn access(&self) -> AccessModifier;     // Public or Protected; never Private
-    pub fn is_static(&self) -> bool;
-    pub fn is_abstract(&self) -> bool;
-    pub fn is_final(&self) -> bool;
-    pub fn is_override(&self) -> bool;
-    pub fn ty(&self) -> BuiltinType;            // return type, property or variable type; Void for others
-    pub fn params(&self) -> impl Iterator<Item = BuiltinParam>;
-    pub fn getter(&self) -> Option<AccessModifier>;
-    pub fn setter(&self) -> Option<AccessModifier>;  // Private: not writable outside the class
-    pub fn is_reflected(&self) -> bool;
-    pub fn since(&self) -> Option<&'static str>;
-    pub fn signature(&self) -> String;          // the line with names, for hover and signature help
-}
-
-pub struct BuiltinParam { pub mode: ParamMode, pub append: bool, pub bind: bool, pub by_reference: bool, pub name: &'static str, pub ty: BuiltinType }
-
-pub enum BuiltinType {
-    Void,
-    Primitive(PrimitiveTy, Extent),
-    Class(&'static BuiltinClass, &'static str /* type arguments as written: "", "<%0>" */, Extent),
-    External(&'static str, Extent),             // a class outside the catalog
-    TypeParam(u8, Extent),
-    Shape(BuiltinShape),                        // Table, TableHandle, Dataset, DatasetHandle, Buffer
-    Any,                                        // AnyType
-    Unknown,                                    // a documentation-only row without a type
-}
-pub enum Extent { Scalar, Fixed(u32), Indeterminate }
-
-pub fn builtin_surface(class: &'static BuiltinClass, reach: MemberReach) -> BuiltinSurface;
-pub struct BuiltinSurface { pub members: Vec<BuiltinMember>, pub complete: bool }
-```
-
-`ParamMode` gets a `Buffer` variant, or `BuiltinParam` keeps the mode in an `Option`: the port decides with the overload pick. `builtin_surface` applies the access rules of `class-members.md` (a protected member only for `ParentTypeName`, `ThisObject` and `Super`), removes a member that a nearer level overrides with the same parameter types, and puts `Progress.Lang.Object` at the end of every class and interface. It is not complete when a level is not reflected or a supertype is not in the table.
-
-### What #537 drops
-
-With the reflected catalog, these parts of #537 are not ported: `builtin_normalise.rs`, `resources/progress_builtin_overrides.toml`, the `EXTENT` and `MEMPTR` fail-closed rules of `CL006` and `LINT0004`, the "modes are not known" rule of the overload pick (`fit_any_mode` for built-in candidates), `members_trusted` and `header_known` (a type is reflected or it is not), and `SUPERTYPE_FIXES` of master.
+The join of this catalog and the crawl, the format of the table and its reader are in `docs/design/builtin-data-layout.md`. `cargo run -p oxabl_codegen -- builtin-catalog-table` writes `crates/oxabl_semantic/src/builtin_catalog.bin` and the report `resources/progress_builtin_join.txt`, and `Catalog::shipped()` reads the blob. The text-line table and its reader API, which this note described before, are replaced by that design.
 
 ## Tests
 
