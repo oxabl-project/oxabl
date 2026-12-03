@@ -1,5 +1,28 @@
 # Changelog
 
+## [9.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_lint-v9.0.0...oxabl_lint-v9.0.1) (2026-12-03)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 3.0.0 to 4.0.0
+    * oxabl_effects bumped from 0.5.0 to 0.5.1
+    * oxabl_flow bumped from 0.7.0 to 0.7.1
+    * oxabl_handles bumped from 0.5.0 to 0.5.1
+    * oxabl_index bumped from 9.0.0 to 10.0.0
+    * oxabl_lexer bumped from 5.0.0 to 5.0.1
+    * oxabl_nulls bumped from 0.5.0 to 0.5.1
+    * oxabl_scope bumped from 0.5.0 to 0.5.1
+    * oxabl_semantic bumped from 9.0.0 to 10.0.0
+  * dev-dependencies
+    * oxabl_index bumped from 9.0.0 to 10.0.0
+    * oxabl_schema bumped from 0.8.0 to 0.8.1
+    * oxabl_parser bumped from 8.0.0 to 8.0.1
+    * oxabl_preprocessor bumped from 0.12.0 to 0.12.1
+    * oxabl_workspace bumped from 5.0.0 to 6.0.0
+
 ## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lint-v8.0.0...oxabl_lint-v9.0.0) (2026-12-02)
 
 

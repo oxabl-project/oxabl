@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_semantic"
-version = "9.0.0"
+version = "10.0.0"
 edition = "2024"
 license = "MIT"
 description = "Semantic analysis for Progress ABL: symbol table, scope tree, resolution, and types"
@@ -8,10 +8,10 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_semantic"
 
 [dependencies]
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "3.0.0" }
-oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.1.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
+oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.2.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1" }
 bitflags = "2"
 rustc-hash = "2"
 smallvec = { version = "1", features = ["union"] }
@@ -25,9 +25,9 @@ test-counts = []
 [dev-dependencies]
 rust_decimal = "1.40.0"
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0" }
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.0" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0", features = ["test-support"] }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.1" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1", features = ["test-support"] }
 
 [[bench]]
 name = "semantic_bench"
