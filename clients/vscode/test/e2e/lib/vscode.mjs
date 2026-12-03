@@ -101,34 +101,7 @@ function cleanEnv(extra = {}) {
 const madeProfiles = [];
 export const takeProfiles = () => madeProfiles.splice(0);
 
-/** Kills (by PID) and returns the processes whose command line holds one of `dirs`. */
-export async function leakedProcesses(dirs) {
-  // The scan reads /proc. Without it (Windows, macOS) no leak can be established, so it reports none.
-  if (!fs.existsSync("/proc")) return [];
-  const find = () => {
-    const found = [];
-    for (const pid of fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
-      if (Number(pid) === process.pid) continue;
-      let cmd;
-      try {
-        cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-      } catch {
-        continue;
-      }
-      if (dirs.some((d) => cmd.includes(d))) found.push({ pid: Number(pid), cmd: cmd.trim() });
-    }
-    return found;
-  };
-  // Processes need a moment to exit after the window closed.
-  for (let i = 0; i < 20 && find().length; i++) await new Promise((r) => setTimeout(r, 250));
-  const left = find();
-  for (const { pid } of left) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
-  return left;
-}
+export { leakedProcesses } from "./leaks.mjs";
 
 /** A fresh user data dir, extensions dir and workspace for one scenario. */
 export function makeProfile(name, { settings = {}, files = [] } = {}) {

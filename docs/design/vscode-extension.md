@@ -281,7 +281,7 @@ From `clients/vscode`:
   macOS it starts at once. It removes `oxabl.exe`, `oxabl.cmd` and `oxabl.bat`
   from `Path` on Windows too, reads the VSIX with Node (no `unzip`), and stops a
   daemon with `process.kill` where there is no `SIGTERM`. The check for leaked
-  processes reads `/proc`, so it runs on Linux only and reports none elsewhere.
+  processes (`lib/leaks.mjs`) lists the processes through `/proc` on Linux, `Get-CimInstance Win32_Process` on Windows and `ps` elsewhere, and matches the scenario directories in their command lines (on Windows ignoring case and the kind of slash). It kills what it finds and fails the check. When it cannot list the processes, the check fails as not established, never as passed.
   The scenarios that use the fake `oxabl` (a shell script) or a Unix socket
   runtime directory are not yet ported to Windows.
 

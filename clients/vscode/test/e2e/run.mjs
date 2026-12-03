@@ -304,11 +304,20 @@ for (const [name, fn] of selected) {
   } catch (err) {
     check(`${name}: scenario ran to the end`, false, err instanceof Error ? err.message : String(err));
   }
-  const leaked = await leakedProcesses(takeProfiles());
+  // A scan that cannot list the processes has not shown that none is left: the check fails.
+  let leaked = [];
+  let scanError = null;
+  try {
+    leaked = await leakedProcesses(takeProfiles());
+  } catch (err) {
+    scanError = err instanceof Error ? err.message : String(err);
+  }
   check(
     `${name}: no process of the scenario is left running`,
-    leaked.length === 0,
-    `killed ${leaked.map((l) => `${l.pid} ${l.cmd.slice(0, 120)}`).join("; ")}`,
+    scanError === null && leaked.length === 0,
+    scanError === null
+      ? `killed ${leaked.map((l) => `${l.pid} ${l.cmd.slice(0, 120)}`).join("; ")}`
+      : `not established, the processes cannot be listed: ${scanError}`,
   );
   console.log(`   (${((Date.now() - t) / 1000).toFixed(1)}s)`);
 }
