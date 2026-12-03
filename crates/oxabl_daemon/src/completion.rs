@@ -22,7 +22,7 @@ pub use self::prewarm::{MAX_PREWARM_BYTES, PREWARM_SITE, PrewarmJob};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use oxabl_pipeline::completion::{
@@ -83,9 +83,32 @@ pub struct Base {
     /// The declarations of the routines, for the call fill. A refresh fills
     /// them before it keeps the base, because they parse the unit again.
     callees: OnceLock<DeclaredCallees>,
+    /// An include that the analysis read from disk changed after the
+    /// analysis began: the base is stale, as for a changed text.
+    disk_changed: AtomicBool,
 }
 
 impl Base {
+    fn disk_changed(&self) -> bool {
+        self.disk_changed.load(Ordering::SeqCst)
+    }
+
+    /// Whether a change of a file at `paths` may change the expansion. A file
+    /// name is compared, not a path, so a new file that hides an include on
+    /// the include path counts too; an include that did not resolve may
+    /// resolve now.
+    fn may_read(&self, paths: &[PathBuf]) -> bool {
+        !self.expansion.unresolved_includes().is_empty()
+            || self.expansion.dependency_paths().iter().any(|read| {
+                paths
+                    .iter()
+                    .any(|path| match (read.file_name(), path.file_name()) {
+                        (Some(read), Some(path)) => read.eq_ignore_ascii_case(path),
+                        _ => false,
+                    })
+            })
+    }
+
     fn tokens(&self) -> &[Token] {
         self.tokens.get_or_init(|| lex(&self.text))
     }
@@ -131,7 +154,7 @@ pub struct Bases {
     /// Numbers the bases in the order their analysis started.
     sequence: AtomicU64,
     /// Counts the changes of files on disk, which make the answers about
-    /// classes of every base wrong.
+    /// classes of every base wrong, and may change the includes it read.
     class_epoch: AtomicU64,
     /// The first bases of the documents that opened, made in the background.
     prewarm: Prewarm,
@@ -161,6 +184,28 @@ impl Bases {
         // learned about classes.
         self.class_epoch.fetch_add(1, Ordering::SeqCst);
         self.listings.forget(paths);
+        // A base stored after the bump sees the new epoch (`mark_if_changed`).
+        for slot in self.slots().values() {
+            if let Some(base) = &slot.newest
+                && base.may_read(paths)
+            {
+                base.disk_changed.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The epoch to give the store of a base whose analysis starts now.
+    fn epoch(&self) -> u64 {
+        self.class_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Mark `base` stale when a file changed on disk after its analysis
+    /// began at `epoch`: no path tells whether it read the file. Called under
+    /// the lock of the slots, as `forget_listings` marks under it.
+    fn mark_if_changed(&self, base: &Base, epoch: u64) {
+        if self.epoch() != epoch {
+            base.disk_changed.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Drop the class listings that class files or folders at `paths`,
@@ -232,9 +277,10 @@ impl Bases {
     /// Keep `base`, made on the request's thread, as the newest of `key`. The
     /// bases of the document in another root context go: only the selected
     /// context asks.
-    fn store_made(&self, key: &BaseKey, base: Arc<Base>) {
+    fn store_made(&self, key: &BaseKey, base: Arc<Base>, epoch: u64) {
         self.prewarm.cancel(&key.document);
         let mut slots = self.slots();
+        self.mark_if_changed(&base, epoch);
         slots.retain(|other, _| other.document != key.document || other == key);
         let slot = slots.entry(key.clone()).or_default();
         Self::keep(slot, base);
@@ -246,8 +292,9 @@ impl Bases {
     /// holds a newer base. A prewarmed base that fills an empty slot is unread
     /// until a request reads it, and only the newest [`prewarm::MAX_UNREAD`]
     /// unread bases stay.
-    fn store_refreshed(&self, key: &BaseKey, token: u64, base: Arc<Base>) {
+    fn store_refreshed(&self, key: &BaseKey, token: u64, base: Arc<Base>, epoch: u64) {
         let mut slots = self.slots();
+        self.mark_if_changed(&base, epoch);
         let Some(slot) = slots.get_mut(key) else {
             return;
         };
@@ -604,7 +651,8 @@ pub fn compute_completion(
 /// preprocessing of the document failed.
 fn own_base(bases: &Arc<Bases>, query: &CompletionQuery) -> Option<(Arc<Base>, bool)> {
     if let Some(base) = bases.newest_read(&query.key, query.generation) {
-        if base.text != query.text
+        let disk_changed = base.disk_changed();
+        if (disk_changed || base.text != query.text)
             && let Some(token) = bases.claim_refresh(&query.key)
         {
             let config = query.config.clone();
@@ -622,9 +670,10 @@ fn own_base(bases: &Arc<Bases>, query: &CompletionQuery) -> Option<(Arc<Base>, b
                 move |id| make_own_base(&config, &path, text, id, generation),
             );
         }
-        return Some((base, false));
+        return Some((base, disk_changed));
     }
     oxabl_common::hold_if_injected(BASE_SITE, &query.text);
+    let epoch = bases.epoch();
     let base = Arc::new(make_own_base(
         &query.config,
         &query.path,
@@ -632,7 +681,7 @@ fn own_base(bases: &Arc<Bases>, query: &CompletionQuery) -> Option<(Arc<Base>, b
         bases.next_id(),
         query.generation,
     )?);
-    bases.store_made(&query.key, Arc::clone(&base));
+    bases.store_made(&query.key, Arc::clone(&base), epoch);
     Some((base, false))
 }
 
@@ -662,6 +711,7 @@ fn make_own_base(
         tokens: OnceLock::new(),
         classes: ClassMemo::default(),
         callees: OnceLock::new(),
+        disk_changed: AtomicBool::new(false),
     })
 }
 
@@ -717,6 +767,7 @@ fn build_and_store(
     callees: bool,
     make: impl FnOnce(u64) -> Option<Base>,
 ) {
+    let epoch = bases.epoch();
     if let Ok(Some(base)) = oxabl_common::catch_panic(|| make(token)) {
         base.tokens();
         if callees {
@@ -724,7 +775,7 @@ fn build_and_store(
                 base.callees(navigation);
             });
         }
-        bases.store_refreshed(key, token, Arc::new(base));
+        bases.store_refreshed(key, token, Arc::new(base), epoch);
     }
 }
 
@@ -750,6 +801,7 @@ fn context_base(
         .map_err(|error| format!("cannot read {}: {error}", root.display()))?;
     if let Some(base) = bases.newest(&query.key, query.generation) {
         let others_changed = base.root_text.as_deref() != Some(&*root_text)
+            || base.disk_changed()
             || includes_changed(&base, &query.overlay, &query.path);
         if others_changed && !still_reads(&query.config, &fs, root, &root_text, &query.path) {
             return Ok(None);
@@ -774,6 +826,7 @@ fn context_base(
         }
         return Ok(Some((base, others_changed)));
     }
+    let epoch = bases.epoch();
     let made = make_context_base(
         &query.config,
         &query.path,
@@ -786,7 +839,7 @@ fn context_base(
         return Ok(None);
     };
     let base = Arc::new(base);
-    bases.store_made(&query.key, Arc::clone(&base));
+    bases.store_made(&query.key, Arc::clone(&base), epoch);
     Ok(Some((base, false)))
 }
 
@@ -861,6 +914,7 @@ fn make_context_base(
         tokens: OnceLock::new(),
         classes: ClassMemo::default(),
         callees: OnceLock::new(),
+        disk_changed: AtomicBool::new(false),
     })
 }
 
@@ -1005,12 +1059,12 @@ mod tests {
         let bases = Bases::default();
         bases.slots().insert(key(), Slot::default());
         // The job that started later ends first.
-        bases.store_made(&key(), made(4));
-        bases.store_made(&key(), made(2));
+        bases.store_made(&key(), made(4), 0);
+        bases.store_made(&key(), made(2), 0);
         assert!(bases.by_id(2).is_some(), "the request's own base is lost");
         assert!(bases.by_id(4).is_some());
         assert_eq!(bases.newest(&key(), (0, 0)).unwrap().id, 4);
-        bases.store_made(&key(), made(3));
+        bases.store_made(&key(), made(3), 0);
         assert!(
             bases.by_id(3).is_some(),
             "the newer of two late bases stays"
@@ -1056,7 +1110,7 @@ mod tests {
                 ..Slot::default()
             },
         );
-        bases.store_refreshed(&key_of(5), 77, made(9));
+        bases.store_refreshed(&key_of(5), 77, made(9), 0);
         assert!(
             bases.newest(&key_of(0), (0, 0)).is_some(),
             "the base that a request read was evicted"
