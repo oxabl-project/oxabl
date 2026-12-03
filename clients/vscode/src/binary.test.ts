@@ -137,7 +137,7 @@ if (args[0] === "--version") {
   };
 
   beforeEach(() => {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-binary-")));
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-binary-")));
     calls = path.join(root, "calls.log");
     state.extensionPath = path.join(root, "exts", "oxabl-1.0.0");
     fs.mkdirSync(state.extensionPath, { recursive: true });

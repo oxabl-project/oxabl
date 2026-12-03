@@ -66,7 +66,6 @@ vi.mock("vscode", () => ({
 
 import { Debugger } from "./debug";
 import { exe, writeStandIn } from "./standIn";
-import { native } from "./testPaths";
 
 let dir: string;
 let project: string;
@@ -160,7 +159,7 @@ function make() {
 }
 
 beforeAll(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-debug-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-debug-")));
   project = path.join(dir, "project");
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "oxabl.toml"), "");
@@ -398,7 +397,8 @@ describe("what the approval shows and keeps", () => {
     expect(await resolve()).not.toBeNull();
     expect(await resolve()).not.toBeNull();
     expect(state.questions).toHaveLength(2);
-    expect(state.questions[1].detail).toContain(`${native("/in/the/container.pf")} cannot be read on this machine`);
+    // A drive-less path is on the drive of the launch `cwd`, which is not the drive of the test process when the checkout and TEMP differ.
+    expect(state.questions[1].detail).toContain(`${path.resolve(project, "/in/the/container.pf")} cannot be read on this machine`);
     expect(memory.size).toBe(0);
   });
 

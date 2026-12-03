@@ -233,7 +233,7 @@ describe("with a release server", () => {
       await installCli(releaseFor(WINDOWS_ASSET), env, target, "win32");
       expect(fs.readFileSync(target.path).equals(PROGRAM)).toBe(true);
       expect(fs.readdirSync(dir)).toEqual(["oxabl.exe"]);
-      expect(JSON.parse(fs.readFileSync(target.recordPath, "utf8")).path).toBe(fs.realpathSync(target.path));
+      expect(JSON.parse(fs.readFileSync(target.recordPath, "utf8")).path).toBe(fs.realpathSync.native(target.path));
     });
 
     it("installs nothing on a checksum mismatch and keeps the old binary", async () => {
