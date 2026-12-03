@@ -1582,6 +1582,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "builtin-catalog-table" => {
+            let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
+            if let Err(e) = oxabl_codegen::builtin_join::run_builtin_catalog_table(&rest) {
+                eprintln!("builtin-catalog-table: {e}");
+                std::process::exit(1);
+            }
+        }
         "builtin-reflect" => {
             let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
             if let Err(e) = builtin_reflect::run_builtin_reflect(&rest) {

@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [lex, preprocess_parse, lint, format, outline, navigate, reply, dap]
+        target: [lex, preprocess_parse, lint, format, outline, navigate, reply, dap, catalog]
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust

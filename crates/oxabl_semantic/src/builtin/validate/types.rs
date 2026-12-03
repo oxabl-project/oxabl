@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::ensure;
+use crate::builtin::PageForm;
 use crate::builtin::format::{
     Column, Group, MAX_ANCESTORS, MAX_PARENT_CHAIN, MAX_TYPE_PARAMS, NONE_ID, member_flags,
     type_flags,
@@ -44,6 +45,9 @@ fn list(cat: &Catalog<'_>, starts: Column, ty: u32) -> Range<u32> {
 fn check_flags(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     let bits = flags(cat, ty);
     ensure(bits & type_flags::UNUSED == 0)?;
+    ensure(
+        PageForm::from_bits((bits >> type_flags::PAGE_SHIFT) & type_flags::PAGE_MASK).is_some(),
+    )?;
     let kind = bits & type_flags::KIND_MASK;
     ensure(kind <= 2)?;
     if bits & type_flags::FLAGS_ENUM != 0 {

@@ -113,6 +113,24 @@ fn a_hash_table_that_is_wrong_in_one_way_is_refused() {
 }
 
 #[test]
+fn a_hash_table_that_is_too_full_is_refused() {
+    // Three names in 4 slots: one slot is free and every name is found, but the load is 75
+    // percent and the bound is 55. The writer gives 8 slots.
+    let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
+    let mut ty = class_type("T", None);
+    ty.members = ["a", "b", "c"]
+        .map(|name| method(name, prim(PrimitiveTy::Integer), vec![]))
+        .to_vec();
+    model.types = vec![ty];
+    let mut blob = Blob(write(&model).expect("valid"));
+    assert_eq!(blob.entries(Column::MnameHash), 8, "the writer's table");
+    blob.rebuild_hash(8);
+    assert!(decodes(&blob), "the control decodes");
+    blob.rebuild_hash(4);
+    assert!(!decodes(&blob), "a load of 75 percent");
+}
+
+#[test]
 fn member_names_out_of_order_or_equal_are_refused() {
     let write_names = |b: &mut Blob, first: u8, second: u8| {
         let (pool, _) = b.span(Column::MnamePool);

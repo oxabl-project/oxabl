@@ -468,9 +468,10 @@ impl<'c> TypeView<'c> {
         PageForm::from_bits(bits).unwrap_or(PageForm::Plain)
     }
 
-    /// The page is in the ABL Reference, else in the API reference.
+    /// The page is in the ABL Reference, else in the API reference. The pages of the ABL
+    /// Reference have a suffix, and the pages of the API reference have none.
     pub fn in_abl_reference(&self) -> bool {
-        self.flag(type_flags::ABL_REFERENCE)
+        self.page_form() != PageForm::Plain
     }
 
     /// The parent class, or none for `Progress.Lang.Object` and an interface.

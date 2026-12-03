@@ -187,6 +187,10 @@ fn a_type_keeps_its_flags_page_and_parameters() {
     assert_eq!(page("Demo.IShape"), "Demo.IShape-interface.html");
     assert_eq!(page("Demo.Color"), "Demo.Color-enumeration.html");
     assert_eq!(
+        page("Demo.Permission"),
+        "Demo.Permission-enumeration-class.html"
+    );
+    assert_eq!(
         page("Demo.Ghost"),
         "Demo.Ghost.html",
         "a plain page of the API reference"

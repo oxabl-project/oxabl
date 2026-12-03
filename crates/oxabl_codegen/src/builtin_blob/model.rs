@@ -49,8 +49,6 @@ pub struct TypeModel {
     pub is_reflected: bool,
     /// The suffix of the page of the type.
     pub page_form: PageForm,
-    /// The page is in the ABL Reference, else in the API reference.
-    pub in_abl_reference: bool,
     /// The qualified name of the parent class, or none for `Progress.Lang.Object` and an interface.
     pub parent: Option<String>,
     /// The qualified names of the interfaces that it implements, or extends.
@@ -76,7 +74,6 @@ impl TypeModel {
             is_documented: true,
             is_reflected: true,
             page_form: PageForm::Plain,
-            in_abl_reference: false,
             parent: None,
             interfaces: Vec::new(),
             type_params: Vec::new(),
