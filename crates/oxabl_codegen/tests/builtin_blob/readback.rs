@@ -92,7 +92,6 @@ pub fn read_back(catalog: &Catalog<'_>) -> CatalogModel {
         ty.is_documented = view.is_documented();
         ty.is_reflected = view.is_reflected();
         ty.page_form = view.page_form();
-        ty.in_abl_reference = view.in_abl_reference();
         ty.parent = view
             .parent()
             .map(|parent| catalog.ty(parent).name().to_string());

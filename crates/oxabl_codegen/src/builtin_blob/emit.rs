@@ -3,7 +3,7 @@
 use oxabl_semantic::ClassKind;
 use oxabl_semantic::builtin::format::{
     COLUMN_COUNT, COLUMNS, Column, ENTRY_BYTES, FORMAT_VERSION, Group, HEADER_BYTES, MAGIC,
-    NAME_HASH_FNV1A, NONE_ID, TAIL_ENTRIES, type_flags,
+    NAME_HASH_FNV1A, NONE_ID, TAIL_ENTRIES, slots_for, type_flags,
 };
 use oxabl_semantic::builtin::{first_slot, name_hash, next_slot};
 
@@ -263,7 +263,6 @@ fn flags_of(parts: &Parts<'_>, id: usize) -> Result<u32, WriteError> {
         (ty.is_reflected, type_flags::REFLECTED),
         (can_new, type_flags::CAN_NEW),
         (is_complete(parts, id), type_flags::COMPLETE),
-        (ty.in_abl_reference, type_flags::ABL_REFERENCE),
     ] {
         if set {
             bits |= bit;
@@ -357,11 +356,11 @@ fn text_pool(
     Ok(())
 }
 
-/// Open addressing with linear probing: 0 is a free slot, else the name id plus one. The table
-/// has at least twice as many slots as names, so a probe ends.
+/// Open addressing with linear probing: 0 is a free slot, else the name id plus one. The load is
+/// within `MAX_LOAD_PERCENT`, so a table has a free slot and a probe ends within a few steps.
 fn name_hash_table(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteError> {
     let names = &parts.names.texts;
-    let slots = count_u32((names.len() * 2).next_power_of_two().max(8))?;
+    let slots = slots_for(count_u32(names.len())?);
     let mut table = vec![0u32; slots as usize];
     for (id, text) in names.iter().enumerate() {
         let mut slot = first_slot(name_hash(text), slots);

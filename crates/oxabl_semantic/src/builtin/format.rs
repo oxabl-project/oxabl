@@ -25,6 +25,27 @@ pub const MAX_COUNT: u32 = 65_534;
 pub const MAX_SURFACE_ENTRIES: u32 = 1 << 22;
 /// The reader refuses a blob over this size.
 pub const MAX_BLOB_BYTES: usize = 64 << 20;
+/// The most used slots of the hash table of the member names, in percent of its slots. A probe
+/// then ends within a few steps, and the table is no larger than it needs to be.
+pub const MAX_LOAD_PERCENT: u64 = 55;
+/// The fewest slots that the writer gives the hash table of the member names.
+pub const MIN_SLOTS: u32 = 8;
+
+/// The slots of a hash table for `names` names: the smallest power of two, at least `MIN_SLOTS`,
+/// that keeps the load within `MAX_LOAD_PERCENT`.
+pub fn slots_for(names: u32) -> u32 {
+    let mut slots = MIN_SLOTS;
+    while !load_is_within_bound(slots, names) {
+        slots *= 2;
+    }
+    slots
+}
+
+/// True when `names` names fill at most `MAX_LOAD_PERCENT` percent of `slots` slots.
+pub fn load_is_within_bound(slots: u32, names: u32) -> bool {
+    u64::from(slots) * MAX_LOAD_PERCENT >= u64::from(names) * 100
+}
+
 /// The longest parent chain, the type itself not counted.
 pub const MAX_PARENT_CHAIN: u32 = 32;
 /// The most transitive supertypes of one type.
@@ -145,7 +166,7 @@ pub enum Len {
     OfPlusOne(Group),
     /// A pool of bytes: any length.
     Bytes,
-    /// A table of slots: a power of two, more than the member names.
+    /// A table of slots: a power of two with a load within `MAX_LOAD_PERCENT`.
     Slots,
     Fixed(u32),
 }
@@ -244,8 +265,7 @@ pub mod type_flags {
     pub const CAN_NEW: u32 = 1 << 8;
     pub const COMPLETE: u32 = 1 << 9;
     pub const PAGE_SHIFT: u32 = 10;
-    pub const PAGE_MASK: u32 = 0b11;
-    pub const ABL_REFERENCE: u32 = 1 << 12;
+    pub const PAGE_MASK: u32 = 0b111;
     /// The bits that no field uses: they must be zero.
     pub const UNUSED: u32 = !((1 << 13) - 1);
 }

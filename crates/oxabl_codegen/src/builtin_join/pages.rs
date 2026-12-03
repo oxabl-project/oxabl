@@ -9,11 +9,12 @@ pub const ABL_REFERENCE_BUNDLE_ID: &str = "abl-reference";
 /// The bundle of the API reference: the pages of the `OpenEdge.*` and `Ccs.*` types.
 pub const API_REFERENCE_BUNDLE_ID: &str = "openedge-abl-api-reference-128";
 
-/// The form of a page, and whether the page is in the ABL Reference. The page is the name of
-/// the type, the generic marker (`lt`, the names of the type parameters, `gt`), a suffix and
-/// `.html`; the suffix is none, `-class`, `-interface` or `-enumeration`. A page with another
-/// suffix is an error, because `TypeView::write_page` could not write its name.
-pub fn page_form(name: &str, params: &[String], page: &str) -> Result<(PageForm, bool), String> {
+/// The form of a page. The page is the name of the type, the generic marker (`lt`, the names of
+/// the type parameters, `gt`), a suffix and `.html`; the suffix is none, `-class`, `-interface`,
+/// `-enumeration` or `-enumeration-class`. A page with another suffix is an error, because
+/// `TypeView::write_page` could not write its name. A page of the ABL Reference has a suffix and
+/// a page of the API reference has none, so the form also says which bundle the page is in.
+pub fn page_form(name: &str, params: &[String], page: &str) -> Result<PageForm, String> {
     let mut expected = name.to_string();
     if !params.is_empty() {
         expected.push_str("lt");
@@ -28,7 +29,7 @@ pub fn page_form(name: &str, params: &[String], page: &str) -> Result<(PageForm,
         .into_iter()
         .find(|form| form.suffix() == suffix)
         .ok_or_else(|| format!("{name}: the page `{page}` has the suffix `{suffix}`"))?;
-    Ok((form, form != PageForm::Plain))
+    Ok(form)
 }
 
 /// The version of the documentation of a bundle: major and minor.

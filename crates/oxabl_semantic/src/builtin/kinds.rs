@@ -87,14 +87,17 @@ pub enum PageForm {
     Class,
     Interface,
     Enumeration,
+    /// `-enumeration-class`: a type of the ABL Reference that is an enum and a class.
+    EnumerationClass,
 }
 
 impl PageForm {
-    pub const ALL: [PageForm; 4] = [
+    pub const ALL: [PageForm; 5] = [
         PageForm::Plain,
         PageForm::Class,
         PageForm::Interface,
         PageForm::Enumeration,
+        PageForm::EnumerationClass,
     ];
 
     pub fn bits(self) -> u32 {
@@ -111,6 +114,7 @@ impl PageForm {
             PageForm::Class => "-class",
             PageForm::Interface => "-interface",
             PageForm::Enumeration => "-enumeration",
+            PageForm::EnumerationClass => "-enumeration-class",
         }
     }
 }

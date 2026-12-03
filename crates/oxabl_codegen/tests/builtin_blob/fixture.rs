@@ -233,7 +233,6 @@ fn generics_and_enums() -> Vec<TypeModel> {
     color.parent = Some(ENUM.to_string());
     color.is_final = true;
     color.page_form = PageForm::Enumeration;
-    color.in_abl_reference = true;
     color.members = vec![
         enum_value("Red", "Demo.Color", 1),
         enum_value("Green", "Demo.Color", 2),
@@ -242,7 +241,7 @@ fn generics_and_enums() -> Vec<TypeModel> {
     let mut permission = TypeModel::new("Demo.Permission", ClassKind::Enum);
     permission.parent = Some(FLAGS_ENUM.to_string());
     permission.is_flags_enum = true;
-    permission.page_form = PageForm::Enumeration;
+    permission.page_form = PageForm::EnumerationClass;
     permission.members = vec![
         enum_value("Read", "Demo.Permission", 1),
         enum_value("Write", "Demo.Permission", 2),

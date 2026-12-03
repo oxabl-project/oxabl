@@ -523,9 +523,15 @@ fn a_parameter_or_instance_that_is_wrong_is_refused() {
 
 #[test]
 fn a_type_with_wrong_flags_is_refused() {
-    let flag_cases: [(&str, &str, u32, bool); 9] = [
+    let flag_cases: [(&str, &str, u32, bool); 10] = [
         ("an unused bit", "Demo.Base", 1 << 14, true),
         ("kind 3", "Demo.Base", 3, true),
+        (
+            "a page form that no form has",
+            "Demo.Base",
+            6 << type_flags::PAGE_SHIFT,
+            true,
+        ),
         (
             "a flags enum that is not an enum",
             "Demo.Base",

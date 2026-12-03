@@ -11,6 +11,7 @@ use super::report::Count;
 use super::typeref::{TypeCx, fold};
 use super::{Join, JoinError, simple_name};
 use crate::builtin_blob::{CatalogModel, MemberModel};
+use oxabl_semantic::builtin::PageForm;
 
 impl Join<'_> {
     /// Whether the pages of a type are newer than the runtime.
@@ -45,7 +46,7 @@ impl Join<'_> {
             let Some(doc) = self.docs.get(&fold(&ty.name)).cloned() else {
                 continue;
             };
-            if !ty.is_reflected || !self.docs_are_newer(ty.in_abl_reference)? {
+            if !ty.is_reflected || !self.docs_are_newer(ty.page_form != PageForm::Plain)? {
                 continue;
             }
             let have = names_with_supertypes(model, &index, &own, at);

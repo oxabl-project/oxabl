@@ -10,7 +10,7 @@ mod types;
 
 use super::format::{
     COLUMN_COUNT, COLUMNS, Column, ENTRY_BYTES, FORMAT_VERSION, GROUP_COUNT, Group, HEADER_BYTES,
-    Len, MAGIC, MAX_BLOB_BYTES, NAME_HASH_FNV1A,
+    Len, MAGIC, MAX_BLOB_BYTES, NAME_HASH_FNV1A, load_is_within_bound,
 };
 use super::kinds::BlobSource;
 use super::view::Catalog;
@@ -134,7 +134,7 @@ fn check_lengths(cols: &[&[u8]; COLUMN_COUNT], counts: &[u32; GROUP_COUNT]) -> O
             Len::Fixed(count) => count,
             Len::Slots => {
                 ensure(entries.is_power_of_two())?;
-                ensure(entries > counts[Group::Names.index()])?;
+                ensure(load_is_within_bound(entries, counts[Group::Names.index()]))?;
                 entries
             }
             Len::Defines(_) | Len::DefinesPlusOne(_) | Len::Bytes => entries,

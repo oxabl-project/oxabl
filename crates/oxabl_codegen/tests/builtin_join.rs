@@ -74,6 +74,24 @@ fn a_documented_type_that_loads_is_documented_reflected_and_has_its_page() {
 }
 
 #[test]
+fn a_page_with_the_suffix_enumeration_class_keeps_its_name() {
+    let mut world = World::new();
+    world.add_not_loaded(
+        "Demo.Kind",
+        json!({
+            "kind": "class", "package": "Demo", "page": "Demo.Kind-enumeration-class.html"
+        }),
+    );
+    let built = world.built();
+    let catalog = Catalog::decode(&built.bytes).expect("valid");
+    let kind = catalog.ty(type_id(&catalog, "Demo.Kind"));
+    assert!(kind.in_abl_reference());
+    let mut page = String::new();
+    kind.write_page(&mut page);
+    assert_eq!(page, "Demo.Kind-enumeration-class.html");
+}
+
+#[test]
 fn a_reflected_member_keeps_its_signature_and_every_overload() {
     let mut world = World::new();
     let mut ty = loaded("Demo.Base", "class");
@@ -860,7 +878,7 @@ fn the_join_refuses_what_it_cannot_say_exactly() {
         }),
         ("a page of another suffix", |w| {
             w.crawl["Progress.Lang.Object"]["page"] =
-                json!("Progress.Lang.Object-enumeration-class.html");
+                json!("Progress.Lang.Object-enumerations.html");
         }),
         ("a page of another name", |w| {
             w.crawl["Progress.Lang.Object"]["page"] = json!("Progress.Lang.Thing-class.html");

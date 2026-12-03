@@ -249,9 +249,7 @@ impl<'a> Join<'a> {
         }
         let mut ty = TypeModel::new(&name, kind);
         if let Some(doc) = &doc {
-            let (form, in_reference) = pages::page_form(doc.name, &doc.params, &doc.entry.page)?;
-            ty.page_form = form;
-            ty.in_abl_reference = in_reference;
+            ty.page_form = pages::page_form(doc.name, &doc.params, &doc.entry.page)?;
             ty.type_params.clone_from(&doc.params);
         }
         match (r.not_loaded, &doc) {
