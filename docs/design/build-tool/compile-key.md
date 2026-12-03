@@ -553,8 +553,14 @@ Facts for a design that writes r-code beside the source; no rule above changes. 
   starts by the path of its source. A runtime that searches only the source entries never
   runs r-code in a separate directory: after an edit and a build it runs the r-code that an
   older compile left beside the source.
-- **`COMPILE ... SAVE` writes a new file.** `SAVE` and `SAVE INTO` over an existing `.r`
-  give a new inode. A hard link to the old file keeps the old bytes.
+- **`COMPILE ... SAVE` writes a new file on Unix, and into the old file on Windows.** On
+  Unix, `SAVE` and `SAVE INTO` over an existing `.r` give a new inode, and a hard link to the
+  old file keeps the old bytes. On Windows (OpenEdge 12.8, NTFS) the file keeps its file id,
+  and a hard link to it gets the new bytes. So there a project's own `COMPILE ... SAVE` over
+  r-code that the local cache holds by a hard link changes the cache entry too. The verified
+  read of the cache finds bytes that the hash of the entry does not give, moves the entry to
+  the quarantine and reports a miss ([cache.md](cache.md), "A hard-linked file shares its
+  inode"; the test `a_project_compile_over_cached_rcode_never_gives_a_wrong_hit`).
 - **Procedure r-code is no compile input.** The compile of `u.p` by name opens `u.r` when
   the PROPATH search finds it first (the `FileID` log), and does not open the `.r` of a `RUN`
   target. The r-code is equivalent to a compile without those files under the r-code

@@ -489,7 +489,12 @@ end <BLAKE3 hex of all the lines above, each with its LF>
 
 A hard-linked file shares its inode with the output. A later in-place edit of the output
 would change the entry; the verified read below turns that into a miss, never a wrong
-hit.
+hit. On Windows such an edit is the common case: `COMPILE ... SAVE` writes into the
+existing `.r` (E3 in [compile-key.md](compile-key.md)), so a project whose own tool compiles
+over r-code beside the source changes the entry of that r-code. Oxabl makes no reflink on
+Windows, so the cache links the file when the cache and the output are on one volume. The
+real-AVM test `a_project_compile_over_cached_rcode_never_gives_a_wrong_hit` expects the
+miss and the quarantine on Windows and the hit on Unix.
 
 ### Read
 

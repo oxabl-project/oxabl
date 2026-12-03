@@ -3,21 +3,24 @@
 //! `oxabl build`.
 //!
 //! The runtime PROPATH of every run here comes from the environment that the
-//! program starts in, as a project configures it: the `PROPATH` variable, set
-//! on the worker command. No program run here sets `PROPATH`, and no run takes
-//! its PROPATH from oxabl's output directory, except where a test names that
-//! layout as the project's own. The compiles that make r-code for a setup
-//! start the same way.
+//! program starts in, as a project configures it: on Unix the `PROPATH`
+//! variable, set on the worker command; on Windows, where `_progres.exe`
+//! ignores that variable, an ini file named on the worker command with
+//! `-basekey INI -ininame`, as `oxabl run` gives it. No program run here sets
+//! `PROPATH`, and no run takes its PROPATH from oxabl's output directory,
+//! except where a test names that layout as the project's own. The compiles
+//! that make r-code for a setup start the same way.
 
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use crate::class_binding::cycle_class;
-use crate::common::openedge::Target;
+use crate::common::cache;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
 use crate::common::openedge::mask::Mask;
-use crate::common::openedge::worker::expand;
+use crate::common::openedge::worker::{expand, line_ends};
+use crate::common::openedge::{Opened, Target, avm_position, opened_below, propath_ini};
 use crate::common::runtime_cases::{CASES, Case, Made, Start, class_of};
 use crate::setup;
 
@@ -76,35 +79,46 @@ impl Runtime {
     }
 
     /// Starts `program` (the value of `-p`) through the worker command, with
-    /// `PROPATH` in its environment set to `propath` (entries below the
-    /// workspace), and returns what it printed. The variable is set by `env`
-    /// in front of the AVM executable of the command.
+    /// the runtime PROPATH `propath` (entries below the workspace), and returns
+    /// what it printed. On Unix the `PROPATH` variable is set by `env` in front
+    /// of the AVM executable of the command. On Windows the PROPATH is in an
+    /// ini file below the workspace, and `-basekey INI -ininame <file>` ends
+    /// the command: the AVM reads the last `-ininame`.
     fn start(&self, propath: &[&str], program: &str) -> String {
         let entries: Vec<String> = propath.iter().map(|entry| self.worker(entry)).collect();
         let mut argv = expand(&self.target, program, &self.workspace.worker);
-        let avm = argv
-            .iter()
-            .position(|arg| {
-                let name = arg.rsplit('/').next().unwrap_or(arg);
-                matches!(name, "_progres" | "pro" | "mpro" | "bpro")
-            })
-            .unwrap_or_else(|| {
-                panic!("the worker command names no AVM executable, so the runtime PROPATH cannot be set: {argv:?}")
-            });
-        argv.splice(
-            avm..avm,
-            ["env".to_string(), format!("PROPATH={}", entries.join(":"))],
-        );
+        let avm = avm_position(&argv).unwrap_or_else(|| {
+            panic!("the worker command names no AVM executable, so the runtime PROPATH cannot be set: {argv:?}")
+        });
+        match self.target.rule().is_windows() {
+            true => {
+                let ini = format!(
+                    "check/{}.ini",
+                    crate::common::openedge::unique_name("propath")
+                );
+                self.workspace.write(&ini, &propath_ini(&entries));
+                argv.extend(["-basekey", "INI", "-ininame", &self.worker(&ini)].map(String::from));
+            }
+            false => {
+                argv.splice(
+                    avm..avm,
+                    ["env".to_string(), format!("PROPATH={}", entries.join(":"))],
+                );
+            }
+        }
         let output = Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(&self.workspace.host)
             .stdin(Stdio::null())
             .output()
             .expect("the worker command runs");
-        let printed = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+        let printed = line_ends(
+            &self.target,
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
         );
         eprintln!("EVIDENCE -p {program} on {propath:?}: {}", printed.trim());
         printed
@@ -207,7 +221,7 @@ impl Runtime {
     /// Compiles `file` into `into` in a fresh session with the `FileID` log on,
     /// asserts that it compiled, and returns the files below the workspace
     /// that the log names as opened.
-    fn opened(&self, propath: &[&str], file: &str, into: &str) -> Vec<String> {
+    fn opened(&self, propath: &[&str], file: &str, into: &str) -> Opened {
         let log = crate::common::openedge::unique_name("fileid");
         let body = format!(
             "LOG-MANAGER:LOGFILE-NAME = \"{}\".\nLOG-MANAGER:LOG-ENTRY-TYPES = \"FileID:2\".\n{}LOG-MANAGER:CLOSE-LOG().\n",
@@ -216,17 +230,11 @@ impl Runtime {
         );
         let printed = self.session(propath, &body);
         assert!(printed.contains(" OK"), "{file}: {printed}");
-        let root = format!("{}/", self.workspace.worker);
-        let opened: Vec<String> = self
-            .workspace
-            .read(&format!("{log}.log"))
-            .lines()
-            .filter_map(|line| line.split_once("FILEID").map(|(_, rest)| rest.trim()))
-            .filter_map(|rest| rest.strip_prefix("Open "))
-            .filter_map(|rest| rest.rsplit_once(" ID=").map(|(path, _)| path))
-            .filter_map(|path| path.strip_prefix(&root))
-            .map(String::from)
-            .collect();
+        let opened = opened_below(
+            &self.workspace.read(&format!("{log}.log")),
+            &self.workspace.worker,
+            self.workspace.rule(),
+        );
         eprintln!("EVIDENCE FileID {file}: {opened:?}");
         opened
     }
@@ -390,13 +398,17 @@ fn the_shared_case_table_holds_on_openedge() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// E3: `COMPILE ... SAVE` and `COMPILE ... SAVE INTO` over an existing `.r`
-/// write a new file: the inode changes and a hard link to the old file keeps
-/// the old bytes.
+/// E3: `COMPILE ... SAVE` and `COMPILE ... SAVE INTO` over an existing `.r`.
+/// On Unix they write a new file: the inode changes and a hard link to the
+/// old file keeps the old bytes. On Windows they write into the old file: the
+/// file id stays and a hard link to it gets the new bytes, so a project's own
+/// `COMPILE ... SAVE` changes every hard link of its r-code
+/// (`docs/design/build-tool/compile-key.md`, E3).
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn compile_save_replaces_the_rcode_file() {
     let runtime = Runtime::new();
+    let windows = runtime.target.rule().is_windows();
     runtime.workspace.write("a/x.p", &says("one"));
     runtime.compile(&["a"], "a/x.p", "");
     for (step, into) in [("save", ""), ("save-into", "a")] {
@@ -414,10 +426,95 @@ fn compile_save_replaces_the_rcode_file() {
         runtime.compile(&["a"], "a/x.p", into);
         let after = runtime.inode("a/x.r");
         eprintln!("EVIDENCE {step}: inode {before} -> {after}");
-        assert_ne!(before, after, "{step}: the compile wrote into the old file");
-        assert_eq!(runtime.workspace.bytes(&link), old, "{step}");
-        assert_ne!(runtime.workspace.bytes("a/x.r"), old, "{step}");
+        let new = runtime.workspace.bytes("a/x.r");
+        assert_ne!(new, old, "{step}");
+        match windows {
+            true => {
+                assert_eq!(before, after, "{step}: the compile wrote a new file");
+                assert_eq!(runtime.workspace.bytes(&link), new, "{step}");
+            }
+            false => {
+                assert_ne!(before, after, "{step}: the compile wrote into the old file");
+                assert_eq!(runtime.workspace.bytes(&link), old, "{step}");
+            }
+        }
     }
+}
+
+/// The file id of the file that holds `artifact` in the entries of the local
+/// cache `cache`, and its bytes.
+fn cached(cache: &std::path::Path, artifact: &str) -> (u64, Vec<u8>) {
+    let file = cache::entry_with(cache, artifact)
+        .join("files")
+        .join(artifact);
+    let id = oxabl_sys::file_facts_at(&file).unwrap().file_id_low;
+    (id, fs::read(&file).unwrap())
+}
+
+/// E3 and the local cache. The cache holds the r-code of a unit beside its
+/// source by a hard link to the output. Then the project's own tool compiles
+/// an edited source with `COMPILE ... SAVE` over that r-code. On Unix the
+/// compile writes a new file, so the entry keeps its bytes and a second
+/// workspace with the first source fetches it. On Windows the compile writes
+/// into the file, and so into the entry: the verified read of the second
+/// workspace finds bytes that its hash does not give, moves the entry to the
+/// quarantine and compiles. On both systems the second workspace runs the
+/// first source, never the bytes of the later compile
+/// (`docs/design/build-tool/cache.md`, "A hard-linked file shares its inode").
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn a_project_compile_over_cached_rcode_never_gives_a_wrong_hit() {
+    let cache = tempfile::TempDir::new().unwrap();
+    let mut first = Runtime::new();
+    let windows = first.target.rule().is_windows();
+    first.workspace.beside_source();
+    first.workspace.write("src/x.p", &says("v1"));
+    let output = first
+        .workspace
+        .build_with_cache(&["--json"], 0, "developer", Some(cache.path()));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["compiled"], 1, "{report}");
+    assert_eq!(report["cache"]["stored"], 1, "{report}");
+    let built = first.workspace.bytes("src/x.r");
+    let (entry_id, entry_bytes) = cached(cache.path(), "r/src/x.r");
+    let linked = entry_id == first.inode("src/x.r");
+    eprintln!("EVIDENCE the entry shares the file of the output: {linked}");
+    assert_eq!(entry_bytes, built);
+    // NTFS has no reflink, so the cache links the output.
+    assert!(
+        !windows || linked,
+        "the entry is not a hard link of the output"
+    );
+
+    first.workspace.write("src/x.p", &says("v2"));
+    first.compile(&["src"], "src/x.p", "");
+    assert_eq!(said(&first.session(&["src"], "RUN x.p.")), ["v2"]);
+    let (_, after) = cached(cache.path(), "r/src/x.r");
+    match windows {
+        true => assert_ne!(after, built, "the compile did not change the entry"),
+        false => assert_eq!(after, built, "the compile changed the entry"),
+    }
+
+    let mut second = Runtime::new();
+    second.workspace.beside_source();
+    second.workspace.write("src/x.p", &says("v1"));
+    let output = second
+        .workspace
+        .build_with_cache(&["--json"], 0, "developer", Some(cache.path()));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    eprintln!("EVIDENCE second build: {}", report["summary"]);
+    match windows {
+        true => {
+            assert_eq!(report["summary"]["fetched"], 0, "{report}");
+            assert_eq!(report["summary"]["compiled"], 1, "{report}");
+            assert_eq!(cache::quarantined(cache.path()), 1, "{report}");
+        }
+        false => {
+            assert_eq!(report["summary"]["fetched"], 1, "{report}");
+            assert_eq!(report["summary"]["compiled"], 0, "{report}");
+        }
+    }
+    assert_eq!(said(&second.session(&["src"], "RUN x.p.")), ["v1"]);
 }
 
 /// A `pkg.Foo` whose `ToString` gives `text`.
@@ -461,7 +558,9 @@ fn class_rcode_beside_a_newer_source_runs() {
 /// that the PROPATH search finds first for that name, but not `v.r`, and its
 /// r-code is equivalent to a compile without those files under the r-code
 /// oracle. So the r-code of a `RUN` target is no compile input, and r-code at
-/// the unit's own place is opened but changes nothing.
+/// the unit's own place is opened but changes nothing. On Windows the log also
+/// names the r-code at the output path that the compile writes, `out/u.r`:
+/// `SAVE` writes into the existing file there (E3).
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn the_compiler_opens_no_procedure_rcode() {
@@ -470,8 +569,14 @@ fn the_compiler_opens_no_procedure_rcode() {
     runtime.workspace.write("src/v.p", &says("v"));
     let (clean, mask) = runtime.masked(&["src"], "u.p", "out", "out/u.r");
     let opened = runtime.opened(&["src"], "u.p", "out");
+    let output = match runtime.target.rule().is_windows() {
+        true => Some(runtime.workspace.rule().key("out/u.r")),
+        false => None,
+    };
     assert!(
-        !opened.iter().any(|path| path.ends_with(".r")),
+        !opened
+            .iter()
+            .any(|path| path.ends_with(".r") && Some(path) != output.as_ref()),
         "{opened:?}"
     );
 
@@ -484,9 +589,9 @@ fn the_compiler_opens_no_procedure_rcode() {
     fs::remove_file(runtime.workspace.path("out/u.r")).unwrap();
     let opened = runtime.opened(&["src"], "u.p", "out");
 
-    assert!(opened.contains(&"src/u.p".to_string()), "{opened:?}");
-    assert!(opened.contains(&"src/u.r".to_string()), "{opened:?}");
-    assert!(!opened.contains(&"src/v.r".to_string()), "{opened:?}");
+    assert!(opened.contains("src/u.p"), "{opened:?}");
+    assert!(opened.contains("src/u.r"), "{opened:?}");
+    assert!(!opened.contains("src/v.r"), "{opened:?}");
     let noisy = runtime.workspace.bytes("out/u.r");
     assert!(
         mask.equivalent(&clean, &noisy).is_ok(),
@@ -515,7 +620,7 @@ fn stale_rcode_beside_a_procedure_changes_no_compile() {
 
     let opened = runtime.opened(&["a"], "x.p", "");
 
-    assert!(opened.contains(&"a/x.r".to_string()), "{opened:?}");
+    assert!(opened.contains("a/x.r"), "{opened:?}");
     let compiled = runtime.workspace.bytes("a/x.r");
     assert!(
         mask.equivalent(&clean, &compiled).is_ok(),
@@ -542,7 +647,7 @@ fn user(tag: &str) -> String {
 impl Runtime {
     /// Whether `file` compiles on `propath` in a fresh session, and the files
     /// below the workspace that the compile opened.
-    fn user_compiles(&self, propath: &[&str], file: &str) -> (bool, Vec<String>) {
+    fn user_compiles(&self, propath: &[&str], file: &str) -> (bool, Opened) {
         let log = crate::common::openedge::unique_name("fileid");
         let body = format!(
             "LOG-MANAGER:LOGFILE-NAME = \"{}\".\nLOG-MANAGER:LOG-ENTRY-TYPES = \"FileID:2\".\n{}LOG-MANAGER:CLOSE-LOG().\n",
@@ -550,17 +655,11 @@ impl Runtime {
             self.comp(file, "user-r")
         );
         let printed = self.session(propath, &body);
-        let root = format!("{}/", self.workspace.worker);
-        let opened = self
-            .workspace
-            .read(&format!("{log}.log"))
-            .lines()
-            .filter_map(|line| line.split_once("FILEID").map(|(_, rest)| rest.trim()))
-            .filter_map(|rest| rest.strip_prefix("Open "))
-            .filter_map(|rest| rest.rsplit_once(" ID=").map(|(path, _)| path))
-            .filter_map(|path| path.strip_prefix(&root))
-            .map(String::from)
-            .collect();
+        let opened = opened_below(
+            &self.workspace.read(&format!("{log}.log")),
+            &self.workspace.worker,
+            self.workspace.rule(),
+        );
         (printed.contains(" OK"), opened)
     }
 
@@ -579,8 +678,7 @@ impl Runtime {
                 };
                 let (ok, opened) = self.user_compiles(propath, &file);
                 assert!(
-                    opened.contains(&"a/pkg/Foo.r".to_string())
-                        && !opened.contains(&"a/pkg/Foo.cls".to_string()),
+                    opened.contains("a/pkg/Foo.r") && !opened.contains("a/pkg/Foo.cls"),
                     "{file} did not bind the r-code beside the class: {opened:?}"
                 );
                 if ok {
