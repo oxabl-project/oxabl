@@ -204,3 +204,79 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+
+  stores:
+    name: Publish to the Marketplace and Open VSX
+    # After the upload to the GitHub release: the stores get the files of the
+    # release, checked against their .sha256 files. On workflow_dispatch it runs
+    # only when the vsix job ran, so only with an explicit oxabl_vscode tag.
+    needs: [release-please, vsix]
+    if: ${{ !cancelled() && needs.vsix.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Both stores use Trusted Publishing: each publish exchanges a GitHub OIDC
+    # ID token for a short-lived token, and no store token is stored here. The
+    # registrations on marketplace.visualstudio.com and open-vsx.org name this
+    # file (release.yml) and this environment; a new name for either breaks the
+    # publish until the registration is changed (docs/design/vscode-extension.md,
+    # "Publishing").
+    environment: stores
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: clients/vscode
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      # The pinned @vscode/vsce and ovsx of the lockfile.
+      - run: pnpm install --frozen-lockfile
+      - name: Download the VSIXs of the release
+        id: download
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "oxabl_vscode-v$version" != "$TAG" ]]; then
+            echo "package.json is $version, but the release is $TAG" >&2
+            exit 1
+          fi
+          mkdir dist
+          for suffix in linux-x64 alpine-x64 win32-x64 universal; do
+            name="oxabl-vscode-$version-$suffix.vsix"
+            gh release download "$TAG" --dir dist --pattern "$name" --pattern "$name.sha256"
+            (cd dist && sha256sum --check --strict "$name.sha256")
+          done
+          ls dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+      # --oidc fails when GitHub gives no ID token or the Marketplace refuses
+      # it; it never falls back to a token. --skip-duplicate makes a rerun pass
+      # for a VSIX that the Marketplace already has.
+      - name: Publish to the Visual Studio Marketplace
+        run: |
+          for file in dist/*.vsix; do
+            pnpm exec vsce publish --oidc --skip-duplicate --packagePath "$file"
+          done
+      # An access token wins over trusted publishing in ovsx, so none may be set.
+      # --trusted-publishing fails when no ID token can be got. Each VSIX
+      # carries its target in its manifest, so no --target is given.
+      - name: Publish to Open VSX
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        run: |
+          if [[ -n "${OVSX_PAT:-}" ]]; then
+            echo "OVSX_PAT is set: ovsx would use it and not trusted publishing" >&2
+            exit 1
+          fi
+          for file in dist/*.vsix; do
+            pnpm exec ovsx publish "$file" --trusted-publishing --skip-duplicate
+          done

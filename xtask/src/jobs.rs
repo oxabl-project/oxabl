@@ -1803,4 +1803,92 @@ mod tests {
             }
         }
     }
+
+    /// The `stores` job publishes the four VSIXs of the release to the Visual Studio Marketplace
+    /// and to Open VSX after the `vsix` job uploaded them, through Trusted Publishing only: an
+    /// OIDC token in the environment `stores` that both registrations name, and no store token.
+    #[test]
+    fn the_release_publishes_the_vsixs_to_both_stores_with_trusted_publishing() {
+        let workflow = workflow("release.yml");
+        let block = job_block(&workflow, "stores").join("\n");
+        let code: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        let has = |text: &str| code.iter().any(|line| line.contains(text));
+
+        let needs = code
+            .iter()
+            .find(|line| line.starts_with("needs:"))
+            .expect("the job has needs");
+        assert!(needs.contains("vsix"), "the publish waits for the upload");
+        assert!(
+            has("needs.vsix.result == 'success'"),
+            "the publish runs only after a successful upload"
+        );
+        assert!(has("environment: stores"), "the registrations name stores");
+        assert!(
+            has("id-token: write"),
+            "trusted publishing needs an ID token"
+        );
+        assert!(has("contents: read"), "the job only reads the release");
+        assert!(!has("contents: write"), "the publish job writes no release");
+
+        let vsce = code
+            .iter()
+            .find(|line| line.contains("vsce publish"))
+            .expect("the job publishes to the Marketplace");
+        for option in ["--oidc", "--skip-duplicate", "--packagePath"] {
+            assert!(vsce.contains(option), "vsce publish lacks {option}");
+        }
+        let ovsx = code
+            .iter()
+            .find(|line| line.contains("ovsx publish"))
+            .expect("the job publishes to Open VSX");
+        for option in ["--trusted-publishing", "--skip-duplicate"] {
+            assert!(ovsx.contains(option), "ovsx publish lacks {option}");
+        }
+        for suffix in ["linux-x64", "alpine-x64", "win32-x64", "universal"] {
+            assert!(has(suffix), "the job does not download the {suffix} VSIX");
+        }
+        assert!(
+            has("sha256sum --check"),
+            "the job checks each VSIX against its checksum"
+        );
+
+        // A store token would win over trusted publishing, or replace it.
+        for line in workflow.lines().map(str::trim) {
+            for token in ["VSCE_PAT", "OVSX_PAT"] {
+                assert!(
+                    !line.starts_with(&format!("{token}:"))
+                        && !line.contains(&format!("secrets.{token}")),
+                    "release.yml sets {token}: {line}"
+                );
+            }
+        }
+        // Only the publish job can ask GitHub for an ID token.
+        assert_eq!(
+            workflow.matches("id-token: write").count(),
+            1,
+            "another job can ask for an ID token"
+        );
+    }
+
+    /// Both stores take the namespace from `publisher` with its exact case, and both
+    /// registrations name `oxabl-project`.
+    #[test]
+    fn the_extension_publisher_is_the_store_namespace() {
+        let manifest = std::fs::read_to_string(context().root.join("clients/vscode/package.json"))
+            .expect("the extension manifest exists");
+        let publishers: Vec<&str> = manifest
+            .lines()
+            .filter(|line| line.trim_start().starts_with("\"publisher\":"))
+            .collect();
+        assert_eq!(
+            publishers,
+            ["  \"publisher\": \"oxabl-project\","],
+            "the publisher must be oxabl-project, in this case"
+        );
+    }
 }
