@@ -32,7 +32,7 @@ What reflection does not give: the names of the type parameters of a generic typ
 
 The default PROPATH of the batch client holds `$DLC/tty` and the `.apl` libraries of `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin` and others. It does not hold `$DLC/tty/netlib/OpenEdge.Net.pl`, `$DLC/tty/messaging/OpenEdge.Messaging.pl` or `$DLC/tty/rules/OpenEdge.BusinessRules.pl`, so `OpenEdge.Net.*`, `OpenEdge.Messaging.*` and `OpenEdge.BusinessRules.*` do not load.
 
-The script sets the PROPATH to `$DLC/tty` and the `.pl` libraries of a fixed list in the script. On 12.8.9 the list has eight libraries: `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin`, `messaging/OpenEdge.Messaging`, `netlib/OpenEdge.Net` and `rules/OpenEdge.BusinessRules`. It uses the `.pl` libraries and not the `.apl` libraries, because `prolib -list` cannot open an `.apl` file (error 20747), and the two kinds of library hold the same classes. The script lists every `.pl` library under `$DLC/tty` with `prolib -list`. It fails, and names the library, when a library holds r-code of `OpenEdge/`, `Ccs/` or `Progress/` and is not in the list, and when a library of the list is not in the installation. The runtime adds the ADE libraries and `$DLC` to the PROPATH by itself; the dump records the PROPATH that the runtime used.
+The command sets the PROPATH to `$DLC/tty` and the `.pl` libraries of a fixed list (`LIBRARIES` in `crates/oxabl_codegen/src/builtin_reflect/libraries.rs`). On 12.8.9 the list has eight libraries: `OpenEdge.BusinessLogic`, `OpenEdge.Core`, `OpenEdge.ServerAdmin`, `ablunit`, `dataadmin`, `messaging/OpenEdge.Messaging`, `netlib/OpenEdge.Net` and `rules/OpenEdge.BusinessRules`. It uses the `.pl` libraries and not the `.apl` libraries, because `prolib -list` cannot open an `.apl` file (error 20747), and the two kinds of library hold the same classes. The command lists every `.pl` library under `$DLC/tty` with `prolib -list`. It fails, and names the library, when a library holds r-code of `OpenEdge/`, `Ccs/` or `Progress/` and is not in the list, when a library of the list is not in the installation or holds no such r-code, and when `prolib` cannot list a library (a library that is not known is not a library without class r-code). The runtime adds the ADE libraries and `$DLC` to the PROPATH by itself; the dump records the PROPATH that the runtime used.
 
 ### Types that do not load on 12.8.9 (Linux)
 
@@ -63,7 +63,12 @@ No source: `OpenEdge.Messaging` (`$DLC/tty/messaging`, 67 units), `OpenEdge.Busi
 
 ## The reflection
 
-`DLC=/path/to/dlc scripts/gen-builtin-classes.sh` runs `scripts/dump-builtin-classes.p` in the batch client and then `cargo run -p oxabl_codegen -- builtin-catalog`. The pattern is `scripts/gen-metaschema-df.sh`. Where OpenEdge runs in a container, the script takes the variables of the real-AVM suite instead of `DLC`: `OXABL_OPENEDGE_EXEC` (the prefix that runs a command there, as a JSON array), `OXABL_OPENEDGE_SCRATCH` (a directory there) and `OXABL_OPENEDGE_DLC` (default `/psc/dlc`). It moves the program, the name list and the dump through the standard input and output of that prefix, so it needs no shared directory.
+`cargo run -p oxabl_codegen -- builtin-reflect [--dump FILE] [--dump-only] [--out FILE]` runs the program `crates/oxabl_codegen/resources/dump-builtin-classes.p` in the batch client, checks the dump, and imports it in the same process with the code of `builtin-catalog`. The program is embedded in the binary, as `oxabl_build` embeds its worker programs, so a run needs no copy of the repository. The command is Rust and not a shell script: helpers of the project are Rust (`docs/TIGER_STYLE.md`, "Dependencies and tools").
+
+The command needs an installation with a licence that permits `_progres`. It runs the batch client in one of two ways:
+
+- `DLC=/path/to/dlc` runs it on this machine. The work directory is under `OXABL_OPENEDGE_SCRATCH` or, when that is not set, under the temporary directory.
+- Where OpenEdge runs in a container or on another host, the command takes the variables of the real-AVM suite instead of `DLC`: `OXABL_OPENEDGE_EXEC` (the prefix that runs a command there, as a JSON array; `{root}` stands for the directory that the command starts in), `OXABL_OPENEDGE_SCRATCH` (a directory there that exists) and `OXABL_OPENEDGE_DLC` (default `/psc/dlc`). The prefix wins when both ways are set. The command moves the program, the name list and the dump through the standard input and output of that prefix, so it needs no shared directory. It also enters the work directory itself, so a prefix with no `-w` is enough.
 
 ### Input
 
@@ -71,17 +76,17 @@ The qualified names of the documented types, from `resources/progress_builtin_cl
 
 ### The program
 
-The program reads the list from the file in `OXABL_REFLECT_LIST`, writes the dump to the file in `OXABL_REFLECT_OUT`, and reads `$DLC/version` (the script sets `DLC`, `PROPATH` and the two variables). For each name, it reflects:
+The program reads the list from the file in `OXABL_REFLECT_LIST`, writes the dump to the file in `OXABL_REFLECT_OUT`, and reads `$DLC/version` (the command sets `DLC`, `PROPATH` and the two variables). For each name, it reflects:
 
 1. A plain name: the name.
 2. A generic name with `n` parameters: the bare name, then two closed names. Run A puts `Progress.Lang.AppError`, `Progress.Lang.SysError`, `Progress.Lang.SoapFaultError` at parameters 1 to 3; run B puts `Progress.Json.ObjectModel.JsonObject`, `Progress.Json.ObjectModel.JsonArray`, `Progress.Lang.ParameterList`. More than three parameters is an error.
 3. Then each class name that a reflected type names (parent, interface, member type, parameter type) and that is not on the list, once, so the catalog is closed. The names fold to lower case before the comparison, so `Progress.Lang.error` is not a new type. A generic type in the closure is an error, because its type parameters come from the list: the type must be added to the crawl. The closure adds 6 types on 12.8.9 (`Progress.Database.DBConfig`, `Progress.Database.Storage`, `Progress.Web.AbstractWebRouter` and three `OpenEdge.Messaging.Internal.I*Delegate`). The program stops with an error after 3,000 types.
 
-It uses a named stream for its output, as `dump-metaschema.p` does, and `BLOCK-LEVEL ON ERROR UNDO, THROW`. A type that does not load with message 15287 gives a `NOTLOADED` line. Any other error stops the program: it prints the request number and the messages, removes the dump and writes no `END` line. `QUIT` has no exit code, so the exit status of the batch client says nothing. The script reads the `END` line: a dump without it, or with a count that is not the number of `TYPE` lines, makes the script exit with 1, print the output of the batch client, and write no dump and no catalog. The program also stops when a field of a line would be empty or hold a TAB, a line end, `:` or `;` where the form does not allow it, and when a class is not the class that was asked for.
+It uses a named stream for its output, as `dump-metaschema.p` does, and `BLOCK-LEVEL ON ERROR UNDO, THROW`. A type that does not load with message 15287 gives a `NOTLOADED` line. Any other error stops the program: it prints the request number and the messages, removes the dump and writes no `END` line. `QUIT` has no exit code, so the exit status of the batch client says nothing. The command reads the dump with the reader of the import: a dump without an `END` line, or with a count that is not the number of `TYPE` lines, makes the command exit with 1, print the output of the batch client, and write no dump and no catalog. The batch client that exits with a status other than 0, and the program that writes no dump, fail the same way. The work directory is made by the command, holds only the program, the list and the dump, and the command removes each file by name and then the directory, also after a failure. A kill of the command by a signal leaves it. The program also stops when a field of a line would be empty or hold a TAB, a line end, `:` or `;` where the form does not allow it, and when a class is not the class that was asked for.
 
 The program asks for every access at once (`Public`, `Protected`, `Private`, `Package-Private`, `Package-Protected`, `Instance`, `Static`, `DeclaredOnly`) and sorts the members by their access: `Public` and `Protected` give a member line, the others a `HIDDEN` line. A constructor has no static form. The name of a hidden constructor is the simple name of its type.
 
-The script takes three options: `--dump FILE` keeps the dump in `FILE`, `--dump-only` stops after the dump, and `--out FILE` gives the path of the catalog to the import. A run on 12.8.9 takes about two seconds.
+The command takes three options: `--dump FILE` keeps the dump in `FILE`, `--dump-only` stops after the dump, and `--out FILE` gives the path of the catalog to the import. A run on 12.8.9 takes about two seconds.
 
 ### The dump
 
@@ -174,7 +179,7 @@ The codegen fails, and writes nothing, when the dump has no `OXABL-REFLECT 1` he
 
 ## The opt-in test
 
-`crates/oxabl_codegen/tests/reflect_openedge.rs` is part of the real-AVM suite (`docs/overview.md`, "Testing against a real AVM"). Its one test is `#[ignore]` and fails, never skips, when `OXABL_OPENEDGE_EXEC` or `OXABL_OPENEDGE_SCRATCH` is missing. It runs `scripts/dump-builtin-classes.p` there with the PROPATH of the script, runs the `oxabl-codegen` binary of the build (`CARGO_BIN_EXE_oxabl-codegen`) on the dump, and compares the result with the committed `resources/progress_builtin_reflected.json`. It fails on a difference, and prints the first 20 lines that differ. It also fails when `proversion` of the runtime is not the `proversion` of the catalog.
+`crates/oxabl_codegen/tests/reflect_openedge.rs` is part of the real-AVM suite (`docs/overview.md`, "Testing against a real AVM"). Its one test is `#[ignore]` and fails, never skips, when `OXABL_OPENEDGE_EXEC` or `OXABL_OPENEDGE_SCRATCH` is missing. It runs the program there with the PROPATH of `builtin-reflect` (`--dump-only` gives both), runs the `oxabl-codegen` binary of the build (`CARGO_BIN_EXE_oxabl-codegen`) on the dump, and compares the result with the committed `resources/progress_builtin_reflected.json`. It fails on a difference, and prints the first 20 lines that differ. It also fails when `proversion` of the runtime is not the `proversion` of the catalog.
 
 ```bash
 OXABL_OPENEDGE_EXEC='["docker","exec","-i","<container>"]' OXABL_OPENEDGE_SCRATCH=/tmp/oxabl-reflect \
@@ -351,6 +356,7 @@ With the reflected catalog, these parts of #537 are not ported: `builtin_normali
 | Test | What fails it |
 | --- | --- |
 | `crates/oxabl_codegen/tests/builtin_catalog.rs` (synthetic dumps) | Sort or stability broken, a generic position read wrong, a class name not canonicalized, a load failure that writes a file, an enum alias lost. |
+| `crates/oxabl_codegen/tests/builtin_reflect.rs` (a fake `prolib` and batch client) | A library with class r-code that is not on the list, or a listed library that is absent or hollow, accepted; a library that `prolib` cannot list read as empty; a dump with no `END` line or a wrong count kept or imported; a batch client that fails or writes no dump accepted; the work directory left behind; `{root}` of the prefix not replaced; the client not run in the work directory. |
 | `crates/oxabl_codegen/tests/builtin_catalog_facts.rs` (the committed catalog) | `ByteBucket:PutBytes` without four overloads; `ICharacterArrayHolder:Value` not `CHARACTER EXTENT`; `Memptr:Value` not `MEMPTR`; `JsonObject:GetNames` not `CHARACTER EXTENT`; `Progress.Lang.AppError` without its own members. |
 | `crates/oxabl_codegen/tests/reflect_openedge.rs` (opt-in) | The runtime and the committed catalog differ. |
 | `crates/oxabl_codegen/tests/builtin_crosscheck.rs` | A reason removed, a difference with no reason added, a stale entry, a rule that explains its control. |

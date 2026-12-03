@@ -9,10 +9,11 @@ mod dump;
 mod generic;
 mod write;
 
+pub(crate) use dump::MAX_DUMP_BYTES;
 use dump::{Form, Group, Outcome, Reflected, base_of, fail, fold};
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The catalog, relative to the workspace root.
 pub const CATALOG_PATH: &str = "resources/progress_builtin_reflected.json";
@@ -38,9 +39,20 @@ pub fn run_builtin_catalog(args: &[String]) -> Result<(), String> {
     let dump_path = dump_path.ok_or("needs the path of the dump")?;
     let text = fs::read_to_string(&dump_path)
         .map_err(|e| format!("reading {}: {e}", dump_path.display()))?;
-    let catalog = build(&text).map_err(|e| format!("{}: {e}", dump_path.display()))?;
     let out = crate::progress_docs::workspace_root().join(&out_path);
-    fs::write(&out, &catalog.text).map_err(|e| format!("writing {}: {e}", out.display()))?;
+    import(&text, &dump_path.display().to_string(), &out)
+}
+
+/// Check a dump of the runtime without writing a catalog. The message names the line.
+pub(crate) fn check_dump(text: &str) -> Result<(), String> {
+    dump::read(text).map(|_| ())
+}
+
+/// Write the catalog of `text` to `out`. `label` names the dump in a message. A dump that does
+/// not read writes no file.
+pub(crate) fn import(text: &str, label: &str, out: &Path) -> Result<(), String> {
+    let catalog = build(text).map_err(|e| format!("{label}: {e}"))?;
+    fs::write(out, &catalog.text).map_err(|e| format!("writing {}: {e}", out.display()))?;
     eprintln!(
         "wrote {} ({} types, {} not loaded)",
         out.display(),

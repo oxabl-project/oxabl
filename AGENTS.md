@@ -24,6 +24,8 @@ Oxabl is a high-performance tooling suite for Progress ABL (Advanced Business La
 
 Rust code follows `docs/TIGER_STYLE.md`: safety first, then performance, then developer experience. Read it before you write or review Rust in this repository. Its lints come in with a ratchet: do not add an `#[allow]` to pass one.
 
+Project helpers and tools are Rust (an `xtask` job or a crate subcommand), not shell scripts, unless they must run where no Rust tool exists (the install scripts).
+
 ## Build Commands
 
 ```bash
