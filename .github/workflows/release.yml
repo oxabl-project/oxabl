@@ -185,6 +185,23 @@ jobs:
         run: bash scripts/release-vsix.sh dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # A rerun finds the universal pair of the first run on the release. The
+      # platform upload below replaces each platform asset, so the universal
+      # pair goes first: while the platform assets are gone, the release must
+      # offer nothing, and never the universal VSIX alone.
+      - name: Withdraw the universal VSIX of an earlier run
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          existing="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          for name in "oxabl-vscode-$version.vsix" "oxabl-vscode-$version.vsix.sha256"; do
+            if grep -Fxq -- "$name" <<<"$existing"; then
+              gh release delete-asset "$TAG" "$name" --yes
+            fi
+          done
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
       # The platform VSIXs first: an updater that looks between the two calls
       # must never see the universal VSIX alone, which it would install.
       - name: Upload to the release

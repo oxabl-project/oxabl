@@ -1779,6 +1779,37 @@ mod tests {
             2,
             "two upload calls: platform, then universal"
         );
+        // A rerun finds the universal pair of the first run: it goes before the platform assets
+        // are replaced, and no platform asset is withdrawn.
+        let withdrawals: Vec<usize> = block
+            .match_indices("gh release delete-asset")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(
+            withdrawals.len(),
+            1,
+            "one call withdraws the universal pair before the first upload"
+        );
+        assert!(
+            withdrawals[0] < uploads[0],
+            "the universal pair is withdrawn after the platform upload began"
+        );
+        let step_start = block[..withdrawals[0]]
+            .rfind("- name:")
+            .expect("the withdrawal is a step");
+        let step = &block[step_start..uploads[0]];
+        for universal in [
+            "oxabl-vscode-$version.vsix\"",
+            "oxabl-vscode-$version.vsix.sha256\"",
+        ] {
+            assert!(step.contains(universal), "the rerun step lacks {universal}");
+        }
+        for target in ["linux-x64", "alpine-x64", "win32-x64"] {
+            assert!(
+                !step.contains(target),
+                "the rerun step withdraws the {target} asset"
+            );
+        }
         let first = &block[uploads[0]..uploads[1]];
         let second = &block[uploads[1]..];
         for target in ["linux-x64", "alpine-x64", "win32-x64"] {

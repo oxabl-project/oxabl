@@ -578,8 +578,12 @@ person can set the value back in the settings.
   - **Upload order.** One `gh release upload` call sends the three platform
     VSIXs and their checksums. A second call, after it, sends the universal
     VSIX and its checksum. An updater that looks between the two calls never
-    sees the universal VSIX alone. A test in `xtask` (`jobs.rs`) checks the
-    order.
+    sees the universal VSIX alone. On a rerun of the job, the release already
+    holds the universal VSIX of the first run, and the first call replaces each
+    platform asset. So a step before the first call deletes the universal VSIX
+    and its checksum when they exist. While the platform assets are gone, the
+    release offers nothing, and a rerun ends in the same state as a first run.
+    A test in `xtask` (`jobs.rs`) checks the order and the step.
   - **Fail closed.** The job needs `release-please`, `binary` and
     `windows-binary`. In a release of the extension alone, the two binary
     jobs are skipped and `vsix` still runs. If a binary job fails, or an
