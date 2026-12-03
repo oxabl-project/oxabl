@@ -3,13 +3,14 @@
 //! so only the check under test refuses the blob. Each case has a control that decodes.
 
 use oxabl_codegen::builtin_blob::{
-    CatalogModel, Limits, TypeModel, WriteError, write, write_unchecked, write_with,
+    CatalogModel, ExtentModel, Limits, ParamModel, TypeModel, TypeRefModel, WriteError, write,
+    write_unchecked, write_with,
 };
 use oxabl_semantic::ClassKind;
 use oxabl_semantic::builtin::format::{
     Column, ENTRY_BYTES, HEADER_BYTES, MAX_BLOB_BYTES, member_flags, type_flags,
 };
-use oxabl_semantic::builtin::{BlobSource, BuiltinMemberKind, Catalog, PrimitiveTy};
+use oxabl_semantic::builtin::{BlobSource, BuiltinMemberKind, Catalog, ParamMode, PrimitiveTy};
 
 use super::blob::{Blob, Field};
 use super::fixture::{self, class_type, method, prim};
@@ -366,4 +367,77 @@ fn the_rows_of_each_part_out_of_order_are_refused() {
         let (x, y) = adjacent(b, parts(b, "Demo.Base").2);
         b.swap_rows(x, y);
     });
+}
+
+#[test]
+fn an_enum_count_past_the_rows_of_its_type_is_refused() {
+    // `Demo.Color` gives its three values to `Demo.NotLoaded`, a type with no row, and its rows
+    // read as methods. The value count of the table is the same, and no row is an enum value
+    // out of place: only the count of `Demo.NotLoaded` is wrong.
+    only_refused(synthetic_blob(), |b| {
+        let (color, empty) = (type_index(b, "Demo.Color"), type_index(b, "Demo.NotLoaded"));
+        assert!(color < empty);
+        let first = b.get(Column::TypeEnumStart, color);
+        for at in color + 1..=empty {
+            b.set(Column::TypeEnumStart, at, first);
+        }
+        for row in list_of(b, Column::TypeMemberStart, color) {
+            let flags = b.get(Column::MemberFlags, row);
+            b.set(
+                Column::MemberFlags,
+                row,
+                flags & !0b111 | u64::from(BuiltinMemberKind::Method.bits()),
+            );
+        }
+    });
+}
+
+#[test]
+fn an_implicit_row_that_is_not_a_method_is_refused() {
+    only_refused(synthetic_blob(), |b| {
+        let root = type_index(b, "Progress.Lang.Enum");
+        let row = b.idx(Column::TypeMemberStart, root);
+        let flags = b.get(Column::MemberFlags, row);
+        b.set(
+            Column::MemberFlags,
+            row,
+            flags & !0b111 | u64::from(BuiltinMemberKind::Property.bits()),
+        );
+    });
+}
+
+#[test]
+fn the_writer_stores_each_list_and_instance_once() {
+    let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
+    let mut generic = class_type("g", None);
+    generic.type_params = vec!["T".to_string()];
+    let instance = || TypeRefModel::GenericInstance {
+        base: "g".to_string(),
+        args: vec![prim(PrimitiveTy::Integer)],
+        extent: ExtentModel::Scalar,
+    };
+    let param = || ParamModel::new("x", ParamMode::Input, prim(PrimitiveTy::Integer));
+    generic.members = vec![
+        method("a", instance(), vec![param()]),
+        method("b", instance(), vec![param()]),
+        method("c", TypeRefModel::Void, vec![]),
+    ];
+    model.types = vec![generic];
+    let blob = Blob(write(&model).expect("valid"));
+    assert_eq!(
+        blob.entries(Column::ParamListStart) - 1,
+        2,
+        "the lists (x) and ()"
+    );
+    assert_eq!(blob.entries(Column::GenericStart) - 1, 1, "one instance");
+    assert_eq!(
+        blob.entries(Column::TypeRef),
+        3,
+        "the instance, INTEGER and VOID"
+    );
+    assert_eq!(
+        blob.entries(Column::ParamName),
+        1,
+        "the rows of the list (x) once"
+    );
 }

@@ -131,12 +131,7 @@ fn check_ancestors(cat: &Catalog<'_>, ty: u32) -> Option<()> {
         }
         let theirs = list(cat, Column::TypeAncestorStart, id);
         for far in theirs {
-            ensure(contains(
-                cat,
-                Column::Ancestor,
-                &own,
-                cat.at16(Column::Ancestor, far),
-            ))?;
+            ensure(holds(cat, &own, cat.at16(Column::Ancestor, far)))?;
         }
     }
     let parent = cat.at16(Column::TypeParent, ty);
@@ -173,12 +168,13 @@ fn check_subtypes(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     Some(())
 }
 
-/// `can_new` is set for a class that is not abstract and has a public constructor.
+/// `can_new` is set for a class that is not abstract and has a public constructor. A
+/// constructor count past the rows of the type is cut at them here, so the read is in range;
+/// the check of the rows of the type (`rows::check`) refuses the count.
 fn check_can_new(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     let bits = flags(cat, ty);
-    let start = cat.at16(Column::TypeMemberStart, ty);
-    let constructors = start..start + cat.at8(Column::TypeCtorCount, ty);
-    ensure(constructors.end <= cat.at16(Column::TypeMemberStart, ty + 1))?;
+    let rows = list(cat, Column::TypeMemberStart, ty);
+    let constructors = rows.start..(rows.start + cat.at8(Column::TypeCtorCount, ty)).min(rows.end);
     let public = constructors
         .into_iter()
         .any(|row| cat.at16(Column::MemberFlags, row) & member_flags::PROTECTED == 0);
