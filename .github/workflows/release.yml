@@ -88,9 +88,11 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl-v')) }}
     runs-on: ubuntu-latest
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
       # The build runs in a rust:alpine container that the script starts. This way
       # the toolchain, musl and the C build tools are the same here and on a
       # developer machine, and a job container is not needed: the JavaScript
@@ -120,9 +122,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
@@ -162,9 +166,11 @@ jobs:
       run:
         working-directory: clients/vscode
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -230,9 +236,11 @@ jobs:
     env:
       TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
