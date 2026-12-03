@@ -942,8 +942,8 @@ closed to the group and to others, so another user cannot replace the wrapper be
 at most the size of the wrapper read), and refuses any other file, a link or a FIFO. For a Windows AVM (the
 wrapper as the AVM sees it has a drive or is a share, or a temporary wrapper on Windows) with a PROPATH, the
 question names the ini file that the adapter writes beside the wrapper and the `-basekey INI -ininame <file>`
-that it adds (`propathIniOf`): the AVM reads the PROPATH from that file. The ini file follows from fields of the
-key, so the key does not change. The kind
+that it adds (`propathIniOf`): the AVM reads the PROPATH from that file. The ini file and its name follow from the wrapper fields of the
+key and from `propath`. `propath` is part of the key only when it can change what runs (a `{propath}` word, a command of `launch.json`, an `env.PROPATH`, a PASOE agent). So a `propath` that was empty and is now not empty adds `-basekey INI -ininame <file>` with no new question: it gives the AVM the PROPATH, which the design leaves out of the key for the variable too. The kind
 `debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
 debug session. The answers are in the workspace state like those of a run;
 **oxabl: Forget Approved Run Commands** forgets both. An attach starts no command. An attach to a `host` that is not loopback asks first (the host and the
