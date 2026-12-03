@@ -378,6 +378,97 @@ fn workspace_style_discovered_and_cli_overrides_it() {
     );
 }
 
+const BARE_END: &str = "PROCEDURE foo:\n    MESSAGE \"x\".\nEND.\n";
+const TYPED_END: &str = "PROCEDURE foo:\n    MESSAGE \"x\".\nEND PROCEDURE.\n";
+
+/// Format `BARE_END` in a project whose `[workspace.style]` is `table`, with
+/// `extra` arguments; returns the output.
+fn format_with_style_table(table: &str, extra: &[&str]) -> std::process::Output {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write(
+        &root.join("oxabl.toml"),
+        &format!("[workspace]\nname = \"t\"\n[workspace.style]\n{table}"),
+    );
+    let file = root.join("a.p");
+    write(&file, BARE_END);
+    oxabl()
+        .arg("format")
+        .arg(&file)
+        .arg("--stdout")
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn workspace_style_preset_seeds_the_table() {
+    let out = format_with_style_table("preset = \"oestandards\"\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TYPED_END);
+}
+
+#[test]
+fn workspace_style_field_beats_its_preset() {
+    let out = format_with_style_table("preset = \"oestandards\"\nend_with_type = false\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
+#[test]
+fn workspace_style_without_preset_is_unchanged() {
+    let out = format_with_style_table("indent_size = 4\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
+#[test]
+fn workspace_style_unknown_preset_exits_2_and_names_the_valid_ones() {
+    let out = format_with_style_table("preset = \"nope\"\n", &[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("oestandards") && stderr.contains("consultingwerk"),
+        "{stderr}"
+    );
+}
+
+/// An unknown key, a bad value and an unknown preset are reported at their own
+/// line, with and without a preset (the table header is line 3).
+#[test]
+fn workspace_style_errors_point_at_their_own_line() {
+    let cases = [
+        ("indent_sise = 2\n", "line 4"),
+        ("indent_size = \"x\"\n", "line 4"),
+        ("preset = \"oestandards\"\nindent_sise = 2\n", "line 5"),
+        ("preset = \"oestandards\"\nindent_size = \"x\"\n", "line 5"),
+        ("indent_size = 2\npreset = \"nope\"\n", "line 5"),
+    ];
+    for (table, line) in cases {
+        let out = format_with_style_table(table, &[]);
+        assert_eq!(out.status.code(), Some(2), "{table}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("at {line}, column 1")),
+            "{table}: expected {line} in {stderr}"
+        );
+    }
+}
+
+#[test]
+fn style_flag_beats_the_preset_of_the_table() {
+    // The table asks for oestandards; `--style` names a file with end_with_type off.
+    let tmp = TempDir::new().unwrap();
+    let style = tmp.path().join("s.toml");
+    write(&style, "end_with_type = false\n");
+    let out = format_with_style_table(
+        "preset = \"oestandards\"\n",
+        &["--style", style.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
 /// `format` reads no schema and reports no schema problem (D2).
 ///
 /// The formatter takes a style and nothing else, so a `.df` it cannot use is a

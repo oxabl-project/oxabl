@@ -529,3 +529,26 @@ fn the_overlay_variable_names_an_overlay_and_the_flag_wins() {
     assert!(run.stdout.contains("(--config-overlay)"), "{}", run.stdout);
     assert!(!run.stdout.contains("from-env.toml"), "{}", run.stdout);
 }
+
+#[test]
+fn a_style_preset_in_oxabl_toml_reads_through_an_overlay() {
+    let overlay = "[workspace.sources]\ninclude_paths = [\"src\"]\n";
+    let workspace = Built::with(
+        "include_paths = [\"src\"]",
+        "[workspace.style]\npreset = \"oestandards\"\nindent_size = 2\n",
+    );
+    let run = with_overlay(&workspace, overlay, &["--print-config"]);
+    assert_eq!(run.code, 0, "stderr:\n{}", run.stderr);
+
+    let workspace = Built::with(
+        "include_paths = [\"src\"]",
+        "[workspace.style]\npreset = \"nope\"\n",
+    );
+    let run = with_overlay(&workspace, overlay, &["--print-config"]);
+    assert_eq!(run.code, 2, "stderr:\n{}", run.stderr);
+    assert!(
+        run.stderr.contains("nope") && run.stderr.contains("oestandards"),
+        "{}",
+        run.stderr
+    );
+}
