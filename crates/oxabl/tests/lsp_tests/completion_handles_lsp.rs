@@ -146,6 +146,36 @@ fn a_query_handle_lists_the_query_members() {
     answer.list().contains(METHOD, &["BUFFER-CREATE"]);
 }
 
+/// A static-object keyword in an expression of a block header takes members;
+/// only `FRAME`, `BROWSE` and `STREAM` after `WITH`, `IN` or `DOWN` end the
+/// header with their colon.
+#[test]
+fn a_block_header_ends_only_at_a_frame_browse_or_stream_name() {
+    let mut ws = Files::config_a(Case::Upper).start();
+    let members = [
+        "DEFINE QUERY q FOR Customer.\nDO WHILE QUERY q:|\n",
+        "DEFINE QUERY q FOR Customer.\nREPEAT WHILE QUERY q:|\n",
+        "DEFINE QUERY q FOR Customer.\nFOR EACH Customer WHERE QUERY q:|\n",
+        "DEFINE QUERY q FOR Customer.\nIF QUERY q:|\n",
+    ];
+    for source in members {
+        let answer = ws.complete(&fresh(), source);
+        answer
+            .list()
+            .contains(METHOD, &["QUERY-PREPARE", "GET-NEXT"]);
+    }
+    let ends = [
+        "DO WITH FRAME f:|\n",
+        "DO WITH 5 DOWN FRAME f:|\n",
+        "FOR EACH Customer WITH 5 DOWN FRAME f:|\n",
+        "REPEAT WITH FRAME f:|\n",
+        "FOR EACH Customer IN STREAM s:|\n",
+    ];
+    for source in ends {
+        ws.complete(&fresh(), source).assert_null();
+    }
+}
+
 /// A handle whose type the code does not show lists the attributes and
 /// methods of every handle type, and says that the list is incomplete. So do
 /// a handle that two types are stored into, and a parameter.
