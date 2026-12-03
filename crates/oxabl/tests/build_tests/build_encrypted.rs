@@ -1131,6 +1131,13 @@ fn a_declared_read_set_names_no_absolute_path() {
         true => &["/vendor/x.i", "C:/vendor/x.i", "c:/vendor/x.i"],
         false => &["/vendor/x.i"],
     };
+    // A drive-relative path and a name with a colon are refused on every system: on Windows
+    // `C:foo/x.i` leaves the root, and `:` is never part of a path below it.
+    let absolute: Vec<&str> = absolute
+        .iter()
+        .copied()
+        .chain(["C:foo/x.i", "a:b.i"])
+        .collect();
     for path in absolute {
         for body in [
             format!("\"src/enc.p\" = [{path:?}]\n"),
