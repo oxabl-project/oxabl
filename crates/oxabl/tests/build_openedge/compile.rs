@@ -389,17 +389,18 @@ fn orphans() {
 }
 
 /// `SIGINT` stops the build with exit code 130, and no worker stays alive.
-/// Windows cannot send a signal to another process: there the end of the
-/// build's stdin makes the same stop (`--stop-on-stdin-eof`), which goes
-/// through the handler of Ctrl+C.
+/// A Windows host cannot send a signal to another process: there the end of
+/// the build's stdin makes the same stop (`--stop-on-stdin-eof`), which goes
+/// through the handler of Ctrl+C. The stop depends on the host that runs
+/// `oxabl`, and the process list on the system of the AVM.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn cancel_leaves_no_worker() {
     let target = setup();
-    let windows = target.rule().is_windows();
-    let (workspace, mut child, lines) = long_build(&target, windows);
+    let windows_host = cfg!(windows);
+    let (workspace, mut child, lines) = long_build(&target, windows_host);
 
-    match windows {
+    match windows_host {
         true => drop(child.stdin.take().expect("the pipe on stdin")),
         false => {
             let signalled = Command::new("kill")
