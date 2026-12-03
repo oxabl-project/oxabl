@@ -48,7 +48,10 @@ impl Target {
 pub fn avm_position(argv: &[String]) -> Option<usize> {
     argv.iter().position(|arg| {
         let name = arg.rsplit(['/', '\\']).next().unwrap_or(arg);
-        let name = match name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".exe") {
+        // Compared as bytes: the last 4 bytes of a name with a non-ASCII end can start inside a
+        // character. A match is four ASCII bytes, so the cut is at a character start.
+        let bytes = name.as_bytes();
+        let name = match bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".exe") {
             true => &name[..name.len() - 4],
             false => name,
         };
