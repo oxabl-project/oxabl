@@ -308,8 +308,13 @@ fn class_order() {
 }
 
 /// A build of 3,000 small units with one worker, started and read until its
-/// third unit begins.
-fn long_build(target: &Target) -> (Compile, Child, Lines<BufReader<ChildStdout>>) {
+/// third unit begins. With `stop_on_stdin_eof` the build gets a pipe on its
+/// stdin and stops as `SIGINT` stops it when the pipe closes: the stop that
+/// `oxabl mcp` uses on Windows, which cannot send a signal to a process.
+fn long_build(
+    target: &Target,
+    stop_on_stdin_eof: bool,
+) -> (Compile, Child, Lines<BufReader<ChildStdout>>) {
     let workspace = compile_workspace_with(
         target,
         Options {
@@ -323,9 +328,13 @@ fn long_build(target: &Target) -> (Compile, Child, Lines<BufReader<ChildStdout>>
             &format!("DEFINE VARIABLE sum AS INTEGER NO-UNDO.\nsum = {number}.\nPUT UNFORMATTED sum SKIP.\n"),
         );
     }
+    let (args, stdin): (&[&str], Stdio) = match stop_on_stdin_eof {
+        true => (&["--events", "--stop-on-stdin-eof"], Stdio::piped()),
+        false => (&["--events"], Stdio::null()),
+    };
     let mut child = workspace
-        .oxabl(&["--events"])
-        .stdin(Stdio::null())
+        .oxabl(args)
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -371,7 +380,7 @@ fn assert_workers_end(target: &Target, workspace: &Compile, within: Duration) {
 #[ignore = "needs a real AVM; see the module docs"]
 fn orphans() {
     let target = setup();
-    let (workspace, mut child, _lines) = long_build(&target);
+    let (workspace, mut child, _lines) = long_build(&target, false);
 
     child.kill().unwrap();
     child.wait().unwrap();
@@ -380,17 +389,26 @@ fn orphans() {
 }
 
 /// `SIGINT` stops the build with exit code 130, and no worker stays alive.
+/// Windows cannot send a signal to another process: there the end of the
+/// build's stdin makes the same stop (`--stop-on-stdin-eof`), which goes
+/// through the handler of Ctrl+C.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn cancel_leaves_no_worker() {
     let target = setup();
-    let (workspace, mut child, lines) = long_build(&target);
+    let windows = target.rule().is_windows();
+    let (workspace, mut child, lines) = long_build(&target, windows);
 
-    let signalled = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
-        .status()
-        .unwrap();
-    assert!(signalled.success());
+    match windows {
+        true => drop(child.stdin.take().expect("the pipe on stdin")),
+        false => {
+            let signalled = Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(signalled.success());
+        }
+    }
     let summary = lines
         .map(|line| line.unwrap())
         .filter(|line| line.contains("\"summary\""))

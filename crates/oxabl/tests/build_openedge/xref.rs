@@ -72,13 +72,14 @@ fn classes_listed(outputs: &str, extension: &str, read: fn(&str) -> Vec<String>)
 
     let report = workspace.build_report();
 
+    let rule = workspace.rule();
     assert_eq!(report["summary"]["failed"], 0, "{report}");
     for (name, class) in users {
         let listed = read(&workspace.read(&format!("build/xref/{name}.p.{extension}")));
         eprintln!("EVIDENCE classes {extension} {name} uses {class}: {listed:?}");
         assert_eq!(
-            listed,
-            [format!("src/{name}.p")],
+            rule.keys(&listed),
+            rule.keys(&[format!("src/{name}.p")]),
             "the {extension} lists a file for the class {class}: the read check sees classes now"
         );
     }
@@ -119,7 +120,11 @@ fn xref_xml_resolution() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let listed = sources(&workspace.read("build/xref/main.p.xref.xml"));
     eprintln!("EVIDENCE xref_xml_resolution main.p: {listed:?}");
-    assert_eq!(listed, ["src/main.p", "src/defs.i", "src/ttrows.i"]);
+    let rule = workspace.rule();
+    assert_eq!(
+        rule.keys(&listed),
+        rule.keys(&["src/main.p", "src/defs.i", "src/ttrows.i"])
+    );
     assert!(
         !listed.iter().any(|file| file.ends_with("consts.i")),
         "the include with only preprocessor definitions is listed now: the read check sees it"
@@ -154,8 +159,16 @@ fn xref_text_resolution() {
             let text = workspace.read("build/xref/main.p.xref");
             eprintln!("EVIDENCE xref_text_resolution main.p:\n{text}");
             let listed = text_sources(&text);
-            assert_eq!(listed, ["src/main.p", "src/defs.i", "src/ttrows.i"]);
-            assert_eq!(listed, sources_of_xml(&target), "text and XML differ");
+            let rule = workspace.rule();
+            assert_eq!(
+                rule.keys(&listed),
+                rule.keys(&["src/main.p", "src/defs.i", "src/ttrows.i"])
+            );
+            assert_eq!(
+                rule.keys(&listed),
+                rule.keys(&sources_of_xml(&target)),
+                "text and XML differ"
+            );
         }
         assert_eq!(
             report["cache"]["stored"],
@@ -182,14 +195,30 @@ fn sources_of_xml(target: &crate::common::openedge::Target) -> Vec<String> {
 /// keyed from the text `XREF`, as no include of it has a file), a space in a
 /// unit name, and an include path of about 200 characters (the compiler
 /// refuses a longer include name). The build is cached with the private text
-/// `XREF`, so the read check read each file back.
+/// `XREF`, so the read check read each file back. A Windows AVM opens no file
+/// whose full path is longer than 259 characters (`MAX_PATH`): it gives error
+/// 293 for the include. There the three directories of the include path are
+/// shorter, so that its full path fits.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn xref_text_unusual_names() {
     let target = setup();
     let mut workspace = compile_workspace(&target);
     workspace.set_outputs("xref = \"build/xref\"\nxref_format = \"text\"");
-    let deep = format!("{0}/{0}/{0}", "d".repeat(65));
+    let segment = match workspace.rule().is_windows() {
+        // `<worker>/src/` + three segments and two `/` + `/deep.i`.
+        true => {
+            259_usize.saturating_sub(workspace.worker.len() + "/src/".len() + 2 + "/deep.i".len())
+                / 3
+        }
+        false => 65,
+    };
+    assert!(
+        (20..=65).contains(&segment),
+        "the workspace path is too long for an include path of three long directories: {}",
+        workspace.worker
+    );
+    let deep = format!("{0}/{0}/{0}", "d".repeat(segment));
     workspace.write(
         &format!("src/{deep}/deep.i"),
         "DEFINE VARIABLE deepvar AS INTEGER NO-UNDO.\nASSIGN deepvar = 1.\n",
@@ -230,8 +259,9 @@ fn xref_text_unusual_names() {
     );
     assert!(skip["key"].is_string(), "{plan}");
     let unit = text_sources(&workspace.read("build/xref/two words.p.xref"));
+    let rule = workspace.rule();
     assert!(
-        unit.iter().any(|file| file.ends_with("/deep.i")),
+        unit.iter().any(|file| rule.key(file).ends_with("/deep.i")),
         "{unit:?}"
     );
 }
@@ -308,10 +338,11 @@ fn xref_readers() {
             "the text reader does not find {include}: {rows:?}"
         );
     }
+    let rule = workspace.rule();
     for include in ["defs.i", "ttrows.i"] {
         assert!(
             xml.iter()
-                .any(|file| file.ends_with(&format!("src/{include}"))),
+                .any(|file| rule.key(file).ends_with(&format!("src/{include}"))),
             "the XML reader does not find {include}: {xml:?}"
         );
     }
