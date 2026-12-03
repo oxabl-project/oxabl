@@ -81,11 +81,9 @@ fn check_parent_chain(cat: &Catalog<'_>, ty: u32) -> Option<()> {
 /// The direct supertypes are distinct and are not the type itself.
 fn check_direct_supertypes(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     let parent = cat.at16(Column::TypeParent, ty);
-    ensure(parent != ty)?;
     let ifaces = list(cat, Column::TypeIfaceStart, ty);
     for iface in ifaces.clone() {
         let id = cat.at16(Column::Iface, iface);
-        ensure(id != ty)?;
         ensure(id != parent)?;
         for earlier in ifaces.start..iface {
             ensure(cat.at16(Column::Iface, earlier) != id)?;
@@ -94,6 +92,7 @@ fn check_direct_supertypes(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     Some(())
 }
 
+/// Whether the sorted list of the range holds `id`: a binary search.
 fn contains(cat: &Catalog<'_>, column: Column, range: &Range<u32>, id: u32) -> bool {
     let mut lo = range.start;
     let mut hi = range.end;
@@ -112,9 +111,16 @@ fn contains(cat: &Catalog<'_>, column: Column, range: &Range<u32>, id: u32) -> b
     false
 }
 
-/// The list of ancestors is sorted with no type twice, has no more than `MAX_ANCESTORS`, does
-/// not hold the type, holds the parent and the interfaces, and is closed: the ancestors of an
-/// ancestor are in it.
+/// Whether the list of ancestors `own` holds `id`: a linear search, so that a list out of order
+/// is found by the check of its order and not by luck.
+fn holds(cat: &Catalog<'_>, own: &Range<u32>, id: u32) -> bool {
+    own.clone()
+        .any(|index| cat.at16(Column::Ancestor, index) == id)
+}
+
+/// The list of ancestors is sorted with no type twice, does not hold the type, holds the parent
+/// and the interfaces, and is closed: the ancestors of an ancestor are in it. A list has at most
+/// `MAX_ANCESTORS` entries, so a linear search of it has a known cost.
 fn check_ancestors(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     let own = list(cat, Column::TypeAncestorStart, ty);
     for index in own.clone() {
@@ -135,7 +141,7 @@ fn check_ancestors(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     }
     let parent = cat.at16(Column::TypeParent, ty);
     if parent != NONE_ID {
-        ensure(contains(cat, Column::Ancestor, &own, parent))?;
+        ensure(holds(cat, &own, parent))?;
     }
     for iface in list(cat, Column::TypeIfaceStart, ty) {
         ensure(contains(
@@ -148,15 +154,9 @@ fn check_ancestors(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     Some(())
 }
 
-/// The subtypes are sorted with no type twice, and the type is in the list of each of its direct
-/// supertypes.
+/// The type is in the list of subtypes of each of its direct supertypes. The lists are in the
+/// order of the ids, so a search of one is binary; a list out of order fails this check.
 fn check_subtypes(cat: &Catalog<'_>, ty: u32) -> Option<()> {
-    let own = list(cat, Column::TypeSubtypeStart, ty);
-    for index in own.clone() {
-        if index > own.start {
-            ensure(cat.at16(Column::Subtype, index - 1) < cat.at16(Column::Subtype, index))?;
-        }
-    }
     let parent = cat.at16(Column::TypeParent, ty);
     if parent != NONE_ID {
         let theirs = list(cat, Column::TypeSubtypeStart, parent);

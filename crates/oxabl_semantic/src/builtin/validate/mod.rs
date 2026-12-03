@@ -75,7 +75,6 @@ fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 /// column out, so the count would be short.
 fn read_columns(bytes: &[u8]) -> Option<[&[u8]; COLUMN_COUNT]> {
     let data_start = HEADER_BYTES + COLUMN_COUNT * ENTRY_BYTES;
-    ensure(bytes.len() >= data_start)?;
     let mut cols: [&[u8]; COLUMN_COUNT] = [&[]; COLUMN_COUNT];
     let mut seen = [false; COLUMN_COUNT];
     let mut spans = [(0usize, 0usize); COLUMN_COUNT];

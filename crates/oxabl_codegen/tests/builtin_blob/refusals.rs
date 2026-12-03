@@ -352,3 +352,32 @@ fn a_generic_instance_in_an_argument_is_refused() {
     model.types = vec![ty];
     assert!(matches!(write(&model), Err(WriteError::Invalid(_))));
 }
+
+#[test]
+fn a_supertype_named_twice_and_a_cycle_of_interfaces_are_refused_with_their_reason() {
+    let reason = |model: &CatalogModel| match write(model) {
+        Err(WriteError::Invalid(why)) => why,
+        other => panic!("expected Invalid, got {:?}", other.map(|bytes| bytes.len())),
+    };
+    let interface = |name: &str, supers: &[&str]| {
+        let mut ty = TypeModel::new(name, ClassKind::Interface);
+        ty.interfaces = supers.iter().map(|s| s.to_string()).collect();
+        ty
+    };
+    let mut model = empty();
+    model.types = vec![interface("i", &[]), interface("j", &["i", "i"])];
+    assert!(reason(&model).contains("named twice"));
+
+    let mut model = empty();
+    let mut class = class_type("c", Some("p"));
+    class.interfaces = vec!["p".to_string()];
+    model.types = vec![class_type("p", None), class];
+    assert!(
+        reason(&model).contains("named twice"),
+        "the parent as an interface too"
+    );
+
+    let mut model = empty();
+    model.types = vec![interface("i", &["j"]), interface("j", &["i"])];
+    assert!(reason(&model).contains("cycle"));
+}

@@ -1,11 +1,11 @@
 //! The supertypes of each type: the parent, the interfaces, the transitive set and the direct
 //! subtypes.
 
-use oxabl_semantic::builtin::format::{Group, MAX_ANCESTORS, MAX_PARENT_CHAIN, MAX_TYPE_PARAMS};
+use oxabl_semantic::builtin::format::{Group, MAX_PARENT_CHAIN};
 
 use super::index::TypeIndex;
 use super::model::CatalogModel;
-use super::{WriteError, too_many};
+use super::{Limits, WriteError, too_many};
 
 pub(super) struct Graph {
     pub parent: Vec<Option<u32>>,
@@ -17,7 +17,11 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub fn build(model: &CatalogModel, types: &TypeIndex) -> Result<Graph, WriteError> {
+    pub fn build(
+        model: &CatalogModel,
+        types: &TypeIndex,
+        limits: Limits,
+    ) -> Result<Graph, WriteError> {
         let count = types.len();
         let mut parent = Vec::with_capacity(count);
         let mut ifaces = Vec::with_capacity(count);
@@ -33,11 +37,11 @@ impl Graph {
                 direct.push(types.id(name, &context)?);
             }
             ifaces.push(direct);
-            if ty.type_params.len() > MAX_TYPE_PARAMS as usize {
+            if ty.type_params.len() > limits.type_params as usize {
                 return Err(WriteError::TooMany {
                     what: "type parameters of one type",
                     count: ty.type_params.len(),
-                    max: MAX_TYPE_PARAMS,
+                    max: limits.type_params,
                 });
             }
         }
@@ -50,7 +54,7 @@ impl Graph {
         for id in 0..count {
             let name = &model.types[types.order[id]].name;
             graph.check_direct(id, name)?;
-            let ancestors = graph.close(id, name)?;
+            let ancestors = graph.close(id, name, limits.ancestors)?;
             graph.ancestors.push(ancestors);
         }
         for id in 0..count {
@@ -91,7 +95,7 @@ impl Graph {
     }
 
     /// The transitive supertypes of a type: a work list that stops at `MAX_ANCESTORS`.
-    fn close(&self, id: usize, name: &str) -> Result<Vec<u32>, WriteError> {
+    fn close(&self, id: usize, name: &str, max: u32) -> Result<Vec<u32>, WriteError> {
         let mut found: Vec<u32> = Vec::new();
         let mut pending: Vec<usize> = vec![id];
         while let Some(next) = pending.pop() {
@@ -104,11 +108,11 @@ impl Graph {
                     pending.push(sup as usize);
                 }
             }
-            if found.len() > MAX_ANCESTORS as usize {
+            if found.len() > max as usize {
                 return Err(WriteError::TooMany {
                     what: "supertypes of one type",
                     count: found.len(),
-                    max: MAX_ANCESTORS,
+                    max,
                 });
             }
         }

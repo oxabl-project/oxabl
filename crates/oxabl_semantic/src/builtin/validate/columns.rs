@@ -120,30 +120,41 @@ fn check_member_names(cat: &Catalog<'_>) -> Option<()> {
     Some(())
 }
 
-/// Every slot is empty or names a member name, and the probe of each name finds its slot
-/// before an empty one, so a lookup ends.
+/// The table holds each name once and nothing else, and the probe of each name reaches its slot
+/// before a free one, so a lookup ends. The loop of a probe has the slot count as its bound.
 fn check_hash_table(cat: &Catalog<'_>) -> Option<()> {
     let slots = entries(cat, Column::MnameHash);
     let names = cat.count(Group::Names);
-    let mut used = 0;
-    for slot in 0..slots {
-        let entry = cat.at16(Column::MnameHash, slot);
-        ensure(entry <= names)?;
-        used += u32::from(entry != 0);
-    }
-    ensure(used == names)?;
+    let used = (0..slots)
+        .filter(|&slot| cat.at16(Column::MnameHash, slot) != 0)
+        .count();
+    ensure(used == names as usize)?;
     for id in 0..names {
         let text = cat.name_text(crate::builtin::BuiltinNameId::from_index(id));
-        let mut slot = first_slot(name_hash(text), slots);
-        let mut steps = 0;
-        while cat.at16(Column::MnameHash, slot) != id + 1 {
-            ensure(cat.at16(Column::MnameHash, slot) != 0)?;
-            slot = next_slot(slot, slots);
-            steps += 1;
-            ensure(steps < slots)?;
-        }
+        ensure(probe_finds(
+            cat,
+            id + 1,
+            first_slot(name_hash(text), slots),
+            slots,
+        ))?;
     }
     Some(())
+}
+
+/// Whether the probe from `slot` reaches the entry `wanted` before a free slot.
+fn probe_finds(cat: &Catalog<'_>, wanted: u32, first: u32, slots: u32) -> bool {
+    let mut slot = first;
+    for _ in 0..slots {
+        let entry = cat.at16(Column::MnameHash, slot);
+        if entry == wanted {
+            return true;
+        }
+        if entry == 0 {
+            return false;
+        }
+        slot = next_slot(slot, slots);
+    }
+    false
 }
 
 /// The types are sorted by the folded qualified name with no two equal: `type_named` is a

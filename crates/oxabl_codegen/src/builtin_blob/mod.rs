@@ -18,7 +18,7 @@ mod surface;
 use std::fmt;
 
 use oxabl_semantic::builtin::Catalog;
-use oxabl_semantic::builtin::format::Group;
+use oxabl_semantic::builtin::format::{Group, MAX_ANCESTORS, MAX_TYPE_PARAMS};
 
 pub use model::{CatalogModel, ExtentModel, MemberModel, ParamModel, TypeModel, TypeRefModel};
 
@@ -92,14 +92,48 @@ pub(crate) fn fold(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
+/// The per-type bounds that the writer checks. The format fixes them (`MAX_ANCESTORS` and
+/// `MAX_TYPE_PARAMS`), and `Limits::default` is those values. Only a test raises them, with
+/// [`write_with`] or [`write_unchecked`], to make a blob that the reader must refuse.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub ancestors: u32,
+    pub type_params: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            ancestors: MAX_ANCESTORS,
+            type_params: MAX_TYPE_PARAMS,
+        }
+    }
+}
+
 /// The blob of a model.
 pub fn write(model: &CatalogModel) -> Result<Vec<u8>, WriteError> {
+    write_with(model, Limits::default())
+}
+
+/// The blob of a model, with other per-type bounds. It still decodes its own bytes.
+#[doc(hidden)]
+pub fn write_with(model: &CatalogModel, limits: Limits) -> Result<Vec<u8>, WriteError> {
+    let bytes = write_unchecked(model, limits)?;
+    // The postcondition: a blob that the writer returns is a blob that the reader accepts.
+    Catalog::decode(&bytes).ok_or(WriteError::SelfCheck)?;
+    Ok(bytes)
+}
+
+/// The bytes of a model with no check by the reader, for a test of the reader.
+#[doc(hidden)]
+pub fn write_unchecked(model: &CatalogModel, limits: Limits) -> Result<Vec<u8>, WriteError> {
     let types = TypeIndex::build(model)?;
     let names = Names::build(model, &types)?;
     let mut pools = Pools::default();
     let type_strings = type_strings(model, &types, &mut pools)?;
     let rows = Rows::build(model, &types, &names, &mut pools)?;
-    let graph = Graph::build(model, &types)?;
+    let graph = Graph::build(model, &types, limits)?;
     let shared = tail_owner(&model.object_tail, &types, "the object tail")?;
     let surfaces = Surfaces::build(&graph, &rows, &pools, shared)?;
     let tails = [
@@ -126,10 +160,7 @@ pub fn write(model: &CatalogModel) -> Result<Vec<u8>, WriteError> {
         type_strings: &type_strings,
         tails,
     };
-    let bytes = emit::emit(&parts)?;
-    // The postcondition: a blob that the writer returns is a blob that the reader accepts.
-    Catalog::decode(&bytes).ok_or(WriteError::SelfCheck)?;
-    Ok(bytes)
+    emit::emit(&parts)
 }
 
 /// The string ids of the name of each type and of its type parameters.

@@ -127,6 +127,7 @@ fn shapes() -> Vec<TypeModel> {
 
 fn base_members() -> Vec<MemberModel> {
     let mut protected_ctor = constructor(vec![input("n", prim(PrimitiveTy::Integer))]);
+    protected_ctor.name = "Ctor2".to_string();
     protected_ctor.access = AccessModifier::Protected;
     let mut area = method("Area", prim(PrimitiveTy::Decimal), vec![]);
     area.is_override = true;
@@ -260,7 +261,30 @@ fn incomplete() -> Vec<TypeModel> {
     let mut open = class_type("Demo.Open", Some("Demo.Base"));
     open.unwritten_members = true;
     let sub = class_type("Demo.Sub", Some("Demo.Open"));
-    vec![ghost, open, sub]
+    // A type that did not load: it has no row and is not reflected.
+    let mut not_loaded = class_type("Demo.NotLoaded", Some(OBJECT));
+    not_loaded.is_reflected = false;
+    // A type that loaded and has a row that only the documentation lists.
+    let mut annotated = class_type("Demo.Annotated", Some(OBJECT));
+    let mut note = method("Note", TypeRefModel::Void, vec![]);
+    note.is_docs_only = true;
+    annotated.members = vec![note];
+    // An abstract class with a public constructor cannot be made with `NEW`.
+    let mut abstract_class = class_type("Demo.Abstract", Some(OBJECT));
+    abstract_class.is_abstract = true;
+    abstract_class.members = vec![constructor(vec![])];
+    // A generic class that no signature uses.
+    let mut pair = class_type("Demo.Pair", Some(OBJECT));
+    pair.type_params = vec!["K".to_string(), "V".to_string()];
+    vec![
+        ghost,
+        open,
+        sub,
+        not_loaded,
+        annotated,
+        abstract_class,
+        pair,
+    ]
 }
 
 /// The synthetic catalog. The types are not in the order of the names.

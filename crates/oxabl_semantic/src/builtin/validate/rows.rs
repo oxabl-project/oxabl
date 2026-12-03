@@ -61,12 +61,10 @@ fn check_layout(cat: &Catalog<'_>, ty: u32) -> Option<()> {
         match expected {
             Some(want) => ensure(part_kind == want)?,
             None => {
-                ensure(part_kind != BuiltinMemberKind::Constructor)?;
                 ensure(part_kind != BuiltinMemberKind::EnumValue)?;
             }
         }
         if is_implicit(cat, row) {
-            ensure(row >= enum_end)?;
             implicit_start = implicit_start.min(row);
         } else {
             ensure(row < implicit_start)?;
@@ -74,8 +72,7 @@ fn check_layout(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     }
     ensure(sorted_by_name(cat, rows.start..constructors))?;
     ensure(sorted_by_name(cat, constructors..enum_end))?;
-    ensure(sorted_by_name(cat, enum_end..implicit_start))?;
-    ensure(sorted_by_name(cat, implicit_start..rows.end))
+    ensure(sorted_by_name(cat, enum_end..implicit_start))
 }
 
 /// The flags of a row: no unused bit, an accessor only on a property, an implicit row only as a

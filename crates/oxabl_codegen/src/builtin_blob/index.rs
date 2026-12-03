@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use oxabl_semantic::builtin::format::{Group, MAX_COUNT};
+use oxabl_semantic::builtin::format::Group;
 
 use super::model::CatalogModel;
 use super::{WriteError, fold, too_many};
@@ -16,9 +16,6 @@ pub(super) struct TypeIndex {
 
 impl TypeIndex {
     pub fn build(model: &CatalogModel) -> Result<Self, WriteError> {
-        if model.types.len() > MAX_COUNT as usize {
-            return Err(too_many(Group::Types, model.types.len()));
-        }
         let mut order: Vec<usize> = (0..model.types.len()).collect();
         order.sort_by_key(|&position| fold(&model.types[position].name));
         let mut ids = HashMap::with_capacity(order.len());

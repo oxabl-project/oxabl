@@ -8,6 +8,8 @@ mod blob;
 mod decode;
 #[path = "builtin_blob/fixture.rs"]
 mod fixture;
+#[path = "builtin_blob/isolated.rs"]
+mod isolated;
 #[path = "builtin_blob/readback.rs"]
 mod readback;
 #[path = "builtin_blob/reads.rs"]
