@@ -1,0 +1,316 @@
+//! Mutation testing wrapper around `cargo-mutants` (`.cargo/mutants.toml`).
+//!
+//! Supports diff-scoped runs (`cargo xtask mutants --diff`) and targeted crate or file runs
+//! (`cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs`), and compares
+//! the survivors of a run with the baseline (`cargo xtask mutants --check-baseline mutants.out`).
+
+mod baseline;
+
+use crate::tools::Need;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+pub const USAGE: &str = "\
+usage: cargo xtask mutants --diff [--base <ref>] [cargo-mutants args...]
+       cargo xtask mutants <cargo-mutants args...>
+       cargo xtask mutants --check-baseline <mutants.out> [--baseline <file>]
+
+examples:
+  cargo xtask mutants --diff
+  cargo xtask mutants --diff --base origin/master --list
+  cargo xtask mutants -p oxabl_lsp -f crates/oxabl_lsp/src/watch_scope.rs
+  cargo xtask mutants -p oxabl_preprocessor -f crates/oxabl_preprocessor/src/scan.rs
+  cargo xtask mutants -p oxabl_schema
+  cargo xtask mutants --check-baseline mutants.out";
+
+const DEFAULT_BASE: &str = "origin/master";
+const DIFF_OUTPUT_RELATIVE: &str = "target/xtask-mutants/branch.diff";
+const CARGO_MUTANTS: Need = Need::Tool {
+    name: "cargo-mutants",
+    hint: "Install it with `cargo install --locked cargo-mutants`.",
+};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+    Help,
+    Run(Request),
+    CheckBaseline {
+        output: PathBuf,
+        baseline: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Request {
+    diff: bool,
+    base: String,
+    forwarded: Vec<String>,
+}
+
+/// CLI entry point for `cargo xtask mutants`.
+pub fn run(arguments: &[String]) -> ExitCode {
+    let request = match parse(arguments) {
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(Parsed::Run(request)) => request,
+        Ok(Parsed::CheckBaseline { output, baseline }) => {
+            let baseline =
+                baseline.unwrap_or_else(|| workspace_root().join(baseline::BASELINE_RELATIVE));
+            return baseline::run(&output, &baseline);
+        }
+        Err(message) => {
+            eprintln!("{message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(message) = CARGO_MUTANTS.check() {
+        eprintln!("mutants: {message}");
+        return ExitCode::FAILURE;
+    }
+    let root = workspace_root();
+    let diff_path = if request.diff {
+        match write_branch_diff(&root, &request.base) {
+            Ok(Some(path)) => Some(path),
+            Ok(None) => {
+                println!(
+                    "No tracked changes since {}; skipping cargo-mutants.",
+                    request.base
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(message) => {
+                eprintln!("mutants: {message}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    execute_cargo_mutants(&root, diff_path.as_deref(), &request.forwarded)
+}
+
+fn parse(arguments: &[String]) -> Result<Parsed, String> {
+    let Some(first) = arguments.first() else {
+        return Err(
+            "pass --diff or at least one cargo-mutants argument (such as -p <crate>)".into(),
+        );
+    };
+    if first == "-h" || first == "--help" {
+        return Ok(Parsed::Help);
+    }
+    if first == "--check-baseline" {
+        return parse_check_baseline(&arguments[1..]);
+    }
+    let mut diff = false;
+    let mut base = DEFAULT_BASE.to_owned();
+    let mut base_given = false;
+    let mut forwarded = Vec::new();
+    let mut iterator = arguments.iter();
+    while let Some(argument) = iterator.next() {
+        match argument.as_str() {
+            "--" => {
+                forwarded.push(argument.clone());
+                forwarded.extend(iterator.cloned());
+                break;
+            }
+            "--diff" => diff = true,
+            "--base" => {
+                base = iterator.next().ok_or("--base needs a ref")?.clone();
+                base_given = true;
+            }
+            _ => forwarded.push(argument.clone()),
+        }
+    }
+    if !diff && base_given {
+        return Err("--base needs --diff".into());
+    }
+    if diff && has_in_diff(&forwarded) {
+        return Err("--diff cannot be combined with --in-diff".into());
+    }
+    Ok(Parsed::Run(Request {
+        diff,
+        base,
+        forwarded,
+    }))
+}
+
+fn parse_check_baseline(arguments: &[String]) -> Result<Parsed, String> {
+    match arguments {
+        [output] => Ok(Parsed::CheckBaseline {
+            output: PathBuf::from(output),
+            baseline: None,
+        }),
+        [output, flag, baseline] if flag == "--baseline" => Ok(Parsed::CheckBaseline {
+            output: PathBuf::from(output),
+            baseline: Some(PathBuf::from(baseline)),
+        }),
+        _ => {
+            Err("--check-baseline takes <mutants.out> [--baseline <file>] and nothing else".into())
+        }
+    }
+}
+
+fn has_in_diff(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .any(|arg| arg == "--in-diff" || arg.starts_with("--in-diff="))
+}
+
+fn build_cargo_args(diff_path: Option<&Path>, forwarded: &[String]) -> Vec<String> {
+    let mut args = Vec::with_capacity(forwarded.len() + 3);
+    args.push("mutants".to_owned());
+    if let Some(path) = diff_path {
+        args.push("--in-diff".to_owned());
+        args.push(path.to_string_lossy().into_owned());
+    }
+    args.extend(forwarded.iter().cloned());
+    args
+}
+
+fn workspace_root() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    root.canonicalize().unwrap_or(root)
+}
+
+fn write_branch_diff(root: &Path, base: &str) -> Result<Option<PathBuf>, String> {
+    assert!(!base.is_empty(), "base ref must not be empty");
+    let merge_base = git(root, &["merge-base", base, "HEAD"])?;
+    let merge_base = merge_base.trim();
+    if merge_base.is_empty() {
+        return Err(format!("no merge base of {base} and HEAD"));
+    }
+    let diff = git(root, &["diff", "--no-color", merge_base])?;
+    if diff.trim().is_empty() {
+        return Ok(None);
+    }
+    let output_path = root.join(DIFF_OUTPUT_RELATIVE);
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&output_path, diff)
+        .map_err(|error| format!("cannot write {}: {error}", output_path.display()))?;
+    Ok(Some(output_path))
+}
+
+fn git(root: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn execute_cargo_mutants(root: &Path, diff_path: Option<&Path>, forwarded: &[String]) -> ExitCode {
+    let args = build_cargo_args(diff_path, forwarded);
+    let status = match Command::new("cargo").args(&args).current_dir(root).status() {
+        Ok(status) => status,
+        Err(error) => {
+            eprintln!("mutants: cannot run cargo mutants: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match status.code().and_then(|code| u8::try_from(code).ok()) {
+        Some(code) => ExitCode::from(code),
+        None => ExitCode::FAILURE,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn empty_arguments_fail_with_error() {
+        let error = parse(&[]).expect_err("empty args must fail");
+        assert!(error.contains("--diff"));
+    }
+
+    #[test]
+    fn help_flag_returns_help() {
+        assert_eq!(parse(&strings(&["--help"])), Ok(Parsed::Help));
+        assert_eq!(parse(&strings(&["-h"])), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn parses_diff_with_default_and_custom_base() {
+        assert_eq!(
+            parse(&strings(&["--diff", "--list"])),
+            Ok(Parsed::Run(Request {
+                diff: true,
+                base: DEFAULT_BASE.to_owned(),
+                forwarded: strings(&["--list"]),
+            }))
+        );
+        assert_eq!(
+            parse(&strings(&["--diff", "--base", "main", "-j", "4"])),
+            Ok(Parsed::Run(Request {
+                diff: true,
+                base: "main".to_owned(),
+                forwarded: strings(&["-j", "4"]),
+            }))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_flag_combinations() {
+        assert!(parse(&strings(&["--base", "main"])).is_err());
+        assert!(parse(&strings(&["--diff", "--base"])).is_err());
+        assert!(parse(&strings(&["--diff", "--in-diff", "a.patch"])).is_err());
+        assert!(parse(&strings(&["--diff", "--in-diff=a.patch"])).is_err());
+        assert!(parse(&strings(&["--check-baseline"])).is_err());
+        assert!(parse(&strings(&["--check-baseline", "out", "-p", "x"])).is_err());
+    }
+
+    #[test]
+    fn forwards_crate_file_and_cargo_test_arguments() {
+        assert_eq!(
+            parse(&strings(&[
+                "-p",
+                "oxabl_lsp",
+                "-f",
+                "crates/oxabl_lsp/src/watch_scope.rs",
+                "--",
+                "watch_scope",
+            ])),
+            Ok(Parsed::Run(Request {
+                diff: false,
+                base: DEFAULT_BASE.to_owned(),
+                forwarded: strings(&[
+                    "-p",
+                    "oxabl_lsp",
+                    "-f",
+                    "crates/oxabl_lsp/src/watch_scope.rs",
+                    "--",
+                    "watch_scope",
+                ]),
+            }))
+        );
+    }
+
+    #[test]
+    fn builds_cargo_args_with_and_without_diff() {
+        assert_eq!(
+            build_cargo_args(None, &strings(&["-p", "oxabl_schema"])),
+            strings(&["mutants", "-p", "oxabl_schema"])
+        );
+        assert_eq!(
+            build_cargo_args(Some(Path::new("/tmp/branch.diff")), &strings(&["--list"])),
+            strings(&["mutants", "--in-diff", "/tmp/branch.diff", "--list"])
+        );
+    }
+}

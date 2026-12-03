@@ -1,0 +1,118 @@
+# Runs mutation testing over core crates each night. A survivor that is not in
+# .cargo/mutants-baseline.txt fails the job; the job summary lists it in the
+# form of a baseline line, and `mutants.out` is uploaded as an artifact. See
+# the "Mutation testing" section of AGENTS.md.
+name: Mutants
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  # A change to the mutation setup runs one small file, so the workflow is
+  # tested before it runs on a schedule.
+  pull_request:
+    paths:
+      - ".cargo/mutants.toml"
+      - ".cargo/mutants-baseline.txt"
+      - ".github/workflows/mutants.yml"
+      - "xtask/src/mutants.rs"
+      - "xtask/src/mutants/**"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Crate to mutate (leave empty to run the nightly matrix)
+        required: false
+        default: ""
+      file:
+        description: Optional file filter path (e.g. crates/oxabl_lsp/src/watch_scope.rs)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  nightly:
+    name: Mutants ${{ matrix.package }} (${{ matrix.shard }}/4)
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.package == '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [oxabl_schema, oxabl_preprocessor]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-mutants@27.1.0
+      - name: Run cargo-mutants
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          rc=0
+          cargo xtask mutants -p "$PACKAGE" --shard "$SHARD/4" -j 2 || rc=$?
+          # 0: every mutant was caught. 2: some survived; the next step judges
+          # them against the baseline. Any other status (a timeout, a failed
+          # baseline test run) fails the job.
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
+      - name: Compare with the baseline
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          echo "### Mutants: \`$PACKAGE\` (shard $SHARD/4)" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask mutants --check-baseline mutants.out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.package }}-shard-${{ matrix.shard }}
+          path: mutants.out
+          if-no-files-found: ignore
+
+  targeted:
+    name: Mutants ${{ inputs.package || 'oxabl_schema' }}
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.package != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-mutants@27.1.0
+      - name: Run cargo-mutants
+        env:
+          PACKAGE: ${{ inputs.package || 'oxabl_schema' }}
+          FILE: ${{ inputs.file || (github.event_name == 'pull_request' && 'crates/oxabl_schema/src/like.rs') || '' }}
+        run: |
+          args=(-p "$PACKAGE" -j 2)
+          if [ -n "$FILE" ]; then
+            args+=(-f "$FILE")
+          fi
+          rc=0
+          cargo xtask mutants "${args[@]}" || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+            exit "$rc"
+          fi
+      - name: Compare with the baseline
+        shell: bash
+        env:
+          PACKAGE: ${{ inputs.package || 'oxabl_schema' }}
+        run: |
+          echo "### Mutants: \`$PACKAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask mutants --check-baseline mutants.out | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ inputs.package || 'oxabl_schema' }}
+          path: mutants.out
+          if-no-files-found: ignore

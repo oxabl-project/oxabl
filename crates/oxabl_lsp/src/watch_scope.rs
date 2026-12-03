@@ -289,4 +289,67 @@ mod tests {
         let other = real.join("link/beta/oxabl.toml");
         assert!(!keeps(&scope, other.to_str().unwrap()));
     }
+
+    #[test]
+    fn lexical_hits_skip_disk_resolution_and_read_checks() {
+        let scope = scope(&[], &[]);
+        for path in ["/w/alpha/a.p", "/w/oxabl.toml"] {
+            let mut directories = HashMap::new();
+            let mut read_calls = 0usize;
+            assert!(scope.keeps(Path::new(path), &mut directories, &mut |_| {
+                read_calls += 1;
+                false
+            }));
+            assert!(directories.is_empty(), "{path} should not touch the disk");
+            assert_eq!(read_calls, 0, "{path} should not query read");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_outside_scope_is_kept_only_when_resolved_target_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("alpha")).unwrap();
+        std::fs::create_dir_all(real.join("outside")).unwrap();
+        std::os::unix::fs::symlink(real.join("outside"), real.join("outside_link")).unwrap();
+        let scope = WatchScope::new(Some(&real.join("alpha")), &[], &ConfiguredInputs::default());
+        let via_link = real.join("outside_link/inc.i");
+        let resolved = real.join("outside/inc.i");
+        assert!(
+            !scope.keeps(&via_link, &mut HashMap::new(), &mut |_| false),
+            "unread symlink outside scope must be dropped"
+        );
+        assert!(
+            scope.keeps(&via_link, &mut HashMap::new(), &mut |p| p == resolved),
+            "symlink whose resolved target was read must be kept"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_config_above_a_symlinked_root_on_either_lexical_or_real_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("actual/target/alpha")).unwrap();
+        std::fs::create_dir_all(real.join("alias")).unwrap();
+        std::os::unix::fs::symlink(real.join("actual/target"), real.join("alias/link")).unwrap();
+        let scope = WatchScope::new(
+            Some(&real.join("alias/link/alpha")),
+            &[],
+            &ConfiguredInputs::default(),
+        );
+        assert!(keeps(
+            &scope,
+            real.join("alias/oxabl.toml").to_str().unwrap()
+        ));
+        assert!(keeps(
+            &scope,
+            real.join("actual/oxabl.toml").to_str().unwrap()
+        ));
+        assert!(!keeps(
+            &scope,
+            real.join("other/oxabl.toml").to_str().unwrap()
+        ));
+    }
 }
