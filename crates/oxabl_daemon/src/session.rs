@@ -1087,6 +1087,27 @@ impl Session {
         self.workspace = None;
         self.completion.clear();
     }
+
+    /// Check all protocol-aware internal invariants of this session.
+    pub fn check_invariants(&self) -> Result<crate::invariants::InvariantReport, String> {
+        crate::invariants::check_session(self)
+    }
+
+    pub(crate) fn check_buffer_tables(&self) -> Result<(), String> {
+        for key in self.buffer_paths.keys() {
+            if !self.buffers.contains_key(key) {
+                return Err(format!(
+                    "buffer_paths holds stale entry for closed buffer `{key}`"
+                ));
+            }
+        }
+        for key in self.buffers.keys() {
+            if self.closed.contains_key(key) {
+                return Err(format!("buffer `{key}` is in both open and closed maps"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One session per workspace root, held in a map (KTD21).

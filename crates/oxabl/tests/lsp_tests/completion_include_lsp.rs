@@ -1,7 +1,7 @@
 //! `textDocument/completion` in an include file through the real `oxabl lsp`:
 //! the names of the selected includer context, the fragment mode, an include
-//! that a root reads twice, a root that stops reading the include, and an
-//! include that starts inside a statement.
+//! that a root reads twice, a root that stops reading the include, an
+//! include that starts inside a statement, and an include that changed on disk.
 //!
 //! All fixtures are synthetic ABL.
 
@@ -10,6 +10,8 @@ use crate::session;
 use crate::completion;
 
 use std::path::Path;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use completion::{Case, Files, KEYWORD, SNIPPET, STRUCT, VARIABLE, Ws};
 use serde_json::json;
@@ -249,4 +251,75 @@ fn a_record_position_below_an_include_reads_the_window_after_it() {
         .start();
     let answer = ws.complete("main.p", "{test.i}\nFIND FIRST |");
     answer.list().contains(STRUCT, &["Customer", "Order"]);
+}
+
+const PREWARM_COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
+
+/// Open `rel` and wait until the job that makes its first base in the
+/// background has ended, so that no job reads the disk after the test changes
+/// it.
+fn open_and_wait_for_the_job(ws: &mut Ws, rel: &str, marked: &str) -> completion::Cursor {
+    let cursor = ws.open_marked(rel, &format!("{PREWARM_COUNT}{marked}"));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !ws.session.stderr().lines().any(|line| {
+        line.contains("oxabl-test: completion base prewarm made")
+            || line.contains("oxabl-test: completion base prewarm not needed")
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the prewarm job did not end: {}",
+            ws.session.stderr()
+        );
+        sleep(Duration::from_millis(20));
+    }
+    cursor
+}
+
+/// I16.
+#[test]
+fn an_include_that_changed_on_disk_shows_after_its_watched_change() {
+    let mut ws = Files::config_a(Case::Upper)
+        .file("inc/defs.i", "DEFINE VARIABLE iOld AS INTEGER NO-UNDO.\n")
+        .start();
+    let cursor = open_and_wait_for_the_job(&mut ws, "main.p", "{inc/defs.i}\n|");
+    ws.complete_at("main.p", cursor, None)
+        .list()
+        .contains(VARIABLE, &["iOld"]);
+    std::fs::write(
+        ws.path("inc/defs.i"),
+        "DEFINE VARIABLE iNew AS INTEGER NO-UNDO.\n",
+    )
+    .unwrap();
+    // The text of `main.p` did not change: the base stays fresh until a
+    // file event says that an include it read changed.
+    let before = ws.complete_at("main.p", cursor, None);
+    let before = before.list();
+    assert!(!before.incomplete, "{}", before.summary());
+    before.lacks(&["iNew"]);
+    ws.session.send(json!({
+        "jsonrpc": "2.0",
+        "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&ws.path("inc/defs.i")), "type": 2}]}
+    }));
+    // The first answer after the event comes from the old base, marked
+    // incomplete, and starts a refresh; a later answer comes from the new base.
+    let stale = ws.complete_at("main.p", cursor, None);
+    let stale = stale.list();
+    assert!(stale.incomplete, "{}", stale.summary());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = ws.complete_at("main.p", cursor, None);
+        let list = answer.list();
+        if !list.incomplete {
+            list.contains(VARIABLE, &["iNew"]);
+            list.lacks(&["iOld"]);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no fresh base after the refresh: {}",
+            list.summary()
+        );
+        sleep(Duration::from_millis(20));
+    }
 }

@@ -51,6 +51,7 @@ pub mod dispatch;
 pub mod handshake;
 pub mod hierarchy;
 pub mod idle;
+pub mod invariants;
 #[cfg(unix)]
 pub mod listener;
 pub mod methods;
