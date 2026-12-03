@@ -106,8 +106,28 @@ pub struct PropathIni {
     pub text: String,
 }
 
-/// The first line of every ini file of this adapter, by which an old one is known.
+/// The start of every ini file of this adapter.
 const INI_HEADER: &str = "[Startup]\r\nPROPATH=";
+
+/// The middle of every ini file of this adapter, between its two PROPATH values.
+const INI_MIDDLE: &str = "\r\n[WinChar Startup]\r\nPROPATH=";
+
+/// Whether `content` has the exact form that `propath_ini` writes: both sections, the same one
+/// line PROPATH in each, and nothing else.
+fn is_adapter_ini(content: &[u8]) -> bool {
+    let Some(rest) = content.strip_prefix(INI_HEADER.as_bytes()) else {
+        return false;
+    };
+    let Some(end) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) else {
+        return false;
+    };
+    let (propath, rest) = rest.split_at(end);
+    let Some(rest) = rest.strip_prefix(INI_MIDDLE.as_bytes()) else {
+        return false;
+    };
+    rest.strip_prefix(propath)
+        .is_some_and(|tail| tail == b"\r\n")
+}
 
 /// The most bytes that an old ini file of this adapter may have.
 const INI_BYTES_MAX: u64 = 1024 * 1024;
@@ -125,7 +145,7 @@ fn propath_ini(wrapper_file: &Path, wrapper_avm: &str, propath: &str) -> Option<
     Some(PropathIni {
         file: PathBuf::from(file),
         avm_path: format!("{wrapper_avm}.ini"),
-        text: format!("{INI_HEADER}{propath}\r\n[WinChar Startup]\r\nPROPATH={propath}\r\n"),
+        text: format!("{INI_HEADER}{propath}{INI_MIDDLE}{propath}\r\n"),
     })
 }
 
@@ -754,25 +774,20 @@ fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
 // wrapper: it is removed first, so the write never follows a link. The directory of such a path
 // must be one that only the user can write. The result is what the session holds so that no other
 // session uses the path (`None` for a private directory that the plan made, on Windows).
+//
+// The session holds the path before it touches the ini file: on Unix it creates and locks the
+// wrapper first, on Windows the lock file next to the path is taken first. Another launch of the
+// same path is then refused before it can remove or replace the ini file of this one.
 fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
     let mut lock = None;
-    if plan.wrapper_dir_made.is_none() {
+    let named = plan.wrapper_dir_made.is_none();
+    if named {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
             check_wrapper_directory(directory)?;
         }
         lock = hold_wrapper_path(&plan.wrapper_file)?;
         remove_old_wrapper(&plan.wrapper_file)?;
-        if let Some(ini) = &plan.propath_ini {
-            remove_old_ini(&ini.file)?;
-        }
-    }
-    if let Some(ini) = &plan.propath_ini {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&ini.file)?;
-        file.write_all(ini.text.as_bytes())?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -780,15 +795,50 @@ fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
         .open(&plan.wrapper_file)?;
     // Locked before it has its content: a session that finds the file while it is written finds
     // a file that is not a wrapper yet, and leaves it.
-    lock_own(&file)?;
-    file.write_all(WRAPPER_SOURCE.as_bytes())?;
+    let mut wrote_ini = false;
+    let written = lock_own(&file)
+        .and_then(|()| write_ini(plan, named, &mut wrote_ini))
+        .and_then(|()| file.write_all(WRAPPER_SOURCE.as_bytes()));
+    if let Err(error) = written {
+        // This session made these files and holds the path, so it removes what it wrote. A
+        // foreign ini file that the launch refused stays.
+        if wrote_ini {
+            if let Some(ini) = &plan.propath_ini {
+                if std::fs::remove_file(&ini.file).is_err() {
+                    // Gone already.
+                }
+            }
+        }
+        if std::fs::remove_file(&plan.wrapper_file).is_err() {
+            // Gone already.
+        }
+        return Err(error);
+    }
     Ok(held_by(file, lock))
 }
 
+// Writes the ini file of a launch that has one, and sets `wrote` once the file exists. Only a
+// path that the caller named can hold an old file, and the session holds the path by now.
+fn write_ini(plan: &Plan, named: bool, wrote: &mut bool) -> io::Result<()> {
+    let Some(ini) = &plan.propath_ini else {
+        return Ok(());
+    };
+    if named {
+        remove_old_ini(&ini.file)?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ini.file)?;
+    *wrote = true;
+    file.write_all(ini.text.as_bytes())
+}
+
 // Removes the file at the ini path of a wrapper path that the caller named, only when it is an old
-// ini file of this adapter: a regular file (not a link) that starts with `INI_HEADER` and is not
-// larger than `INI_BYTES_MAX`. Any other file is not ours, so the launch is refused and the file
-// stays as it was. The session holds the wrapper path already, so no running session uses it.
+// ini file of this adapter: a regular file (not a link), not larger than `INI_BYTES_MAX`, with
+// exactly the form that `propath_ini` writes. Any other file is not ours, so the launch is refused
+// and the file stays as it was. The caller holds the wrapper path (see `write_wrapper`), so no
+// running session uses an ini file that is there.
 fn remove_old_ini(path: &Path) -> io::Result<()> {
     let refuse = || {
         io::Error::new(
@@ -813,7 +863,7 @@ fn remove_old_ini(path: &Path) -> io::Result<()> {
         .read_to_end(&mut content)
         .is_err()
         || content.len() as u64 > INI_BYTES_MAX
-        || !content.starts_with(INI_HEADER.as_bytes())
+        || !is_adapter_ini(&content)
     {
         return Err(refuse());
     }
@@ -1045,13 +1095,15 @@ impl Debuggee {
 
     /// Removes the wrapper, its ini file and the directory that was made for them.
     pub fn remove_wrapper(&mut self) {
-        if std::fs::remove_file(&self.wrapper_file).is_err() {
-            // Not written, or removed already.
-        }
+        // The ini file goes first, while the lock holds the path: a session that takes the path
+        // after the wrapper is gone would otherwise write an ini file that this one removes.
         if let Some(ini) = self.propath_ini.take() {
             if std::fs::remove_file(ini).is_err() {
                 // Not written, or removed already.
             }
+        }
+        if std::fs::remove_file(&self.wrapper_file).is_err() {
+            // Not written, or removed already.
         }
         // The path is free for another session as soon as the wrapper is gone.
         self.wrapper_lock = None;
@@ -1492,7 +1544,11 @@ mod tests {
 
         // An old ini file of this adapter is replaced; any other file is left, and the launch
         // is refused.
-        std::fs::write(&ini, "[Startup]\r\nPROPATH=old\r\n").unwrap();
+        std::fs::write(
+            &ini,
+            "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=old\r\n",
+        )
+        .unwrap();
         let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
         process.remove_wrapper();
@@ -1500,8 +1556,74 @@ mod tests {
         assert!(spawn(&plan, Encoding::Utf8, &sender).is_err());
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), "not ours");
         assert!(!wrapper.exists(), "nothing is written for a refused launch");
-        std::fs::remove_file(&ini).unwrap();
+
+        // A person's own ini file that starts like ours and holds more is left as it is.
+        let own = "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=old\r\n";
+        for foreign in [
+            format!("{own}DLC=C:/dlc\r\n"),
+            "[Startup]\r\nPROPATH=old\r\nDLC=C:/dlc\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=other\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old".to_string(),
+        ] {
+            std::fs::write(&ini, &foreign).unwrap();
+            let error = spawn(&plan, Encoding::Utf8, &sender).unwrap_err();
+            assert!(error.to_string().contains("not a PROPATH ini"), "{error}");
+            assert_eq!(std::fs::read_to_string(&ini).unwrap(), foreign);
+            assert!(!wrapper.exists(), "nothing is written for a refused launch");
+        }
+        // The same file in the exact form is ours and is replaced.
+        std::fs::write(&ini, own).unwrap();
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        assert!(!ini.exists());
         std::fs::remove_dir(&directory).unwrap();
+    }
+
+    /// Two sessions that name one `wrapperPath` race on its files. A session that starts must
+    /// find its own PROPATH in the ini file for as long as it runs, or be refused.
+    #[test]
+    fn two_launches_of_one_wrapper_path_never_share_an_ini_file() {
+        const LAUNCHES: usize = 1500;
+        let directory = scratch("ini-race");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let ini = directory.join("oxabl_debug_wrapper.p.ini");
+        let (started, wrong) = (AtomicU32::new(0), AtomicU32::new(0));
+        thread::scope(|scope| {
+            for session in 0..2 {
+                let (wrapper, ini, started, wrong) = (&wrapper, &ini, &started, &wrong);
+                scope.spawn(move || {
+                    let mut arguments = launch();
+                    arguments.command = quick_command();
+                    arguments.cwd = None;
+                    arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+                    arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+                    arguments.propath = vec![format!("C:/session{session}")];
+                    let plan = plan(&arguments).unwrap();
+                    let own = plan.propath_ini.as_ref().expect("an ini file").text.clone();
+                    let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+                    for _ in 0..LAUNCHES {
+                        let Ok((mut process, _stdin)) = spawn(&plan, Encoding::Utf8, &sender)
+                        else {
+                            continue;
+                        };
+                        started.fetch_add(1, Ordering::Relaxed);
+                        if std::fs::read_to_string(ini).ok().as_deref() != Some(own.as_str()) {
+                            wrong.fetch_add(1, Ordering::Relaxed);
+                        }
+                        process.remove_wrapper();
+                    }
+                });
+            }
+        });
+        assert!(started.load(Ordering::Relaxed) > 20, "the race did not run");
+        assert_eq!(
+            wrong.load(Ordering::Relaxed),
+            0,
+            "a session ran with another ini file"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[cfg(windows)]
