@@ -641,9 +641,12 @@ Both stores use Trusted Publishing: each call asks GitHub for a new OIDC ID
 token and exchanges it for a short-lived publishing token. No store token is
 in the repository or its secrets. Both tools fail when they get no ID token or
 the store refuses it; neither falls back to a token. `--skip-duplicate` lets a
-rerun pass for a version that a store already has. The job has `id-token:
-write` and `contents: read` only, and it runs in the GitHub environment
-`stores`. The registrations on marketplace.visualstudio.com and open-vsx.org
+rerun pass for a version that a store already has. A manual run with `tag`
+builds the VSIXs again and replaces the assets of the release, and the stores
+keep the files of the first run: the zip entries carry the times of the
+checkout, so the bytes differ, but the content is the same. The job has
+`id-token: write` and `contents: read` only, and it runs in the GitHub
+environment `stores`. The registrations on marketplace.visualstudio.com and open-vsx.org
 name the owner `oxabl-project`, the repository `oxabl`, the workflow file
 `release.yml` and the environment `stores`. A new name for the workflow file
 or the environment stops both publishes until the registrations are changed.
