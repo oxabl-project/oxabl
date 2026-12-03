@@ -6735,26 +6735,32 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// Resolve the fields that follow `EXCEPT` in a `DISPLAY`. A qualified name
-    /// (`table.field`) and a subscripted one resolve as in an expression. A bare
-    /// name is a field of the record that the items name, found whatever record
-    /// the scope holds, so the first record of `items` that has the field takes
-    /// it. When no item resolved to a record, a bare name stays unrecorded: no
-    /// finding is better than a guess about a table nobody found.
+    /// Resolve the fields that follow `EXCEPT` in a `DISPLAY`.
+    ///
+    /// `EXCEPT` belongs to the `VERB FILE` form, which names exactly one record
+    /// (the compiler refuses a list of several with error 1496). So an entry is
+    /// judged only when the statement has one item and that item is a record
+    /// that resolved. Then a bare entry is a field of that record, or unknown
+    /// (error 442). A qualified entry must name that record: its own field
+    /// resolution stands when the qualifier is the displayed record, and a
+    /// qualifier that is another table, a temp-table or an unknown name makes
+    /// the entry unknown (error 201). With several items, or a first item that
+    /// is no resolved record, an entry stays unrecorded: no finding is better
+    /// than a guess about a statement the compiler refuses.
     fn walk_except_fields(&mut self, items: &[DisplayItem], except: &[ExprId], scope: ScopeId) {
         if except.is_empty() {
             return;
         }
-        let records: Vec<SymbolId> = items
-            .iter()
-            .filter_map(|item| {
+        let record = match items {
+            [item] => {
                 let id = self.ctx.pools.expr(item.expression).id;
                 match self.references.get(id) {
                     Some(Resolution::Resolved(sym)) if self.is_record(*sym) => Some(*sym),
                     _ => None,
                 }
-            })
-            .collect();
+            }
+            _ => None,
+        };
         for &field in except {
             let mut inner = field;
             while let ExpressionKind::ArrayAccess { array, index } = self.ctx.pools.expr(inner).kind
@@ -6765,23 +6771,56 @@ impl<'a> ResolveWalker<'a> {
             let expr = self.ctx.pools.expr(inner);
             let ExpressionKind::Identifier(name) = &expr.kind else {
                 self.walk_expression(inner, scope, AccessMode::Read);
+                self.judge_qualified_except(inner, record);
                 continue;
             };
-            if records.is_empty() {
+            let Some(record) = record else {
                 continue;
-            }
+            };
             let (node, name) = (expr.id, *name);
             self.note_site_as(name.span, SiteTarget::Reference(node), AccessMode::Read);
-            let hit = records
-                .iter()
-                .map(|&rec| self.record_field_resolution(rec, &name, AccessMode::Read))
-                .find(|r| matches!(r, Resolution::Resolved(_)));
-            let resolution = match hit {
-                Some(hit) => hit,
-                None => self.record_field_resolution(records[0], &name, AccessMode::Read),
-            };
+            let resolution = self.record_field_resolution(record, &name, AccessMode::Read);
             self.references.insert(node, resolution);
         }
+    }
+
+    /// Settle the resolution of a qualified `EXCEPT` entry that the expression
+    /// walk resolved against its own qualifier: it stands when the qualifier is
+    /// the displayed `record`, is unknown when the qualifier is another record
+    /// of the schema, and is `External` (no rule reports it) in every case the
+    /// compiler's answer is not certain.
+    fn judge_qualified_except(&mut self, entry: ExprId, record: Option<SymbolId>) {
+        let expr = self.ctx.pools.expr(entry);
+        let ExpressionKind::FieldAccess { qualifier, field } = &expr.kind else {
+            return;
+        };
+        let (node, field) = (expr.id, *field);
+        let qualifier = self.ctx.pools.expr(*qualifier);
+        let reason = match (record, &qualifier.kind) {
+            (Some(record), ExpressionKind::Identifier(_)) if self.ctx.schema_loaded => {
+                let displayed = self.symbols.get(record).table_id;
+                match self.references.get(qualifier.id) {
+                    Some(Resolution::Resolved(q)) if *q == record => return,
+                    Some(Resolution::Resolved(q)) if self.is_record(*q) => {
+                        let other = self.symbols.get(*q).table_id;
+                        if displayed.is_some() && displayed != other {
+                            UnresolvedReason::NotInScope
+                        } else {
+                            UnresolvedReason::External
+                        }
+                    }
+                    Some(Resolution::Unresolved {
+                        reason: UnresolvedReason::NotInScope,
+                        ..
+                    }) if displayed.is_some() => UnresolvedReason::NotInScope,
+                    _ => UnresolvedReason::External,
+                }
+            }
+            _ => UnresolvedReason::External,
+        };
+        let name = self.atom_of(&field);
+        self.references
+            .insert(node, Resolution::Unresolved { name, reason });
     }
 
     /// Whether `sym` is a buffer or a table: a symbol that has fields.

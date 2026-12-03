@@ -23,9 +23,16 @@
 //! unknown qualifier on a field reference is `undefined-symbol`'s.
 //!
 //! An entry of a `DISPLAY ... EXCEPT` list is a field of the displayed record
-//! (OpenEdge refuses an entry that is not, error 442). A qualified entry is
-//! judged as any field access. A bare entry is judged only when the resolve
-//! pass found the displayed record; with no record found it stays silent.
+//! (OpenEdge refuses an entry that is not, error 442). `EXCEPT` takes exactly
+//! one record, so the entries are judged only when the statement has one item
+//! and the resolve pass found that record. A bare entry that is no field of it
+//! is reported. A qualified entry must name that record: it is reported when it
+//! names no field of it, and when its qualifier is another table, a temp-table
+//! or an unknown name (error 201, "Unknown Field or Variable name"). A
+//! statement with several items stays silent: the compiler refuses it with
+//! error 1496, and oxabl does not report that error. `LINT0001` reads the items
+//! and never the entries, so an unknown qualifier of an entry is this rule's
+//! alone, as the unknown field it makes.
 //!
 //! The operand of `NEXT-VALUE` / `CURRENT-VALUE` (and the dynamic forms with a
 //! string literal) resolves against the schema's sequences the same way: a name
@@ -349,8 +356,8 @@ impl Visitor<'_> {
 
     /// One entry of a `DISPLAY ... EXCEPT` list: a field of the displayed
     /// record, bare or qualified, with or without a subscript. The semantic
-    /// pass resolves a bare entry only when it found the record, so an entry
-    /// with no resolution is silent.
+    /// pass records an answer only for a statement with one resolved record, so
+    /// an entry with no answer is silent.
     fn walk_except_entry(&mut self, entry: ExprId) {
         let pools = self.ctx.pools;
         let mut inner = entry;
