@@ -20,6 +20,9 @@ export const SCENARIO_WEIGHTS = {
   folding: 15,
   run: 15,
   schema: 14,
+  // Seconds on the Windows VM (the two ran once, there): no Linux run was timed.
+  bundled: 32,
+  "update-platform": 28,
 };
 
 const DEFAULT_WEIGHT = 10;

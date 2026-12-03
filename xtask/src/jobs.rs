@@ -1072,9 +1072,11 @@ fn vscode_client() -> Job {
 
 /// The scenarios of the end-to-end suite that use the real language server and no POSIX shell,
 /// `/proc` or fake program of a shell script. The others are not ported to Windows
-/// (`clients/vscode/test/e2e/README.md`).
+/// (`clients/vscode/test/e2e/README.md`). The scenario `bundled` runs there without its sessions
+/// that use a fake `oxabl` (a script with a shebang line).
 const WINDOWS_E2E_SCENARIOS: &str = "highlight,markdown,outline,definition,references,hierarchy,\
-folding,document-highlight,inactive-regions,semantic-tokens,snippets,schema";
+folding,document-highlight,inactive-regions,semantic-tokens,snippets,schema,update-platform,\
+bundled";
 
 /// The VS Code extension packaged and run on Windows, in a real VS Code. Windows needs no
 /// display server, so the suite runs as it is.
