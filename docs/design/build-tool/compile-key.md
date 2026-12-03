@@ -465,6 +465,8 @@ this unit did not reach (for example through a spelling that differs in case wit
 `case_insensitive_lookup = false`). The compiler can then read that class's `.r` from `$OUT`
 in place of the library class that the key covers.
 
+This needs a file system with case-sensitive names. On a file system that ignores case (Windows, and macOS by default), the lookup finds the workspace class, so K3 accepts nothing and there is no class conflict: the unit is keyed with the class.
+
 So, over the **whole graph**, a name that K3 accepted is **in conflict** when any class unit
 or class edge target has the same name (ignoring ASCII case, as the AVM does). Every unit
 whose closure holds such an accepted name is unkeyable under K8 (`class-conflict: <name>`).
