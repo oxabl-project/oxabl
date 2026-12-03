@@ -66,6 +66,18 @@ describe("leakedProcesses", () => {
     await expect(leakedProcesses(["/x"], { list, settleTries: 0 })).rejects.toThrow("no listing");
   });
 
+  it("rejects a listing that is empty or does not hold this process with a command line", async () => {
+    const other = { pid: process.pid + 1, cmd: "/x/y" };
+    for (const rows of [[], [other], [{ pid: process.pid, cmd: "" }, other]]) {
+      await expect(leakedProcesses(["/x"], { list: () => rows, settleTries: 0 })).rejects.toThrow("does not hold this process");
+    }
+  });
+
+  it("takes a listing that holds this process with a command line", async () => {
+    const list = () => [{ pid: process.pid, cmd: "node leaks" }];
+    expect(await leakedProcesses(["/x"], { list, settleTries: 0 })).toEqual([]);
+  });
+
   it.runIf(process.platform === "win32")("matches a Windows path in any case and with either slash", () => {
     const processes = [{ pid: 1, cmd: '"C:/Work/Profiles/A/user-data" --flag' }];
     expect(holding(processes, ["c:\\work\\PROFILES\\a"]).map((l) => l.pid)).toEqual([1]);

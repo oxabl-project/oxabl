@@ -47,6 +47,19 @@ export function listProcesses() {
   return listPs();
 }
 
+/**
+ * Returns `processes` when the listing holds this process with a command line. A listing that
+ * does not (empty, a null command line for every row, another shape) cannot show a leak, so it
+ * throws and "no leak" is not established.
+ */
+export function requireSelf(processes) {
+  const self = processes.find(({ pid }) => pid === process.pid);
+  if (!self || self.cmd.trim() === "") {
+    throw new Error(`the process listing does not hold this process (pid ${process.pid}) with a command line: ${processes.length} rows`);
+  }
+  return processes;
+}
+
 // A Windows path is written with either slash and in any case in a command line.
 const fold = (text) => (WINDOWS ? text.toLowerCase().replaceAll("\\", "/") : text);
 
@@ -60,13 +73,14 @@ export function holding(processes, dirs) {
 
 /**
  * Kills (by PID) and returns the processes whose command line holds one of `dirs`. It rejects when
- * the processes cannot be listed: "no leak" is then not established, and a caller must not take it
+ * the processes cannot be listed, or the listing lacks this process: "no leak" is then not established, and a caller must not take it
  * as a pass. `settleTries` is the number of waits of 250 ms for the processes to end by themselves.
  */
 export async function leakedProcesses(dirs, { list = listProcesses, settleTries = 20 } = {}) {
+  const listed = () => requireSelf(list());
   // Processes need a moment to exit after the window closed.
-  for (let i = 0; i < settleTries && holding(list(), dirs).length; i++) await new Promise((r) => setTimeout(r, 250));
-  const left = holding(list(), dirs);
+  for (let i = 0; i < settleTries && holding(listed(), dirs).length; i++) await new Promise((r) => setTimeout(r, 250));
+  const left = holding(listed(), dirs);
   for (const { pid } of left) {
     try {
       process.kill(pid, "SIGKILL");
