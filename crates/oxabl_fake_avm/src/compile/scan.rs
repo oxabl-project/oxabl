@@ -40,6 +40,8 @@ pub struct Scan {
     /// `FAKE-XREF-RAW <text>`: bytes for the end of a text XREF, with `\n` for
     /// a line break and `\xHH` for the byte HH.
     pub xref_raw: Vec<Vec<u8>>,
+    /// The name that the first `CLASS` statement writes, and its line.
+    pub class_statement: Option<(String, usize)>,
 }
 
 const FAULTS: [(&str, Fault); 13] = [
@@ -107,9 +109,26 @@ fn classes_of(line: &str) -> Vec<String> {
     classes
 }
 
+/// The class name of a `CLASS` statement line, after its modifiers.
+fn class_statement(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace().skip_while(|word| {
+        ["FINAL", "ABSTRACT", "SERIALIZABLE"]
+            .iter()
+            .any(|modifier| word.eq_ignore_ascii_case(modifier))
+    });
+    let keyword = words.next()?;
+    keyword.eq_ignore_ascii_case("CLASS").then_some(())?;
+    class_name(words.next()?)
+}
+
 pub fn scan(text: &str) -> Scan {
     let mut found = Scan::default();
     for (index, line) in text.lines().enumerate() {
+        if found.class_statement.is_none()
+            && let Some(name) = class_statement(line)
+        {
+            found.class_statement = Some((name, index + 1));
+        }
         for (marker, fault) in FAULTS {
             if line.contains(marker) {
                 found.faults.push((fault, index + 1));

@@ -109,6 +109,10 @@ impl Compiler {
             let started = Instant::now();
             log::append(faults.log.as_deref(), &name);
             log::append(faults.xref_log.as_deref(), &format!("{name} {xref}"));
+            log::append(
+                faults.propath_log.as_deref(),
+                &format!("{name} {}", propath.join(" ")),
+            );
             if let Some(time) = faults.compile_time {
                 std::thread::sleep(time);
             }

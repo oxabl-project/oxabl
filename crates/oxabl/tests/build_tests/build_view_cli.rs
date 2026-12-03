@@ -186,6 +186,31 @@ fn check_syntax_names_the_include_file_for_a_message_in_it() {
 }
 
 #[test]
+fn check_syntax_refuses_a_class_whose_written_name_is_not_its_compile_name_with_error_12629() {
+    let workspace = workspace();
+    workspace.write("src/api/Handler.cls", "CLASS Handler:\nEND CLASS.\n");
+
+    let run = workspace.build_with(&["--check-syntax", "--json", "src/api/Handler.cls"]);
+
+    assert_eq!(run.code, 1, "{}{}", run.stdout, run.stderr);
+    let view = json(&run);
+    assert_eq!(view["ok"], false, "{view}");
+    assert_eq!(view["messages"][0]["number"], 12629, "{view}");
+    assert_eq!(view["messages"][0]["file"], "src/api/Handler.cls", "{view}");
+}
+
+#[test]
+fn check_syntax_accepts_a_class_whose_written_name_is_its_compile_name() {
+    let workspace = workspace();
+    workspace.write("src/pkg/Foo.cls", "CLASS pkg.Foo:\nEND CLASS.\n");
+
+    let run = workspace.build_with(&["--check-syntax", "--json", "src/pkg/Foo.cls"]);
+
+    run.succeeded();
+    assert_eq!(json(&run)["ok"], true);
+}
+
+#[test]
 fn check_syntax_prints_a_message_as_the_build_report_does() {
     let workspace = workspace();
     workspace.write("src/a.p", "/* FAKE-WARN */\nMESSAGE \"w\".\n");
