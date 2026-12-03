@@ -96,6 +96,8 @@ text it read and the configuration it ran under.
 | Stale | Use it with the cursor mapped (below). Set `isIncomplete: true`. Start a refresh. |
 | Missing (a request that comes before the base of the open is ready, or a document in a root context) | Make a fresh base now, on the request's worker thread. This request can take longer than the budget. |
 
+A base is stale also when a watched file event names an include that its analysis read (by file name, so a new file that hides an include on the include path counts), when its expansion has an include that did not resolve and any watched file changes, or when any watched file changes while its analysis runs (`Bases::forget_listings`). The text of the document is the same, so the cursor needs no map. Without this, a request in a document whose text did not change reads the old include until the next edit of the document. A client that registers no file watchers sends no event, and the base keeps the old include until the next edit.
+
 ### The first base
 
 A document that opens gets its base in the background, so its first request
@@ -291,7 +293,7 @@ its use.
 
 | Data | Kept | Ends |
 | --- | --- | --- |
-| The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed |
+| The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed. A watched change of an include it read makes it stale (see "Fresh, stale and cold") |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
 | The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it makes it stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
