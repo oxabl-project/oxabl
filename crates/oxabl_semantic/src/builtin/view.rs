@@ -1,0 +1,677 @@
+//! The reader of the built-in catalog blob. A `Catalog` borrows the bytes that `decode`
+//! validated and answers from the columns in place. No read allocates, and the code has no
+//! `unsafe`. A read of an index that a caller made up panics: ids come from the same catalog.
+
+use std::cmp::Ordering;
+use std::ops::Range;
+
+use oxabl_ast::AccessModifier;
+
+use super::format::{
+    COLUMN_COUNT, Column, GROUP_COUNT, Group, NONE_ID, PRIMITIVES, RefKind, member_flags,
+    param_mode, type_flags, unpack_ref,
+};
+use super::hash::{first_slot, name_hash, next_slot};
+use super::ids::{
+    BuiltinGenericId, BuiltinMemberId, BuiltinNameId, BuiltinTypeId, BuiltinTypeRef, StrRef,
+};
+use super::kinds::{
+    BlobSource, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, PageForm, ParamMode,
+    Tail,
+};
+use crate::ClassKind;
+
+/// A validated catalog. Make one with [`Catalog::decode`].
+#[derive(Debug, Clone)]
+pub struct Catalog<'a> {
+    pub(super) cols: [&'a [u8]; COLUMN_COUNT],
+    pub(super) counts: [u32; GROUP_COUNT],
+    pub(super) names: &'a str,
+    pub(super) strs: &'a str,
+    pub(super) version: (u16, u16),
+    pub(super) source: BlobSource,
+}
+
+impl<'a> Catalog<'a> {
+    /// Every check of the validation (`docs/design/builtin-data-layout.md`). `None` for a blob
+    /// that fails one of them: the bytes of a cache file are untrusted.
+    pub fn decode(bytes: &'a [u8]) -> Option<Catalog<'a>> {
+        super::validate::decode(bytes)
+    }
+
+    /// The version of OpenEdge that the catalog describes: major and minor.
+    pub fn version(&self) -> (u16, u16) {
+        self.version
+    }
+
+    pub fn source(&self) -> BlobSource {
+        self.source
+    }
+
+    pub fn type_count(&self) -> u32 {
+        self.count(Group::Types)
+    }
+
+    pub fn member_count(&self) -> u32 {
+        self.count(Group::Members)
+    }
+
+    pub fn name_count(&self) -> u32 {
+        self.count(Group::Names)
+    }
+
+    /// Every type, in the order of the folded qualified names.
+    pub fn types(&self) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<> {
+        (0..self.type_count()).map(BuiltinTypeId::from_index)
+    }
+
+    /// Every member row, in the order of the rows: the rows of the first type, then the second.
+    pub fn members(&self) -> impl ExactSizeIterator<Item = BuiltinMemberId> + use<> {
+        (0..self.member_count()).map(BuiltinMemberId::from_index)
+    }
+
+    /// The type that `prefix` and `name` spell together (`prefix.name`, or `name` alone when
+    /// `prefix` is empty), in any case. Generic arguments after a `<` in `name` are ignored. No
+    /// string is joined and nothing is allocated.
+    pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
+        let name = name.split_once('<').map_or(name, |(head, _)| head);
+        let found = binary_search(self.type_count(), |index| {
+            let stored = self.str_at(self.at16(Column::TypeName, index));
+            cmp_joined(prefix, name, stored)
+        })?;
+        Some(BuiltinTypeId::from_index(found))
+    }
+
+    pub fn ty(&self, id: BuiltinTypeId) -> TypeView<'_> {
+        assert!(id.index() < self.type_count());
+        TypeView {
+            cat: self,
+            index: id.index(),
+        }
+    }
+
+    pub fn member(&self, id: BuiltinMemberId) -> MemberView<'_> {
+        assert!(id.index() < self.member_count());
+        MemberView {
+            cat: self,
+            index: id.index(),
+        }
+    }
+
+    /// The name id of a member name, in any case. One hash, no allocation.
+    pub fn member_name(&self, text: &str) -> Option<BuiltinNameId> {
+        let slots = u32::try_from(self.col(Column::MnameHash).len() / 2).ok()?;
+        let mut slot = first_slot(name_hash(text), slots);
+        for _ in 0..slots {
+            let entry = self.at16(Column::MnameHash, slot);
+            if entry == 0 {
+                return None;
+            }
+            let id = BuiltinNameId::from_index(entry - 1);
+            if self.name_text(id).eq_ignore_ascii_case(text) {
+                return Some(id);
+            }
+            slot = next_slot(slot, slots);
+        }
+        None
+    }
+
+    /// The text of a member name, as the documentation spells it.
+    pub fn name_text(&self, id: BuiltinNameId) -> &'a str {
+        let range = self.range32(Column::MnameStart, id.index());
+        &self.names[range.start as usize..range.end as usize]
+    }
+
+    pub fn str(&self, id: StrRef) -> &'a str {
+        self.str_at(id.index())
+    }
+
+    /// The candidates of `name` on `ty`, nearest first. The tails are not in it.
+    pub fn members_named(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> MemberRange<'_> {
+        let span = self.range32(Column::TypeSurfaceStart, ty.index());
+        let key = name.index();
+        let lo = lower_bound(span.start, span.end, |i| {
+            self.at16(Column::SurfaceName, i) < key
+        });
+        let hi = lower_bound(lo, span.end, |i| self.at16(Column::SurfaceName, i) <= key);
+        MemberRange::surface(self.u16s(Column::SurfaceMember), lo, hi)
+    }
+
+    /// The members of a shared tail that are called `name`.
+    pub fn tail_named(&self, tail: Tail, name: BuiltinNameId) -> MemberRange<'_> {
+        let start = self.at16(Column::Tails, tail.slot());
+        let end = self.at16(Column::Tails, tail.slot() + 1);
+        let key = name.index();
+        let lo = lower_bound(start, end, |i| self.at16(Column::MemberName, i) < key);
+        let hi = lower_bound(lo, end, |i| self.at16(Column::MemberName, i) <= key);
+        MemberRange::rows(lo, hi)
+    }
+
+    /// The whole flattened surface of a type, in name order.
+    pub fn surface(&self, ty: BuiltinTypeId) -> MemberRange<'_> {
+        let span = self.range32(Column::TypeSurfaceStart, ty.index());
+        MemberRange::surface(self.u16s(Column::SurfaceMember), span.start, span.end)
+    }
+
+    /// The constructors of a type.
+    pub fn constructors(&self, ty: BuiltinTypeId) -> MemberRange<'_> {
+        let start = self.at16(Column::TypeMemberStart, ty.index());
+        let count = u32::from(self.u8s(Column::TypeCtorCount)[ty.index() as usize]);
+        MemberRange::rows(start, start + count)
+    }
+
+    /// The type that a type reference names.
+    pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType {
+        self.decode_ref(self.at32(Column::TypeRef, id.index()))
+    }
+
+    /// The generic type of an instance.
+    pub fn generic_base(&self, id: BuiltinGenericId) -> BuiltinTypeId {
+        BuiltinTypeId::from_index(self.at16(Column::GenericBase, id.index()))
+    }
+
+    /// The arguments of a generic instance.
+    pub fn generic_args(&self, id: BuiltinGenericId) -> impl ExactSizeIterator<Item = BuiltinType> {
+        let span = self.range16(Column::GenericStart, id.index());
+        span.map(|i| self.type_ref(BuiltinTypeRef::from_index(self.at16(Column::GenericArg, i))))
+    }
+
+    pub(super) fn count(&self, group: Group) -> u32 {
+        self.counts[group.index()]
+    }
+
+    pub(super) fn col(&self, column: Column) -> &'a [u8] {
+        self.cols[column.index()]
+    }
+
+    pub(super) fn u8s(&self, column: Column) -> &'a [u8] {
+        self.col(column)
+    }
+
+    pub(super) fn u16s(&self, column: Column) -> &'a [[u8; 2]] {
+        self.col(column).as_chunks::<2>().0
+    }
+
+    pub(super) fn u32s(&self, column: Column) -> &'a [[u8; 4]] {
+        self.col(column).as_chunks::<4>().0
+    }
+
+    pub(super) fn at16(&self, column: Column, index: u32) -> u32 {
+        u32::from(u16::from_le_bytes(self.u16s(column)[index as usize]))
+    }
+
+    pub(super) fn at32(&self, column: Column, index: u32) -> u32 {
+        u32::from_le_bytes(self.u32s(column)[index as usize])
+    }
+
+    pub(super) fn at8(&self, column: Column, index: u32) -> u32 {
+        u32::from(self.u8s(column)[index as usize])
+    }
+
+    pub(super) fn at_i64(&self, column: Column, index: u32) -> i64 {
+        let chunks = self.col(column).as_chunks::<8>().0;
+        i64::from_le_bytes(chunks[index as usize])
+    }
+
+    /// The rows `start[index]..start[index + 1]` of a `u16` start column.
+    pub(super) fn range16(&self, column: Column, index: u32) -> Range<u32> {
+        self.at16(column, index)..self.at16(column, index + 1)
+    }
+
+    pub(super) fn range32(&self, column: Column, index: u32) -> Range<u32> {
+        self.at32(column, index)..self.at32(column, index + 1)
+    }
+
+    pub(super) fn str_at(&self, index: u32) -> &'a str {
+        let range = self.range32(Column::StrStart, index);
+        &self.strs[range.start as usize..range.end as usize]
+    }
+
+    fn decode_ref(&self, raw: u32) -> BuiltinType {
+        let Some((kind, extent, payload)) = unpack_ref(raw) else {
+            return BuiltinType::Unknown;
+        };
+        match kind {
+            RefKind::Void => BuiltinType::Void,
+            RefKind::Primitive => PRIMITIVES
+                .get(payload as usize)
+                .map_or(BuiltinType::Unknown, |primitive| {
+                    BuiltinType::Primitive(*primitive, extent)
+                }),
+            RefKind::Class => BuiltinType::Class(BuiltinTypeId::from_index(payload), extent),
+            RefKind::TypeParam => u8::try_from(payload).map_or(BuiltinType::Unknown, |index| {
+                BuiltinType::TypeParam(index, extent)
+            }),
+            RefKind::GenericInstance => {
+                BuiltinType::GenericInstance(BuiltinGenericId::from_index(payload), extent)
+            }
+            RefKind::External => BuiltinType::External(StrRef::from_index(payload), extent),
+            RefKind::Shape => {
+                BuiltinShape::from_bits(payload).map_or(BuiltinType::Unknown, BuiltinType::Shape)
+            }
+            RefKind::Any => BuiltinType::Any,
+            RefKind::SelfType => BuiltinType::SelfType,
+            RefKind::Unknown => BuiltinType::Unknown,
+        }
+    }
+
+    fn param(&self, row: u32) -> BuiltinParam {
+        let bits = self.at8(Column::ParamMode, row);
+        let mode = match bits & param_mode::DIRECTION_MASK {
+            1 => ParamMode::Output,
+            2 => ParamMode::InputOutput,
+            _ => ParamMode::Input,
+        };
+        BuiltinParam {
+            mode,
+            append: bits & param_mode::APPEND != 0,
+            bind: bits & param_mode::BIND != 0,
+            by_reference: bits & param_mode::BY_REFERENCE != 0,
+            name: StrRef::from_index(self.at16(Column::ParamName, row)),
+            ty: self.type_ref(BuiltinTypeRef::from_index(
+                self.at16(Column::ParamType, row),
+            )),
+        }
+    }
+}
+
+/// The first index in `lo..hi` where `before` is false, for a `before` that is true on a prefix.
+pub(super) fn lower_bound(mut lo: u32, mut hi: u32, mut before: impl FnMut(u32) -> bool) -> u32 {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if before(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+fn binary_search(count: u32, mut order: impl FnMut(u32) -> Ordering) -> Option<u32> {
+    let mut lo = 0;
+    let mut hi = count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match order(mid) {
+            Ordering::Less => lo = mid + 1,
+            Ordering::Greater => hi = mid,
+            Ordering::Equal => return Some(mid),
+        }
+    }
+    None
+}
+
+/// The order of `stored` against the key `prefix.name`, with no joined string.
+fn cmp_joined(prefix: &str, name: &str, stored: &str) -> Ordering {
+    let dot: &[u8] = if prefix.is_empty() { b"" } else { b"." };
+    let joined = prefix
+        .bytes()
+        .chain(dot.iter().copied())
+        .chain(name.bytes())
+        .map(|byte| byte.to_ascii_lowercase());
+    stored
+        .bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(joined)
+}
+
+/// A `Copy` range of surface entries or of member rows. Iterate it for the member ids.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberRange<'c> {
+    /// The member of each surface entry, or `None` when the range is of member rows.
+    entries: Option<&'c [[u8; 2]]>,
+    start: u32,
+    end: u32,
+}
+
+impl<'c> MemberRange<'c> {
+    fn surface(entries: &'c [[u8; 2]], start: u32, end: u32) -> Self {
+        assert!(start <= end);
+        Self {
+            entries: Some(entries),
+            start,
+            end,
+        }
+    }
+
+    fn rows(start: u32, end: u32) -> Self {
+        assert!(start <= end);
+        Self {
+            entries: None,
+            start,
+            end,
+        }
+    }
+
+    pub fn len(&self) -> u32 {
+        self.end - self.start
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    /// The member at `position` in the range.
+    pub fn get(&self, position: u32) -> Option<BuiltinMemberId> {
+        if position >= self.len() {
+            return None;
+        }
+        let at = self.start + position;
+        Some(match self.entries {
+            Some(entries) => {
+                BuiltinMemberId::from_index(u32::from(u16::from_le_bytes(entries[at as usize])))
+            }
+            None => BuiltinMemberId::from_index(at),
+        })
+    }
+}
+
+impl<'c> IntoIterator for MemberRange<'c> {
+    type Item = BuiltinMemberId;
+    type IntoIter = MemberIds<'c>;
+
+    fn into_iter(self) -> MemberIds<'c> {
+        MemberIds {
+            range: self,
+            next: 0,
+        }
+    }
+}
+
+/// The member ids of a [`MemberRange`].
+#[derive(Debug, Clone)]
+pub struct MemberIds<'c> {
+    range: MemberRange<'c>,
+    next: u32,
+}
+
+impl Iterator for MemberIds<'_> {
+    type Item = BuiltinMemberId;
+
+    fn next(&mut self) -> Option<BuiltinMemberId> {
+        let id = self.range.get(self.next)?;
+        self.next += 1;
+        Some(id)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = (self.range.len() - self.next) as usize;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for MemberIds<'_> {}
+
+/// One type of the catalog.
+#[derive(Debug, Clone, Copy)]
+pub struct TypeView<'c> {
+    cat: &'c Catalog<'c>,
+    index: u32,
+}
+
+impl<'c> TypeView<'c> {
+    pub fn id(&self) -> BuiltinTypeId {
+        BuiltinTypeId::from_index(self.index)
+    }
+
+    /// The qualified name, as documented.
+    pub fn name(&self) -> &'c str {
+        self.cat.str_at(self.cat.at16(Column::TypeName, self.index))
+    }
+
+    pub fn kind(&self) -> ClassKind {
+        match self.flags() & type_flags::KIND_MASK {
+            0 => ClassKind::Class,
+            1 => ClassKind::Interface,
+            _ => ClassKind::Enum,
+        }
+    }
+
+    pub fn is_abstract(&self) -> bool {
+        self.flag(type_flags::ABSTRACT)
+    }
+
+    pub fn is_final(&self) -> bool {
+        self.flag(type_flags::FINAL)
+    }
+
+    pub fn is_flags_enum(&self) -> bool {
+        self.flag(type_flags::FLAGS_ENUM)
+    }
+
+    pub fn is_generic(&self) -> bool {
+        self.flag(type_flags::GENERIC)
+    }
+
+    pub fn is_documented(&self) -> bool {
+        self.flag(type_flags::DOCUMENTED)
+    }
+
+    pub fn is_reflected(&self) -> bool {
+        self.flag(type_flags::REFLECTED)
+    }
+
+    /// A class, not abstract, with a public constructor.
+    pub fn can_new(&self) -> bool {
+        self.flag(type_flags::CAN_NEW)
+    }
+
+    /// True when the catalog holds every member that the type has at run time. A type that is
+    /// not complete gives no finding for a member that is missing.
+    pub fn is_complete(&self) -> bool {
+        self.flag(type_flags::COMPLETE)
+    }
+
+    pub fn page_form(&self) -> PageForm {
+        let bits = (self.flags() >> type_flags::PAGE_SHIFT) & type_flags::PAGE_MASK;
+        PageForm::from_bits(bits).unwrap_or(PageForm::Plain)
+    }
+
+    /// The page is in the ABL Reference, else in the API reference.
+    pub fn in_abl_reference(&self) -> bool {
+        self.flag(type_flags::ABL_REFERENCE)
+    }
+
+    /// The parent class, or none for `Progress.Lang.Object` and an interface.
+    pub fn parent(&self) -> Option<BuiltinTypeId> {
+        let parent = self.cat.at16(Column::TypeParent, self.index);
+        (parent != NONE_ID).then(|| BuiltinTypeId::from_index(parent))
+    }
+
+    /// The interfaces that the type implements, or extends when it is an interface.
+    pub fn interfaces(&self) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<'c> {
+        self.type_list(Column::TypeIfaceStart, Column::Iface)
+    }
+
+    /// The direct subtypes, for the type hierarchy.
+    pub fn subtypes(&self) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<'c> {
+        self.type_list(Column::TypeSubtypeStart, Column::Subtype)
+    }
+
+    /// Every supertype, transitive, in the order of the ids.
+    pub fn ancestors(&self) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<'c> {
+        self.type_list(Column::TypeAncestorStart, Column::Ancestor)
+    }
+
+    /// True for the type itself and for every supertype of it: a binary search of the list.
+    pub fn is_subtype_of(&self, other: BuiltinTypeId) -> bool {
+        if other == self.id() {
+            return true;
+        }
+        let span = self.cat.range16(Column::TypeAncestorStart, self.index);
+        let key = other.index();
+        let at = lower_bound(span.start, span.end, |i| {
+            self.cat.at16(Column::Ancestor, i) < key
+        });
+        at < span.end && self.cat.at16(Column::Ancestor, at) == key
+    }
+
+    /// The names of the type parameters of a generic type (`K`, `V`).
+    pub fn type_params(&self) -> impl ExactSizeIterator<Item = &'c str> + use<'c> {
+        let cat = self.cat;
+        cat.range16(Column::TypeTparamStart, self.index)
+            .map(move |i| cat.str_at(cat.at16(Column::Tparam, i)))
+    }
+
+    /// Every row that the type declares: its constructors, its enum values, its other members
+    /// and its implicit members, in this order. Each part is in the order of the name ids.
+    pub fn own_members(&self) -> MemberRange<'c> {
+        MemberRange::rows(
+            self.cat.at16(Column::TypeMemberStart, self.index),
+            self.cat.at16(Column::TypeMemberStart, self.index + 1),
+        )
+    }
+
+    /// The enum values of an enum with their numbers, in the order of the rows.
+    pub fn enum_values(&self) -> impl ExactSizeIterator<Item = (BuiltinMemberId, i64)> + use<'c> {
+        let cat = self.cat;
+        let first = cat.at16(Column::TypeMemberStart, self.index)
+            + cat.at8(Column::TypeCtorCount, self.index);
+        let values = cat.range16(Column::TypeEnumStart, self.index);
+        values.clone().map(move |i| {
+            (
+                BuiltinMemberId::from_index(first + (i - values.start)),
+                cat.at_i64(Column::EnumValue, i),
+            )
+        })
+    }
+
+    /// The name of the page of the type in the documentation, written into `out`.
+    pub fn write_page(&self, out: &mut String) {
+        out.push_str(self.name());
+        if self.is_generic() {
+            out.push_str("lt");
+            for param in self.type_params() {
+                out.push_str(param);
+            }
+            out.push_str("gt");
+        }
+        out.push_str(self.page_form().suffix());
+        out.push_str(".html");
+    }
+
+    fn flags(&self) -> u32 {
+        self.cat.at16(Column::TypeFlags, self.index)
+    }
+
+    fn flag(&self, bit: u32) -> bool {
+        self.flags() & bit != 0
+    }
+
+    fn type_list(
+        &self,
+        starts: Column,
+        entries: Column,
+    ) -> impl ExactSizeIterator<Item = BuiltinTypeId> + use<'c> {
+        let cat = self.cat;
+        cat.range16(starts, self.index)
+            .map(move |i| BuiltinTypeId::from_index(cat.at16(entries, i)))
+    }
+}
+
+/// One member row.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberView<'c> {
+    pub(super) cat: &'c Catalog<'c>,
+    pub(super) index: u32,
+}
+
+impl<'c> MemberView<'c> {
+    pub fn id(&self) -> BuiltinMemberId {
+        BuiltinMemberId::from_index(self.index)
+    }
+
+    pub fn name(&self) -> &'c str {
+        self.cat.name_text(self.name_id())
+    }
+
+    pub fn name_id(&self) -> BuiltinNameId {
+        BuiltinNameId::from_index(self.cat.at16(Column::MemberName, self.index))
+    }
+
+    /// The type that declares the member.
+    pub fn owner(&self) -> BuiltinTypeId {
+        BuiltinTypeId::from_index(self.cat.at16(Column::MemberOwner, self.index))
+    }
+
+    pub fn kind(&self) -> BuiltinMemberKind {
+        BuiltinMemberKind::from_bits(self.flags() & member_flags::KIND_MASK)
+            .unwrap_or(BuiltinMemberKind::Method)
+    }
+
+    /// `Public` or `Protected`: the catalog holds no other member.
+    pub fn access(&self) -> AccessModifier {
+        if self.flag(member_flags::PROTECTED) {
+            AccessModifier::Protected
+        } else {
+            AccessModifier::Public
+        }
+    }
+
+    pub fn is_static(&self) -> bool {
+        self.flag(member_flags::STATIC)
+    }
+
+    pub fn is_abstract(&self) -> bool {
+        self.flag(member_flags::ABSTRACT)
+    }
+
+    pub fn is_final(&self) -> bool {
+        self.flag(member_flags::FINAL)
+    }
+
+    pub fn is_override(&self) -> bool {
+        self.flag(member_flags::OVERRIDE)
+    }
+
+    /// The documentation lists the member and the runtime does not have it, or the type did not
+    /// load: no check reads the row.
+    pub fn is_docs_only(&self) -> bool {
+        self.flag(member_flags::DOCS_ONLY)
+    }
+
+    /// One of the implicit methods of an enum or a flags enum: a row of a shared tail.
+    pub fn is_implicit(&self) -> bool {
+        self.flag(member_flags::IMPLICIT)
+    }
+
+    /// The type of a method, property or variable. `Void` for a constructor and an event.
+    pub fn ty(&self) -> BuiltinType {
+        let id = BuiltinTypeRef::from_index(self.cat.at16(Column::MemberType, self.index));
+        self.cat.type_ref(id)
+    }
+
+    pub fn params(&self) -> impl ExactSizeIterator<Item = BuiltinParam> + use<'c> {
+        let cat = self.cat;
+        let list = cat.at16(Column::MemberParams, self.index);
+        cat.range16(Column::ParamListStart, list)
+            .map(move |row| cat.param(row))
+    }
+
+    /// The access of the getter of a property, or none.
+    pub fn getter(&self) -> Option<AccessModifier> {
+        self.accessor(member_flags::GETTER_SHIFT)
+    }
+
+    /// The access of the setter of a property, or none.
+    pub fn setter(&self) -> Option<AccessModifier> {
+        self.accessor(member_flags::SETTER_SHIFT)
+    }
+
+    pub(super) fn flags(&self) -> u32 {
+        self.cat.at16(Column::MemberFlags, self.index)
+    }
+
+    fn flag(&self, bit: u32) -> bool {
+        self.flags() & bit != 0
+    }
+
+    fn accessor(&self, shift: u32) -> Option<AccessModifier> {
+        match (self.flags() >> shift) & member_flags::ACCESS_MASK {
+            1 => Some(AccessModifier::Public),
+            2 => Some(AccessModifier::Protected),
+            _ => None,
+        }
+    }
+}
