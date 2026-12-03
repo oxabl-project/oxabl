@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.8.0](https://github.com/oxabl-project/oxabl/compare/oxabl_schema-v0.7.0...oxabl_schema-v0.8.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834))
+
+### Features
+
+* **lint:** quick fixes for diagnostics and oxabl check --fix ([#697](https://github.com/oxabl-project/oxabl/issues/697)) ([97129b4](https://github.com/oxabl-project/oxabl/commit/97129b4468feef2f6f50af19014aedd6f322a38a))
+
+
+### Bug Fixes
+
+* read tilde-quoted strings, subscripted field lists and XCODE files as the compiler does; narrow rename gaps; report unknown class types ([#834](https://github.com/oxabl-project/oxabl/issues/834)) ([d885c62](https://github.com/oxabl-project/oxabl/commit/d885c62ecbd85029656dc92afaeab54f5dce9e3d))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 8.0.0 to 9.0.0
+    * oxabl_common bumped from 2.0.0 to 3.0.0
+    * oxabl_lexer bumped from 4.0.0 to 5.0.0
+    * oxabl_workspace bumped from 4.0.0 to 5.0.0
+
 ## [0.7.0](https://github.com/oxabl-project/oxabl/compare/oxabl_schema-v0.6.2...oxabl_schema-v0.7.0) (2026-11-27)
 
 

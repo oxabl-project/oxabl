@@ -1,0 +1,15 @@
+CLASS ReadShadow:
+    DEFINE PUBLIC VARIABLE Gets AS INTEGER NO-UNDO.
+    DEFINE PRIVATE VARIABLE aStore AS INTEGER NO-UNDO EXTENT 3.
+    DEFINE PUBLIC PROPERTY aProp AS INTEGER NO-UNDO EXTENT 3
+        GET(INPUT pIndex AS INTEGER):
+            Gets = Gets + 1.
+            RETURN aStore[pIndex].
+        END GET.
+
+    METHOD PUBLIC VOID Shadow():
+        DEFINE VARIABLE aProp AS INTEGER NO-UNDO EXTENT 3.
+        aProp[1] = 21.
+        MESSAGE "shadow" aProp[1].
+    END METHOD.
+END CLASS.

@@ -305,6 +305,13 @@ impl StmtPool {
         self.list(list).iter().map(|&id| self.get(id))
     }
 
+    /// Every stored statement, nested ones too, in the order they were pushed
+    /// (not source order).
+    #[inline]
+    pub fn nodes(&self) -> &[Statement] {
+        &self.nodes
+    }
+
     /// Number of stored statements.
     #[inline]
     pub fn len(&self) -> usize {

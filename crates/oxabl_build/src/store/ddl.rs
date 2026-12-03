@@ -1,7 +1,7 @@
 /// The format of the store. Any change to the tables, to a blob encoding or to
 /// the meaning of a column increments it; a store of another format is
 /// replaced, never migrated.
-pub const STORE_FORMAT: i32 = 4;
+pub const STORE_FORMAT: i32 = 5;
 
 /// `OXBL`: marks a file as an oxabl store.
 pub const APPLICATION_ID: i32 = 0x4F58_424C;
@@ -46,6 +46,7 @@ CREATE TABLE analyses (
     analysed_gen INTEGER NOT NULL,
     content_hash BLOB NOT NULL,
     completeness BLOB NOT NULL,
+    unmodelled   BLOB NOT NULL,
     edges        BLOB NOT NULL,
     unresolved   BLOB NOT NULL,
     observations BLOB NOT NULL

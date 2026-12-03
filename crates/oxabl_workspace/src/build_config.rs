@@ -33,7 +33,8 @@ pub struct BuildConfig {
 
     /// Glob patterns, relative to the root, of files that are not compile
     /// units. `**` crosses directories; a pattern that matches a directory
-    /// excludes every file under it.
+    /// excludes every file under it. `[workspace.sources].exclude` applies to
+    /// the build as well.
     pub exclude: Vec<String>,
 
     /// Procedure libraries outside the root and outside `$DLC`: a logical name
@@ -42,6 +43,12 @@ pub struct BuildConfig {
 
     /// Class name prefix to the library entries that supply it.
     pub external_packages: BTreeMap<String, Vec<String>>,
+
+    /// The files each encrypted file reads, by the root-relative path of the
+    /// encrypted file. An empty list says it reads none. The build trusts
+    /// this list, so it keys the unit by those files only, in place of every
+    /// file on the PROPATH.
+    pub encrypted_reads: BTreeMap<String, Vec<String>>,
 
     /// Directories for the optional compiler outputs.
     pub outputs: BuildOutputs,
@@ -72,6 +79,7 @@ impl Default for BuildConfig {
                 ("OpenEdge.".to_string(), vec!["$DLC".to_string()]),
                 ("Progress.".to_string(), vec!["$DLC".to_string()]),
             ]),
+            encrypted_reads: BTreeMap::new(),
             outputs: BuildOutputs::default(),
             compile: BuildCompile::default(),
             workers: BuildWorkers::default(),
@@ -157,6 +165,13 @@ pub struct BuildWorkers {
 
     /// Extra environment variables for the command. Never a secret.
     pub env: BTreeMap<String, String>,
+
+    /// An ABL program that each worker runs once, after it starts and before
+    /// its first compile, to set up the session: a `CREATE ALIAS`, for
+    /// example. Relative to the worker root, ASCII. A failing program, or one
+    /// that prints an error message, fails the worker. A program that is not a
+    /// source file below the root gives no compile key. Default: none.
+    pub startup: Option<String>,
 }
 
 impl Default for BuildWorkers {
@@ -169,6 +184,7 @@ impl Default for BuildWorkers {
             unit_timeout: TimeSpan(Duration::from_secs(10 * 60)),
             cancel_grace: TimeSpan(Duration::from_secs(30)),
             env: BTreeMap::new(),
+            startup: None,
         }
     }
 }

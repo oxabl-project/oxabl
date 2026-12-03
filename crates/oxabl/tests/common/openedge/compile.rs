@@ -36,6 +36,8 @@ pub struct Compile {
     pub host: PathBuf,
     pub worker: String,
     options: Options,
+    /// `[build.workers].startup`; unset leaves the key out.
+    startup: Option<String>,
     target_command: Vec<String>,
     proversion: String,
     databases: Vec<String>,
@@ -64,7 +66,7 @@ impl Compile {
         fs::write(
             self.path("oxabl.toml"),
             format!(
-                "[workspace]\nname = \"openedge\"\n\n[workspace.preprocessor]\nproversion = {:?}\ndatabases = [{}]\n\n[workspace.sources]\n{}\n\n[build]\noutput = \"build/r\"\n\n{outputs}{}\n\n[build.workers]\ncommand = [{}]\nroot = {:?}\ncount = {}\nstart_timeout = \"10m\"\nunit_timeout = \"30m\"\n",
+                "[workspace]\nname = \"openedge\"\n\n[workspace.preprocessor]\nproversion = {:?}\ndatabases = [{}]\n\n[workspace.sources]\n{}\n\n[build]\noutput = \"build/r\"\n\n{outputs}{}\n\n[build.workers]\ncommand = [{}]\nroot = {:?}\ncount = {}\nstart_timeout = \"10m\"\nunit_timeout = \"30m\"\n{}",
                 self.proversion,
                 quote(&self.databases),
                 self.options.sources,
@@ -72,9 +74,19 @@ impl Compile {
                 quote(&self.target_command),
                 self.worker,
                 self.options.workers,
+                match &self.startup {
+                    Some(path) => format!("startup = {path:?}\n"),
+                    None => String::new(),
+                },
             ),
         )
         .unwrap();
+    }
+
+    /// Sets `[build.workers].startup` from now on; `None` removes it.
+    pub fn set_startup(&mut self, startup: Option<&str>) {
+        self.startup = startup.map(String::from);
+        self.write_config();
     }
 
     /// Starts the workers with the command of `target` from now on.
@@ -194,6 +206,9 @@ impl Compile {
             .env_remove("CI")
             .env_remove("OXABL_BUILD_CACHE_DIR")
             .env("OXABL_CACHE_MODE", "ci")
+            // Below `.oxabl`, which no key holds; a run never reads the cache
+            // of the user.
+            .env("OXABL_DLC_CACHE_DIR", self.host.join(".oxabl/dlc-cache"))
             .arg("build")
             .args(args);
         command
@@ -249,6 +264,7 @@ pub fn compile_workspace_with(target: &Target, options: Options) -> Compile {
         worker: format!("{}/{name}", target.worker_root.trim_end_matches('/')),
         host: host.clone(),
         options,
+        startup: None,
         target_command: target.command.clone(),
         proversion: target.proversion.clone(),
         databases: target.databases.clone(),

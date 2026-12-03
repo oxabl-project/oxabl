@@ -1,0 +1,10 @@
+CLASS SetDerived INHERITS SetBase:
+    DEFINE PUBLIC VARIABLE Sets AS INTEGER NO-UNDO.
+    DEFINE PRIVATE VARIABLE iVal AS INTEGER NO-UNDO.
+    DEFINE PUBLIC PROPERTY Tag AS INTEGER NO-UNDO
+        GET.
+        SET(INPUT pValue AS INTEGER):
+            Sets = Sets + 1.
+            iVal = pValue.
+        END SET.
+END CLASS.

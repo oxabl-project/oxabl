@@ -58,6 +58,9 @@ struct Gate {
     turn: Option<(Arc<HighlightTurn>, u64)>,
     /// The hover ticket, when the request is a hover.
     ticket: Option<HoverTicket>,
+    /// The text of a read-only document, which stands for the file at the root
+    /// in this analysis alone.
+    text: Option<Arc<str>>,
 }
 
 impl Server<'_> {
@@ -175,6 +178,23 @@ impl Server<'_> {
             Err(error) => return self.respond(invalid(req.id, &error.to_string())),
         };
         let uri = params.text_document.uri;
+        if let Some(path) = self.read_only.path(&uri) {
+            let Some(document) = self.read_only.document(&uri) else {
+                return self.respond(invalid(req.id, &format!("{} is not open", uri.as_str())));
+            };
+            let gate = Gate {
+                text: Some(Arc::from(document.text())),
+                ..Gate::default()
+            };
+            let root = path.to_path_buf();
+            return self.spawn_gated(
+                req.id,
+                root,
+                NavigationQuery::Links,
+                gate,
+                |answer, encoding| serde_json::to_value(links(answer, encoding)),
+            );
+        }
         let Some(path) = uri_to_path(&uri) else {
             return self.respond(invalid(req.id, &format!("{} is not a file", uri.as_str())));
         };
@@ -209,7 +229,7 @@ impl Server<'_> {
         let gate = Gate {
             buffer,
             turn,
-            ticket: None,
+            ..Gate::default()
         };
         self.spawn_gated(id, root, query, gate, render)
     }
@@ -228,8 +248,9 @@ impl Server<'_> {
             buffer,
             turn,
             ticket,
+            text,
         } = gate;
-        let Some((snapshot, schema, overlay, buffer)) = self.host.with(|sessions| {
+        let Some((snapshot, schema, mut overlay, buffer)) = self.host.with(|sessions| {
             let session = sessions.get(&self.session_root)?;
             Some((
                 session.database().clone(),
@@ -244,6 +265,9 @@ impl Server<'_> {
                 "oxabl-lsp: no session".to_string(),
             ));
         };
+        if let Some(text) = text {
+            overlay.insert(root.clone(), text);
+        }
         let encoding = self.encoding.clone();
         let sender = self.connection.sender.clone();
         let spawned = oxabl_common::stack::builder()

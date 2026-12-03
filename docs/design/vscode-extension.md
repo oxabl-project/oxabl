@@ -301,6 +301,20 @@ starts, and when there is no `oxabl` binary.
 - `src/config.ts` builds the setting (`semanticTokenSettings`) and
   `src/config.test.ts` checks it and the manifest.
 
+## Diff views
+
+The old side of a Git diff is a `git:` document. The language client takes
+`git` and `gitlens` documents in its selector (with the pattern of the folder of
+the client), and a `didOpen` middleware names the file of each one to the
+server before the document opens (`oxabl/readOnlyDocument`), but only when the
+server says in `initialize` that it takes the message (`experimental.readOnlyDocuments`).
+An older server never gets such a document. The server then
+gives it semantic tokens, document links, the outline and the folds, and
+nothing else: no diagnostics, no code action, no edit. A document outside every
+workspace folder is not sent, and the grammar colours it. The rules, the limit
+and the tests are in [read-only-documents.md](read-only-documents.md). The rule
+of `viewedFile` is in `src/readOnly.ts`, which has no `vscode` import.
+
 ## The schema view
 
 The **ABL Schema** view in the Explorer shows the `.df` files of
@@ -319,7 +333,8 @@ of workspace folders. The rules are in `src/folders.ts`, which has no `vscode`
 import. `src/clients.ts` holds the clients.
 
 - **Mode.** A window with zero or one folder is in single mode: one client,
-  the selector `{ scheme: "file", language: "abl" }`, no `workspaceFolder`
+  the selector `{ scheme: "file", language: "abl" }` (and the entries of the
+  read-only schemes, see [Diff views](#diff-views)), no `workspaceFolder`
   option, and a start at activation. A window with two or more folders is in
   multi-folder mode. A change of the folders that switches the mode stops all
   clients and starts again with the rules of the new mode.
@@ -442,7 +457,7 @@ because a contributed file has one keyword case. So the snippets need no
 - Do not put a keyword outside a marker, in any case. A Rust test takes out
   the markers and the placeholders of each body and fails when the oxabl lexer
   finds a keyword in what is left.
-- `crates/oxabl/tests/vscode_snippets.rs` fills the markers and the
+- `crates/oxabl/tests/cli_tests/vscode_snippets.rs` fills the markers and the
   placeholders of every body, in both cases, and parses the result with oxabl.
   A `method` body is parsed inside a class.
 - The `snippets` scenario of the end-to-end suite chooses `trycatch` from the
@@ -593,6 +608,10 @@ hand with the input `tag` set to the release tag (`oxabl_vscode-vX.Y.Z`): the
 job then builds that tag and uploads. A manual run without `tag` uploads
 nothing, and a new push does not create the release again.
 
+## Documentation view
+
+The view of the Progress documentation (tree, search, page at the cursor, cache, offline) has its own document: `docs/design/documentation-view.md`.
+
 ## Compile views
 
 Six commands compile the active ABL file through the language server and the
@@ -609,9 +628,209 @@ sit next to the `oxabl` diagnostics and neither replaces the other. The commands
 refuse in an untrusted workspace, as the build loop does: the worker command is
 code from the folder.
 
+## Run and the OpenEdge tools
+
+Six commands start an OpenEdge session in a terminal: **oxabl: Run Program** (`oxabl.run`,
+the active `.p` or `.w` file; a play button in the editor title bar), **oxabl: Run Startup
+Procedure** (`oxabl.runStartup`, the `[run].startup` of the project), and the tools **oxabl:
+Open Data Dictionary**, **Open Procedure Editor** and **Open ProEnv** (`oxabl.open.<tool>`).
+The settings are those of the workers, with a `[run]` table for what differs
+([config.md](build-tool/config.md#run)). `oxabl run` is for Unix systems and WSL, as `oxabl
+build` is. The graphical client (`gui` mode) and the AppBuilder are not available; they need
+work for Windows that does not exist yet.
+
+**The CLI resolves the command, the extension starts it.** The extension runs `oxabl run
+--root <root> --print-command --json [--config-overlay <file>] [--tool <tool> | -- <file>]`
+(`cli.ts`, `readLaunch`) and gets `{command, env, cwd, mode, program, tool, propath,
+program_at, parameter_files, warnings}`. The CLI holds every rule (the derived command, the
+runtime PROPATH, the name of the program, the tools), so another editor gets them too. The root is the nearest directory
+at or above the file that holds an `oxabl.toml` (`findProjectRoot`); for a command with no file
+it is the project of the active file, the only project of the window, or one the person picks.
+Only the `--config-overlay` of `oxabl.build.args` reaches `oxabl run`; the other arguments
+are flags of `oxabl build`. A dirty file is saved before it runs, because the session reads
+the file on disk.
+
+**Old r-code.** The runtime takes `x.r` before `x.p` in each PROPATH entry, and the PROPATH
+starts with the r-code directory, so a run can start the r-code of an earlier build. Before
+`oxabl run` is asked, the extension waits for the build loop of the root to have no build
+running or wanted (`BuildController.settled`: it first waits for the file events of a save,
+shows a progress notification that the person can cancel, and gives up after 60 s with a warning message: the run then starts with the r-code that is there). The CLI
+then looks for the `.r` that the PROPATH reaches first, and when it is older than the source
+it reports a warning. The extension shows each warning once for a run, with both files. A run
+with the build loop off (`oxabl.build.enable`) does not wait. Include files are not compared.
+
+**Approval.** The first run of a command asks, in a modal dialog that shows the command, the
+variables it adds and the directory (`approvalText`). The answer is kept in the workspace
+state for the root; **oxabl: Forget Approved Run Commands** (`oxabl.clearRunApprovals`)
+removes them all. The dialog writes out the characters that a person cannot see (the Unicode categories Cc, Cf, Zl
+and Zp, and the variation selectors: `$'\n'`, `$'\u202e'`; the shared table
+`clients/vscode/test/hidden-characters.json` keeps the extension and `oxabl run` in step), so a variable cannot hide the real command. The key (`approvalKey`) holds the
+command, the variables, the directory and a hash of the content of each `-pf` file (the CLI
+reports them in `parameter_files`). It hides the name of the program only at the places that
+`oxabl run` reports in `program_at`, so the same command runs a second program with no
+question, any other `{program}` of `[run].command` (the first word, a shell's text, `sh -e
+{program}`) is part of the key, and a
+change of the command, of a variable (an `LD_PRELOAD`, say), of the directory or of a `.pf`
+asks again. The key does not cover: the program that starts and the r-code the PROPATH finds
+for it, a `.pf` that another `.pf` names, the PROPATH, what a bare program word finds on the
+`PATH` when the command starts, and the environment of VS Code. The extension starts the
+command that it showed and does not resolve it again, so a change of `oxabl.toml` after the
+question changes nothing. A workspace that is not trusted runs nothing and says why (the
+command is code from the folder, as for a build); the play button is not shown there.
+
+**The terminal.** The terminal runs `/bin/sh -c <script> oxabl-run <command...>` (`runModel.ts`,
+`terminalOptions`), with the working directory and the variables of the launch. The command is
+the arguments of the script, so no shell reads a word of it. The script runs the command, prints
+`[oxabl] exited with code N. Press Enter to close the terminal.` and waits for Enter. Without
+that, VS Code closes a terminal whose process ended with code 0, and the output goes with it.
+The character client and the tools need the real terminal that this gives, so the extension
+starts no Pseudoterminal.
+
+**Errors.** One message each: a binary that has no `oxabl run`, a missing OpenEdge installation
+("OpenEdge was not found: _progres is not on the PATH, and DLC is not set" and how to fix
+it, exit code 3 of the CLI), no `oxabl.toml` above the file, an untrusted workspace. An include file
+does not run, and a class cannot (the CLI says so).
+
+**Tests.** `runModel.test.ts` (vitest: the launch document, the quoting and the written-out
+control characters, the approval key and the `-pf` hashes, the root, the arguments, and the script run with a real `sh`: the output, the exit code, one
+word for an argument with a quote, the wait for Enter). The e2e scenarios `run` and
+`run-untrusted` use `oxabl_fake_avm` as the runtime and read the text of the terminal.
+`crates/oxabl/tests/build_tests/build_run_cli.rs` tests the CLI.
+
+## Debug
+
+**oxabl: Debug Program** (`oxabl.debug`; the entry next to the play button in the title bar of a `.p`
+or `.w` file, in the same `editor/title/run` menu; F5) debugs a program in a classic AVM session.
+The extension contributes the debug type `oxabl` (`contributes.debuggers`, for the language `abl`),
+with the attributes of a launch and of an attach, the initial configurations and the snippets of
+`launch.json`, and `contributes.breakpoints` for `abl`, so a breakpoint can be set in any ABL file.
+The debugger itself is `oxabl debug-adapter` ([debugger.md](debugger.md)). The extension is a
+`DebugConfigurationProvider` and a `DebugAdapterDescriptorFactory` (`debug.ts`); the rules that need
+no editor are in `debugModel.ts`, which has no `vscode` import, as `runModel.ts` has none.
+
+**The CLI resolves the command, the adapter starts it.** For a launch with no `command`, the
+provider runs `oxabl run --root <root> --print-command --json --mode batch [--config-overlay
+<file>] -- <file>`, the same call as **Run Program** (`readLaunch`), with the mode forced to batch:
+the adapter keeps the standard input of the AVM for its start key, so a character session cannot
+be debugged. It replaces the word that `oxabl run` placed after `-p` (`program_at`) by `{wrapper}`
+and gives the adapter `command`, `cwd`, `propath`, `env` (without `PROPATH`, which the adapter sets
+from `propath`) and `program` (the name as the AVM sees it). A command in which the program is not
+a single word after `-p` (a `[run].command` in another form) gives an error that asks for a
+`command` in `launch.json`, so a wrong word is never replaced. For `docker exec` and `podman exec`
+the provider adds `-e PROPATH={propath}` after `exec`: the variable of the process does not reach
+the container. A class has no `-p` form, so the provider asks `oxabl run` for a placeholder program
+and replaces it by the wrapper. The adapter ends an AVM behind `docker exec` with `kill -KILL`
+(its default terminate command); `terminateCommand` in `launch.json` sets another. The wait for
+the build of the project (`BuildController.settled`) is the same as for a run, because the AVM runs
+the r-code that it finds first.
+
+The configuration of the person wins field by field. `program` is replaced by the name that the AVM
+sees, and `env` adds to the variables of the project. A configuration with a `command` reads nothing
+from `oxabl.toml`. An attach needs only its `port` (and a `host` for a container). An attach to a host
+that is not this machine (`127.0.0.0/8`, `localhost`, `::1`) asks first; see below.
+
+**PASOE agent.** A launch with `pasoe` (`instance`, `application`, `avmInstance`, `variables`) takes the PROPATH, the
+startup parameters and the database connections of the agent of that instance's ABL application ([debugger.md](debugger.md),
+"PASOE code in a classic session"). Before it asks, the extension runs `oxabl debug-adapter --read-pasoe <instance>
+--application <name> [--avm-instance <path>] [--variable NAME=VALUE]...` (`readPasoe`, 15 s; the binary only reads the
+instance), checks the shape of the answer (`parsePasoeAgent`) and refuses with the binary's message when the file cannot be read
+as the agent of the application (an application that is not listed, a variable that has no value, a line that is not understood).
+A binary whose `debug-adapter --help` has no `--read-pasoe` gets "Update oxabl.". The derived configuration then has **no**
+`propath` (the PROPATH of `oxabl.toml` is not part of the session: the entries of `propath` in `launch.json` go in front of the agent's), a
+`docker exec` command still gets the `-e PROPATH={propath}` word, and the `-pf <file>` and `-db <name> [options]` words of the derived command are left
+out (`withoutConnections`), and so is a `PROSTARTUP` of `env`, of a `-e` or `--env` pair, of a word `--env=PROSTARTUP=<file>` or `-ePROSTARTUP=<file>`, or of a word `PROSTARTUP=<file>`: the AVM keeps the first connection of a database and only warns about a second, so the command's connection would win over the
+agent's. A `-U` or `-P`, a `PROSTARTUP` of a container command with no value, an `--env-file`, a group of short options with an `e` before the container name (`-ie`), and an option of a dropped `-db` that the extension does not know are refused before the question ("PASOE code in a classic session" in the debugger design). Every other word stays in front of the agent's words: the AVM gives an option that comes before a `-db` to that connection, so it can apply to the agent's first database. The question and the output channel list what was left out, and list the words that stay (`optionsBeforeAgent`, which skips `-p <wrapper>` and the words of a container command before the container name). A command of `launch.json` is not changed, and its question says that its connections win. The adapter reads the file again and does the launch; the
+extension only shows what it read and keys the approval on it. `pasoe` is for a launch: an attach with `pasoe` is refused. The question
+adds a block with the file, the PROPATH (and where it came from), the startup parameters (the value of `-P` hidden), each database
+connection and its source, each `-pf` file (a file that this machine cannot read is named, and the question asks at every launch),
+the variables that were replaced and where their values came from, the `workDir` (shown, not used), the lines that were not
+understood, the words that were left out of the command, and a warning when the command still has `-db` or `-pf` words, a `PROSTARTUP` (also with no value after `-e` or `--env`) or an `--env-file`, or a `-U`/`-P`, or when a `-pf` file of the agent is not read here. The text of every launch says that the adapter adds `-p <wrapper>`, `-debugReady <port>` and `-param <program>` at the end. Its command line ends with the startup parameters. The key
+holds the `pasoe` field and everything the reader found, with the hash of `openedge.properties` and the hash of each `-pf` file that the binary read (the binary
+reads them, with a path under `avmInstance` mapped to `instance`; the extension never opens a path of the agent itself, because on this machine it could be another file), so a
+change of the file, of a PROPATH entry, of a connection or of a `-pf` file asks again. A `-pf` file that this machine cannot read makes the question come at every launch.
+After the person agrees, the extension gives the adapter the hash of the instance file as `pasoe.expectSha256` and the state of each `-pf` file of the agent as `pasoe.expectParameterFiles` (the hash of a file that the binary read, `null` for one that it could not read), and the launch fails when the instance file or a `-pf` file changed after the question, a file that was not read is read now (or the reverse), or the agent names other files. The AVM reads the `-pf` files again when it starts, so the window between the adapter's read and the AVM's stays. A `-pf` file that this machine cannot read can hold a `-p`, which the AVM would take over the wrapper's: the question says so.
+
+**The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
+`remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
+none, the editor names the files as the AVM sees them, and `cwd` and `root` make no pair. The derived
+configuration adds no map, so a project whose AVM runs in a container (the paths differ) needs
+`pathMappings` in `launch.json`: the snippet **oxabl: Launch in a container** has
+`[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
+root that `oxabl run` reports, is not done.
+
+**A derived container command.** A command from `oxabl.toml` that is `docker exec` or `podman exec`
+has no `wrapperPath`: the adapter would write the wrapper in a temporary directory of this machine,
+which the AVM in the container cannot read, and it would connect to `127.0.0.1`, which a container on
+a bridge network does not serve. `derivedContainerProblem` refuses such a launch in `derive()`, after
+the fields of `launch.json` are merged and before the approval question. The message names
+`wrapperPath`, `wrapperAvmPath`, `host` and `port`, and the "Debug in a container" configuration
+(the snippet **oxabl: Launch in a container**). A `wrapperPath` in `launch.json` beside the derived
+command is the answer, and a `command` of `launch.json` is not refused.
+
+**Trust and approval.** A workspace that is not trusted starts nothing: the commands, both hooks of the
+configuration provider and the adapter factory refuse, so a session that came by another way (a
+`launch.json` that VS Code runs itself) starts no adapter and no AVM. VS Code asks its own
+question in Restricted Mode too; the extension does not depend on it. Every command that a launch
+starts is approved first, the derived one (the question says `oxabl.toml`) and one that
+`launch.json` gives (it says `launch.json`): the question shows the command, the variables, the
+directory and the terminate command, with the same written-out characters as the run question. The
+person approves exactly what runs, so the question shows the command as the adapter expands it
+(`expandPlaceholders`, one pass, so a value is never expanded again, as in
+`oxabl_dap::debuggee::expand`), the variables that the process gets (`propath` wins over a `PROPATH`
+of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
+map (`pathMappings`, or `localRoot` and `remoteRoot`: it changes the file that the AVM runs for a
+`program`, so a changed map asks again). The
+key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
+`wrapperAvmPath`, `host`, the path map, the terminate command and the content of the `-pf` files. The PROPATH is
+in the key when a command word uses `{propath}`, when `env` names a `PROPATH`, and for a command in
+`launch.json`. One word is excepted: the `PROPATH={propath}` word that `derivedFields` added to a
+container command (it is one argument of `-e` and holds no shell text). `derivedFields` returns its
+index (`propathWordAt`), and only the word at that index, in a command of `oxabl.toml`, is excepted: the
+same text from `[build.workers].command` (`{{propath}`) is keyed. The program is
+not part of it. The `-pf` files come from the merged command and the effective `cwd` (an absolute
+directory; a relative one is refused); the CLI's `parameter_files` serve a derived command in the
+directory it chose. The hashed files are the `-pf` files of the command, the file of a `PROSTARTUP` in `env`, and the `-pf`
+files that those files name (read as plain files of at most 1 MiB, to a depth of 8 and 64 files). A file
+that this machine cannot read, a limit that is reached, a `-pf` inside a shell string, or a `PROSTARTUP`
+inside a command word, makes the question ask at every launch, say why and keep no approval. A table in `debugModel.test.ts` gives
+each field of `LaunchArguments` a class, `keyed+shown` or `exempt` with a reason, read from `args.rs`: a
+new field with no row fails the test. `wrapperPath` must be an absolute file name, and its directory must belong to the user and be
+closed to the group and to others, so another user cannot replace the wrapper before the AVM reads it
+(the adapter checks; `checkConfig` refuses a relative name). The adapter removes an existing file at
+`wrapperPath` only when it is an old wrapper of its own (one `open` with `O_NOFOLLOW`, a regular file,
+at most the size of the wrapper read), and refuses any other file, a link or a FIFO. The kind
+`debug` is part of the key and the command holds `{wrapper}`, so an approved run is not an approved
+debug session. The answers are in the workspace state like those of a run;
+**oxabl: Forget Approved Run Commands** forgets both. An attach starts no command. An attach to a `host` that is not loopback asks first (the host and the
+port are the key, `attachApprovalKey`) and shows them: the debugger sends the host the paths of the
+breakpoint files and shows the source paths that the host names. An attach to this machine needs the
+trust only.
+
+**Breakpoint rules.** The adapter says that it takes conditions, hit counts and log messages, so the editor offers them on a breakpoint (Edit Breakpoint: Expression, Hit Count, Log Message). The adapter reads them itself, in a small language, and never runs program code to decide a stop: see [debugger.md](debugger.md), "Conditions, hit counts and log messages". In short: a condition has comparisons of variables, parameters, fields of the current record and array items with literals, with `AND`, `OR` and `NOT`; the hit count is `= n`, `>= n` or `% n`; a message has `{expression}` parts. A text that the adapter does not read is not set, and the breakpoint says why (hover its red circle). In a `.cls` file, a condition or a message that reads a value is refused: every frame there is a frame of a method, and the AVM runs the getters of the object when it lists such a frame. The extension adds nothing for this: no setting and no `package.json` field.
+
+**Several sessions.** A compound launch, or two launches one after the other, start two sessions that share nothing: each has its own adapter process, its own debug port, its own wrapper directory and its own debug console (the adapter claims a port and locks a wrapper that a `launch.json` names, so two configurations that name the same `port` or `wrapperPath` are refused with a message that says so). The approval is asked for each key: sessions that start together with the same key wait for one question and share its answer, and a session with another command asks its own question, so the answer for one never starts the other. A refused question starts none of the sessions that wait for it.
+
+**Errors.** One message each, and the launch ends: a binary that has no `oxabl debug-adapter`
+("Update oxabl."), a missing CLI, no `oxabl.toml` above the program, a `command` that is not a list
+of words, an attach with no `port`, a program and a class together, an include file, a class file for
+the command, and an untrusted workspace.
+
+**Tests.** `debugModel.test.ts` (vitest: the derived fields, the docker case, the refused forms, the
+merge, the approval key and text, and the schema of `package.json` against the fields of
+`crates/oxabl_dap/src/args.rs`), `debug.test.ts` (the provider with a stand-in for `vscode` and a script
+for the binary: the question, the refusal, the second program, the changed command and `-pf`, the
+terminate command, an untrusted workspace that runs nothing and asks nothing, an attach, an old
+binary, the adapter descriptor, sessions that start together: one question for one key, two
+questions for two commands, and a refusal that stops all the sessions that wait, and a launch with a PASOE agent: what the question shows, no PROPATH
+from `oxabl.toml`, a change of the instance file, of a `-pf` file or of the agent that asks again, a
+`-pf` that cannot be read, a failed read, an old binary). The e2e scenarios `debug` and `debug-untrusted` run the real
+extension, the real `oxabl debug-adapter` and the fake AVM: launch, stop at a breakpoint, the call
+stack, step into and over, continue to the end and the output in the Debug Console, F5, a
+`launch.json` configuration, Stop (the AVM is gone), and an untrusted workspace.
+
 ## Language model tools
 
-The extension contributes seven language model tools (`contributes.languageModelTools`, registered with `vscode.lm.registerTool`), so Copilot agent mode and other agents in the editor can ask oxabl. They need VS Code 1.95 or newer, the first version with the stable tool API, so `engines.vscode` is `^1.95.0`.
+The extension contributes eleven language model tools (`contributes.languageModelTools`, registered with `vscode.lm.registerTool`), so Copilot agent mode and other agents in the editor can ask oxabl. They need VS Code 1.95 or newer, the first version with the stable tool API, so `engines.vscode` is `^1.95.0`.
 
 | Tool | Asks | Runs |
 | --- | --- | --- |
@@ -620,7 +839,9 @@ The extension contributes seven language model tools (`contributes.languageModel
 | `oxabl_effects` | The routines of the workspace that read, write or lock a table. | `oxabl/tool` `effects` |
 | `oxabl_expand` | The compilation unit of a file after preprocessing. | `oxabl/tool` `expand` |
 | `oxabl_references`, `oxabl_definition` | Where a name is used, or declared. The name is a position (`path`, `line`, `column`) or a `name`. | `oxabl/tool` `references`, `definition` |
-| `oxabl_build` | The messages of the OpenEdge compiler for one file. | `oxabl/checkSyntax` |
+| `oxabl_compile` | The messages of the OpenEdge compiler for one file. It writes no r-code. | `oxabl/checkSyntax` |
+| `oxabl_xref`, `oxabl_listing`, `oxabl_debug_listing` | The XREF (text), the listing or the debug listing of one file, from the compiler. They write no r-code. | `oxabl/compileView` |
+| `oxabl_build` | Builds the project as the build loop does, and writes r-code. | the `oxabl build` process of the build loop |
 
 ### One implementation, reached through the language client
 
@@ -632,9 +853,22 @@ The tools call the daemon's tools, the code that `oxabl mcp` runs (`oxabl_daemon
 
 An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 8. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
 
-`oxabl_build` compiles one file with the worker of `[build.workers]` and returns the messages of the compiler. It sends `oxabl/checkSyntax`, the request of the command **oxabl: Check Syntax with the Compiler**, so the compile reads the open buffer and writes no r-code and no build state. It is not `oxabl build`: an agent that changes the output directory of the person is a decision for the person. When no worker command is configured the answer says so and points to `oxabl_check` (the server's refusal names `[build.workers].command`).
+`oxabl_compile` compiles one file with the worker of `[build.workers]` and returns the messages of the compiler. It sends `oxabl/checkSyntax`, the request of the command **oxabl: Check Syntax with the Compiler**, so the compile reads the open buffer and writes no r-code and no build state. The three view tools send `oxabl/compileView` (`xref`, `listing` or `debug-list`), the request of the view commands (`compile-views.md`), and show the messages of the compile and then `---` and the text of the view, cut at 32 KiB as every answer is. They take the same `path` input and follow the same rules as `oxabl_compile`. When no worker command is configured the answer says so and points to `oxabl_check` (the server's refusal names `[build.workers].command`).
 
-A compile starts an AVM that can take a license seat, so `prepareInvocation` asks the person first. The input is the model's, so the question is built from what the extension resolved, and every piece the model can choose is in a Markdown code span that no text of it can end (`codeSpan`): the file after its links are followed, the folder, and the worker command that the language server of the folder reports (`oxabl/compileCommand`, which reads the configuration as the compile does, with the overlay of the server's own environment; the extension runs no CLI and reads no `oxabl.build.args` for it). A line says when none is configured or the server could not say. The question reads the configuration when it is asked; a change of `oxabl.toml` before the compile is not shown. A compile that the tool will refuse asks nothing: an untrusted workspace (the tool does not compile, as the compile commands do not, and says why) and a file outside the folder.
+### The build tool
+
+`oxabl_build` builds the project: it writes r-code to the output that `oxabl.toml` names, as **oxabl: Build** does. An agent that edits code can then leave a workspace that runs. It is one more kind of build in the build loop (`BuildController`), and not a second implementation: the process, the arguments of `oxabl.build.args`, the status bar, the Problems panel and the cancel are the loop's.
+
+- **The project.** A call builds one build root (a folder with an `oxabl.toml` that has a worker command and a place for the r-code, as the build loop reads them; `BuildController.toolRoots` reads them again for each call). `files` (at most 200, each below the workspace folder after its links are followed) names the project: the root that holds them. With no `files` the project is the only root in the workspace folder (or in the folder that `folder` names). A call that names files of two projects, or no file in a window with several projects, is refused with the reason (`buildToolModel.ts`, `pickBuildRoot`).
+- **The process.** `oxabl build --root R --events --wait-lock 30 --report <file> [oxabl.build.args] [--files F...]`. Unlike the loop's build it does not pass `--yield`: it is the foreground work of an agent, so it stops the build of another window that yields, and it waits up to 30 s for a build outside the extension (a terminal). `--files` makes the build treat the files as changed, as `oxabl build --plan --files` does: each unit that reaches one rebuilds, besides what changed on disk. A named file that is no node of the graph changes nothing and the answer carries a note that says so.
+- **One build for each root.** The tool takes the root through the scheduler of the loop (`Scheduler.claim`). A claim waits for the build that runs, which it does not stop, and comes before the build that a file change wants; that build starts when the tool's build has ended. While a tool build runs, a file change is not a reason to stop it (`Root.tool`, the `cancel` hook of the scheduler): the agent waits for its answer, and the change is built after it. A second `oxabl_build` call for the root while one waits or runs is answered at once: "a build of this project is running". A call whose claim waits behind a long build of the loop shows nothing until that build ends; the loop's build is the work the call needs done first.
+- **Cancel.** The cancel token of the call stops its claim while it waits, and sends the running `oxabl build` a `SIGINT`, as the editor's cancel does. `oxabl build` lets its busy workers finish their unit and stops them, and exits 130. **oxabl: Cancel Build**, `stop`, a change of the folders (a root that goes away) and the end of the window (`dispose`) stop a tool build too, also a call that still waits behind the build of the loop: the `Root` keeps its claim and a flag (`toolClaim`, `toolAborted`), so the call is given up and starts no build when the loop's build has ended. A cancelled call is a `CancellationError`.
+- **What the person sees.** The confirmation (`buildPreparation`) names the project folder, the worker command that `oxabl build --print-config --json` reports, read when the question is asked and with the same `oxabl.build.args` as the build, the `[build.workers].env` entries (each `NAME=value` in a code span, since they also change what runs: `LD_PRELOAD`, the `PROPATH`, the startup parameters; every name is listed and a long value may be cut, a list that is too long for the question shows the names alone, and a list that is still too long is cut and marked, and no build may follow that question), where the r-code goes (the output directory, or beside the source files) and the files it treats as changed. Every word that the model can choose is in a code span that it cannot end. The question comes every time. An untrusted workspace, a file outside the folder, a folder with no project that builds and a setup that cannot be read ask nothing and do nothing: the answer says why. The call is fail closed. `prepareInvocation` remembers the plan that it asked about (`BuildConfirmations`, keyed by the input), and `invoke` takes it once, reads the project and its setup again, and builds only when they are the same (`samePlan`: the root, the files, the command, its environment and the r-code place). A call with no remembered question (the setup could not be read, no question was put, or the list of environment entries was cut), and a call whose project changed after the question, build nothing and say so. A call that waits for the build loop reads the setup once more when it has the root, right before the build starts, and builds only when `samePlan` still holds (`runTool` takes this check, `recheck`). A remembered plan means that a question was put, not that the person answered it: VS Code shows no dialog for an auto-approved tool and gives no signal that tells the two apart. A remembered plan lives for five minutes (`CONFIRMATION_TTL_MS`), so a question that was denied cannot approve a later call. The question is not a boundary against an agent that can edit `oxabl.toml`: `oxabl.build.enable` is on by default, and a change of `oxabl.toml` starts a build of the loop with no question. The check closes the gap between the question and the build for a person who watches, and no more. `oxabl build` itself reads `oxabl.toml` again when it starts, so a change in the last moment before the start is still possible. The status bar and the Problems panel show a tool build as they show the loop's (`oxabl build` source). It shows no notification: the agent reports.
+- **The answer.** The counts, `Build of <root> succeeded|failed: N compiled, N fetched from a cache, N up to date, N failed[, N skipped (...)]`, the named files, up to ten notes, and for each failed unit (at most 20) `failed: <unit>` and its messages (at most 20) as `file:line:column: severity: text (number)`, cut at 32 KiB as every answer is. The counts and the lines come from the report of the build (`--report`), and are the lines that the `build` tool of `oxabl mcp` writes. A build that failed to compile a unit is an answer; one that could not run (a bad configuration, a lock that another build holds, a binary that is too old) says why. No project that builds, an untrusted workspace and a busy root are answers too.
+
+The loop's own build stays as it was: it does not name files, it yields, and it waits for the lock for an hour.
+
+A compile starts an AVM that can take a license seat, so `prepareInvocation` asks the person first, before each of the four tools that compile (`oxabl_compile` and the views, here) and before `oxabl_build`. The input is the model's, so the question is built from what the extension resolved, and every piece the model can choose is in a Markdown code span that no text of it can end (`codeSpan`): the file after its links are followed, the folder, and the worker command and its `[build.workers].env` entries that the language server of the folder reports (`oxabl/compileCommand`, which reads the configuration as the compile does, with the overlay of the server's own environment; for the compile tools the extension runs no CLI and reads no `oxabl.build.args`). A line says when no command is configured or the server could not say, and another when the environment could not be read (a server that does not send `env`). The question reads the configuration when it is asked; a change of `oxabl.toml` before the compile is not shown. A compile that the tool will refuse asks nothing: an untrusted workspace (the tool does not compile, as the compile commands do not, and says why) and a file outside the folder.
 
 ### Cancel and limits
 
@@ -642,17 +876,17 @@ An agent can run several tool calls at once and cancel one. The language server 
 
 ### Inputs, answers and errors
 
-The input schemas are static, in `package.json`. The extension validates an input against its own schema before any request (`lmToolsModel.ts`: types, ranges, required and unknown properties, and the combinations of `path`, `line`, `column` and `name`), so a model that sends `"line": "3"` or an unknown property reads a precise reason and the server is not asked. A test of the umbrella crate (`crates/oxabl/tests/vscode_lm_tools.rs`) fails when a schema and the daemon's list disagree about an input or its type, and when a tool exists on one side only, so a schema cannot drift from the daemon silently.
+The input schemas are static, in `package.json`; `files` is an array of strings. The extension validates an input against its own schema before any request (`lmToolsModel.ts`: types, ranges, required and unknown properties, and the combinations of `path`, `line`, `column` and `name`), so a model that sends `"line": "3"` or an unknown property reads a precise reason and the server is not asked. A test of the umbrella crate (`crates/oxabl/tests/cli_tests/vscode_lm_tools.rs`) fails when a schema and the daemon's list disagree about an input or its type, and when a tool exists on one side only, so a schema cannot drift from the daemon silently.
 
-An answer is text of at most 32 KiB with at most 300 characters in a line, the bound of the MCP server. The daemon bounds its answers and says when it left something out; the extension holds the text to the same bound again before it returns it, so no version of the server can hand a model more. A question that has no answer (a path outside the workspace, a line outside the file, a file that does not preprocess) and a bad input are errors of the tool, with the reason as the message. A missing worker command and an untrusted workspace are answers of `oxabl_build`, because the model can act on them. A server that does not know the request (an older `oxabl`) gives an error that says to update the CLI.
+An answer is text of at most 32 KiB with at most 300 characters in a line, the bound of the MCP server. The daemon bounds its answers and says when it left something out; the extension holds the text to the same bound again before it returns it, so no version of the server can hand a model more. A question that has no answer (a path outside the workspace, a line outside the file, a file that does not preprocess) and a bad input are errors of the tool, with the reason as the message. A missing worker command and an untrusted workspace are answers of the compile tools and of `oxabl_build`, because the model can act on them. A server that does not know the request (an older `oxabl`) gives an error that says to update the CLI.
 
-A relative `path` is relative to the workspace folder. A `path` that the extension reads or compiles itself (a `name` with a `path`, and `oxabl_build`) must be below the folder once its links are followed (`toolPath.ts`, `resolveInside`); this is stricter than the daemon, which also serves a file on an include path outside the folder; the extension checks it before it reads the file, and says the same for a file outside that exists and one that does not. The tools that send a `path` to the server leave the check to the daemon (`Unit::file`: below the root or its include paths). A window with several folders needs an absolute `path` or the `folder` input (the name of the folder); the tool says so when it has neither. A workspace with no `oxabl.toml` is checked with the defaults, and an untrusted workspace is analysed (the language server runs there and reads files only).
+A relative `path` is relative to the workspace folder. A `path` that the extension reads or compiles itself (a `name` with a `path`, the compiling tools, and each of `files`) must be below the folder once its links are followed (`toolPath.ts`, `resolveInside`); this is stricter than the daemon, which also serves a file on an include path outside the folder; the extension checks it before it reads the file, and says the same for a file outside that exists and one that does not. The tools that send a `path` to the server leave the check to the daemon (`Unit::file`: below the root or its include paths). A window with several folders needs an absolute `path` or the `folder` input (the name of the folder); the tool says so when it has neither. A workspace with no `oxabl.toml` is checked with the defaults, and an untrusted workspace is analysed (the language server runs there and reads files only).
 
 ### Tests
 
-- Vitest: `lmToolsModel.test.ts` (validation of each tool against the schema in `package.json`, the request of each tool, names and positions with comments and strings skipped, the bound of 32 KiB and 300 characters, the compiler's messages, the question before a compile and its code spans), `lmTools.test.ts` (the real `registerLmTools` over a stand-in for `vscode`: `oxabl_build` has a confirmation that names the command the server reports and the other tools have none, an unsaved buffer that VS Code opened through a link to the folder is read, a file outside the folder or a link to one is refused before it is read or compiled), `toolPath.test.ts` (links and `..`), `folders.test.ts` (which folder a tool asks) and a check that the manifest and the registered tools list the same names and activation events.
-- Rust: `crates/oxabl/tests/tools_lsp.rs` sends `oxabl/tools` and `oxabl/tool` to the real `oxabl lsp` over an unsaved buffer, cancels a held call and fills the limit of calls, and checks the form of the `workspace_symbols` rows that the extension reads; `mcp_stdio.rs` asks `expand` and `effects` of `oxabl mcp` and compares every tool's answer with the language server's; `vscode_lm_tools.rs` compares the manifest with the daemon; the tests of `oxabl_daemon` stop a cancelled walk, the 25 s limit (moved by `OXABL-TEST-LIMIT:daemon.workspace-budget@<ms>` in the root path), and the files that cannot be analysed.
-- End to end: the scenario `lm-tools` invokes each tool through `vscode.lm.invokeTool` against the real server. `vscode.lm.invokeTool` runs only in the extension host, so the scenario loads a small driver extension next to the packaged one (`test/e2e/driver-extension`, `--extensionDevelopmentPath`). It reads request files from a directory and writes the answers beside them, and holds no oxabl logic. The scenario also runs a workspace with no `oxabl.toml` and an untrusted one.
+- Vitest: `lmToolsModel.test.ts` (validation of each tool against the schema in `package.json`, the request of each tool, names and positions with comments and strings skipped, the bound of 32 KiB and 300 characters, the compiler's messages, the question before a compile and its code spans), `buildToolModel.test.ts` (which root a call builds, the arguments of the process with the files last, the question before a build with its environment entries, the remembered questions with their time limit and the plan comparison, the report as the answer and its bounds), `scheduler.test.ts` (a claim waits for the running build and does not stop it, comes before the next build, and is given up or released), `builds.test.ts` (the real `BuildController` over stand-ins for `vscode`, the CLI reader and the child processes: a tool call that waits behind the loop's build is given up by Cancel Build, `stop`, `dispose`, the removal of its root and its own token, and starts no build, and a check that refuses at the grant starts none), `lmTools.test.ts` (the real `registerLmTools` over a stand-in for `vscode`: `oxabl_compile` and the views have a confirmation that names the command the server reports, `oxabl_build` has one that names the project, its command, its environment and the r-code place, and the other tools have none; a build with no remembered question, with a setup that could not be read, or whose command, environment or r-code place changed after the question or during the wait for the loop, or whose list of environment entries was cut, is refused; a build passes the files and the token of the call to the build loop, is refused for a file outside the folder before any build starts, and answers a busy root, a lock held by another build and a project that does not build, an unsaved buffer that VS Code opened through a link to the folder is read, a file outside the folder or a link to one is refused before it is read or compiled), `toolPath.test.ts` (links and `..`), `folders.test.ts` (which folder a tool asks) and a check that the manifest and the registered tools list the same names and activation events.
+- Rust: `crates/oxabl/tests/lsp_tests/tools_lsp.rs` sends `oxabl/tools` and `oxabl/tool` to the real `oxabl lsp` over an unsaved buffer, cancels a held call and fills the limit of calls, and checks the form of the `workspace_symbols` rows that the extension reads; `mcp_stdio.rs` asks `expand` and `effects` of `oxabl mcp` and compares every tool's answer with the language server's; `vscode_lm_tools.rs` compares the manifest with the daemon; the tests of `oxabl_build` and the umbrella cover `oxabl build --files` in a real build (`build_compile_named.rs`); `vscode_lm_tools.rs` also names the five tools that no daemon tool backs, and `mcp_stdio.rs` compares the schemas of the tools of `oxabl mcp --allow-build` with those of the manifest; the tests of `oxabl_daemon` stop a cancelled walk, the 25 s limit (moved by `OXABL-TEST-LIMIT:daemon.workspace-budget@<ms>` in the root path), and the files that cannot be analysed.
+- End to end: the scenario `lm-tools` invokes each tool through `vscode.lm.invokeTool` against the real server. `vscode.lm.invokeTool` runs only in the extension host, so the scenario loads a small driver extension next to the packaged one (`test/e2e/driver-extension`, `--extensionDevelopmentPath`). It reads request files from a directory and writes the answers beside them, and holds no oxabl logic. The scenario also runs a workspace with no `oxabl.toml` and an untrusted one, a project that `oxabl_build` builds with the fake AVM (r-code, an idle second call, named files, a failed unit, a cancel that ends the `oxabl build` process), and one whose build loop is compiling when the call comes (the call waits, and no moment shows two `oxabl build` processes of the root).
 
 ## The CLI and the build loop
 
@@ -684,7 +918,8 @@ extension ignores it. The install record names the same asset contract on every 
 extension finds and writes the record at `${XDG_DATA_HOME:-~/.local/share}/oxabl/install.json`.
 
 `capabilities.untrustedWorkspaces` is `limited`. A build runs the worker
-command of `oxabl.toml`, which is code from the folder. So the build loop
+command of `oxabl.toml`, which is code from the folder. Running a program or a tool
+starts it too, and so does a debug session, so those commands refuse as well. So the build loop
 starts only in a trusted workspace (and when trust is granted,
 `onDidGrantWorkspaceTrust`), and not even `--print-config` runs before that.
 `oxabl.server.path` and `oxabl.build.args` are restricted settings: a folder
@@ -798,17 +1033,20 @@ workers finish their unit and stops them (`docs/build-wrapper.md`).
 #### Yield
 
 The extension runs `oxabl build --events --yield --wait-lock 3600`. `--yield`
-marks the lock so that any newer `oxabl build` (a terminal, an agent, another
-VS Code window) may stop this build with one `SIGINT` instead of waiting for
-it or failing with exit code 3. The editor's build is always the one to give
-way: it is a background job and the person or the agent that started another
-build wants that result. The build never stops a build that did not ask for
-it. The preempted build exits 130, and nothing tells it from a cancel, so the
-extension knows whether it sent the signal. An exit 130 that it did not cause
-means another process took over: the status bar says so and one more build is
-scheduled. That build waits for the lock (`--wait-lock`) and finds little to
-do. When two windows keep stopping each other, the pause before the next
-attempt doubles from 1 s to 30 s.
+marks the lock so that a newer `oxabl build` without `--yield` (a terminal or
+an agent) may stop this build with one `SIGINT` instead of waiting for it or
+failing with exit code 3. The editor's build is always the one to give way: it
+is a background job and the person or the agent that started another build
+wants that result. The build never stops a build that did not ask for it, and
+a `--yield` build never stops another `--yield` build. Two windows on one root
+therefore do not stop each other in turn: the second build waits for the lock
+(`--wait-lock 3600`) and then finds the work of the first up to date. The
+preempted build exits 130, and nothing tells it from a cancel, so the extension
+knows whether it sent the signal. An exit 130 that it did not cause means
+another process took over: the status bar says so and one more build is
+scheduled. That build waits for the lock and finds little to do. When builds
+keep being preempted, the pause before the next attempt doubles from 1 s to
+30 s.
 
 #### What it shows
 

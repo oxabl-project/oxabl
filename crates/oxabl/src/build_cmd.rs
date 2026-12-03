@@ -14,6 +14,46 @@ use oxabl_build::verify::policy::Policy;
 
 use crate::{build_probe, build_run, build_view};
 
+/// How many reads the watch of standard input makes before it gives up. A
+/// parent that holds the pipe writes nothing, so a stream that sends data is
+/// not one.
+const STDIN_WATCH_READS: usize = 1 << 16;
+
+/// Whether `reader` ends (or fails) before `STDIN_WATCH_READS` reads.
+fn ends_within_bound(mut reader: impl std::io::Read) -> bool {
+    let mut buffer = [0_u8; 64];
+    for _ in 0..STDIN_WATCH_READS {
+        match reader.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+/// Send this process a `SIGINT` when standard input reaches its end, as `Ctrl-C`
+/// does. The parent that asked for this (`oxabl mcp`) holds the other end of a
+/// pipe for as long as it runs, so a parent that ends in any way closes it, on
+/// every Unix. The flag is not inherited: the workers get a stdin of their own.
+fn stop_on_stdin_eof() {
+    let watch = std::thread::Builder::new()
+        .name("stdin-watch".to_string())
+        .spawn(|| {
+            if !ends_within_bound(std::io::stdin().lock()) {
+                return;
+            }
+            let me = rustix::process::getpid();
+            if let Err(error) = rustix::process::kill_process(me, rustix::process::Signal::INT) {
+                eprintln!("warning: cannot stop on the end of standard input: {error}");
+            }
+        });
+    if let Err(error) = watch {
+        eprintln!("warning: cannot watch standard input: {error}");
+    }
+}
+
 fn fail(error: &BuildError) -> ExitCode {
     if !matches!(error, BuildError::Cancelled) {
         eprintln!("error: {error}");
@@ -78,6 +118,8 @@ pub struct Options<'a> {
     /// The view to compile, or `syntax` for check syntax.
     pub view: Option<&'a str>,
     pub stdin: bool,
+    /// Stop as a `SIGINT` does when standard input ends (hidden flag).
+    pub stop_on_stdin_eof: bool,
     pub file: Option<&'a Path>,
 }
 
@@ -102,8 +144,17 @@ pub fn run(options: Options<'_>) -> ExitCode {
         yield_to_newer,
         view,
         stdin,
+        stop_on_stdin_eof: stop_on_stdin_eof_requested,
         file,
     } = options;
+    if probe && !plan_only && !files.is_empty() {
+        return fail(&BuildError::Usage(
+            "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
+        ));
+    }
+    if stop_on_stdin_eof_requested {
+        stop_on_stdin_eof();
+    }
     let overlay = overlay_file(config_overlay);
     let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {
         Ok(workspace) => workspace,
@@ -154,6 +205,10 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return build_probe::run(&workspace, json, workers);
     }
     if !plan_only {
+        let named = match named(files) {
+            Ok(named) => named,
+            Err(error) => return fail(&error),
+        };
         return build_run::run(
             &workspace,
             build_run::Options {
@@ -166,6 +221,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
                 no_remote_cache,
                 wait_lock,
                 yield_to_newer,
+                named,
             },
         );
     }

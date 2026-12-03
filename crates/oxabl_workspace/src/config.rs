@@ -9,6 +9,7 @@ use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject};
 use serde::{Deserialize, Serialize};
 
 use crate::build_config::BuildConfig;
+use crate::run_config::RunConfig;
 
 /// Top-level configuration deserialized from `oxabl.toml`.
 ///
@@ -22,6 +23,11 @@ pub struct WorkspaceConfig {
     /// How `oxabl build` keeps state and compiles (`[build]`).
     #[serde(default)]
     pub build: BuildConfig,
+
+    /// What differs when `oxabl run` starts a session for a person
+    /// (`[run]`).
+    #[serde(default)]
+    pub run: RunConfig,
 }
 
 /// The `[workspace]` section of `oxabl.toml`.
@@ -34,6 +40,11 @@ pub struct WorkspaceSection {
     /// Source file locations and include paths.
     #[serde(default)]
     pub sources: SourcesConfig,
+
+    /// Package declarations for `$LIB:<name>` procedure libraries
+    /// (`[workspace.libraries]`).
+    #[serde(default)]
+    pub libraries: BTreeMap<String, LibraryConfig>,
 
     /// Optional schema (`.df`) file declarations.
     #[serde(default)]
@@ -455,6 +466,21 @@ impl Default for PreprocessorConfig {
     }
 }
 
+/// The packages a `$LIB:<name>` procedure library supplies
+/// (`[workspace.libraries]`).
+///
+/// Declaring a library here states that every class in the library lives
+/// under one of `packages`, with no root-level classes. A procedure-only
+/// library declares `packages = []`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LibraryConfig {
+    /// Class package prefixes held by this library (for example `["acme"]`
+    /// or `["OpenEdge.Net"]`). A trailing `.` is optional. An empty or
+    /// blank entry keeps the library unlisted (fail closed).
+    pub packages: Vec<String>,
+}
+
 /// The `[workspace.sources]` section.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -471,6 +497,7 @@ pub struct SourcesConfig {
     /// An entry that starts with `$DLC/` (or is `$DLC`) names a directory under
     /// [`dlc`](Self::dlc). An entry `$LIB:<name>` names a procedure library of
     /// `[build.libraries]`; it holds r-code, so the analysis does not search it.
+    /// `[workspace.libraries]` declares the class packages such a library holds.
     #[serde(default)]
     pub include_paths: Vec<PathBuf>,
 
@@ -548,6 +575,19 @@ pub struct SourcesConfig {
     /// the defaults you still need.
     #[serde(default = "default_root_extensions")]
     pub root_extensions: Vec<String>,
+
+    /// Glob patterns, relative to the directory holding `oxabl.toml`, of files
+    /// and directories that no workspace walk reads. Default empty.
+    ///
+    /// Write them with `/`. `*` stays inside one directory, `**` crosses
+    /// directories, and a pattern that matches a directory excludes every file
+    /// under it. A directory is not entered at all. `oxabl check`,
+    /// `oxabl check --watch`, `oxabl format`, the language server, the class
+    /// listing and `oxabl build` all apply the list, so generated `.cls`
+    /// templates can be kept out of the workspace while they stay on disk. A
+    /// file named on the command line is still read.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl SourcesConfig {
@@ -648,6 +688,7 @@ impl Default for SourcesConfig {
             encoding: crate::SourceEncoding::default(),
             fallback_encoding: None,
             root_extensions: default_root_extensions(),
+            exclude: Vec::new(),
         }
     }
 }
@@ -676,6 +717,7 @@ impl WorkspaceConfig {
             workspace: WorkspaceSection {
                 name: String::new(),
                 sources: SourcesConfig::default(),
+                libraries: BTreeMap::new(),
                 schema: SchemaConfig::default(),
                 lint: LintConfig::default(),
                 style: StyleGuide::default_base(),
@@ -683,6 +725,7 @@ impl WorkspaceConfig {
                 features: FeaturesConfig::default(),
             },
             build: BuildConfig::default(),
+            run: RunConfig::default(),
         }
     }
 
@@ -758,6 +801,38 @@ files = ["schema/sports2000.df"]
             config.workspace.schema.files[0],
             PathBuf::from("schema/sports2000.df")
         );
+    }
+
+    #[test]
+    fn libraries_declare_the_packages_of_each_lib_entry() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[workspace.libraries]
+vendor = { packages = ["vendor", "Vendor.Extra."] }
+"OpenEdge.Net" = { packages = ["OpenEdge.Net."] }
+procs = { packages = [] }
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        let libraries = &config.workspace.libraries;
+        assert_eq!(libraries.len(), 3);
+        assert_eq!(libraries["vendor"].packages, ["vendor", "Vendor.Extra."]);
+        assert_eq!(libraries["OpenEdge.Net"].packages, ["OpenEdge.Net."]);
+        assert!(libraries["procs"].packages.is_empty());
+    }
+
+    #[test]
+    fn libraries_default_to_an_empty_map() {
+        let config = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        assert!(config.workspace.libraries.is_empty());
+    }
+
+    #[test]
+    fn a_library_entry_rejects_an_unknown_key() {
+        let toml = "[workspace]\nname = \"p\"\n[workspace.libraries]\n\
+                    vendor = { packages = [], path = \"x\" }\n";
+        assert!(WorkspaceConfig::from_toml(toml).is_err());
     }
 
     #[test]

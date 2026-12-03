@@ -83,6 +83,7 @@ acme-util = "/opt/libs/acme-util.pl"
 | `store` | `""` (in `state`) | Host directory for `state.db` only, for a root on a network filesystem. Absolute or relative. |
 | `exclude` | `[]` | Glob patterns (root-relative, `**` allowed) of root files that are not units. |
 | `[build.libraries]` | `{}` | Procedure libraries outside the root and outside `$DLC`: a logical name and the library's path **as the worker sees it**. `include_paths` names them as `$LIB:<name>`. The worker reports the SHA-256 of each library's bytes, and the key holds it ([compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name)). A `$LIB:` entry that is a directory (a folder of r-code) has no such hash: every unit with it on its PROPATH is unkeyable (K6). |
+| `[build.encrypted_reads]` | `{}` | For an XCODE-encrypted file (root-relative path), the files it reads (root-relative paths), or `[]` when it reads none. The key of a unit that reaches only declared encrypted files holds those files (and the classes of the PROPATH) in place of every file of the tree. A declared file that is encrypted needs its own entry, and so does an encrypted file that a declared file includes; the include closure of a declared file that is not encrypted is in the key too, and a declared file whose includes oxabl cannot read (arguments, preprocessor names, a computed or missing name) takes the tree. The set under such a key is never shared with a remote cache. The build trusts the list, and an overlay cannot set it ([compile-key.md](compile-key.md#declared-reads)). |
 | `[build.external_packages]` | `{ "OpenEdge." = ["$DLC"], "Progress." = ["$DLC"] }` | Class name prefix to the library entries that supply it. `"$DLC"` means any `.pl` library under `$DLC` on the unit PROPATH with a `sha256:` digest; directory entries do not count. An unresolved class under a prefix keeps the unit keyable only when one of the listed libraries is on the unit PROPATH (so its bytes are in the key); any other unresolved class makes the unit unkeyable ([compile-key.md](compile-key.md#the-fail-closed-rule)). |
 
 ### `[build.outputs]`
@@ -132,6 +133,7 @@ start_timeout = "60s"
 unit_timeout = "10m"
 cancel_grace = "30s"
 env = { TERM = "dumb" }
+startup = "tools/startup.p"
 ```
 
 | Key | Default | Meaning |
@@ -143,6 +145,170 @@ env = { TERM = "dumb" }
 | `unit_timeout` | `10m` | Time for one unit. |
 | `cancel_grace` | `30s` | Time for busy workers after a cancel. |
 | `env` | `{}` | Extra environment variables for the command. Never a secret; values are logged. |
+| `startup` | none | An ABL program that each worker runs once, after it starts and before its first compile ([The startup program](#the-startup-program)). |
+
+#### The startup program
+
+A program that refers to a database through an alias made at run time compiles only when the
+alias exists, and a `.pf` file cannot make one. `startup` names a program that makes it:
+
+```abl
+CREATE ALIAS dictdb FOR DATABASE ledger.
+```
+
+- The path is relative to the worker root and ASCII (a path that is not ASCII is a usage error:
+  the worker's code page is not known before it answers). The worker looks below its working
+  directory first, then on its own PROPATH. **Only a source file below the root gives keys.** A
+  program that the worker finds only on its PROPATH runs, but the plan cannot hash what it
+  includes, so no unit gets a key (`startup-untracked: <path>`). Write the path relative to the
+  root.
+- Each worker runs the program once, in its handshake, before it reports its environment. So the
+  aliases that the program makes show in the `DB` lines and in the environment identity, and the
+  schema image, the fingerprints and every compile see them. The view workers of
+  `oxabl build --view` and `--check-syntax` run it too. A worker that is lost and replaced during
+  a build runs it again, and the replacement must report the same digest as the others.
+- **The worker runs what the key holds.** It reads the file once, hashes the bytes it read, copies
+  those bytes to a private file `oxstartup<hex><extension>` and runs that copy. The extension is
+  the one of the file it found (a `.r` file runs as r-code), and no `.r` beside the copy exists.
+  A `.r` beside the source, which the AVM would run instead of the source, and a change of the
+  source after the read have no effect on the run. The private files are deleted after the run.
+  A program sees the copy as its own name (`THIS-PROCEDURE:FILE-NAME`), so a program that looks
+  for sibling files from its own path must use a path from the root.
+- **The private directory is `<state>/startup`** (`.oxabl/build/startup` by default). Oxabl sends
+  its path in `HELLO` and makes it with mode 0700 before the workers start, also when it exists
+  with another mode. It is never the root (the refresh walk would see the copy as a unit) and
+  never the session's temporary directory (which is the root without `-T`, and a shared directory
+  with it). A `QUIT`, a timeout or an interrupt leaves the copy in it, and a pool removes the
+  files of this kind (`oxstartup*`) that are older than one hour plus `start_timeout` when it
+  starts. A younger file stays, because a build and a view of one workspace have their own pools
+  and the other pool may run its copy now.
+- **A program that the startup program runs is not in the key.** The closure holds the includes
+  of the startup program, and the files that it names in a `RUN` are not includes. So a
+  `RUN tools/aliases.p` inside the startup program runs `tools/aliases.r` when that file exists,
+  and a change of `aliases.p` or `aliases.r` changes no key. The plan therefore gives no key
+  (`startup-untracked: <path> runs a program file ...`) when the analysis of a `.p` startup program,
+  with its includes expanded, holds a `RUN` of a program file: one that resolves, one that does
+  not, or a computed one (`RUN VALUE(...)`). The same reason is given when oxabl cannot read the
+  program whole (a parse error), because a `RUN` may hide in what it cannot read. A `RUN` of an
+  internal procedure is no program file. R-code is not read at all, so the `RUN`s of a `.r`
+  startup program are not seen: keep such a program simple, or give the `.p`.
+- **The includes resolve on the build PROPATH.** The program runs on the PROPATH that a unit in
+  the directory of the program has (`root_relative_include_paths` joined to that directory,
+  then `include_paths`; `$OUT` is left out), the same PROPATH on which the plan finds the
+  includes it hashes. Then come the entries of the worker's own PROPATH that lie in the OpenEdge
+  installation, so that the program can run what the installation ships. An include that
+  resolves there is not hashed by the plan. The worker's own PROPATH is back after the run.
+- **Errors.** The worker fails when the program ends with an error that reaches the `RUN`
+  (`RETURN ERROR` included), raises `STOP`, runs `QUIT` or does not exist, and also when the
+  program prints an error message. An error that the program handles with its own block (for
+  example a failed `FIND` in its main block, or a `CREATE ALIAS` for a database that is not
+  connected) does not reach the `RUN`: the AVM prints its message and the program goes on. The
+  worker therefore sends the output of the program to a file of its own and reads it. A line
+  that starts with `**` or ends with a number in parentheses, such as `(565)`, is an error
+  message. **An error that a block of the program handles still fails the worker** when it
+  prints its message, and a program that wants to handle an error silently must use `NO-ERROR`.
+  Measured on OpenEdge 12.8.9: a program that runs its own `OUTPUT TO <file>` and `OUTPUT CLOSE`
+  returns to the output that the worker set, so its later output and messages are read too; a
+  message of 200 characters is one line in the file, and 72 lines give no page break. **Known
+  limit:** the worker does not check the compiler warnings of the compile of the copy.
+  The build stops with exit code 2 and the message names the program and holds its output (at
+  most 2,000 characters). A worker whose startup program failed is not started again. The
+  output of the program cannot join the protocol on the standard output: a `PUT` with no `SKIP`
+  is harmless.
+- The environment identity, and so every compile key, holds the path of the program and the
+  SHA-256 of the bytes the worker ran, and the plan adds the files that the program includes
+  (the closure of the program in the refreshed graph, each by its content hash). A change of the
+  program or of an include of it changes the key of every unit. A program that is not a source
+  file below the root gives no key to any unit (`startup-untracked: <path>`); a `.r` file needs no
+  closure. The plan also hashes the program file itself (SHA-256) and compares it with the digest
+  the worker reported. When they differ (the file changed between the worker's read and the
+  plan, for example an editor save during a long refresh), no unit gets a key in this build
+  (`startup-changed: <path>`). A project with no startup program has the keys it had before.
+- The program may also change anything else in the session (a database connection, a super
+  procedure). Only what it does to the aliases is reported. The compiles set their own PROPATH.
+  Make the program deterministic: what it reads that is not an include is not in the key.
+- The `--config-overlay` file may set `startup`, as it may set `command`.
+
+### `[run]`
+
+```toml
+[run]
+mode = "batch"
+startup = "main.p"
+parameters = ["-param", "demo"]
+command = []
+```
+
+`oxabl run` starts an OpenEdge session for a person with the settings of the workers, so
+a project sets the command, the databases and the environment once. `[run]` holds only
+what differs.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `batch` | `batch` (`-b`) or `character` (the character client, which needs a terminal). The graphical client (`gui`) is not available: `oxabl run` is for Unix systems and WSL, and any other value is a configuration error. `--mode` overrides it. |
+| `startup` | none | The procedure that `oxabl run` starts when no program is named: a file below the root or a name on the PROPATH. |
+| `parameters` | `[]` | Startup parameters that follow the program. |
+| `command` | `[]` | The whole command, when the worker command cannot serve (a container exec that needs `-it`, for one). Placeholders: `{root}`, `{propath}` and `{program}`. `mode` and `parameters` are then the command's business. Empty means derive it from `[build.workers].command`. |
+
+An overlay may set `[run]`.
+
+**The derived command.** The command is `[build.workers].command` with its worker program
+taken out (`-p {program}`, or a bare `{program}`), `{root}` replaced, `{worker}` set to `1` and
+`{build}` to `run`. Then the kind of session: `-b` is added for `batch` and taken out for
+`character`. Last come `-p <program>` and `[run].parameters`. A `{program}` inside a longer
+argument cannot be taken out, so the command stops with exit code 2 and says to set
+`[run].command`. With no worker command, the command is the `_progres` of `$DLC/bin`, or the
+one on the `PATH`. The databases come from what the command already connects (its `.pf`).
+The command runs in the root, with the oxabl process's environment plus
+`[build.workers].env` and `PROPATH`.
+
+**The runtime PROPATH.** The session gets it in the `PROPATH` variable, in this order, with
+later duplicates removed: the r-code directory (`[build].output`, unless `rcode` is
+`beside-source`), `root_relative_include_paths` joined to the directory of the program,
+each `include_paths` entry (a `$DLC/...` entry under `$DLC`, a `$LIB:<name>` entry as the
+library path of `[build.libraries]`), and then the entries of the `PROPATH` of the
+environment (or of `[build.workers].env`, when it sets one), which hold the installation's own
+libraries. A path below the root becomes a path below `[build.workers].root` for a session
+that runs in a container.
+
+**The program.** A file below the root is named by its path below the first directory
+entry that holds it, as the compile name is, so the session runs the r-code of the output
+directory first. A file that no entry holds is named by its whole path, below
+`[build.workers].root` when the session runs in a container. Any other text is the name as
+written. A class cannot start with `-p`. The runtime takes `x.r` before `x.p` in each PROPATH
+entry, so a run can start old r-code. `oxabl run` finds the `.r` that the PROPATH reaches first
+for the program, and when it is older than the source it prints `warning: <r-code> is older than
+its source <source>, and the session runs the r-code. Run `oxabl build` first.` to standard
+error (in `--json` it is also in `warnings`). It does not stop the run, and it does not look at
+include files or at other programs that the program runs.
+
+**Tools.** `--tool dictionary|editor|proenv` opens an OpenEdge tool in place of a program, with
+the same command, `PROPATH` and parameters: the character Data Dictionary (`_dict.p`) and
+Procedure Editor (`_edit.p`) and the `proenv` script of `$DLC/bin`. The graphical tools, the
+AppBuilder among them, are not available.
+
+**A missing installation.** When the program of the command is not an executable file (on
+the `PATH`, in `$DLC/bin`, or at the path given), the command stops with exit code 3 and one
+line that names the program and says to install OpenEdge and set `DLC`, or to name the
+command. `oxabl run --print-command` gives the same answer. A bare name that only `$DLC/bin`
+holds is put in the command as its absolute path, so the command that is shown is the command
+that starts.
+
+`oxabl run [--root DIR] [--config-overlay FILE] [--mode MODE | --tool TOOL]
+[--print-command [--json]] [PROGRAM]` starts the session, and the session replaces the
+`oxabl` process: its terminal, signals and exit code are its own. `--print-command` starts
+nothing and prints the variables that it adds and the command, as one shell line, or with
+`--json` as `{"command", "env", "cwd", "mode", "program", "tool", "propath", "program_at",
+"parameter_files", "warnings"}`. `program_at` lists the places in `command` where the program
+name is, as `oxabl run` put it there: the word after the `-p` that it adds, or a word of
+`[run].command` that is exactly `{program}` and comes right after a word that is exactly `-p`.
+Any other `{program}` (`sh -e {program}`, `sh -c 'exec "$0"' {program}`) may be a file that a
+shell or a wrapper runs, so it is not listed. `parameter_files` lists the files that `-pf` names,
+as paths on this host. In text a character that a person cannot see (the Unicode categories Cc,
+Cf, Zl and Zp, and the variation selectors) is written out as a `$'...'` string. A `[run].command` with a placeholder that is not `{root}`, `{propath}` or
+`{program}` is a configuration error when the configuration loads. The VS Code
+extension reads that document and starts the command in its own terminal
+([vscode-extension.md](../vscode-extension.md#run-and-the-openedge-tools)).
 
 ### `[build.verify]`
 
@@ -214,7 +380,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--plan` | Print the plan; compile nothing; start no worker. |
 | `--all` | With `--plan`, also list up-to-date units. |
 | `--probe` | With `--plan`, start the pool to probe the environment. |
-| `--files <path>...` | Treat these files as changed. |
+| `--files <path>...` | Treat these files as changed: with `--plan`, list the units that reach them; in a build, compile them as well. |
 | `--since <rev>` | Treat the files changed since `<rev>` as changed. |
 | `--json` | JSON plan, or JSON summary at the end of a build. |
 | `--events` | JSON lines on stdout while the build runs; human output goes to stderr. |
@@ -233,7 +399,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 Oxabl merges it over `oxabl.toml`: tables merge key by key, and an array or a scalar in the
 overlay replaces the value. The merged document is then parsed strictly. The overlay may
 set only `[workspace]` `name`, `[workspace.sources]`, `[workspace.preprocessor]`,
-`[workspace.schema]` and the `[build]` tables; any other table (`[workspace.lint]`,
+`[workspace.schema]`, the `[build]` tables and `[run]`; any other table (`[workspace.lint]`,
 `[workspace.style]`, a misspelled table) or unknown key is exit code 2, and the error names
 the file and the key. When the root has no `oxabl.toml`, the overlay is the whole
 configuration, `--root` is required (root discovery looks for `oxabl.toml`), and the overlay

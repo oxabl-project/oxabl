@@ -102,6 +102,7 @@ fn probe_fields() {
             "cwd",
             "date_format",
             "dlc",
+            "dlc_real",
             "dlc_version",
             "numeric_decimal_point",
             "numeric_separator",
@@ -121,6 +122,7 @@ fn probe_fields() {
     assert_eq!(text("batch_mode"), "yes");
     assert!(text("proversion").starts_with(&target.proversion));
     assert!(text("dlc").starts_with('/') && !text("dlc").ends_with('/'));
+    assert!(text("dlc_real").starts_with('/') && !text("dlc_real").ends_with('/'));
     assert!(text("dlc_version").starts_with("OpenEdge Release"));
     assert!(["UNIX", "WIN32"].contains(&text("opsys")));
     assert!(["32", "64"].contains(&text("process_architecture")));
@@ -195,6 +197,7 @@ fn probe_a_real_avm() {
     );
     for name in [
         "dlc",
+        "dlc_real",
         "dlc_version",
         "opsys",
         "window_system",

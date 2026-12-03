@@ -763,14 +763,20 @@ impl Batches {
             {
                 assert_eq!(state.outcomes.len(), batch.lenses.len());
                 match state.outcomes[at].clone() {
+                    // A title that was not kept is not given to a request that
+                    // comes after the search: that request searches again.
+                    Some(Outcome::Title(title)) if !title.settled => {}
                     Some(outcome) => {
                         drop(state);
                         drop(queue);
                         job.send(waiter, &outcome);
+                        return;
                     }
-                    None => state.waiters.push(waiter),
+                    None => {
+                        state.waiters.push(waiter);
+                        return;
+                    }
                 }
-                return;
             }
         }
         let batch = Arc::new(Batch {
@@ -1012,6 +1018,12 @@ impl Batches {
                     job.send(waiter, &outcome);
                 }
             }
+            if let Some(text) = &batch.hold_text {
+                oxabl_common::hold_if_injected(
+                    oxabl_common::panic_sites::LSP_REFERENCE_LENS_CLOSING,
+                    text,
+                );
+            }
             // A resolve that joined after the last answer of its lens.
             self.close(&batch, job, &cancelled());
             exit.batch = None;
@@ -1232,9 +1244,9 @@ fn lens_outcome(
             );
             let volatile = answer.volatile;
             let pass = answer.pass.clone();
-            let title = title(answer, kind, overrides, &job.encoding);
-            if !volatile
-                && title.opens
+            let mut title = title(answer, kind, overrides, &job.encoding);
+            title.settled = !volatile && title.opens;
+            if title.settled
                 && let Some(made) = batch.key.generations
             {
                 let key = CacheKey {
@@ -1255,7 +1267,7 @@ fn lens_outcome(
                 ErrorCode::ContentModified as i32,
                 "oxabl-lsp: an edit replaced this analysis".to_string(),
             ),
-            ReferenceError::Failed(reason) => {
+            ReferenceError::Failed(reason) | ReferenceError::Refused(reason) => {
                 Outcome::Title(unknown(&format!("the file gives no answer: {reason}")))
             }
         },
@@ -1331,6 +1343,11 @@ struct Title {
     text: String,
     opens: bool,
     locations: Vec<Location>,
+    /// Whether the title is kept for the next resolve. A title that is not
+    /// kept (a failure, a title that opens nothing, an answer that a later
+    /// request can change) goes only to the resolves that wait for it. A
+    /// resolve that comes after the search never takes it from its batch.
+    settled: bool,
 }
 
 fn resolved(mut lens: CodeLens, data: &LensData, title: Title) -> CodeLens {
@@ -1358,6 +1375,7 @@ fn unknown(reason: &str) -> Title {
         text: format!("references not known: {}", shorten(reason)),
         opens: false,
         locations: Vec::new(),
+        settled: false,
     }
 }
 
@@ -1422,6 +1440,7 @@ fn title(
         text,
         opens: true,
         locations: places,
+        settled: true,
     }
 }
 
@@ -1480,6 +1499,7 @@ mod tests {
             text: format!("{places} references"),
             opens: true,
             locations: vec![place; places],
+            settled: true,
         }
     }
 

@@ -105,7 +105,7 @@ can contain:
    block: an `IF` with its `THEN` and `ELSE` branches, a `CASE`, an `ON`
    statement, a block with a label, and a `CATCH` or `FINALLY` block. The
    black-box tests `selection_reaches_*` and `selection_includes_the_label_of_a_block`
-   in `crates/oxabl/tests/folding_selection_lsp.rs` check the exact range of
+   in `crates/oxabl/tests/lsp_tests/folding_selection_lsp.rs` check the exact range of
    each of these forms. A `DO` block on the line of `THEN` or on its own line
    gives the same chain.
 4. The whole file.

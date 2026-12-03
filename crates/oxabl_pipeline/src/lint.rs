@@ -85,7 +85,7 @@ use oxabl_analyze::{
     BranchDirective, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
     DirectInclude, ExpandOptions, ExpandedFile, IncludeOrigin, IncludeOriginDiagnostic,
     PreprocessMode, RuleSelection, SkippedText, UnresolvedInclude, analyze_from_expanded,
-    analyze_from_expanded_inspecting, collect_from_expanded_with_summaries, collect_from_parsed,
+    analyze_from_expanded_inspecting, collect_from_expanded_with_settings, collect_from_parsed,
     expand_source_recording, expand_source_with,
 };
 
@@ -124,7 +124,7 @@ enum Units<'u, 't> {
     Expanded(&'u ExpandedUnit),
 }
 use oxabl_common::{
-    Diagnostic, FileId, InternalPanic, catch_panic, panic_if_injected, panic_sites,
+    Diagnostic, FileId, InternalPanic, SourceMap, catch_panic, panic_if_injected, panic_sites,
 };
 use oxabl_index::calls::{DynamicCalls, FileCalls};
 use oxabl_index::{
@@ -633,6 +633,8 @@ pub struct LintPipeline<'a> {
     closures: Option<&'a ClosureCache>,
     /// See [`LintPipeline::with_class_catalog`].
     class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
+    /// See [`LintPipeline::with_deferred_class_listing`].
+    defer_class_listing: bool,
 }
 
 /// What the run handles of one walk share across threads: one cross-file index
@@ -719,6 +721,7 @@ impl<'a> SharedRun<'a> {
             known_files: self.known_files,
             closures: Some(&self.closures),
             class_catalog: None,
+            defer_class_listing: false,
         }
     }
 
@@ -914,6 +917,7 @@ impl<'a> LintPipeline<'a> {
             known_files: &[],
             closures: None,
             class_catalog: None,
+            defer_class_listing: false,
         }
     }
 
@@ -938,16 +942,35 @@ impl<'a> LintPipeline<'a> {
     }
 
     /// Fill the `USING` fixes of the findings from the classes that `catalog`
-    /// lists under the include paths of the file. Off by default: without a
-    /// catalog the fix is left for the client to fill, or dropped when none
-    /// does. The catalog may be asked once for each file with such a finding,
-    /// so it should keep its listing.
+    /// lists under the include paths of the file, and keep a finding that needs
+    /// a whole class listing only when `catalog` says its listing is whole. The
+    /// catalog may be asked once for each file with such a finding, so it
+    /// should keep its listing.
+    ///
+    /// A pipeline with no catalog drops those findings, as it cannot know that
+    /// a class is missing: see also
+    /// [`with_deferred_class_listing`](Self::with_deferred_class_listing).
     #[must_use]
     pub fn with_class_catalog(
         mut self,
         catalog: &'a (dyn crate::completion::ClassCatalog + Sync),
     ) -> Self {
         self.class_catalog = Some(catalog);
+        self
+    }
+
+    /// Keep the findings that need a whole class listing
+    /// ([`oxabl_common::Diagnostic::needs_complete_class_listing`]) and leave the check of
+    /// the listing to the caller, which must drop them
+    /// ([`oxabl_analyze::CollectedDiagnostics::drop_class_listing_findings`]) when its listing
+    /// is not whole. Only a client that has a listing it cannot hand over as a
+    /// [`ClassCatalog`](crate::completion::ClassCatalog) (the language server
+    /// keeps one that walks on other threads) turns this on. Off by default: a
+    /// pipeline with no catalog and no gate drops these findings, so that no
+    /// client reports a missing class from the path search alone.
+    #[must_use]
+    pub fn with_deferred_class_listing(mut self) -> Self {
+        self.defer_class_listing = true;
         self
     }
 
@@ -1180,6 +1203,7 @@ impl<'a> LintPipeline<'a> {
             known_files: self.known_files,
             closures: self.closures,
             class_catalog: self.class_catalog,
+            defer_class_listing: self.defer_class_listing,
         }
     }
 
@@ -1465,6 +1489,7 @@ impl<'a> LintPipeline<'a> {
                 name: include.name.as_str(),
                 site: include.site.span,
                 unterminated: include.unterminated,
+                computed: include.computed,
             })
             .collect();
         // The chain's first site is the one coordinate in the root's own bytes.
@@ -1479,6 +1504,7 @@ impl<'a> LintPipeline<'a> {
             .map(|include| NestedUnresolvedIncludeInput {
                 name: include.name.as_str(),
                 include_site: chain_site(&include.via),
+                unknowable: include.unterminated || include.computed,
             })
             .collect();
         // An unreadable include written at the root has a site in the root's
@@ -1507,6 +1533,9 @@ impl<'a> LintPipeline<'a> {
                 end: span.end,
             })
         };
+        let root_path = self.file();
+        let root_text = expansion.source();
+        let resolve_unmodelled_site = unmodelled_site_resolver(expanded, root_path, root_text);
 
         // A skipped include written in the root has a site in the root's bytes; one
         // in an include is placed by the chain that reached it.
@@ -1564,6 +1593,7 @@ impl<'a> LintPipeline<'a> {
             preprocessor_loss: !expanded.text_losses().is_empty(),
             resolve_span: &resolve_span,
             include_site: &include_site,
+            resolve_unmodelled_site: &resolve_unmodelled_site,
         });
         let edges = edges
             .with_conditional_includes(conditional)
@@ -1707,6 +1737,7 @@ impl<'a> LintPipeline<'a> {
             SourceContext::IncludeFragment,
         );
         let no_site = |_: oxabl_common::VirtualSpan| None;
+        let no_unmodelled_site = |_: oxabl_common::VirtualSpan| None;
         let edges = build_edge_set(&EdgeInputs {
             semantic: &semantic,
             schema: &self.config.schema,
@@ -1720,6 +1751,7 @@ impl<'a> LintPipeline<'a> {
             preprocessor_loss: false,
             resolve_span: &no_site,
             include_site: &no_site,
+            resolve_unmodelled_site: &no_unmodelled_site,
         });
         let names =
             |kind: EdgeKind| matches!(kind, EdgeKind::ClassReference | EdgeKind::ProgramReference);
@@ -1939,14 +1971,25 @@ impl<'a> LintPipeline<'a> {
         }
     }
 
-    /// Write the keyword case and line breaks of the fixes of `diagnostics`,
-    /// fill their `USING` edits from the class catalog, and drop each fix that
-    /// fails the token guard.
+    /// Drop the findings that hold only when the class listing is complete,
+    /// unless the caller gates them itself or the catalog says it is whole.
+    /// Then write the keyword case and line breaks of the fixes of
+    /// `diagnostics`, fill their `USING` edits from the class catalog, and drop
+    /// each fix that fails the token guard.
     fn place_fixes(&self, expansion: &Expansion, diagnostics: &mut CollectedDiagnostics) {
         let entries = self.class_catalog.map(|_| {
             self.config
-                .include_paths_for(self.file(), expansion.source())
+                .class_listing_paths_for(self.file(), expansion.source())
         });
+        if diagnostics.needs_class_listing() {
+            let keep = match (self.class_catalog, entries.as_deref()) {
+                (Some(catalog), Some(entries)) => catalog.classes(entries).complete,
+                _ => self.defer_class_listing,
+            };
+            if !keep {
+                diagnostics.drop_class_listing_findings();
+            }
+        }
         let using = self
             .class_catalog
             .zip(entries.as_deref())
@@ -1998,31 +2041,21 @@ impl<'a> LintPipeline<'a> {
                     .as_ref()
                     .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
                     .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
+                let settings = CollectSettings {
+                    schema: &self.config.schema,
+                    schema_loaded: self.config.schema_loaded,
+                    lint_severities: &lint_severities,
+                    source_context,
+                    selection,
+                    summaries: provider,
+                    external_packages: &self.config.external_packages,
+                    workspace_class_listing_opaque: self.config.class_listing_opaque(),
+                };
                 let (semantic, mut diagnostics) = self.with_run_index(|index| match unit {
-                    Some((tokens, program)) => collect_from_parsed(
-                        expanded,
-                        tokens,
-                        program,
-                        index,
-                        &CollectSettings {
-                            schema: &self.config.schema,
-                            schema_loaded: self.config.schema_loaded,
-                            lint_severities: &lint_severities,
-                            source_context,
-                            selection,
-                            summaries: provider,
-                        },
-                    ),
-                    None => collect_from_expanded_with_summaries(
-                        expanded,
-                        &self.config.schema,
-                        self.config.schema_loaded,
-                        &lint_severities,
-                        index,
-                        source_context,
-                        selection,
-                        provider,
-                    ),
+                    Some((tokens, program)) => {
+                        collect_from_parsed(expanded, tokens, program, index, &settings)
+                    }
+                    None => collect_from_expanded_with_settings(expanded, index, &settings),
                 });
                 self.place_fixes(expansion, &mut diagnostics);
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
@@ -2135,6 +2168,42 @@ struct DeclaredValue {
     root_site: Option<oxabl_ast::Span>,
     /// Its offset in the root, or the start of `root_site`.
     root_at: u32,
+}
+
+/// A resolver of the places of unmodelled statements, with one line table for
+/// each file that holds one: a file with several is read once.
+///
+/// A place is the path of the root or of the include that wrote it and its
+/// 1-based line and column. A span past the end of the expansion, a root with no
+/// path, and an include with no path or text give `None`; the site is then left
+/// out, and the edge set is still degraded.
+fn unmodelled_site_resolver<'a>(
+    expanded: &'a ExpandedFile,
+    root_path: Option<&'a Path>,
+    root_text: &'a str,
+) -> impl Fn(oxabl_common::VirtualSpan) -> Option<(PathBuf, u32, u32)> + 'a {
+    let maps = std::cell::RefCell::new(Vec::<(FileId, SourceMap)>::new());
+    move |span| {
+        let (file, offset) = expanded.resolve_offset(span.start)?;
+        let (path, text) = if file == ROOT_FILE_ID {
+            (root_path?.to_path_buf(), root_text)
+        } else {
+            (
+                expanded.file_path(file)?.to_path_buf(),
+                expanded.file_text(file)?.as_ref(),
+            )
+        };
+        let mut maps = maps.borrow_mut();
+        let at = match maps.iter().position(|(known, _)| *known == file) {
+            Some(at) => at,
+            None => {
+                maps.push((file, SourceMap::new(text)));
+                maps.len() - 1
+            }
+        };
+        let (line, column) = maps[at].1.lookup(offset as usize);
+        Some((path, u32::try_from(line).ok()?, u32::try_from(column).ok()?))
+    }
 }
 
 fn declared_values(expanded: &ExpandedFile, semantic: &Semantic) -> Vec<DeclaredValue> {
@@ -2627,7 +2696,8 @@ mod tests {
                       value = NEW pkg.Missing().\n\
                       RUN missing-program.p.\n\
                       outside = value.\n";
-        let run = LintPipeline::new(&config, &fs);
+        // A client with a whole class listing: the class misses are reported.
+        let run = LintPipeline::new(&config, &fs).with_deferred_class_listing();
         let fragment = run.with_file("/workspace/fragment.I").run(source);
         let undefined: Vec<_> = fragment
             .all()
@@ -2649,6 +2719,19 @@ mod tests {
                 > undefined.len(),
             "the compilation-unit control must retain local and unqualified misses"
         );
+
+        // With no class catalog the class misses need a listing that nothing
+        // gave, so only the program miss stays.
+        let closed = LintPipeline::new(&config, &fs)
+            .with_file("/workspace/fragment.I")
+            .run(source);
+        let closed: Vec<_> = closed
+            .all()
+            .filter(|d| d.diagnostic.code.0 == "LINT0001")
+            .map(|d| d.diagnostic.message.as_str())
+            .collect();
+        assert_eq!(closed.len(), 1, "got {closed:?}");
+        assert!(closed[0].contains("missing-program.p"));
     }
 
     // The loud unresolvable-include warning must be reachable by source, not

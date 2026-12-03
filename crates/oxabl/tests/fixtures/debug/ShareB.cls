@@ -1,0 +1,15 @@
+CLASS ShareB:
+    DEFINE PUBLIC VARIABLE Runs AS INTEGER NO-UNDO.
+    DEFINE PUBLIC PROPERTY dsShared AS INTEGER NO-UNDO
+        GET():
+            Runs = Runs + 1.
+            RETURN Runs.
+        END GET.
+
+    METHOD PUBLIC INTEGER Probe():
+        DEFINE VARIABLE hLocal AS HANDLE NO-UNDO.
+        DEFINE VARIABLE iB AS INTEGER NO-UNDO.
+        iB = 2.
+        RETURN iB.
+    END METHOD.
+END CLASS.

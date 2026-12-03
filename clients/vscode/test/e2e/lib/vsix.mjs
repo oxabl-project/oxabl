@@ -27,6 +27,7 @@ export function packagedVsix() {
 
 /** The same tree packaged as `version`, without touching package.json or git. */
 export function newerVsix(version) {
+  if (process.env.OXABL_E2E_NEWER_VSIX) return path.resolve(process.env.OXABL_E2E_NEWER_VSIX);
   const file = path.join(WORK_DIR, "vsix-newer", `oxabl-vscode-${version}.vsix`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   cp.execFileSync(

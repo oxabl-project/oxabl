@@ -190,7 +190,59 @@ function runCli(exe, profile, args, named) {
   return res.stdout;
 }
 
+let vsixTemplate =
+  process.env.OXABL_E2E_EXT_TEMPLATE && process.env.OXABL_E2E_EXT_TEMPLATE_VSIX
+    ? {
+        vsix: path.resolve(process.env.OXABL_E2E_EXT_TEMPLATE_VSIX),
+        extensionsDir: path.resolve(process.env.OXABL_E2E_EXT_TEMPLATE),
+      }
+    : null;
+
+/**
+ * Installs `vsix` once into a template extensions directory so subsequent scenarios
+ * can copy it instead of spawning `code --install-extension` 60+ times sequentially.
+ */
+export function prepareVsixTemplate(exe, vsix) {
+  const resolvedVsix = path.resolve(vsix);
+  if (vsixTemplate && vsixTemplate.vsix === resolvedVsix && fs.existsSync(vsixTemplate.extensionsDir)) {
+    return vsixTemplate.extensionsDir;
+  }
+  const root = path.join(WORK_DIR, "vsix-template");
+  fs.rmSync(root, { recursive: true, force: true });
+  const profile = {
+    root,
+    userData: path.join(root, "user-data"),
+    extensions: path.join(root, "extensions"),
+    workspace: path.join(root, "workspace"),
+  };
+  fs.mkdirSync(path.join(profile.userData, "User"), { recursive: true });
+  fs.mkdirSync(profile.extensions, { recursive: true });
+  runCli(exe, profile, ["--install-extension", resolvedVsix]);
+  vsixTemplate = { vsix: resolvedVsix, extensionsDir: profile.extensions };
+  return profile.extensions;
+}
+
+function copyTemplateExtensions(fromDir, toDir) {
+  fs.cpSync(fromDir, toDir, { recursive: true });
+  const manifest = path.join(toDir, "extensions.json");
+  if (!fs.existsSync(manifest)) return;
+  const fromJson = JSON.stringify(fromDir).slice(1, -1);
+  const toJson = JSON.stringify(toDir).slice(1, -1);
+  const fromEncoded = encodeURI(fromDir);
+  const toEncoded = encodeURI(toDir);
+  let text = fs.readFileSync(manifest, "utf8");
+  text = text.replaceAll(fromJson, toJson);
+  if (fromEncoded !== fromJson) text = text.replaceAll(fromEncoded, toEncoded);
+  fs.writeFileSync(manifest, text);
+}
+
 export function installVsix(exe, profile, vsix, named) {
+  const resolvedVsix = path.resolve(vsix);
+  const targetManifest = path.join(profile.extensions, "extensions.json");
+  if (!named && vsixTemplate && vsixTemplate.vsix === resolvedVsix && !fs.existsSync(targetManifest)) {
+    copyTemplateExtensions(vsixTemplate.extensionsDir, profile.extensions);
+    return "";
+  }
   return runCli(exe, profile, ["--install-extension", vsix], named);
 }
 
@@ -228,6 +280,8 @@ export async function launch(exe, profile, { open = [], env = {}, named, untrust
   const launchEnv = cleanEnv({
     OXABL_INSTALL_DIR: path.join(profile.root, "bin"),
     XDG_DATA_HOME: path.join(profile.root, "data"),
+    // No scenario reaches the Progress documentation site: the default is a closed loopback port.
+    OXABL_DOCS_API_URL: "http://127.0.0.1:9",
     ...env,
   });
   requireLoopbackApi(launchEnv.OXABL_UPDATE_API_URL);

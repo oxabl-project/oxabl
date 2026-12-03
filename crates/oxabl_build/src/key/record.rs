@@ -62,13 +62,22 @@ fn fields(environment: &Environment) -> BTreeMap<String, String> {
             library.digest.word().to_string(),
         );
     }
+    if let Some(startup) = &environment.startup {
+        fields.insert(
+            format!("startup: {}", startup.path),
+            startup.digest.word().to_string(),
+        );
+    }
     fields
 }
 
 /// The record of `environment`: a JSON object of readable fields, without
-/// anything a startup parameter dropped for secrecy.
-pub fn record(environment: &Environment) -> String {
-    serde_json::to_string(&fields(environment)).expect("a record is valid JSON")
+/// anything a startup parameter dropped for secrecy. `extra` adds fields that
+/// only the plan knows, such as the include files of the startup program.
+pub fn record(environment: &Environment, extra: &[(String, String)]) -> String {
+    let mut fields = fields(environment);
+    fields.extend(extra.iter().cloned());
+    serde_json::to_string(&fields).expect("a record is valid JSON")
 }
 
 /// The names of the fields in which the stored `before` and the `now` record

@@ -27,6 +27,9 @@ mod explain;
 mod fix_cmd;
 mod mcp;
 mod paths;
+mod rename_cmd;
+#[cfg(unix)]
+mod run_cmd;
 mod schema_cache;
 mod self_update;
 mod skill;
@@ -43,8 +46,8 @@ use oxabl_pipeline::{
 use oxabl_preprocessor::Preprocessor;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path, discover_path_in,
-    walk_include_fragments,
+    EncodedFileSystem, FeaturesConfig, FileSystem, SourceDecoding, discover_path,
+    discover_path_in_excluding, walk_include_fragments_excluding,
 };
 use serde::Serialize;
 
@@ -399,22 +402,48 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
-    /// Fix the spelling of keywords in place: write them in the style's letter
-    /// case, or expand abbreviations such as `DEF VAR` to `DEFINE VARIABLE`.
+    /// Apply the source actions in place: write keywords in the style's letter
+    /// case, expand abbreviations such as `DEF VAR` to `DEFINE VARIABLE`,
+    /// organize the `USING` statements, or strip the AppBuilder markup.
     ///
-    /// The same edits as the `source.fixKeywordCase.oxabl` and
-    /// `source.expandAbbreviations.oxabl` code actions of the language server, for
-    /// a CI job or a bulk change. Nothing else moves: no layout, no identifier, no
-    /// string, no comment, and no text that an include or a macro makes. The
-    /// letter case is the `keyword_case` of the resolved style; with `Preserve`,
-    /// `--keyword-case` has nothing to apply and exits 2. An abbreviation that the
-    /// file also uses as a name (a variable `term`, a call `LOG(x)`) is left as
-    /// written, and so is a word that names something in the file (a variable
-    /// `procedure`), a member after `:`, a file name and a class name. A file that
-    /// does not parse is left unchanged, and the reason is reported. A file is
-    /// replaced through a temporary file and a rename: the new file belongs to the
-    /// user who runs the command (owner, group and ACLs are not copied), a hard
-    /// link keeps the old text, and a file that is not writable is refused.
+    /// The same edits as the `source.fixKeywordCase.oxabl`,
+    /// `source.expandAbbreviations.oxabl`, `source.organizeImports.oxabl` and
+    /// `source.stripAppBuilder.oxabl` code actions of the language server, for a
+    /// CI job or a bulk change. The keyword fixes move nothing else: no layout, no
+    /// identifier, no string, no comment, and no text that an include or a macro
+    /// makes.
+    ///
+    /// `--organize-usings` sorts the `USING` statements by name in lower case, in
+    /// each group of adjacent lines (a blank line starts a group), keeps a `FROM
+    /// PROPATH` or `FROM ASSEMBLY` clause and the comments of each statement,
+    /// removes a `USING` that nothing uses and adds the `USING` of a class that a
+    /// `NEW` writes by its simple name when exactly one class of the include paths
+    /// has it. The compiler takes the first import that gives a name, so a
+    /// wildcard never moves, no `USING` crosses one, and imports of one simple name
+    /// keep their order. It keeps a `USING`, and says why on stderr, when a name in
+    /// a string, DYNAMIC-NEW, DYNAMIC-CAST, `Class:GetClass`, a CAST with a
+    /// computed type, an include that did not resolve or a preprocessor reference
+    /// may need it. It keeps a wildcard while the file writes a type name that no
+    /// listed class, import or `Progress.Lang` gives, because the listing cannot
+    /// show r-code. The classes come from the include paths of `oxabl.toml`, which
+    /// `--style` skips.
+    ///
+    /// `--strip-appbuilder` removes the `&ANALYZE-SUSPEND` and `&ANALYZE-RESUME`
+    /// lines and the one-line `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and
+    /// `_XFTR` marker comments, and keeps every line of code. A file with no
+    /// markers no longer opens in the AppBuilder. The steps run in this order:
+    /// markup, keywords, `USING`s.
+    ///
+    /// The letter case of the keyword fixes is the `keyword_case` of the resolved
+    /// style; with `Preserve`, `--keyword-case` has nothing to apply and exits 2.
+    /// An abbreviation that the file also uses as a name (a variable `term`, a
+    /// call `LOG(x)`) is left as written, and so is a word that names something
+    /// in the file (a variable `procedure`), a member after `:`, a file name and
+    /// a class name. A file that does not parse is left unchanged, and the reason
+    /// is reported. A file is replaced through a temporary file and a rename: the
+    /// new file belongs to the user who runs the command (owner, group and ACLs
+    /// are not copied), a hard link keeps the old text, and a file that is not
+    /// writable is refused.
     ///
     /// Style resolution and the `[workspace.features]` switch are those of
     /// `oxabl format`. The exit codes are 0, 1 (`--check` and a file would
@@ -424,7 +453,12 @@ enum Cli {
         clap::ArgGroup::new("fixes")
             .required(true)
             .multiple(true)
-            .args(["keyword_case", "expand_abbreviations"])
+            .args([
+                "keyword_case",
+                "expand_abbreviations",
+                "organize_usings",
+                "strip_appbuilder"
+            ])
     ))]
     Fix {
         /// Path to a single ABL file or a directory to fix
@@ -438,6 +472,17 @@ enum Cli {
         /// Write abbreviated keywords in full.
         #[arg(long)]
         expand_abbreviations: bool,
+
+        /// Sort the `USING` statements, remove those that nothing uses and add
+        /// those that a `NEW` needs and one class resolves.
+        #[arg(long)]
+        organize_usings: bool,
+
+        /// Remove the AppBuilder markers (`&ANALYZE-SUSPEND`, `&ANALYZE-RESUME`
+        /// and the `_UIB-CODE-BLOCK`, `_UIB-PREPROCESSOR-BLOCK` and `_XFTR`
+        /// comments), and keep all code.
+        #[arg(long)]
+        strip_appbuilder: bool,
 
         /// CI mode: write nothing. Exit 1 if any file would change, and exit 3
         /// if a file could not be checked: a file that does not parse (unless
@@ -465,6 +510,41 @@ enum Cli {
         #[arg(long, short = 'j', value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         jobs: Option<u32>,
     },
+    /// Rename the name at a place of a file in every file of the workspace.
+    // Hidden: the advertised surface stays settled; the language server's
+    // rename is the product, this is the same edit for scripts and checks.
+    ///
+    /// The place is `FILE:LINE:COLUMN`, counted from 1. The edits are those of
+    /// the language server's rename: they cover a variable, a parameter, a
+    /// buffer, a temp-table and its fields, a procedure, a function, a method or
+    /// a property with its overrides, and a name declared in an include. A
+    /// file that oxabl cannot read in full (encrypted source, or an include that
+    /// is encrypted or that no include path holds) is skipped and named on
+    /// stderr. When a use may hide in a file that oxabl reads, the new name is
+    /// not a name or is a keyword, or it clashes with a declared name, nothing is
+    /// written and each reason is printed. The command writes every
+    /// new file next to its old one first and then renames them one after
+    /// another. A write that fails puts the files already renamed back. A crash
+    /// during the renames can leave some files renamed, and a crash before them
+    /// can leave `.NAME.oxabl-PID.tmp` files, with every real file whole. Exit
+    /// codes: 0 renamed, 1 refused, 2 usage or failure.
+    #[command(hide = true)]
+    Rename {
+        /// `FILE:LINE:COLUMN` of the name to rename.
+        place: String,
+
+        /// The new name, written as given.
+        new_name: String,
+
+        /// Workspace root. Defaults to the directory of the nearest `oxabl.toml`
+        /// above the file.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Write nothing: list the files that would change.
+        #[arg(long)]
+        check: bool,
+    },
     /// Run the language server over stdio (LSP), publishing live diagnostics.
     Lsp,
     /// Run a Model Context Protocol server over stdio, so a coding agent can ask
@@ -477,6 +557,45 @@ enum Cli {
         /// Workspace root. Defaults to the current directory.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
+
+        /// Also serve the tools that start the worker command of `oxabl.toml`:
+        /// `build`, `xref`, `listing` and `debug_listing`. The worker command is
+        /// code from the workspace folder and MCP has no prompt to ask the
+        /// person, so this option is the person's decision: use it only for a
+        /// workspace you trust.
+        #[arg(long)]
+        allow_build: bool,
+    },
+
+    /// Run a Debug Adapter Protocol server over stdio, to debug a classic AVM
+    /// session from any editor that speaks DAP.
+    ///
+    /// `launch` starts an AVM from a command list and stops it when the editor
+    /// ends the session. `attach` connects to an AVM that runs with
+    /// `-debugReady <port>`. The standard output carries only protocol messages.
+    ///
+    /// With `--read-pasoe`, it serves no editor: it reads the agent of a PASOE
+    /// instance (the PROPATH, the startup parameters and the database
+    /// connections that a `launch` with `pasoe` would take), prints what it
+    /// read as JSON and exits. It reads files only.
+    DebugAdapter {
+        /// The directory of a PASOE instance: the file read is
+        /// `<INSTANCE>/conf/openedge.properties`.
+        #[arg(long, value_name = "INSTANCE", requires = "application")]
+        read_pasoe: Option<PathBuf>,
+
+        /// The ABL application of the instance (a name of `applications`).
+        #[arg(long, value_name = "NAME", requires = "read_pasoe")]
+        application: Option<String>,
+
+        /// The instance directory as the AVM sees it, for `${CATALINA_BASE}`
+        /// (default: the instance directory).
+        #[arg(long, value_name = "PATH", requires = "read_pasoe")]
+        avm_instance: Option<String>,
+
+        /// A value for a `${NAME}` reference in the file, as `NAME=VALUE`. Repeat it.
+        #[arg(long = "variable", value_name = "NAME=VALUE", requires = "read_pasoe")]
+        variables: Vec<String>,
     },
 
     /// Check for a newer oxabl release and install it.
@@ -538,6 +657,57 @@ enum Cli {
         #[command(subcommand)]
         command: skill::Command,
     },
+    /// Start an OpenEdge session with the settings of the project.
+    ///
+    /// The session is built from `[build.workers]` (its command, with the
+    /// databases that its `.pf` connects, and its `env`) and `[run]` (`mode`,
+    /// `startup`, `parameters`, or a `command` of its own). The runtime PROPATH
+    /// is the r-code directory, the root-relative paths, `include_paths` and
+    /// the `PROPATH` of the environment, and is set in the `PROPATH` variable.
+    /// A program is a file below the workspace, or a name on the PROPATH; the
+    /// session finds it by its path below the first PROPATH directory that
+    /// holds it. With no program, `[run].startup` starts. `--tool` opens an
+    /// OpenEdge tool in place of a program. `--print-command` prints the
+    /// command and its added environment and starts nothing; with `--json`, as
+    /// one JSON document, for an editor that starts the command in its own
+    /// terminal.
+    /// Without `--print-command`, the session replaces this process, so its
+    /// exit code is the command's own. Exit codes of this command: `2` on a
+    /// usage or configuration error, `3` when OpenEdge is not installed or
+    /// not found.
+    Run {
+        /// The workspace root. Defaults to the nearest ancestor of the current
+        /// directory that holds an `oxabl.toml`.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// A TOML file merged over `oxabl.toml`, as `oxabl build --config-overlay`.
+        #[arg(long, value_name = "FILE")]
+        config_overlay: Option<PathBuf>,
+
+        /// The kind of session; overrides `[run].mode`.
+        #[arg(long, value_name = "MODE", value_parser = ["batch", "character"], conflicts_with = "tool")]
+        mode: Option<String>,
+
+        /// Open an OpenEdge tool in place of a program: the Data Dictionary,
+        /// the Procedure Editor or ProEnv. The graphical tools (the
+        /// AppBuilder) are not available.
+        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "proenv"], conflicts_with = "program")]
+        tool: Option<String>,
+
+        /// Print the command and the environment it adds, and start nothing.
+        #[arg(long)]
+        print_command: bool,
+
+        /// With `--print-command`, print one JSON document.
+        #[arg(long, requires = "print_command")]
+        json: bool,
+
+        /// The program to run: a file below the workspace or a name on the
+        /// PROPATH. Default: `[run].startup`.
+        #[arg(value_name = "PROGRAM")]
+        program: Option<String>,
+    },
     /// Build the ABL sources: plan, compile in dependency order, install.
     ///
     /// Refreshes the persisted dependency graph from the working tree (reading
@@ -574,8 +744,10 @@ enum Cli {
         #[arg(long, requires = "plan")]
         all: bool,
 
-        /// Treat these files as changed, as if each one had been edited.
-        #[arg(long, num_args = 1.., value_name = "PATH", requires = "plan")]
+        /// Treat these files as changed, as if each one had been edited: with
+        /// `--plan`, list the units that reach them; in a build, compile
+        /// them as well.
+        #[arg(long, num_args = 1.., value_name = "PATH")]
         files: Vec<PathBuf>,
 
         /// Treat every file that differs from this git revision as changed:
@@ -595,7 +767,7 @@ enum Cli {
 
         /// A TOML file with the same schema as `oxabl.toml`, merged over it key
         /// by key (an array replaces). It may set `[workspace]` `name`,
-        /// `sources`, `preprocessor` and `schema`, and `[build]`. Without an
+        /// `sources`, `preprocessor` and `schema`, `[build]` and `[run]`. Without an
         /// `oxabl.toml` it is the whole configuration. `OXABL_BUILD_OVERLAY`
         /// names it too; the flag wins.
         #[arg(long, value_name = "FILE")]
@@ -640,10 +812,11 @@ enum Cli {
         #[arg(long, value_name = "SECONDS", conflicts_with_all = ["plan", "probe"])]
         wait_lock: Option<u64>,
 
-        /// Step aside for any newer build: mark the workspace lock so another
-        /// `oxabl build` stops this one (exit 130) instead of failing on the
-        /// lock. For an editor or a wrapper; a terminal or agent build
-        /// preempts it.
+        /// Step aside for a newer build that does not yield: mark the workspace
+        /// lock so another `oxabl build` without `--yield` stops this one
+        /// (exit 130) instead of failing on the lock. A newer `--yield` build
+        /// waits for the lock. For an editor or a wrapper; a terminal or
+        /// agent build preempts it.
         #[arg(long = "yield", conflicts_with_all = ["plan", "probe"])]
         yield_to_newer: bool,
 
@@ -665,6 +838,11 @@ enum Cli {
         /// input as the content of FILE.
         #[arg(long, requires = "file")]
         stdin: bool,
+
+        /// Stop as `Ctrl-C` does when standard input ends. For a parent that
+        /// holds a pipe on it, so the build ends with its parent.
+        #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
+        stop_on_stdin_eof: bool,
 
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
@@ -854,7 +1032,11 @@ fn main() -> ExitCode {
     // soon schedules its check after it has done its work.
     let after = matches!(
         cli,
-        Cli::Check { .. } | Cli::Format { .. } | Cli::Fix { .. } | Cli::Build { .. }
+        Cli::Check { .. }
+            | Cli::Format { .. }
+            | Cli::Fix { .. }
+            | Cli::Rename { .. }
+            | Cli::Build { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -1021,6 +1203,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             path,
             keyword_case,
             expand_abbreviations,
+            organize_usings,
+            strip_appbuilder,
             check,
             allow_unparsed,
             stdout,
@@ -1032,14 +1216,39 @@ fn dispatch(cli: Cli) -> ExitCode {
                 case: keyword_case,
                 abbreviations: expand_abbreviations,
             },
+            organize_usings,
+            strip_appbuilder,
             check,
             allow_unparsed,
             stdout,
             style: style.as_deref(),
             jobs: job_count(jobs),
         }),
+        Cli::Rename {
+            place,
+            new_name,
+            root,
+            check,
+        } => rename_cmd::run(&rename_cmd::Options {
+            place: &place,
+            new_name: &new_name,
+            root: root.as_deref(),
+            check,
+        }),
         Cli::Lsp => run_lsp(),
-        Cli::Mcp { root } => mcp::run(root.as_deref()),
+        Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
+        Cli::DebugAdapter {
+            read_pasoe: Some(instance),
+            application,
+            avm_instance,
+            variables,
+        } => run_read_pasoe(
+            &instance,
+            application.as_deref().unwrap_or_default(),
+            avm_instance.as_deref(),
+            &variables,
+        ),
+        Cli::DebugAdapter { .. } => run_debug_adapter(),
         Cli::SelfUpdate {
             check,
             json,
@@ -1058,6 +1267,26 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Skill { command } => skill::run(command),
         #[cfg(not(unix))]
         Cli::Build { .. } => needs_unix("build"),
+        #[cfg(not(unix))]
+        Cli::Run { .. } => needs_unix("run"),
+        #[cfg(unix)]
+        Cli::Run {
+            root,
+            config_overlay,
+            mode,
+            tool,
+            print_command,
+            json,
+            program,
+        } => run_cmd::run(run_cmd::Options {
+            root: root.as_deref(),
+            config_overlay: config_overlay.as_deref(),
+            mode: mode.as_deref(),
+            tool: tool.as_deref(),
+            print_command,
+            json,
+            program: program.as_deref(),
+        }),
         #[cfg(unix)]
         Cli::Build {
             plan,
@@ -1080,6 +1309,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             view,
             check_syntax,
             stdin,
+            stop_on_stdin_eof,
             file,
         } => build_cmd::run(build_cmd::Options {
             plan,
@@ -1105,6 +1335,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 view.as_deref()
             },
             stdin,
+            stop_on_stdin_eof,
             file: file.as_deref(),
         }),
     }
@@ -1171,6 +1402,58 @@ fn run_lsp() -> ExitCode {
             eprintln!("oxabl lsp: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints the agent that `oxabl_dap::pasoe` reads, as JSON, for a client that shows it before it
+/// starts the adapter. The exit code is 2 with a message on the standard error when the file
+/// cannot be read as the agent of the application.
+fn run_read_pasoe(
+    instance: &Path,
+    application: &str,
+    avm_instance: Option<&str>,
+    variables: &[String],
+) -> ExitCode {
+    let mut named = std::collections::BTreeMap::new();
+    for variable in variables {
+        let Some((name, value)) = variable.split_once('=') else {
+            eprintln!("oxabl debug-adapter: --variable wants NAME=VALUE, not {variable}");
+            return ExitCode::from(2);
+        };
+        named.insert(name.to_string(), value.to_string());
+    }
+    let request = oxabl_dap::pasoe::Request {
+        instance,
+        application,
+        avm_instance,
+        variables: &named,
+        expect_sha256: None,
+        expect_parameter_files: None,
+    };
+    match oxabl_dap::pasoe::resolve(&request) {
+        Ok(agent) => match serde_json::to_string(&agent) {
+            Ok(json) => {
+                println!("{json}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("oxabl debug-adapter: {error}");
+                ExitCode::from(2)
+            }
+        },
+        Err(error) => {
+            eprintln!("oxabl debug-adapter: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run_debug_adapter() -> ExitCode {
+    let input = std::io::BufReader::new(std::io::stdin());
+    if oxabl_dap::serve(input, std::io::stdout()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -1410,7 +1693,12 @@ fn style_run_inputs(
 
     // Discovery through the shared walker (exit 2 on path-not-found / no ABL
     // files, matching `check`).
-    let files = match discover_path_in(path, &config.root_extensions) {
+    let files = match discover_path_in_excluding(
+        path,
+        &config.root_extensions,
+        config.exclude_root(path),
+        &config.source_excludes,
+    ) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2102,7 +2390,12 @@ fn run_check(
     // extension, a directory is walked under the configured root extensions
     // (`[workspace.sources].root_extensions`). A missing path and an empty tree
     // are distinct facts but the same usage error (exit 2).
-    let files = match discover_path_in(path, &config.root_extensions) {
+    let files = match discover_path_in_excluding(
+        path,
+        &config.root_extensions,
+        config.exclude_root(path),
+        &config.source_excludes,
+    ) {
         Ok(files) => files,
         Err(e) => {
             eprintln!("error: {e}");
@@ -2148,18 +2441,15 @@ fn run_check(
     // the JSON report and `--fix` use them.
     let track_branches = json_output || fixing.is_some();
     // The classes of the include paths, walked once and only when a finding
-    // asks for them (a `USING` fix).
-    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs);
+    // asks for them (a missing class check or a `USING` fix).
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let lint = LintPipeline::new(&config, &fs)
         .with_preprocess(preprocess)
         .with_branch_tracking(track_branches)
         .with_deferred_producers(&producers)
-        .with_shared_facts(&facts);
-    let lint = if track_branches {
-        lint.with_class_catalog(&classes)
-    } else {
-        lint
-    };
+        .with_shared_facts(&facts)
+        .with_class_catalog(&classes);
     // The format pipeline is built from the resolved style and nothing else, so
     // it *cannot* see expanded macro text however this walk is configured (R4).
     let format = FormatPipeline::new(config.style.clone());
@@ -2167,7 +2457,7 @@ fn run_check(
     // Include files in a walked directory. They count as ABL files here: a
     // directory of nothing else is checked, not a usage error.
     let fragments: Vec<(PathBuf, PathBuf)> = if channels.diagnostics && !no_lint && path.is_dir() {
-        walk_include_fragments(path)
+        walk_include_fragments_excluding(path, config.exclude_root(path), &config.source_excludes)
             .into_iter()
             .map(|file| {
                 let indexed_path = std::path::absolute(&file).unwrap_or_else(|_| file.clone());
@@ -2225,6 +2515,7 @@ fn run_check(
                 .with_preprocess(preprocess)
                 .with_deferred_producers(&producers)
                 .with_shared_facts(&facts)
+                .with_class_catalog(&classes)
         });
     pools.prepare();
     let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
@@ -2301,12 +2592,8 @@ fn run_check(
                     .with_preprocess(preprocess)
                     .with_branch_tracking(track_branches)
                     .with_deferred_producers(&producers)
-                    .with_shared_facts(&facts);
-                let handle = if track_branches {
-                    handle.with_class_catalog(&classes)
-                } else {
-                    handle
-                };
+                    .with_shared_facts(&facts)
+                    .with_class_catalog(&classes);
                 match &summaries {
                     Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                     None => handle,
@@ -3573,6 +3860,35 @@ fn write_stored(
 /// (owner, group and ACLs of the old file are not copied), and a hard link to the
 /// old file keeps the old text.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    stage_atomic(path, bytes)?.commit()
+}
+
+/// A file written next to the one it will replace, with the mode of that file.
+/// Nothing has changed until [`Staged::commit`] renames it. A crash before
+/// that leaves the old file whole and this file behind as `.NAME.oxabl-PID.tmp`.
+struct Staged {
+    tmp: PathBuf,
+    real: PathBuf,
+}
+
+impl Staged {
+    /// Put the file in place with one rename.
+    fn commit(self) -> std::io::Result<()> {
+        let renamed = std::fs::rename(&self.tmp, &self.real);
+        if renamed.is_err() {
+            self.discard();
+        }
+        renamed
+    }
+
+    /// Remove the file without replacing anything.
+    fn discard(&self) {
+        drop(std::fs::remove_file(&self.tmp));
+    }
+}
+
+/// The first half of [`write_atomic`]: everything but the rename.
+fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
     let real = std::fs::canonicalize(path)?;
     // Opens with no truncation: only the permission check matters.
@@ -3591,13 +3907,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.set_permissions(mode)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &real)
+        file.sync_all()
     })();
-    if written.is_err() {
-        drop(std::fs::remove_file(&tmp));
+    match written {
+        Ok(()) => Ok(Staged { tmp, real }),
+        Err(error) => {
+            drop(std::fs::remove_file(&tmp));
+            Err(error)
+        }
     }
-    written
 }
 
 /// The text of the source file at `path`, decoded as `decoding`.
@@ -3859,7 +4177,13 @@ fn run_analyze(
     // failure, not an unwind out of the subcommand with a raw backtrace. Aborting
     // is right here — there is exactly one file — which is why `check`'s
     // continue-the-walk rule (R24) is `check`'s alone.
-    let run = LintPipeline::new(&config, &fs).with_preprocess(preprocess);
+    // The classes of the include paths, walked when a finding asks for them,
+    // so that `analyze` reports what `check` reports.
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
+    let run = LintPipeline::new(&config, &fs)
+        .with_preprocess(preprocess)
+        .with_class_catalog(&classes);
     // The analysed file's identity, absolutized for the same reason `check`'s is:
     // it must be spelled the way a name lookup spells a candidate, or the file
     // fails to exclude itself.

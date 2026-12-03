@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::completion::WalkedCatalog;
 use crate::db::{
     AnalysisConfig, AnalysisDatabase, Buffer, IndexHandle, SchemaHandle, changed_on_disk,
 };
@@ -35,6 +36,12 @@ pub(super) struct Unit<'h> {
     pub warnings: Arc<Vec<String>>,
     /// Set when the client no longer wants the answer.
     pub cancel: &'h AtomicBool,
+    /// The classes under the include paths, each entry walked once for the
+    /// call, on the call thread, so a class file that the caller just wrote is
+    /// in it (the session's listing can be a minute old for a client that does
+    /// not watch the files). A cancelled call stops the walk, and a finding that
+    /// needs a whole listing is dropped when this one is not whole.
+    pub classes: WalkedCatalog<'h>,
 }
 
 /// One snapshot of the session's database, for one read.
@@ -73,6 +80,12 @@ impl<'h> Unit<'h> {
         Ok(Unit {
             host,
             root: root.to_path_buf(),
+            classes: WalkedCatalog::shared(Arc::clone(&config.fs))
+                .with_excludes(
+                    config.pipeline.config_root.clone(),
+                    config.pipeline.source_excludes.clone(),
+                )
+                .cancelled_by(cancel),
             config,
             overlay,
             warnings,

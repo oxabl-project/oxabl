@@ -15,8 +15,8 @@ Checks used below:
 
 The black-box tests are written in parallel by another agent, from a test
 specification of behaviour only, into
-`crates/oxabl/tests/class_members_cli.rs` and
-`crates/oxabl/tests/class_members_lsp.rs`. They fail until step 8. Run them at
+`crates/oxabl/tests/cli_tests/class_members_cli.rs` and
+`crates/oxabl/tests/lsp_tests/class_members_lsp.rs`. They fail until step 8. Run them at
 the end of steps 6, 7 and 8 to see progress; do not change them. If one of
 them looks wrong, say so in the report with the case name; do not edit it.
 
@@ -205,7 +205,7 @@ per candidate.
 
 Verify: `cargo test -p oxabl_semantic -p oxabl_lint -p oxabl_pipeline`;
 clippy. Unit tests for each receiver row and for the access table. Also run
-`cargo test -p oxabl --test definition_lsp --test hover_lsp --test document_highlight_lsp --test semantic_tokens_lsp --test navigation_sweep_lsp`:
+`cargo test -p oxabl --test lsp_tests -- definition_lsp:: hover_lsp:: document_highlight_lsp:: semantic_tokens_lsp:: navigation_sweep_lsp::`:
 navigation now answers on more names. A changed expectation there is only
 acceptable when the old answer was "no answer" for a name this step resolves;
 list each one in the report.
@@ -268,9 +268,9 @@ black-box tests and closes what is left:
 - an include fragment analysed alone gives `Unknown` for methods of its class.
 
 Verify: `cargo build -p oxabl` and
-`cargo test -p oxabl --test class_members_cli --test class_members_lsp`; all
+`cargo test -p oxabl --test cli_tests --test lsp_tests -- class_members_cli:: class_members_lsp::`; all
 cases pass. Then the regression set:
-`cargo test -p oxabl --test lint0004_cli --test check_cli --test hover_lsp --test definition_lsp --test semantic_tokens_lsp --test navigation_sweep_lsp`,
+`cargo test -p oxabl --test check_cli` and `cargo test -p oxabl --test cli_tests --test lsp_tests -- lint0004_cli:: hover_lsp:: definition_lsp:: semantic_tokens_lsp:: navigation_sweep_lsp::`,
 `cargo test -p oxabl_lsp`, `cargo test -p oxabl_daemon`.
 
 ## Step 9. Benches
@@ -301,7 +301,7 @@ Verify: `cargo test -p oxabl_semantic --benches` runs every bench once;
 - `crates/oxabl/skill/references/rules.md` needs no change unless a rule's
   one-line description changes (`skill_rules` checks it).
 
-Verify: `cargo test -p oxabl --test skill_drift --test skill_rules`.
+Verify: `cargo test -p oxabl --test cli_tests -- skill_drift:: skill_rules::`.
 
 ## Step 11. Final checks
 

@@ -5,7 +5,9 @@
 //! The environment comes from the JSON file named by `--env`, else by
 //! `FAKE_AVM_ENV`.
 //!
-//! Two more forms stand in for the AVM outside the worker protocol. Both take
+//! Two more forms stand in for the AVM outside the worker protocol. A session
+//! command may put `-b`, `-q` and the worker's `--env <file>` before them; the
+//! fake ignores those. Both take
 //! the PROPATH from the `PROPATH` variable (entries split at `,` and `:`), and
 //! fail when it is unset or empty.
 //! - The runtime: `oxabl_fake_avm -p <program>` runs a program by a name or a
@@ -23,6 +25,23 @@
 //! - A compile: `oxabl_fake_avm -c <name> [-save-into <dir>]` writes the r-code
 //!   of `<name>` as `COMPILE <name> SAVE [INTO <dir>]` does, beside the source
 //!   it found on the PROPATH or below `<dir>`.
+//!
+//! A third form stands in for a debugged AVM: `oxabl_fake_avm ... -p <wrapper>
+//! -debugReady <port> -param <program>` listens on the port and speaks the
+//! classic debug protocol while it runs `<program>` in a small model of ABL
+//! (`debug/mod.rs`).
+//!
+//! A `HELLO` with a third field names a startup program, which the fake runs
+//! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
+//! <text>`, `FAKE-FAIL-HEX <hex>`, `FAKE-STOP`, `FAKE-QUIT`, `FAKE-OUT <text>`,
+//! `FAKE-PUT <text>` and `FAKE-APPEND <file> <text>` lines). It reads the file
+//! once and reports the size and SHA-256 of those bytes. It finds the file
+//! below the working directory or on the `propath` of the environment. The
+//! `HELLO` names a private directory: the fake writes the bytes it read to
+//! `oxstartup<id><extension>` there, keeping the extension of the file, and
+//! removes the copy when the program ends (`startup copy <path>` in the log).
+//! The aliases it makes show in the `DB` lines. `startup <path>` goes to `FAKE_AVM_LOG` when it runs, and
+//! `startup propath <entries>` when the `HELLO` brings a PROPATH for it.
 //!
 //! A compile reads the unit, its includes and the classes it uses on the
 //! request's PROPATH, and writes a text r-code file that lists what it read
@@ -81,6 +100,7 @@
 //! `bounds`, `bad-hash`, `bad-count`, `error` (an `ERROR` line) or `exit`.
 
 mod compile;
+mod debug;
 mod faults;
 mod frame;
 mod hashing;
@@ -88,6 +108,7 @@ mod log;
 mod model;
 mod schema;
 mod session;
+mod startup;
 
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -119,9 +140,34 @@ fn check_program(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The arguments of a runtime or compile form without the flags that a
+/// session command may carry and the fake ignores: `-b`, `-q` and the
+/// worker's `--env <file>`. The worker form is left as it is.
+fn without_session_flags(args: &[String]) -> Vec<String> {
+    let runtime = args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-p" | "-new" | "-c"));
+    let mut kept = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match (runtime, arg.as_str()) {
+            (true, "-b" | "-q") => {}
+            (true, "--env") => {
+                rest.next();
+            }
+            _ => kept.push(arg.clone()),
+        }
+    }
+    kept
+}
+
 /// The runtime and compile forms; `None` for the worker form.
 fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
-    match args {
+    let args = without_session_flags(args);
+    if let Some(result) = debug::run(&args) {
+        return Some(result);
+    }
+    match args.as_slice() {
         [start, target] if start == "-p" || start == "-new" => {
             Some(compile::runtime::run(start, target))
         }

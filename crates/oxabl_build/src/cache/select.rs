@@ -177,7 +177,8 @@ pub fn select(
     };
     let cache: Box<dyn ArtifactCache> = match (local, remote) {
         (Some(local), Some(remote)) => Box::new(Layered::new(local, remote)),
-        (Some(cache), None) | (None, Some(cache)) => cache,
+        (Some(cache), None) => cache,
+        (None, Some(remote)) => Box::new(Layered::remote_only(remote)),
         (None, None) => Box::new(NoCache),
     };
     Ok(Selection { cache, mode, notes })

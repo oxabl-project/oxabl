@@ -410,6 +410,17 @@ impl ImportContext {
         self.unseen
     }
 
+    /// Whether the file writes any `USING ... FROM ASSEMBLY` statement.
+    pub fn has_assembly_import(&self) -> bool {
+        self.types
+            .iter()
+            .any(|(_, _, source)| *source == UsingSource::Assembly)
+            || self
+                .packages
+                .iter()
+                .any(|(_, source)| *source == UsingSource::Assembly)
+    }
+
     /// The qualified name an explicit import maps the bare name `raw` to, first
     /// import first.
     pub(crate) fn explicit(&self, raw: &str) -> Option<IndexName> {

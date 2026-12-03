@@ -30,6 +30,10 @@ impl Document {
 #[derive(Debug, Default)]
 pub struct DocumentStore {
     docs: HashMap<Uri, Document>,
+    /// When each document was last opened, edited or asked about: the number
+    /// of that event.
+    activity: HashMap<Uri, u64>,
+    clock: u64,
 }
 
 impl DocumentStore {
@@ -39,6 +43,7 @@ impl DocumentStore {
 
     /// Handle `didOpen`: insert (or replace) the buffer.
     pub fn open(&mut self, uri: Uri, version: i32, text: &str) {
+        self.touch(&uri);
         self.docs.insert(
             uri,
             Document {
@@ -50,7 +55,14 @@ impl DocumentStore {
 
     /// Handle `didClose`: drop the buffer. Returns `true` if it was present.
     pub fn close(&mut self, uri: &Uri) -> bool {
+        self.activity.remove(uri);
         self.docs.remove(uri).is_some()
+    }
+
+    /// Note that the person works in `uri` now.
+    pub fn touch(&mut self, uri: &Uri) {
+        self.clock += 1;
+        self.activity.insert(uri.clone(), self.clock);
     }
 
     /// Handle `didChange`: apply the content changes to the buffer in order and
@@ -66,6 +78,10 @@ impl DocumentStore {
         changes: &[TextDocumentContentChangeEvent],
         encoding: &PositionEncodingKind,
     ) -> bool {
+        if !self.docs.contains_key(uri) {
+            return false;
+        }
+        self.touch(uri);
         let Some(doc) = self.docs.get_mut(uri) else {
             return false;
         };
@@ -100,6 +116,17 @@ impl DocumentStore {
     /// Every currently open document URI.
     pub fn uris(&self) -> impl Iterator<Item = &Uri> {
         self.docs.keys()
+    }
+
+    /// Every open document URI, the one used longest ago first.
+    pub fn uris_by_activity(&self) -> Vec<Uri> {
+        let mut uris: Vec<(u64, &Uri)> = self
+            .docs
+            .keys()
+            .map(|uri| (self.activity.get(uri).copied().unwrap_or(0), uri))
+            .collect();
+        uris.sort_unstable_by_key(|(activity, _)| *activity);
+        uris.into_iter().map(|(_, uri)| uri.clone()).collect()
     }
 
     /// Number of open documents.
@@ -206,6 +233,32 @@ mod tests {
         let doc = store.get(&uri()).unwrap();
         assert_eq!(doc.text(), "brand new contents");
         assert_eq!(doc.version, 5);
+    }
+
+    #[test]
+    fn the_uris_come_in_the_order_of_their_last_use() {
+        use std::str::FromStr;
+        let uri_of = |name: &str| Uri::from_str(&format!("file:///{name}.p")).unwrap();
+        let mut store = DocumentStore::new();
+        for name in ["a", "b", "c", "d"] {
+            store.open(uri_of(name), 1, "x");
+        }
+        store.change(
+            &uri_of("a"),
+            2,
+            &[edit(None, "y")],
+            &PositionEncodingKind::UTF8,
+        );
+        store.touch(&uri_of("b"));
+        // A change for a closed document is no use of any.
+        assert!(!store.change(&uri_of("z"), 1, &[], &PositionEncodingKind::UTF8));
+        assert_eq!(
+            store.uris_by_activity(),
+            ["c", "d", "a", "b"].map(uri_of),
+            "least recently used first"
+        );
+        store.close(&uri_of("c"));
+        assert_eq!(store.uris_by_activity().len(), 3);
     }
 
     #[test]

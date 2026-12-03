@@ -19,7 +19,7 @@ The style is new here. The code does not meet all of it yet.
 ### Control flow
 
 - Use simple, explicit control flow.
-- Recursion needs a depth limit that the code states, checks and tests. The parser stops at `Parser::MAX_NESTING` and `Parser::MAX_CHAIN`, so each pass over its tree has a known depth. A new recursive pass uses that limit or carries its own counter. *Held by:* `crates/oxabl/tests/deep_nesting.rs`, review.
+- Recursion needs a depth limit that the code states, checks and tests. The parser stops at `Parser::MAX_NESTING` and `Parser::MAX_CHAIN`, so each pass over its tree has a known depth. A new recursive pass uses that limit or carries its own counter. *Held by:* `crates/oxabl/tests/cli_tests/deep_nesting.rs`, review.
 - Split a compound condition into nested `if` and `else`. State an invariant positively: write `if index < count`, not `if index >= count`. For each `if`, decide if it needs an `else`. *Held by:* review. Clippy's `collapsible_if` and `collapsible_else_if` are off for this reason.
 
 ### Limits
@@ -183,6 +183,6 @@ The tools:
 - `tigerstyle-ratchet.txt` holds the counts, one line for each crate and lint. A line `<crate> allow:<lint> <count>` counts the `#[allow]` and `#[expect]` attributes of the crate that name the lint, or a group that holds it (`clippy::pedantic`, `warnings`, ...): such an attribute hides a finding, so it counts too. The scan reads `build.rs` and `src/`, and skips comments and string literals.
 - `cargo xtask tigerstyle` runs clippy over the libraries and binaries of the workspace with the full configuration of `xtask/tigerstyle/clippy.toml` and a `-W` for each lint above, and fails when a count is not the count in the file. A higher count is a regression. A lower count fails too, until the file has it: otherwise the next change could spend the gain. `cargo xtask ci clippy` runs it after clippy, so CI runs it too.
 - `cargo xtask tigerstyle --update` writes the current counts to the file. Run it when a count went down, and commit the file in the same change.
-- The root `clippy.toml` holds only the settings that every crate meets today. A crate at zero (`oxabl_common`, `oxabl_lexer`, `oxabl_parser`, `oxabl_style`, `oxabl_wasm`, `oxabl_workspace`) has its own `clippy.toml` with the full configuration and `[lints] workspace = true` in its `Cargo.toml`. Every other crate has an empty `[lints]` table: without it, cargo warns on each build that the crate does not inherit `[workspace.lints]` (`missing_lints_inheritance`).
+- The root `clippy.toml` holds only the settings that every crate meets today. A crate at zero (`oxabl_common`, `oxabl_dap`, `oxabl_debug`, `oxabl_lexer`, `oxabl_parser`, `oxabl_style`, `oxabl_wasm`, `oxabl_workspace`) has its own `clippy.toml` with the full configuration and `[lints] workspace = true` in its `Cargo.toml`. Every other crate has an empty `[lints]` table: without it, cargo warns on each build that the crate does not inherit `[workspace.lints]` (`missing_lints_inheritance`).
 
 One `#[allow]` on one item is permitted when the item cannot meet the rule. It needs a comment that gives the reason.

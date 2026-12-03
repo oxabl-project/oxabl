@@ -81,6 +81,7 @@ pub fn server_capabilities(encoding: PositionEncodingKind) -> ServerCapabilities
             work_done_progress_options: Default::default(),
         }),
         references_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(crate::rename::capability()),
         call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
         implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
         completion_provider: Some(crate::completion::capability()),
@@ -184,6 +185,9 @@ mod tests {
                     lsp_types::CodeActionKind::QUICKFIX,
                     lsp_types::CodeActionKind::new("source.fixKeywordCase.oxabl"),
                     lsp_types::CodeActionKind::new("source.expandAbbreviations.oxabl"),
+                    lsp_types::CodeActionKind::new("source.organizeImports"),
+                    lsp_types::CodeActionKind::new("source.organizeImports.oxabl"),
+                    lsp_types::CodeActionKind::new("source.stripAppBuilder.oxabl"),
                 ])
             ),
             other => panic!("expected code action options, got {other:?}"),
@@ -216,6 +220,7 @@ mod tests {
         );
         assert!(caps.diagnostic_provider.is_none());
         assert_eq!(caps.references_provider, Some(OneOf::Left(true)));
+        assert_eq!(caps.rename_provider, Some(crate::rename::capability()));
         assert_eq!(
             caps.call_hierarchy_provider,
             Some(CallHierarchyServerCapability::Simple(true))

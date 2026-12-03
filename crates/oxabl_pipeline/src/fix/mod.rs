@@ -31,8 +31,19 @@ pub fn line_break(text: &str) -> &'static str {
     }
 }
 
+/// Whether the word `start..end` of `text` is a part of a dotted name, such as
+/// `Progress` in `Progress.Json.JsonObject`.
+fn in_dotted_name(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    let name_byte = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    let before = start > 0 && bytes[start - 1] == b'.' && start > 1 && name_byte(bytes[start - 2]);
+    let after = end + 1 < bytes.len() && bytes[end] == b'.' && name_byte(bytes[end + 1]);
+    before || after
+}
+
 /// `new_text` with its keywords in `case` and each `\n` as `line_break`.
-/// Names, literals and comments keep their spelling.
+/// Names, literals and comments keep their spelling, and so does a word of a
+/// dotted name, because a package can be named like a keyword.
 fn render(new_text: &str, case: Case, line_break: &str) -> String {
     let mut out = String::with_capacity(new_text.len());
     let mut at = 0;
@@ -41,6 +52,9 @@ fn render(new_text: &str, case: Case, line_break: &str) -> String {
             continue;
         }
         let (start, end) = (token.start as usize, token.end as usize);
+        if in_dotted_name(new_text, start, end) {
+            continue;
+        }
         out.push_str(&new_text[at..start]);
         out.push_str(&case.apply(&new_text[start..end]));
         at = end;
@@ -277,6 +291,22 @@ mod tests {
         assert_eq!(
             render("USING Pkg.Name.\n", Case::Lower, "\r\n"),
             "using Pkg.Name.\r\n"
+        );
+    }
+
+    #[test]
+    fn a_keyword_in_a_dotted_name_keeps_its_spelling() {
+        assert_eq!(
+            render("USING Progress.Json.JsonObject.\n", Case::Upper, "\n"),
+            "USING Progress.Json.JsonObject.\n"
+        );
+        assert_eq!(
+            render("USING Progress.Json.JsonObject.\n", Case::Lower, "\n"),
+            "using Progress.Json.JsonObject.\n"
+        );
+        assert_eq!(
+            render("USING a.Progress.String.\n", Case::Lower, "\n"),
+            "using a.Progress.String.\n"
         );
     }
 

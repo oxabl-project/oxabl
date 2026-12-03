@@ -17,7 +17,7 @@ use super::error::WorkerError;
 use super::frame::{Frame, Reply, Request};
 use super::kill;
 use super::reader::{self, Event};
-use crate::key::{FileDigest, Fingerprint};
+use crate::key::{FileDigest, Fingerprint, TreeAnswer, TreeFile};
 
 /// How long a `QUIT` waits for `BYE` and the exit.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
@@ -233,6 +233,7 @@ impl Session {
             }),
             "dir" if size == "-" && sha256 == "-" => Ok(FileDigest::Dir),
             "none" if size == "-" && sha256 == "-" => Ok(FileDigest::Absent),
+            "unreadable" if size == "-" && sha256 == "-" => Ok(FileDigest::Unreadable),
             _ => Err(WorkerError::Protocol(format!(
                 "bad HASHED answer `{kind} {size} {sha256}`"
             ))),
@@ -252,6 +253,85 @@ impl Session {
             )));
         }
         Ok(sha256)
+    }
+
+    /// Lists the regular files below the worker-side directory `path`, with
+    /// their sizes and modification times. At most `limit` files and
+    /// directories, and `depth` levels of directories; more is
+    /// [`TreeAnswer::Limit`] or [`TreeAnswer::Deep`]. A name that the worker's code page cannot give
+    /// is [`TreeAnswer::Failed`].
+    pub fn hash_tree(
+        &mut self,
+        path: &str,
+        limit: u64,
+        depth: u64,
+        deadline: Instant,
+    ) -> Result<TreeAnswer, WorkerError> {
+        let id = self.id();
+        self.send(&Request::HashTree {
+            id,
+            path,
+            limit,
+            depth,
+        })?;
+        let Reply::Tree {
+            id: got,
+            kind,
+            count,
+            now,
+        } = self.recv(deadline)?
+        else {
+            return Err(WorkerError::Protocol("expected TREE".into()));
+        };
+        let bad = |what: &str| WorkerError::Protocol(format!("bad TREE answer: {what}"));
+        if got != id.to_string() {
+            return Err(WorkerError::Protocol(format!(
+                "TREE for request {got}, expected {id}"
+            )));
+        }
+        let count: u64 = count.parse().map_err(|_| bad("count"))?;
+        match (kind.as_str(), count) {
+            ("none", 0) => return Ok(TreeAnswer::Absent),
+            ("limit", _) => return Ok(TreeAnswer::Limit),
+            ("deep", _) => return Ok(TreeAnswer::Deep),
+            ("tree", count) if count <= limit => {}
+            _ => return Err(bad(&kind)),
+        }
+        let now: i64 = now.parse().map_err(|_| bad("clock"))?;
+        let mut files = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        // A name that the code page cannot give spoils the listing, not the
+        // worker: every line is still read, so the protocol stays in step.
+        let mut failed: Option<String> = None;
+        for _ in 0..count {
+            let Reply::TreeFile {
+                id: got,
+                path,
+                size,
+                modified,
+            } = self.recv(deadline)?
+            else {
+                return Err(WorkerError::Protocol("expected TREE-FILE".into()));
+            };
+            if got != id.to_string() {
+                return Err(bad("an entry of another request"));
+            }
+            let size = size.parse().map_err(|_| bad("size"))?;
+            let modified = modified.parse().map_err(|_| bad("time"))?;
+            match self.codec.decode(&path) {
+                Ok(path) => files.push(TreeFile {
+                    path,
+                    size,
+                    modified,
+                }),
+                Err(why) => {
+                    failed.get_or_insert(format!("a file name cannot be read: {why}"));
+                }
+            }
+        }
+        Ok(match failed {
+            Some(why) => TreeAnswer::Failed(why),
+            None => TreeAnswer::Files { files, now },
+        })
     }
 
     /// Checks that the worker answers.

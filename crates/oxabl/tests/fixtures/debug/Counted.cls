@@ -1,0 +1,22 @@
+CLASS Counted:
+    DEFINE PUBLIC VARIABLE Runs AS INTEGER NO-UNDO.
+    DEFINE PUBLIC VARIABLE Plain AS CHARACTER NO-UNDO INITIAL "plain".
+    DEFINE PUBLIC PROPERTY Hits AS INTEGER NO-UNDO
+        GET():
+            Runs = Runs + 1.
+            RETURN Runs.
+        END GET.
+    DEFINE PUBLIC VARIABLE SlotRuns AS INTEGER NO-UNDO.
+    DEFINE PRIVATE VARIABLE aStore AS INTEGER NO-UNDO EXTENT 3.
+    DEFINE PUBLIC PROPERTY Slots AS INTEGER NO-UNDO EXTENT 3
+        GET(INPUT pIndex AS INTEGER):
+            SlotRuns = SlotRuns + 1.
+            RETURN aStore[pIndex].
+        END GET.
+
+    METHOD PUBLIC INTEGER Peek():
+        DEFINE VARIABLE iSeen AS INTEGER NO-UNDO.
+        iSeen = 1.
+        RETURN iSeen.
+    END METHOD.
+END CLASS.

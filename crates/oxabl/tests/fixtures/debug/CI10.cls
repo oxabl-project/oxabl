@@ -1,0 +1,7 @@
+CLASS CI10:
+    METHOD PUBLIC INTEGER Peek():
+        DEFINE VARIABLE iSeen AS INTEGER NO-UNDO.
+        {ci10.i}
+        RETURN iSeen.
+    END METHOD.
+END CLASS.

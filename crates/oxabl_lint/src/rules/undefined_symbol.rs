@@ -46,6 +46,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
         diags: Vec::new(),
     };
     v.walk_block(program);
+    v.check_unresolved_types();
     v.diags
 }
 
@@ -282,7 +283,7 @@ impl Visitor<'_> {
                 name_span,
                 ..
             } => {
-                self.check(*id, type_name, *name_span);
+                self.report(*id, type_name, *name_span, ClassSite::Using);
             }
             // The operand is a real expression now, so an undeclared handle in it is
             // an undefined symbol like any other — the reference this form used to
@@ -613,7 +614,7 @@ impl Visitor<'_> {
     }
 
     fn check(&mut self, expr_id: oxabl_ast::NodeId, name: &str, span: oxabl_ast::Span) {
-        self.report(expr_id, name, span, false);
+        self.report(expr_id, name, span, ClassSite::None);
     }
 
     /// [`check`](Self::check) for the class of a `NEW`. A class that no file of
@@ -621,7 +622,19 @@ impl Visitor<'_> {
     /// a package that the file does not import: the finding then gets a
     /// `USING` fix, which the pipeline fills from the classes it can list.
     fn check_class(&mut self, expr_id: oxabl_ast::NodeId, name: &str, span: oxabl_ast::Span) {
-        self.report(expr_id, name, span, !name.contains('.'));
+        self.report(expr_id, name, span, ClassSite::TypeUse);
+    }
+
+    /// Report unresolved class names in declared types (`DEFINE ... AS <name>`,
+    /// `VAR <name>`, `RETURNS <name>`, `METHOD ... <name>`, `CATCH ... AS
+    /// <name>`, generic type arguments).
+    fn check_unresolved_types(&mut self) {
+        for entry in self.sem.symbols.unresolved_types() {
+            if entry.reason != UnresolvedReason::AbsentFromWorkspace {
+                continue;
+            }
+            self.push_workspace_class_miss(&entry.name, entry.span, !entry.name.contains('.'));
+        }
     }
 
     fn report(
@@ -629,7 +642,7 @@ impl Visitor<'_> {
         expr_id: oxabl_ast::NodeId,
         name: &str,
         span: oxabl_ast::Span,
-        class: bool,
+        class_site: ClassSite,
     ) {
         let Some(Resolution::Unresolved { reason, .. }) = self.sem.references.get(expr_id) else {
             return;
@@ -645,27 +658,30 @@ impl Visitor<'_> {
             | UnresolvedReason::PresentButUnusable
             | UnresolvedReason::Unknowable => return,
         };
+        if workspace_miss && class_site != ClassSite::None {
+            let add_using = class_site == ClassSite::TypeUse && !name.contains('.');
+            self.push_workspace_class_miss(name, span, add_using);
+            return;
+        }
         let span = FileSpan {
             file: self.ctx.file_id,
             span,
         };
         let diag = if workspace_miss {
-            Diagnostic::error(
-                LINT0001,
-                format!(
-                    "undefined symbol `{name}`: no file on the configured search paths declares it"
-                ),
-                span,
-            )
-            .with_help(
-                "check `[workspace.sources].include_paths` in `oxabl.toml`, or pass the \
-                 directory with `-I`; oxabl only searches the paths it is given"
-                    .to_string(),
-            )
+            workspace_miss_diagnostic(name, span)
         } else {
             Diagnostic::error(LINT0001, format!("undefined symbol `{name}`"), span)
         };
-        let diag = if workspace_miss && class {
+        self.diags.push(diag);
+    }
+
+    fn push_workspace_class_miss(&mut self, name: &str, span: oxabl_ast::Span, add_using: bool) {
+        let span = FileSpan {
+            file: self.ctx.file_id,
+            span,
+        };
+        let diag = workspace_miss_diagnostic(name, span).requiring_complete_class_listing();
+        let diag = if add_using {
             diag.with_fix(
                 Fix::deferred(
                     format!("Add `USING` for `{name}`"),
@@ -681,6 +697,26 @@ impl Visitor<'_> {
         };
         self.diags.push(diag);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassSite {
+    None,
+    Using,
+    TypeUse,
+}
+
+fn workspace_miss_diagnostic(name: &str, span: FileSpan) -> Diagnostic {
+    Diagnostic::error(
+        LINT0001,
+        format!("undefined symbol `{name}`: no file on the configured search paths declares it"),
+        span,
+    )
+    .with_help(
+        "check `[workspace.sources].include_paths` in `oxabl.toml`, or pass the \
+         directory with `-I`; oxabl only searches the paths it is given"
+            .to_string(),
+    )
 }
 
 // Stand-in for `NodeId::to_owned_id` — `NodeId` is `Copy`, so passing it

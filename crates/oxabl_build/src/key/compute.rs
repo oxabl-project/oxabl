@@ -9,12 +9,16 @@ use super::compile_key::{
     Algorithm, ClosureFile, ClosureSource, EntryDigest, Material, compile_key, components,
 };
 use super::digest::{FileDigest, sha256_bytes, sha256_hex};
+use super::dlc_tree;
+use super::encrypted;
 use super::environment::Environment;
 use super::keyability::{ExternalPackage, Resolved, Rules, Verdict};
 use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
-use crate::config::BuildWorkspace;
+use super::startup;
+use super::tree::{self, ReadSet, ReadsKind, Verifier};
+use crate::config::{BuildWorkspace, Excludes};
 use crate::graph::Scratch;
 use crate::observe::class_listing;
 use crate::output::in_place::rcode_path;
@@ -45,9 +49,17 @@ pub struct UnitKey {
     pub observable: bool,
     /// The key holds the closure observed at the last compile.
     pub observed: bool,
-    /// With `observed`: the files of that closure, the listed classes and
-    /// their closures included.
+    /// With `observed` or `read_set`: the files of the closure that the key
+    /// holds, the listed classes and their closures included.
     pub observed_closure: Vec<u32>,
+    /// The unit reaches encrypted source: the key holds the files that it
+    /// could read ([`Keyed::read_sets`]), in place of a closure.
+    pub reads: Option<ReadsKind>,
+    /// With `reads`: the index of the set in [`Keyed::read_sets`].
+    pub read_set: Option<usize>,
+    /// The compile can read class r-code from `$OUT`, so it starts after
+    /// every class unit of the build.
+    pub after_classes: bool,
     /// How the class names the unit reaches resolve under every PROPATH id;
     /// only when K9 applies to it.
     pub class_resolution: Option<ClassResolution>,
@@ -84,7 +96,7 @@ impl KeyBase {
         &self,
         unit: (&str, &str, [u8; 32]),
         closure: &[ClosureFile<'_>],
-        source: ClosureSource,
+        source: ClosureSource<'_>,
         propath: usize,
     ) -> ([u8; 32], Components) {
         let (unit_path, compile_name, unit_content) = unit;
@@ -121,6 +133,11 @@ pub struct Keyed {
     pub classes: FxHashMap<usize, ClassPart>,
     /// The counts of the class resolutions; only with more than one PROPATH id.
     pub class_resolution: Option<ResolutionSummary>,
+    /// The file sets that the keys of the units that reach encrypted source
+    /// hold.
+    pub read_sets: Vec<ReadSet>,
+    /// Checks a read set again after a compile.
+    pub tree: Option<std::sync::Arc<Verifier>>,
 }
 
 fn config_error(message: String) -> PoolError {
@@ -131,7 +148,8 @@ fn from_worker(digest: &FileDigest) -> EntryDigest {
     match digest {
         FileDigest::File { sha256, .. } => EntryDigest::Library(sha256.clone()),
         FileDigest::Dir => EntryDigest::Dir,
-        FileDigest::Absent => EntryDigest::Absent,
+        // The callers turn `Unreadable` into `Unhashable` before they get here.
+        FileDigest::Absent | FileDigest::Unreadable => EntryDigest::Absent,
     }
 }
 
@@ -151,7 +169,11 @@ fn worker_path(
     match std::fs::metadata(paths.absolute(entry)) {
         Ok(meta) if meta.is_dir() => Err(Resolved::Known(EntryDigest::Dir)),
         Ok(_) => Ok(Some(entry.to_string())),
-        Err(_) => Err(Resolved::Known(EntryDigest::Absent)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(Resolved::Known(EntryDigest::Absent))
+        }
+        // An entry that cannot be looked at is not an entry that is absent.
+        Err(_) => Err(Resolved::Unhashable),
     }
 }
 
@@ -173,10 +195,11 @@ fn hash_with_workers(
     let libraries = &workspace.config.build.libraries;
     let mut resolved: FxHashMap<String, Resolved> = FxHashMap::default();
     for library in &environment.libraries {
-        resolved.insert(
-            library.entry.clone(),
-            Resolved::Known(from_worker(&library.digest)),
-        );
+        let digest = match &library.digest {
+            FileDigest::Unreadable => Resolved::Unhashable,
+            other => Resolved::Known(from_worker(other)),
+        };
+        resolved.insert(library.entry.clone(), digest);
     }
     let mut asks: Vec<(String, String)> = Vec::new();
     for entry in entries
@@ -212,7 +235,7 @@ fn hash_with_workers(
         resolved.insert(
             entry,
             match (digest, is_library) {
-                (FileDigest::Dir, true) => Resolved::Unhashable,
+                (FileDigest::Dir, true) | (FileDigest::Unreadable, _) => Resolved::Unhashable,
                 _ => Resolved::Known(from_worker(digest)),
             },
         );
@@ -337,10 +360,17 @@ pub fn compute(
         .map(|(id, _)| *id);
     let class_sources = closure::class_sources(outcome, class_units);
     let external = ExternalPackage::lower(&build.external_packages);
+    let startup = startup::reads(outcome, &paths, environment);
+    let unknown: Vec<String> = environment
+        .unknown
+        .iter()
+        .chain(&startup.unknown)
+        .cloned()
+        .collect();
     let rules = Rules {
         outcome,
         external: &external,
-        environment_unknown: &environment.unknown,
+        environment_unknown: &unknown,
         digests: &hashed.entries,
         mirror_mismatch: &mirror_mismatch,
         class_sources: &class_sources,
@@ -431,11 +461,28 @@ pub fn compute(
             "class {name} is accepted as external ({entry}) but {file} also has that name; {units} units that use it are compiled without a key"
         ));
     }
+    let observable: Vec<bool> = (0..active.len())
+        .map(|k| is_observable(&verdicts[k], &layout.units[active[k]]))
+        .collect();
+    // A unit that encrypted source may stop: its read set needs the class part
+    // too.
+    let candidates: Vec<bool> = (0..active.len())
+        .map(|k| {
+            observable[k] || (verdicts[k].is_unreadable_only() && !layout.units[active[k]].class)
+        })
+        .collect();
     let wanted: BTreeSet<usize> = (0..active.len())
-        .filter(|k| is_observable(&verdicts[*k], &layout.units[active[*k]]))
+        .filter(|k| candidates[*k])
         .filter_map(|k| layout.units[active[k]].propath)
         .collect();
-    let mut class_parts = class_parts(outcome, &paths, &layout, &rules, &classes, &wanted);
+    let mut class_parts = class_parts(
+        outcome,
+        (&paths, &settings.source_excludes),
+        &layout,
+        &rules,
+        &classes,
+        &wanted,
+    );
     if search.has_root_relative() {
         misread_listed(outcome, &mut class_parts, &mut resolver);
     }
@@ -469,10 +516,44 @@ pub fn compute(
         })
         .collect();
     let base = KeyBase {
-        environment: environment.identity(),
+        environment: startup.fold(environment.identity()),
         settings: CompileSettings::lower(build),
         worker: program::key_digest(),
         propaths: propath_digests,
+    };
+
+    let unit_propaths: Vec<&[String]> = active
+        .iter()
+        .map(|at| {
+            layout.units[*at]
+                .propath
+                .map_or(&[][..], |id| layout.propaths[id].as_slice())
+        })
+        .collect();
+    let routes = encrypted::routes(
+        outcome,
+        &paths,
+        &settings.encrypted_reads,
+        (&active_ids, &closures),
+        (&candidates, &unit_propaths),
+    );
+    let routed: Vec<_> = routes
+        .into_iter()
+        .zip(&active)
+        .map(|(route, at)| (route, layout.units[*at].propath))
+        .collect();
+    let dlc_trees = dlc_trees(pool, (workspace, environment), &base, &routed)?;
+    let unit_paths: Vec<&str> = outcome.units.iter().map(|id| outcome.name(*id)).collect();
+    let (read_sets, set_of) = encrypted::read_sets(
+        workspace,
+        (&base.propaths, &unit_paths, &dlc_trees),
+        &routed,
+    );
+    let reads = encrypted::Inputs {
+        outcome,
+        dlc_sha: &dlc_sha,
+        base: &base,
+        sets: &read_sets,
     };
 
     let keys = parallel::map(&positions, |k| {
@@ -486,6 +567,13 @@ pub fn compute(
             return Err(Vec::new());
         };
         let propath = layout.units[at].propath.ok_or_else(Vec::new)?;
+        if let Some(set) = &set_of[*k] {
+            let index = set.clone().map_err(|why| vec![why])?;
+            let part = class_parts.get(&propath);
+            let unit = (outcome.name(unit), name.as_str(), unit_content);
+            let (made, ids) = reads.key(unit, (&closures[*k], part), index, propath)?;
+            return Ok((made, Made::Reads(index), ids));
+        }
         let mut ids = Vec::new();
         let (files, source) = if verdict.is_keyable() {
             let mut files = Vec::with_capacity(closures[*k].len());
@@ -522,7 +610,11 @@ pub fn compute(
             return Err(Vec::new());
         };
         let unit = (outcome.name(unit), name.as_str(), unit_content);
-        Ok((base.key(unit, &files, source, propath), source, ids))
+        let made = match source {
+            ClosureSource::Observed => Made::Observed,
+            _ => Made::Parsed,
+        };
+        Ok((base.key(unit, &files, source, propath), made, ids))
     });
 
     let mut units: Vec<UnitKey> = layout
@@ -548,14 +640,19 @@ pub fn compute(
     {
         let unit = &mut units[active[k]];
         unit.class_resolution = resolution;
-        unit.observable = is_observable(&verdict, &layout.units[active[k]]);
+        unit.observable = observable[k] && routed[k].0.is_none();
+        unit.after_classes = observable[k] || routed[k].0.is_some();
         let reasons = verdict.into_reasons();
         match key {
-            Ok(((key, parts), source, closure)) => {
+            Ok(((key, parts), made, closure)) => {
                 unit.key = Some(key);
                 unit.components = Some(parts);
-                unit.observed = source == ClosureSource::Observed;
+                unit.observed = made == Made::Observed;
                 unit.observed_closure = closure;
+                if let Made::Reads(index) = made {
+                    unit.read_set = Some(index);
+                    unit.reads = Some(read_sets.sets[index].kind);
+                }
             }
             Err(extra) => {
                 let differing: Vec<&str> = reasons
@@ -609,13 +706,67 @@ pub fn compute(
         units,
         propaths,
         environment: Some(base.environment),
-        environment_record: Some(super::record::record(environment)),
+        environment_record: Some(super::record::record(environment, &startup.record_fields())),
         warnings,
         dlc: dlc_sha,
         base: Some(base),
         classes: class_parts,
         class_resolution,
+        read_sets: read_sets.sets,
+        tree: read_sets.verifier,
     })
+}
+
+/// The trees of the `$DLC` directories that the PROPATHs of the units with a
+/// tree key hold, from the workers.
+fn dlc_trees(
+    pool: &mut Pool,
+    (workspace, environment): (&BuildWorkspace, &Environment),
+    base: &KeyBase,
+    routed: &[(Option<encrypted::Route>, Option<usize>)],
+) -> Result<dlc_tree::Trees, PoolError> {
+    let directories: BTreeSet<String> = routed
+        .iter()
+        .filter(|(route, _)| matches!(route, Some(encrypted::Route::Tree)))
+        .filter_map(|(_, propath)| *propath)
+        .flat_map(|propath| encrypted::dlc_directories(&base.propaths[propath]))
+        .collect();
+    if directories.is_empty() {
+        return Ok(dlc_tree::Trees::default());
+    }
+    let settings = &workspace.settings;
+    let directories: Vec<String> = directories.into_iter().collect();
+    // The real path tells two installations behind one `$DLC` apart.
+    let real = environment.facts.get("dlc_real");
+    let installation = dlc_tree::Installation {
+        dlc: if real.is_empty() {
+            environment.facts.get("dlc")
+        } else {
+            real
+        }
+        .to_string(),
+        version: format!(
+            "{} {}",
+            environment.facts.get("dlc_version").trim_end(),
+            environment.facts.get("proversion")
+        ),
+    };
+    let cache = dlc_tree::cache_file(&installation, &settings.state_dir);
+    dlc_tree::trees(
+        pool,
+        cache.as_deref().map(|path| (path, &installation)),
+        &directories,
+        tree::file_limit(&settings.root),
+    )
+}
+
+/// Which kind of closure a key holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    Parsed,
+    Observed,
+    /// The set of [`Keyed::read_sets`] at this index.
+    Reads(usize),
 }
 
 /// What the resolver needs to know about the units that compile: their
@@ -896,7 +1047,7 @@ fn summarise(units: &[UnitKey]) -> ResolutionSummary {
 /// The class part of each unit PROPATH of `wanted`.
 fn class_parts(
     outcome: &Outcome,
-    paths: &PathMap,
+    (paths, excluded): (&PathMap, &Excludes),
     layout: &Layout,
     rules: &Rules<'_>,
     classes: &FxHashMap<String, (String, String)>,
@@ -920,6 +1071,7 @@ fn class_parts(
     let context = PartContext {
         outcome,
         paths,
+        excluded,
         rules,
         classes,
         ids: &ids,
@@ -939,6 +1091,8 @@ struct PartContext<'a> {
     classes: &'a FxHashMap<String, (String, String)>,
     ids: &'a FxHashMap<&'a str, u32>,
     class_units: &'a [&'a str],
+    /// `[workspace.sources].exclude`: sources that no listing holds.
+    excluded: &'a Excludes,
 }
 
 impl PartContext<'_> {
@@ -946,7 +1100,8 @@ impl PartContext<'_> {
     /// key as if it were the unit: what it reads must be in the key too.
     fn part(&self, propath: &[String]) -> ClassPart {
         let outcome = self.outcome;
-        let listing = match class_listing(self.paths, propath, self.class_units.iter().copied()) {
+        let units = self.class_units.iter().copied();
+        let listing = match class_listing(self.paths, propath, units, self.excluded) {
             Ok(listing) => listing,
             Err(why) => {
                 return ClassPart {
@@ -1086,4 +1241,29 @@ fn observed_files<'a>(
     }
     files.sort_unstable_by(|a, b| a.path.cmp(b.path));
     Ok((files, ids))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn an_entry_that_cannot_be_looked_at_is_not_an_entry_that_is_absent() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let root = tempfile::TempDir::new().unwrap();
+        let locked = root.path().join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        let paths = PathMap::new(root.path(), None);
+        let libraries = BTreeMap::new();
+        let absent = worker_path(&paths, &libraries, "nothing");
+        assert!(matches!(absent, Err(Resolved::Known(EntryDigest::Absent))));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let hidden = worker_path(&paths, &libraries, "locked/inner");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(hidden, Err(Resolved::Unhashable)), "{hidden:?}");
+    }
 }

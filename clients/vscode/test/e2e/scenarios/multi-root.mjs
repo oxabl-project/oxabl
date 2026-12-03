@@ -194,17 +194,19 @@ const alive = (pid) => {
   }
 };
 
-export async function multiRoot(ctx) {
-  const name = "multi-root";
+async function setupMultiRoot(name, ctx, folders, { checkHoldable = false } = {}) {
   const oxabl = process.env.OXABL_E2E_OXABL;
   if (!oxabl) throw new Error("OXABL_E2E_OXABL must name the oxabl binary");
   if (!process.env.OXABL_E2E_RUNTIME) throw new Error("OXABL_E2E_RUNTIME must name a short directory");
   const runtimeDir = path.resolve(process.env.OXABL_E2E_RUNTIME);
   const server_path = path.resolve(oxabl);
-  // The held start of 6b needs a binary of a build with the `test-panics` feature (`cargo build -p oxabl --locked --features oxabl_common/test-panics`);
-  // without it the marker in the folder name does nothing and the check would test a short start.
-  const holdable = fs.readFileSync(server_path).includes("OXABL-TEST-HOLD");
-  check(`${name}: the oxabl binary honours the test hold marker`, holdable, "build it with `cargo build -p oxabl --locked --features oxabl_common/test-panics`");
+  if (checkHoldable) {
+    // The held start of 6b needs a binary of a build with the `test-panics` feature
+    // (`cargo build -p oxabl --locked --features oxabl_common/test-panics`); without it the
+    // marker in the folder name does nothing and the check would test a short start.
+    const holdable = fs.readFileSync(server_path).includes("OXABL-TEST-HOLD");
+    check(`${name}: the oxabl binary honours the test hold marker`, holdable, "build it with `cargo build -p oxabl --locked --features oxabl_common/test-panics`");
+  }
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   const profile = makeProfile(name, {
     settings: {
@@ -221,7 +223,7 @@ export async function multiRoot(ctx) {
   const [alpha, beta, gamma, slow] = ["alpha", "beta", "gamma", SLOW_DIR].map((d) => path.join(root, d));
   const outside = path.join(root, "outside.p");
   const wsFile = path.join(root, "two.code-workspace");
-  fs.writeFileSync(wsFile, workspaceFile("alpha", "beta", "gamma"));
+  fs.writeFileSync(wsFile, workspaceFile(...folders));
   installVsix(ctx.exe, profile, ctx.vsix);
   const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
   // A short idle time: the daemon of a folder that left the window exits soon after its client.
@@ -230,8 +232,16 @@ export async function multiRoot(ctx) {
     waitForLog(profile, text, [], timeout)
       .then(() => true)
       .catch(() => false);
+  return { runtimeDir, server_path, profile, root, wsFile, server, env, logged, alpha, beta, gamma, slow, outside };
+}
+
+/** Per-folder lazy start, schema view folder nodes, F12 routing, hover, and outside-folder file. */
+export async function multiRootRouting(ctx) {
+  const name = "multi-root-routing";
+  const { runtimeDir, profile, wsFile, server, env, logged, alpha, beta, gamma, outside } =
+    await setupMultiRoot(name, ctx, ["alpha", "beta", "gamma"]);
   try {
-    let vs = await launch(ctx.exe, profile, { target: wsFile, open: ["alpha/main.p"], env });
+    const vs = await launch(ctx.exe, profile, { target: wsFile, open: ["alpha/main.p"], env });
     try {
       await runCommand(vs.page, "Problems: Focus on Problems View");
       // 1. Only `alpha/main.p` is open: its server answers, and `beta` has none.
@@ -292,6 +302,32 @@ export async function multiRoot(ctx) {
       const body = await bodyText(vs.page);
       check(`${name}: the Problems panel is rendered with the findings of the folder files`, body.includes(finding("beta")) && body.includes(finding("gamma")));
       check(`${name}: no server reports the finding of a file outside every folder`, !body.includes(finding("outside")), "the Problems panel shows the finding of outside.p");
+    } finally {
+      await vs.close();
+    }
+  } finally {
+    await sleep(1500);
+    await stopDaemons(name, runtimeDir);
+    await server.close();
+  }
+}
+
+/** Removing a folder, removing a folder while its server is still starting, and collapsing to one folder. */
+export async function multiRootRemoval(ctx) {
+  const name = "multi-root-removal";
+  const { runtimeDir, server_path, profile, root, wsFile, server, env, logged, alpha, beta, gamma, slow } =
+    await setupMultiRoot(name, ctx, ["alpha", "beta", "gamma"], { checkHoldable: true });
+  try {
+    const vs = await launch(ctx.exe, profile, { target: wsFile, open: ["alpha/main.p"], env });
+    try {
+      await runCommand(vs.page, "Problems: Focus on Problems View");
+      // A removal stops a running client at once; a client that still starts must first answer `initialize`.
+      // Step 6 tests the first case, so the server of each folder answers a request before the removal.
+      await definitionOpens(vs.page, "alpha", "alpha before the removal");
+      for (const [folder, dir] of [["beta", beta], ["gamma", gamma]]) {
+        await openFile(vs.page, path.join(dir, "main.p"));
+        await definitionOpens(vs.page, folder, `${folder} before the removal`);
+      }
 
       // 6. A folder removed from the workspace file stops its server; the window stays multi-root.
       fs.writeFileSync(wsFile, workspaceFile("alpha", "gamma"));
@@ -366,10 +402,21 @@ export async function multiRoot(ctx) {
     } finally {
       await vs.close();
     }
+  } finally {
+    await sleep(1500);
+    await stopDaemons(name, runtimeDir);
+    await server.close();
+  }
+}
 
+/** Reversed folder order and restarting a server opened only through the schema view. */
+export async function multiRootOrderRestart(ctx) {
+  const name = "multi-root-order-restart";
+  const { runtimeDir, server_path, profile, root, wsFile, server, env, alpha, beta } =
+    await setupMultiRoot(name, ctx, ["beta", "alpha"]);
+  try {
     // 7. The folders in the other order: each table still finds its own `.df`.
-    fs.writeFileSync(wsFile, workspaceFile("beta", "alpha"));
-    vs = await launch(ctx.exe, profile, { target: wsFile, open: ["beta/main.p"], env });
+    let vs = await launch(ctx.exe, profile, { target: wsFile, open: ["beta/main.p"], env });
     try {
       await runCommand(vs.page, "Problems: Focus on Problems View");
       await definitionOpens(vs.page, "beta", "beta first");
@@ -402,11 +449,22 @@ export async function multiRoot(ctx) {
     } finally {
       await vs.close();
     }
+  } finally {
+    await sleep(1500);
+    await stopDaemons(name, runtimeDir);
+    await server.close();
+  }
+}
 
+/** Large unstarted schema folder and a folder whose server fails to start without retry loops. */
+export async function multiRootFailures(ctx) {
+  const name = "multi-root-failures";
+  const { runtimeDir, profile, wsFile, server, env } =
+    await setupMultiRoot(name, ctx, ["alpha", "big", BOOM_DIR], { checkHoldable: true });
+  try {
     // 9. A folder whose server cannot start: its schema node is opened once, and the start is not tried again by
     // itself. A folder with a large schema, never started by a file, lists its tables when its node opens.
-    fs.writeFileSync(wsFile, workspaceFile("alpha", "big", BOOM_DIR));
-    vs = await launch(ctx.exe, profile, { target: wsFile, open: ["alpha/main.p"], env });
+    const vs = await launch(ctx.exe, profile, { target: wsFile, open: ["alpha/main.p"], env });
     try {
       await until("the ABL Schema view in the Explorer", async () => (await rows(vs.page, ".pane-header")).some((t) => t.includes("ABL Schema")), 60_000);
       await runCommand(vs.page, "Explorer: Focus on ABL Schema View");

@@ -5,6 +5,9 @@ use crate::error::BuildError;
 /// The `[workspace]` keys an overlay may set.
 const OVERLAY_WORKSPACE_KEYS: [&str; 4] = ["name", "sources", "preprocessor", "schema"];
 
+/// The `[build]` key that declares what an encrypted file reads.
+const TRUSTED_READS: &str = "encrypted_reads";
+
 /// The names of the remote cache's root of trust. Only `.oxabl/cache.toml` sets
 /// them.
 const TRUST_KEYS: [&str; 4] = ["tenant", "cache", "owner_keys", "min_roster_version"];
@@ -26,23 +29,29 @@ fn usage(message: String) -> BuildError {
 }
 
 /// Refuse a key an overlay may not set: anything outside `[workspace]`
-/// (`name`, `sources`, `preprocessor`, `schema`) and `[build]`.
+/// (`name`, `sources`, `preprocessor`, `schema`), `[build]` and `[run]`.
 pub fn check_overlay_keys(overlay: &Table, file: &str) -> Result<(), BuildError> {
     for (key, value) in overlay {
         match (key.as_str(), value) {
+            ("build", Value::Table(build)) if build.contains_key(TRUSTED_READS) => {
+                return Err(usage(format!(
+                    "{file}: [build] `{TRUSTED_READS}` declares what an encrypted file reads, and the build trusts it; only oxabl.toml sets it, never an overlay"
+                )));
+            }
             ("build", _) => {}
+            ("run", Value::Table(_)) => {}
             ("workspace", Value::Table(workspace)) => {
                 for inner in workspace.keys() {
                     if !OVERLAY_WORKSPACE_KEYS.contains(&inner.as_str()) {
                         return Err(usage(format!(
-                            "{file}: [workspace] `{inner}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, and [build]"
+                            "{file}: [workspace] `{inner}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, [build] and [run]"
                         )));
                     }
                 }
             }
             _ => {
                 return Err(usage(format!(
-                    "{file}: `{key}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, and [build]"
+                    "{file}: `{key}` is not a key an overlay may set; an overlay sets [workspace] name, sources, preprocessor and schema, [build] and [run]"
                 )));
             }
         }

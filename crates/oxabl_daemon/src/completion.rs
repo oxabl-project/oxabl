@@ -3,8 +3,10 @@
 //!
 //! A completion request never waits for an analysis when a base exists. It
 //! reads the newest base, which can be of an older text (stale), and when it
-//! is stale it starts one refresh in the background for the next request. The
-//! first request of a document makes its base on the request's thread.
+//! is stale it starts one refresh in the background for the next request. A
+//! document that opens gets its first base in the background too (`prewarm`);
+//! a request that comes before it is ready makes its own base on the
+//! request's thread.
 //!
 //! No base is made under a database snapshot. Salsa checks for cancellation
 //! only at query boundaries, and an analysis has none inside it, so a snapshot
@@ -14,7 +16,9 @@
 //! with no snapshot either.
 
 mod listing;
-pub use self::listing::WalkedCatalog;
+mod prewarm;
+pub use self::listing::{MAX_ENTRIES as MAX_CLASS_LISTING_ENTRIES, WalkedCatalog};
+pub use self::prewarm::{MAX_PREWARM_BYTES, PREWARM_SITE, PrewarmJob};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,9 +32,10 @@ use oxabl_pipeline::completion::{
     symbol_documentation, table_documentation, wants_base,
 };
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
-use oxabl_workspace::FileSystem;
+use oxabl_workspace::{Excludes, FileSystem};
 
 use self::listing::{Catalog, ClassListings};
+use self::prewarm::Prewarm;
 use crate::db::{AnalysisConfig, OverlayFs, spelled_as_expanded};
 use crate::session::canonical_path;
 
@@ -107,6 +112,14 @@ struct Slot {
     previous: Option<Arc<Base>>,
     /// The id of the base that the running refresh makes, its claim token.
     refreshing: Option<u64>,
+    /// The same for the running prewarm job. It is a claim of its own, so a
+    /// job that runs for seconds does not stop a refresh that a request asks for.
+    prewarming: Option<u64>,
+    /// The number of the open that queued the job: the order that decides
+    /// which unread bases stay.
+    opened: u64,
+    /// The newest base came from a prewarm job and no request has read it.
+    unread: bool,
 }
 
 /// The completion bases of one session.
@@ -120,6 +133,8 @@ pub struct Bases {
     /// Counts the changes of files on disk, which make the answers about
     /// classes of every base wrong.
     class_epoch: AtomicU64,
+    /// The first bases of the documents that opened, made in the background.
+    prewarm: Prewarm,
 }
 
 impl Bases {
@@ -134,6 +149,7 @@ impl Bases {
     /// Drop the bases of a closed document. A refresh that ends later keeps
     /// nothing.
     pub fn forget(&self, document: &str) {
+        self.prewarm.cancel(document);
         self.slots().retain(|key, _| key.document != document);
     }
 
@@ -163,12 +179,22 @@ impl Bases {
         self.classes.refresh(&canonical);
     }
 
+    /// Set the `[workspace.sources].exclude` patterns that the class listing
+    /// walks apply. A configuration install calls this before
+    /// [`clear`](Self::clear).
+    pub fn set_excludes(&self, root: Option<PathBuf>, excludes: Excludes) {
+        self.classes.set_excludes(root, excludes);
+    }
+
     /// Drop every base and listing: the configuration or the schema changed.
     pub fn clear(&self) {
         self.class_epoch.fetch_add(1, Ordering::SeqCst);
         self.slots().clear();
         self.listings.clear();
         self.classes.clear();
+        // The jobs would find no slot. A caller that still holds open documents
+        // queues them again.
+        self.prewarm.clear();
     }
 
     /// The newest base of `key` that was made under `generation`.
@@ -184,23 +210,79 @@ impl Bases {
     /// bases of the document in another root context go: only the selected
     /// context asks.
     fn store_made(&self, key: &BaseKey, base: Arc<Base>) {
+        self.prewarm.cancel(&key.document);
         let mut slots = self.slots();
         slots.retain(|other, _| other.document != key.document || other == key);
         let slot = slots.entry(key.clone()).or_default();
         Self::keep(slot, base);
     }
 
-    /// Keep `base`, made by a refresh, unless the slot of `key` is gone (the
-    /// document closed, or the configuration changed) or holds a newer one.
-    fn store_refreshed(&self, key: &BaseKey, base: Arc<Base>) {
-        if let Some(slot) = self.slots().get_mut(key) {
-            Self::keep(slot, base);
+    /// Keep `base`, made by the job that holds claim `token`, unless the slot
+    /// of `key` is gone (the document closed, or the configuration changed),
+    /// belongs to another claim (the document closed and opened again), or
+    /// holds a newer base. A prewarmed base that fills an empty slot is unread
+    /// until a request reads it, and only the newest [`prewarm::MAX_UNREAD`]
+    /// unread bases stay.
+    fn store_refreshed(&self, key: &BaseKey, token: u64, base: Arc<Base>) {
+        let mut slots = self.slots();
+        let Some(slot) = slots.get_mut(key) else {
+            return;
+        };
+        let prewarmed = slot.prewarming == Some(token);
+        if !prewarmed && slot.refreshing != Some(token) {
+            return;
         }
+        let was_empty = slot.newest.is_none();
+        Self::keep(slot, base);
+        if prewarmed && was_empty {
+            slot.unread = true;
+            evict_unread(&mut slots);
+        }
+    }
+
+    /// Whether [`prewarm::MAX_UNREAD`] unread bases of documents opened after
+    /// `key` are kept, so a base of `key` would be dropped at once.
+    fn outranked(&self, key: &BaseKey) -> bool {
+        let slots = self.slots();
+        let Some(slot) = slots.get(key) else {
+            return true;
+        };
+        let newer = slots
+            .values()
+            .filter(|other| other.unread && other.opened > slot.opened)
+            .count();
+        newer >= prewarm::MAX_UNREAD
+    }
+
+    /// The newest base of `key` that was made under `generation`, read by a
+    /// request: it stays as any other base. One lock does both, so a job that
+    /// stores another unread base cannot evict the base between the read and
+    /// the mark.
+    fn newest_read(&self, key: &BaseKey, generation: (u64, u32)) -> Option<Arc<Base>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(key)?;
+        let base = slot
+            .newest
+            .clone()
+            .filter(|base| base.generation == generation)?;
+        slot.unread = false;
+        Some(base)
     }
 
     fn keep(slot: &mut Slot, base: Arc<Base>) {
         match &slot.newest {
-            Some(newest) if newest.id > base.id => {}
+            // A base that ends after a newer one (a request and a prewarm job
+            // that ran at the same time) is the one its own answer's items
+            // name, so a resolve still finds it as the second base.
+            Some(newest) if newest.id > base.id => {
+                if slot
+                    .previous
+                    .as_ref()
+                    .is_none_or(|previous| previous.id < base.id)
+                {
+                    slot.previous = Some(base);
+                }
+            }
             _ => slot.previous = slot.newest.replace(base),
         }
     }
@@ -218,13 +300,29 @@ impl Bases {
         Some(token)
     }
 
-    /// End the refresh that holds `token`. The slot of a document that closed
+    /// Claim the prewarm of `key`, as [`claim_refresh`](Self::claim_refresh)
+    /// claims the refresh.
+    fn claim_prewarm(&self, key: &BaseKey) -> Option<u64> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(key)?;
+        if slot.prewarming.is_some() {
+            return None;
+        }
+        let token = self.next_id();
+        slot.prewarming = Some(token);
+        Some(token)
+    }
+
+    /// End the claim that holds `token`. The slot of a document that closed
     /// and opened again belongs to a newer claim, which this leaves running.
-    fn end_refresh(&self, key: &BaseKey, token: u64) {
-        if let Some(slot) = self.slots().get_mut(key)
-            && slot.refreshing == Some(token)
-        {
-            slot.refreshing = None;
+    fn end_claim(&self, key: &BaseKey, token: u64) {
+        if let Some(slot) = self.slots().get_mut(key) {
+            if slot.refreshing == Some(token) {
+                slot.refreshing = None;
+            }
+            if slot.prewarming == Some(token) {
+                slot.prewarming = None;
+            }
         }
     }
 
@@ -238,6 +336,53 @@ impl Bases {
                 .find(|base| base.id == id)
                 .cloned()
         })
+    }
+}
+
+/// Drop the bases of the oldest-opened documents whose newest base no request
+/// has read, until [`prewarm::MAX_UNREAD`] are left.
+fn evict_unread(slots: &mut HashMap<BaseKey, Slot>) {
+    let mut unread: Vec<(u64, BaseKey)> = slots
+        .iter()
+        .filter(|(_, slot)| slot.unread)
+        .map(|(key, slot)| (slot.opened, key.clone()))
+        .collect();
+    unread.sort_unstable_by_key(|(opened, _)| *opened);
+    let excess = unread.len().saturating_sub(prewarm::MAX_UNREAD);
+    for (_, key) in unread.into_iter().take(excess) {
+        if let Some(slot) = slots.get_mut(&key) {
+            if let Some(base) = slot.newest.take() {
+                prewarm::report(&base.text, "evicted", &key.document);
+            }
+            slot.previous = None;
+            slot.unread = false;
+        }
+    }
+    assert!(slots.values().filter(|slot| slot.unread).count() <= prewarm::MAX_UNREAD);
+}
+
+/// The claim of a refresh or a prewarm job, ended when it drops: a panic after
+/// the claim must not leave the slot claimed, or no later request could start
+/// a refresh for the document.
+struct ClaimGuard {
+    bases: Arc<Bases>,
+    key: BaseKey,
+    token: u64,
+}
+
+impl ClaimGuard {
+    fn new(bases: &Arc<Bases>, key: &BaseKey, token: u64) -> Self {
+        ClaimGuard {
+            bases: Arc::clone(bases),
+            key: key.clone(),
+            token,
+        }
+    }
+}
+
+impl Drop for ClaimGuard {
+    fn drop(&mut self) {
+        self.bases.end_claim(&self.key, self.token);
     }
 }
 
@@ -305,30 +450,59 @@ fn request<'q>(
 
 /// The class listing of a session for a request that must have an answer, such
 /// as a quick fix: it asks for the listing as [`compute_completion`] does, and
-/// waits, up to `limit`, for the entries that have no listing yet. A listing
-/// that is not whole because it met its bounds is returned at once.
+/// waits, until `deadline`, for each entry that has no list yet, and for an
+/// entry whose list is stale only when `wait_for_stale` is set. A listing that
+/// is not whole because it met its bounds is returned at once.
 pub struct WaitingCatalog<'a> {
     pub bases: &'a Bases,
     pub fs: &'a Arc<dyn oxabl_workspace::FileSystem>,
     pub watched: Option<&'a Path>,
-    pub limit: std::time::Duration,
+    pub deadline: std::time::Instant,
+    pub wait_for_stale: bool,
+}
+
+impl WaitingCatalog<'_> {
+    /// The listing of `entries`, and whether an entry is still awaiting its
+    /// list after the wait: the answer is then not final.
+    pub fn listed(&self, entries: &[PathBuf]) -> (oxabl_pipeline::completion::ListedClasses, bool) {
+        let listings = &self.bases.classes;
+        loop {
+            // Read before the question: a walk that ends in between wakes the wait.
+            let seen = listings.walks_ended();
+            let (listed, awaiting) = listings.ask(self.fs, entries, self.watched);
+            let left = self
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            let must_wait = awaiting.no_list || (self.wait_for_stale && awaiting.stale);
+            if !must_wait || left.is_zero() {
+                return (listed, awaiting.any());
+            }
+            listings.wait_change(seen, left);
+        }
+    }
 }
 
 impl ClassCatalog for WaitingCatalog<'_> {
     fn classes(&self, entries: &[PathBuf]) -> oxabl_pipeline::completion::ListedClasses {
-        let catalog = Catalog {
-            listings: &self.bases.classes,
-            fs: self.fs,
-            watched: self.watched,
-        };
-        let deadline = std::time::Instant::now() + self.limit;
-        loop {
-            let listed = catalog.classes(entries);
-            if listed.lists.len() >= entries.len() || std::time::Instant::now() >= deadline {
-                return listed;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        self.listed(entries).0
+    }
+}
+
+impl Bases {
+    /// How many class listing walks have ended in this session.
+    pub fn class_walks_ended(&self) -> u64 {
+        self.classes.walks_ended()
+    }
+
+    /// Block until the number of ended walks is not `seen`, or `limit` has
+    /// passed. Returns the number then.
+    pub fn wait_class_walks(&self, seen: u64, limit: std::time::Duration) -> u64 {
+        self.classes.wait_change(seen, limit)
+    }
+
+    /// Whether a class listing walk runs for some entry of `entries`.
+    pub fn class_walking(&self, entries: &[PathBuf]) -> bool {
+        self.classes.walking(entries)
     }
 }
 
@@ -406,7 +580,7 @@ pub fn compute_completion(
 /// when there is none. A stale one starts a refresh. `None` when the
 /// preprocessing of the document failed.
 fn own_base(bases: &Arc<Bases>, query: &CompletionQuery) -> Option<(Arc<Base>, bool)> {
-    if let Some(base) = bases.newest(&query.key, query.generation) {
+    if let Some(base) = bases.newest_read(&query.key, query.generation) {
         if base.text != query.text
             && let Some(token) = bases.claim_refresh(&query.key)
         {
@@ -488,27 +662,46 @@ fn refresh(
         text,
         callees,
     } = job;
-    let spawned = oxabl_common::stack::builder()
+    let claim = ClaimGuard::new(bases, key, token);
+    // A thread that cannot start drops the closure and so the claim.
+    oxabl_common::stack::builder()
         .name("oxabl-completion-refresh".to_string())
         .spawn({
             let bases = Arc::clone(bases);
             let key = key.clone();
             move || {
+                let _claim = claim;
                 oxabl_common::hold_if_injected(REFRESH_SITE, &text);
-                if let Ok(Some(base)) = oxabl_common::catch_panic(|| make(token)) {
-                    base.tokens();
-                    if callees {
-                        with_base(&base, |navigation| {
-                            base.callees(navigation);
-                        });
-                    }
-                    bases.store_refreshed(&key, Arc::new(base));
+                let stored = oxabl_common::catch_panic(|| {
+                    oxabl_common::panic_if_injected(REFRESH_SITE, &text);
+                    build_and_store(&bases, &key, token, callees, make);
+                });
+                if let Err(panic) = stored {
+                    crate::stderr::log(&format!("oxabl: a completion refresh failed: {panic}"));
                 }
-                bases.end_refresh(&key, token);
             }
-        });
-    if spawned.is_err() {
-        bases.end_refresh(key, token);
+        })
+        .ok();
+}
+
+/// Make a base with `make`, give it what a request reads first, and keep it as
+/// the newest of `key` when the claim of `token` still holds the slot. The
+/// caller's guard ends the claim.
+fn build_and_store(
+    bases: &Arc<Bases>,
+    key: &BaseKey,
+    token: u64,
+    callees: bool,
+    make: impl FnOnce(u64) -> Option<Base>,
+) {
+    if let Ok(Some(base)) = oxabl_common::catch_panic(|| make(token)) {
+        base.tokens();
+        if callees {
+            with_base(&base, |navigation| {
+                base.callees(navigation);
+            });
+        }
+        bases.store_refreshed(key, token, Arc::new(base));
     }
 }
 
@@ -751,13 +944,103 @@ mod tests {
         let new = bases
             .claim_refresh(&key())
             .expect("a claim of the new slot");
-        bases.end_refresh(&key(), old);
+        bases.end_claim(&key(), old);
         assert_eq!(
             bases.claim_refresh(&key()),
             None,
             "the old refresh ended the new one's claim"
         );
-        bases.end_refresh(&key(), new);
+        bases.end_claim(&key(), new);
         assert!(bases.claim_refresh(&key()).is_some());
+    }
+
+    #[test]
+    fn a_base_older_than_four_unread_ones_is_outranked() {
+        let bases = Bases::default();
+        let key_of = |n: u64| BaseKey {
+            document: format!("file:///d{n}.p"),
+            root: None,
+        };
+        for n in 0..5 {
+            let slot = Slot {
+                opened: n + 1,
+                unread: n >= 1,
+                ..Slot::default()
+            };
+            bases.slots().insert(key_of(n), slot);
+        }
+        assert!(bases.outranked(&key_of(0)), "four newer unread bases");
+        assert!(!bases.outranked(&key_of(1)), "three newer unread bases");
+        // A base that a request read holds no place.
+        bases.slots().get_mut(&key_of(4)).unwrap().unread = false;
+        assert!(!bases.outranked(&key_of(0)));
+        assert!(bases.outranked(&key_of(99)), "no slot: nothing to make");
+    }
+
+    #[test]
+    fn a_base_that_ends_after_a_newer_one_is_still_found_by_its_id() {
+        let bases = Bases::default();
+        bases.slots().insert(key(), Slot::default());
+        // The job that started later ends first.
+        bases.store_made(&key(), made(4));
+        bases.store_made(&key(), made(2));
+        assert!(bases.by_id(2).is_some(), "the request's own base is lost");
+        assert!(bases.by_id(4).is_some());
+        assert_eq!(bases.newest(&key(), (0, 0)).unwrap().id, 4);
+        bases.store_made(&key(), made(3));
+        assert!(
+            bases.by_id(3).is_some(),
+            "the newer of two late bases stays"
+        );
+        assert_eq!(bases.newest(&key(), (0, 0)).unwrap().id, 4);
+    }
+
+    fn made(id: u64) -> Arc<Base> {
+        let config = AnalysisConfig::default();
+        let path = PathBuf::from("/nowhere/a.p");
+        let text: Arc<str> = Arc::from("DEFINE VARIABLE x AS INTEGER NO-UNDO.\n");
+        Arc::new(make_own_base(&config, &path, text, id, (0, 0)).expect("a base"))
+    }
+
+    #[test]
+    fn a_base_that_a_request_read_holds_no_place_even_when_a_job_stores_next() {
+        let bases = Bases::default();
+        let key_of = |n: u64| BaseKey {
+            document: format!("file:///d{n}.p"),
+            root: None,
+        };
+        // Five unread bases, d0 the oldest opened.
+        for n in 0..5 {
+            let slot = Slot {
+                opened: n + 1,
+                unread: true,
+                newest: Some(made(n + 1)),
+                ..Slot::default()
+            };
+            bases.slots().insert(key_of(n), slot);
+        }
+        assert!(bases.newest_read(&key_of(0), (0, 0)).is_some());
+        assert!(
+            bases.newest_read(&key_of(0), (9, 9)).is_none(),
+            "other generation"
+        );
+        // A sixth job stores: the oldest unread base goes, and not d0's.
+        bases.slots().insert(
+            key_of(5),
+            Slot {
+                opened: 6,
+                prewarming: Some(77),
+                ..Slot::default()
+            },
+        );
+        bases.store_refreshed(&key_of(5), 77, made(9));
+        assert!(
+            bases.newest(&key_of(0), (0, 0)).is_some(),
+            "the base that a request read was evicted"
+        );
+        assert!(
+            bases.newest(&key_of(1), (0, 0)).is_none(),
+            "the oldest unread base stays"
+        );
     }
 }

@@ -17,7 +17,7 @@ use oxabl_pipeline::{
     ConfigOverrides, ConfigWarning, FormatPipeline, LintPipeline, PipelineConfig, ReverseGraph,
     Subject,
 };
-use oxabl_workspace::{discover_path_in, walk_include_fragments};
+use oxabl_workspace::{discover_path_in_excluding, walk_include_fragments_excluding};
 
 use crate::{CheckPass, Task};
 
@@ -200,7 +200,12 @@ fn cycle(
         crate::note_disabled_features(config.features);
     }
 
-    let files = discover_path_in(opts.path, &config.root_extensions)?;
+    let files = discover_path_in_excluding(
+        opts.path,
+        &config.root_extensions,
+        config.exclude_root(opts.path),
+        &config.source_excludes,
+    )?;
     let fs = config.file_system();
     let indexed: Vec<PathBuf> = files.iter().map(|f| canonical(f)).collect();
     // Scanned when a file first asks for a `SHARED` producer, not before; with
@@ -209,10 +214,15 @@ fn cycle(
     // A file that many roots reach is indexed once for the pass, not once
     // for each thread. Made again every pass, so the next pass sees the edit.
     let facts = oxabl_pipeline::SharedFacts::default();
+    // The classes of the include paths, walked again for each pass and only
+    // when a finding asks for them, as `check` does.
+    let classes = oxabl_daemon::completion::WalkedCatalog::new(&fs)
+        .with_excludes(config.config_root.clone(), config.source_excludes.clone());
     let lint = LintPipeline::new(&config, &fs)
         .with_preprocess(opts.preprocess)
         .with_deferred_producers(&producers)
-        .with_shared_facts(&facts);
+        .with_shared_facts(&facts)
+        .with_class_catalog(&classes);
     // TX004 asks for the summaries of its callees. Build them once for the
     // whole walk and share them, as each handle would otherwise build its own
     // from the one file it happens to see first. Rebuilt every pass, so the
@@ -227,14 +237,18 @@ fn cycle(
     };
 
     let fragments: Vec<(PathBuf, PathBuf)> = if lint_runs && opts.path.is_dir() {
-        walk_include_fragments(opts.path)
-            .into_iter()
-            .map(|file| {
-                let key = canonical(&file);
-                (file, key)
-            })
-            .filter(|(_, key)| lint.with_file(key).context_free_rules_enabled())
-            .collect()
+        walk_include_fragments_excluding(
+            opts.path,
+            config.exclude_root(opts.path),
+            &config.source_excludes,
+        )
+        .into_iter()
+        .map(|file| {
+            let key = canonical(&file);
+            (file, key)
+        })
+        .filter(|(_, key)| lint.with_file(key).context_free_rules_enabled())
+        .collect()
     } else {
         Vec::new()
     };
@@ -317,7 +331,8 @@ fn cycle(
             let handle = LintPipeline::new(&config, &fs)
                 .with_preprocess(opts.preprocess)
                 .with_deferred_producers(&producers)
-                .with_shared_facts(&facts);
+                .with_shared_facts(&facts)
+                .with_class_catalog(&classes);
             match &summaries {
                 Some(s) => handle.with_effect_summaries(std::sync::Arc::clone(s)),
                 None => handle,

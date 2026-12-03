@@ -35,9 +35,9 @@ use oxabl_pipeline::{SemanticKind, SemanticModifiers};
 use ropey::Rope;
 use serde_json::Value;
 
+use crate::Server;
 use crate::navigation::unsaved_among;
 use crate::position::position_to_byte;
-use crate::{Server, uri_to_path};
 
 /// What the client said about semantic tokens, and what the user chose.
 pub(crate) struct Options {
@@ -171,6 +171,9 @@ struct Job {
     root: PathBuf,
     /// The key of the open buffer of the file when it is its own root.
     buffer_key: Option<String>,
+    /// The document is read-only: its text stands for the file at `path` in this
+    /// analysis alone, over the unsaved text of the open buffer of that file.
+    read_only: bool,
     rope: Rope,
     encoding: PositionEncodingKind,
     host: SessionHost,
@@ -214,24 +217,24 @@ impl Server<'_> {
     }
 
     fn queue_semantic_tokens(&mut self, id: RequestId, uri: Uri, ask: Ask) -> anyhow::Result<()> {
-        let Some(path) = uri_to_path(&uri) else {
-            return self.respond(invalid(id, &format!("{} is not a file", uri.as_str())));
+        let Some((document, path, read_only)) = self.viewed(&uri) else {
+            return self.respond(invalid(
+                id,
+                &format!("{} is not an open file", uri.as_str()),
+            ));
         };
-        let Some(document) = self.documents.get(&uri) else {
-            return self.respond(invalid(id, &format!("{} is not open", uri.as_str())));
+        // A read-only document is always its own root: it has no include context.
+        let root = match self.contexts.selected(&uri) {
+            Some(root) if !read_only => root.clone(),
+            _ => path.clone(),
         };
-        let path = canonical_path(&path);
-        let root = self
-            .contexts
-            .selected(&uri)
-            .cloned()
-            .unwrap_or_else(|| path.clone());
         let job = Job {
             id: id.clone(),
             ask,
             version: document.version,
             rope: document.rope.clone(),
-            buffer_key: (root == path).then(|| uri.as_str().to_string()),
+            buffer_key: (root == path && !read_only).then(|| uri.as_str().to_string()),
+            read_only,
             uri,
             path,
             root,
@@ -528,7 +531,7 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
         )),
         _ => None,
     };
-    let Some((snapshot, schema, overlay, buffer)) = job.host.with(|sessions| {
+    let Some((snapshot, schema, mut overlay, buffer)) = job.host.with(|sessions| {
         let session = sessions.get(&job.session_root)?;
         Some((
             session.database().clone(),
@@ -541,6 +544,9 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
     }) else {
         return Computed::Gone;
     };
+    if job.read_only {
+        overlay.insert(job.path.clone(), Arc::from(rope.to_string()));
+    }
     oxabl_common::hold_if_injected(oxabl_common::panic_sites::SEMANTIC_SNAPSHOT, marked);
     let dependencies = buffer.and_then(|buffer| buffer_dependencies(&snapshot, buffer));
     let cached = match buffer {

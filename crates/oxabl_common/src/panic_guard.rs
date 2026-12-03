@@ -184,6 +184,10 @@ pub mod panic_sites {
     /// The reference-count lens search after its answer, before the title is
     /// kept, for [`hold_if_injected`](super::hold_if_injected).
     pub const LSP_REFERENCE_LENS_ANSWER: &str = "lsp.answered-reference-lens";
+    /// A reference-count lens batch after its last answer, before it closes,
+    /// for [`hold_if_injected`](super::hold_if_injected). A resolve that
+    /// comes in this time finds the batch still open.
+    pub const LSP_REFERENCE_LENS_CLOSING: &str = "lsp.closing-reference-lens";
     /// The most runner threads of the reference-count lenses of a client,
     /// for [`injected_bound`](super::injected_bound). The marker is in the
     /// workspace root path.
@@ -209,6 +213,11 @@ pub mod panic_sites {
     /// The language server's semantic tokens while the analysis holds its
     /// snapshot, for [`hold_if_injected`](super::hold_if_injected).
     pub const SEMANTIC_SNAPSHOT: &str = "lsp.semantic-snapshot";
+    /// The class listing gate of an analysis, while it holds its snapshot and
+    /// before it reads the include path entries, for
+    /// [`hold_if_injected_with`](super::hold_if_injected_with). A write that waits
+    /// meanwhile cancels the read.
+    pub const LISTING_GATE: &str = "lsp.listing-gate";
     /// The language server's handling of `didOpen`, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the opened
     /// text. The server reads nothing from its client meanwhile.
@@ -226,6 +235,12 @@ pub mod panic_sites {
     /// [`panic_if_injected`](super::panic_if_injected). The marker is in the
     /// class file, as for [`LSP_INDEX`].
     pub const HIERARCHY_INDEX: &str = "daemon.hierarchy-index";
+    /// The end of a reverse inheritance index build, after its outcome is set
+    /// and the slot lock is free, before the waiting requests are woken, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in a class
+    /// file the build reads. A request that polls answers while the hold is
+    /// on, so a test line written after this point is missed.
+    pub const HIERARCHY_INDEX_FINISHED: &str = "daemon.finished-hierarchy-index";
     /// The workspace pass, once for each file it analyses, for
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the file.
     /// The pass has not counted the file as indexed yet.
@@ -252,6 +267,15 @@ pub mod panic_sites {
     /// waits, for [`injected_limit_at`](super::injected_limit_at). The marker is in
     /// the workspace root path.
     pub const MCP_PROGRESS_INTERVAL: &str = "mcp.progress";
+    /// How long a `build` call of `oxabl mcp` waits for a workspace lock that
+    /// another build holds, for [`injected_limit_at`](super::injected_limit_at).
+    /// The marker is in the workspace root path.
+    pub const MCP_LOCK_WAIT: &str = "mcp.lock-wait";
+    /// How long a cancelled `build` call of `oxabl mcp` lets its build stop on its
+    /// own before the second `SIGINT`, for
+    /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
+    /// workspace root path.
+    pub const MCP_STOP_GRACE: &str = "mcp.stop-grace";
     /// The `--fix` engine while it applies the fixes of one file: a panic
     /// marker, and the fault marker `fix.conflict` and `fix.guard`.
     pub const FIX_APPLY: &str = "fix.apply";
@@ -261,6 +285,14 @@ pub mod panic_sites {
     pub const FIX_CONFLICT: &str = "fix.conflict";
     /// The fault of `--fix` that adds a token to the fixed text.
     pub const FIX_GUARD: &str = "fix.guard";
+    /// The file limit of the class listing walk, for
+    /// [`injected_bound`](super::injected_bound). The marker is in the entry
+    /// path.
+    pub const DAEMON_CLASS_LISTING_FILES: &str = "daemon.class-listing-files";
+    /// The hold of a class listing walk before it reads the entry, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
+    /// entry path.
+    pub const DAEMON_CLASS_LISTING_WALK: &str = "daemon.class-listing-walk";
 }
 
 /// The marker that holds a site for [`HOLD_TIME`], for a test that needs a
@@ -299,6 +331,22 @@ pub fn abort_if_injected(site: &str, source: &str) {
 
     #[cfg(not(feature = "test-panics"))]
     let _ = (site, source);
+}
+
+/// Whether the environment variable `name` is set, in test builds only. A test that
+/// starts the real binary sets it to change what the server does at its start,
+/// where no source text exists to carry a marker. Always `false` unless the
+/// test-only `test-panics` feature is enabled.
+#[inline]
+pub fn injected_env_flag(name: &str) -> bool {
+    #[cfg(feature = "test-panics")]
+    return std::env::var_os(name).is_some();
+
+    #[cfg(not(feature = "test-panics"))]
+    {
+        let _ = name;
+        false
+    }
 }
 
 /// The limit that `source` asks for with [`TEST_LIMIT_MARKER`], in test builds only.

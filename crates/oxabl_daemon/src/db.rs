@@ -590,6 +590,7 @@ impl AnalysisConfig {
         LintPipeline::new(&self.pipeline, &*self.fs)
             .with_preprocess(self.preprocess)
             .with_branch_tracking(true)
+            .with_deferred_class_listing()
     }
 }
 
@@ -1441,7 +1442,7 @@ impl HintSource {
         let site = oxabl_common::panic_sites::LSP_INLAY_HINTS;
         match &self.context {
             None => {
-                oxabl_common::hold_if_injected(site, &self.text);
+                hold_hints(site, &self.text);
                 let run = config.lint_pipeline();
                 let handle = run.with_file(&self.file);
                 let hints = match unit {
@@ -1460,7 +1461,7 @@ impl HintSource {
                 let Ok(source) = fs.read(root) else {
                     return (Vec::new(), vec![root.clone()]);
                 };
-                oxabl_common::hold_if_injected(site, &source);
+                hold_hints(site, &source);
                 let run =
                     LintPipeline::new(&config.pipeline, &fs).with_preprocess(config.preprocess);
                 let handle = run.with_file(root);
@@ -1534,6 +1535,31 @@ pub fn buffer_raw_unit(
     }))
     .ok()
     .flatten()
+}
+
+/// The file system and the include path entries that the class listing of the
+/// open `buffer` at `path` is read from, so that a caller can drop the
+/// snapshot before it waits for the listing. `None` when a write cancelled the
+/// read.
+pub fn class_listing_entries(
+    snapshot: &AnalysisDatabase,
+    buffer: Buffer,
+    path: Option<&Path>,
+) -> Option<(Arc<dyn FileSystem>, Vec<PathBuf>)> {
+    salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+        let config = snapshot.config();
+        let text = buffer.text(snapshot);
+        oxabl_common::hold_if_injected_with(
+            oxabl_common::panic_sites::LISTING_GATE,
+            text.as_str(),
+            || crate::stderr::log("oxabl-test: class listing gate held"),
+        );
+        // A write that waits for this snapshot cancels the read here.
+        salsa::Database::unwind_if_revision_cancelled(snapshot);
+        let entries = config.pipeline.class_listing_paths_for(path, text.as_str());
+        (Arc::clone(&config.fs), entries.into_owned())
+    }))
+    .ok()
 }
 
 /// Keep the results of at most `buffers` buffers in each query keyed by a buffer
@@ -1628,6 +1654,30 @@ pub struct ContextDiagnostics {
     pub inactive_regions: Vec<oxabl_ast::Span>,
     /// The root and every include its expansion read, for the watcher.
     pub dependencies: Vec<PathBuf>,
+}
+
+impl ContextDiagnostics {
+    /// Whether a finding holds only when the workspace's class listing is
+    /// complete ([`oxabl_common::Diagnostic::needs_complete_class_listing`]).
+    pub fn needs_class_listing(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.diagnostic.needs_complete_class_listing)
+    }
+
+    /// Drop the findings that need a complete class listing.
+    pub fn drop_class_listing_findings(&mut self) {
+        self.findings
+            .retain(|finding| !finding.diagnostic.needs_complete_class_listing);
+    }
+
+    /// The text the analysis read of the file `path`.
+    pub fn text_of(&self, path: &Path) -> Option<Arc<str>> {
+        self.label_files
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(|file| file.text.clone())
+    }
 }
 
 /// Whether a path is the include that a context question is about. Each
@@ -1782,7 +1832,8 @@ fn analyse_root(
         .map_err(|error| (format!("cannot read it: {error}"), dependencies.clone()))?;
     let run = LintPipeline::new(&config.pipeline, &fs)
         .with_preprocess(config.preprocess)
-        .with_branch_tracking(true);
+        .with_branch_tracking(true)
+        .with_deferred_class_listing();
     let handle = run.with_file(root);
     let expansion = handle.expand(&source);
     dependencies.extend(expansion.dependency_paths().iter().cloned());
@@ -1828,6 +1879,9 @@ pub enum NavigationQuery {
         offset: u32,
         buffer: Option<Buffer>,
     },
+    /// The documentation page of the name at byte `offset` of `file`: the
+    /// answer of `oxabl/docEntry`.
+    DocEntry { file: PathBuf, offset: u32 },
     /// The uses, in `file`, of the name at byte `offset` of `file`.
     Highlights { file: PathBuf, offset: u32 },
     /// The signatures of the call around byte `offset` of `file`, which is the
@@ -1859,6 +1913,8 @@ pub struct NavigationAnswer {
     pub links: Vec<oxabl_pipeline::Link>,
     /// The hover, and the file its span is in.
     pub hover: Option<(PathBuf, oxabl_pipeline::Hover)>,
+    /// The page of a [`NavigationQuery::DocEntry`] name.
+    pub doc_entry: Option<oxabl_pipeline::DocEntry>,
     /// The uses of a [`NavigationQuery::Highlights`] name; the text of the
     /// file is the only entry of `texts`.
     pub highlights: Vec<oxabl_pipeline::Highlight>,
@@ -2033,6 +2089,10 @@ fn navigate(
                     }
                     answer.hover = Some((path, hover));
                 }
+            }
+            NavigationQuery::DocEntry { file, offset } => {
+                let file = unit.spelled(file);
+                answer.doc_entry = unit.navigation.doc_entry(&file, *offset);
             }
             NavigationQuery::Highlights { file, offset } => {
                 let file = unit.spelled(file);
@@ -2297,12 +2357,14 @@ impl<'a> HierarchyUnit<'a> {
 
     /// The reverse inheritance index of `files`, class files of the
     /// workspace. `None` when `cancelled` says so, checked before each file.
-    /// `read` is called after the facts of each file are read.
+    /// `read` is called after the facts of each file are read. In test builds,
+    /// `marked` gets the text of each file before it is read.
     pub fn subtype_index(
         &self,
         files: &[PathBuf],
         cancelled: &dyn Fn() -> bool,
         read: &dyn Fn(),
+        marked: &dyn Fn(&str),
     ) -> Option<SubtypeIndex> {
         let stopped = Cell::new(false);
         let built = SubtypeIndex::build(
@@ -2329,6 +2391,7 @@ impl<'a> HierarchyUnit<'a> {
                         oxabl_common::panic_sites::HIERARCHY_INDEX,
                         &text,
                     );
+                    marked(&text);
                 }
                 let facts = self.facts(path);
                 read();
@@ -2547,9 +2610,9 @@ pub(crate) fn spelled_as_expanded(expansion: &Expansion, root: &Path, file: &Pat
 }
 
 /// Open buffers over a file system, keyed by canonical path.
-pub(crate) struct OverlayFs {
-    pub(crate) overlay: HashMap<PathBuf, Arc<str>>,
-    pub(crate) inner: Arc<dyn FileSystem>,
+pub struct OverlayFs {
+    pub overlay: HashMap<PathBuf, Arc<str>>,
+    pub inner: Arc<dyn FileSystem>,
 }
 
 impl FileSystem for OverlayFs {
@@ -2656,6 +2719,14 @@ pub(crate) fn indexed_class_for_test(
     class: &str,
 ) -> IndexAnswer<Arc<ClassDescriptor>> {
     SnapshotIndex::new(db, None, None).class(&IndexName::new(class))
+}
+
+/// Wait at the hold site of the hint analysis, in test builds, after a line on
+/// stderr that tells a test the analysis runs.
+fn hold_hints(site: &str, text: &str) {
+    oxabl_common::hold_if_injected_with(site, text, || {
+        crate::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
+    });
 }
 
 #[cfg(test)]

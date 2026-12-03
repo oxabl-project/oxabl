@@ -39,6 +39,7 @@ use crate::error::BuildError;
 use crate::events::Event;
 use crate::graph::Scratch;
 use crate::key::compute::{Keyed, UnitKey};
+use crate::key::tree::ReadsKind;
 use crate::observe::{Observer, Places};
 use crate::output::{OutputLayout, in_place, prune, stage};
 use crate::paths::PathMap;
@@ -99,7 +100,11 @@ pub fn build(
 
     let pruning = Instant::now();
     let mut recorder = Recorder::new(store, root);
-    let identity = environment.identity();
+    // The plan's identity holds the files the startup program reads.
+    let identity = keys
+        .keyed
+        .environment
+        .unwrap_or_else(|| environment.identity());
     let environment_record = keys.keyed.environment_record.clone().unwrap_or_default();
     recorder.batch().environment = Some(StoredEnvironment {
         identity: *identity.as_bytes(),
@@ -200,13 +205,15 @@ pub fn build(
         raw: raw_baseline.is_some(),
     });
     let verify = verifying.then(|| Verify {
-        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout),
+        rehasher: Rehasher::new(root, &outcome, &keys.keyed.dlc, spec.unit_timeout)
+            .with_sets(&keys.keyed.read_sets, keys.keyed.tree.as_deref()),
         reads: Reads::new(
             &outcome.names,
             environment.facts.get("dlc"),
             &spec.worker_root,
             layout.rcode_directory(),
         ),
+        sets: &keys.keyed.read_sets,
     });
     let observer = observer(
         &plan,
@@ -218,8 +225,19 @@ pub fn build(
             worker_dlc: environment.facts.get("dlc"),
             worker_root: &spec.worker_root,
             started_ns,
+            excluded: &settings.source_excludes,
         },
     );
+    // A key made from declared reads leaves out every undeclared file, so a set
+    // under it is right for this machine and may be wrong for another.
+    let declared: Vec<CompileKey> = keys
+        .keyed
+        .units
+        .iter()
+        .filter(|unit| unit.reads == Some(ReadsKind::Declared))
+        .filter_map(|unit| unit.key.map(CompileKey))
+        .collect();
+    cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
     let ctx = Ctx {
         root,
@@ -412,6 +430,8 @@ fn info(layout: &OutputLayout, path: &str, key: &UnitKey) -> UnitInfo {
         observable: key.observable,
         observed: key.observed,
         observed_closure: key.observed_closure.clone(),
+        read_set: key.read_set,
+        after_classes: key.after_classes,
     }
 }
 
@@ -514,7 +534,7 @@ pub(crate) fn closure_of(
     unit: u32,
     scratch: &mut Scratch,
 ) -> Vec<u32> {
-    match info.observed {
+    match info.observed || info.read_set.is_some() {
         true => info.observed_closure.clone(),
         false => outcome.after.closure(unit, scratch),
     }
@@ -525,6 +545,8 @@ struct Facts<'a> {
     worker_dlc: &'a str,
     worker_root: &'a str,
     started_ns: i64,
+    /// `[workspace.sources].exclude`: sources that no listing holds.
+    excluded: &'a crate::config::Excludes,
 }
 
 /// What observes the closure of the units that oxabl cannot read, when the
@@ -556,6 +578,7 @@ fn observer<'a>(
         outcome,
         base: keyed.base.as_ref()?,
         classes: &keyed.classes,
+        excluded: facts.excluded,
         class_units: outcome
             .units
             .iter()

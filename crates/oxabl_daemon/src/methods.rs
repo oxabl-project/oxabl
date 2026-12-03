@@ -48,7 +48,9 @@ use oxabl_daemon_protocol::{
 };
 use oxabl_pipeline::{EdgeKind, Expansion, LintResult, ReverseGraph};
 use oxabl_semantic::{SymbolFlags, SymbolKind as SemanticSymbolKind};
-use oxabl_workspace::{FileSystem, discover_path_in, discover_path_in_detailed};
+use oxabl_workspace::{
+    FileSystem, discover_path_in_detailed_excluding, discover_path_in_excluding,
+};
 
 use crate::dispatch::{ClientContext, Dispatch, MethodError};
 use crate::pass::{self, OverlayFileSystem};
@@ -332,22 +334,15 @@ pub fn includer_contexts(
         }
     }
     roots.sort();
+    let blockers = workspace.graph.include_blockers();
     let mut gaps = Vec::new();
-    let unresolved = dependents.unresolved().len();
-    if unresolved > 0 {
-        gaps.push(format!(
-            "{unresolved} include reference(s) that may name this file did not resolve"
-        ));
-    }
-    let unanalysed = workspace.graph.unanalysed().len();
-    if unanalysed > 0 {
-        gaps.push(format!("{unanalysed} file(s) could not be analysed"));
-    }
-    let degraded = workspace.graph.degraded().len();
-    if degraded > 0 {
-        gaps.push(format!(
-            "{degraded} file(s) have an incomplete dependency set"
-        ));
+    if !blockers.is_empty() {
+        let header = format!(
+            "{} file(s) of the workspace can hide an includer",
+            blockers.len()
+        );
+        let (summary, _) = oxabl_pipeline::format_blocking_files(&header, &blockers, Some(root));
+        gaps.push(summary);
     }
     Ok(Ok(IncluderContexts { roots, gaps }))
 }
@@ -1257,8 +1252,13 @@ fn run_pass(
             // file that came or went without an event is never carried into
             // the full pass.
             let list = if list_kept {
-                let found = discover_path_in_detailed(root, &context.config.root_extensions)
-                    .map_err(MethodError::internal)?;
+                let found = discover_path_in_detailed_excluding(
+                    root,
+                    &context.config.root_extensions,
+                    context.config.exclude_root(root),
+                    &context.config.source_excludes,
+                )
+                .map_err(MethodError::internal)?;
                 pass::PassList {
                     files: Arc::new(found.files),
                     walk_met_link: found.reached_by_link,
@@ -1353,8 +1353,13 @@ fn resolve_pass_files(
             walk_met_link: false,
         }),
         None => {
-            let found = discover_path_in_detailed(root, &config.root_extensions)
-                .map_err(MethodError::internal)?;
+            let found = discover_path_in_detailed_excluding(
+                root,
+                &config.root_extensions,
+                config.exclude_root(root),
+                &config.source_excludes,
+            )
+            .map_err(MethodError::internal)?;
             Ok(pass::PassList {
                 files: Arc::new(found.files),
                 walk_met_link: found.reached_by_link,
@@ -1622,8 +1627,12 @@ fn added_since_pass(workspace: &WorkspaceSnapshot, interval: Duration) -> AddedF
             // there now (an include earlier on the path, a class, a program):
             // no stamp holds it, and it can change what a file resolves to.
             walk.last_appeared = workspace.kept.appeared_paths();
-            let Ok(files) = discover_path_in(&workspace.root, &workspace.config.root_extensions)
-            else {
+            let Ok(files) = discover_path_in_excluding(
+                &workspace.root,
+                &workspace.config.root_extensions,
+                workspace.config.exclude_root(&workspace.root),
+                &workspace.config.source_excludes,
+            ) else {
                 // Left un-timestamped on purpose, so the next poll retries rather
                 // than reusing an answer this one never got.
                 return AddedFiles::Uncountable;

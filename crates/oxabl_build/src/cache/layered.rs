@@ -1,6 +1,8 @@
 //! Two caches in a chain: the nearer one is asked first.
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use super::seam::{
     ArtifactCache, ArtifactSetRef, ArtifactUploader, CompileKey, FetchOutcome, FetchRequest,
@@ -13,28 +15,58 @@ pub struct Layered {
     near: Box<dyn ArtifactCache>,
     far: Box<dyn ArtifactCache>,
     label: String,
+    /// Keys that `far` never sees.
+    local: Arc<Mutex<HashSet<CompileKey>>>,
 }
 
 impl Layered {
     pub fn new(near: Box<dyn ArtifactCache>, far: Box<dyn ArtifactCache>) -> Layered {
         let label = format!("{}+{}", near.label(), far.label());
-        Layered { near, far, label }
+        Layered {
+            near,
+            far,
+            label,
+            local: Arc::default(),
+        }
+    }
+}
+
+impl Layered {
+    /// A remote cache with no local tier in front of it. The wrapper keeps
+    /// the keys that [`ArtifactCache::keep_local`] names away from it; the
+    /// label is the remote cache's own.
+    pub fn remote_only(far: Box<dyn ArtifactCache>) -> Layered {
+        let label = far.label().to_string();
+        Layered {
+            near: Box::new(super::NoCache),
+            far,
+            label,
+            local: Arc::default(),
+        }
     }
 }
 
 struct Both {
     near: Box<dyn ArtifactUploader>,
     far: Box<dyn ArtifactUploader>,
+    local: Arc<Mutex<HashSet<CompileKey>>>,
 }
 
 impl ArtifactUploader for Both {
     fn push(&mut self, set: ArtifactSetRef) {
+        // A lock that a panic poisoned keeps its keys: fail closed.
+        let kept = self
+            .local
+            .lock()
+            .map_or(true, |local| local.contains(&set.key));
         self.near.push(set.clone());
-        self.far.push(set);
+        if !kept {
+            self.far.push(set);
+        }
     }
 
     fn finish(self: Box<Self>) -> Vec<(CompileKey, StoreOutcome)> {
-        let Both { near, far } = *self;
+        let Both { near, far, .. } = *self;
         let mut outcomes = near.finish();
         outcomes.extend(far.finish());
         outcomes
@@ -80,6 +112,9 @@ impl ArtifactCache for Layered {
                 }
             }
         }
+        let kept = self.local.lock().map(|local| local.clone());
+        // A lock that a panic poisoned keeps every key: fail closed.
+        missed.retain(|request| kept.as_ref().is_ok_and(|kept| !kept.contains(&request.key)));
         if !missed.is_empty() {
             self.far.fetch(missed, stage, on_outcome);
         }
@@ -89,7 +124,14 @@ impl ArtifactCache for Layered {
         Box::new(Both {
             near: self.near.uploader(),
             far: self.far.uploader(),
+            local: Arc::clone(&self.local),
         })
+    }
+
+    fn keep_local(&self, keys: &[CompileKey]) {
+        if let Ok(mut local) = self.local.lock() {
+            local.extend(keys.iter().copied());
+        }
     }
 
     fn cancel_fetch(&self) {

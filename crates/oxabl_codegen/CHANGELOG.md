@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0](https://github.com/oxabl-project/oxabl/compare/oxabl_codegen-v0.10.0...oxabl_codegen-v0.11.0) (2026-12-02)
+
+
+### Features
+
+* **lint:** quick fixes for diagnostics and oxabl check --fix ([#697](https://github.com/oxabl-project/oxabl/issues/697)) ([97129b4](https://github.com/oxabl-project/oxabl/commit/97129b4468feef2f6f50af19014aedd6f322a38a))
+* **lsp:** complete the attributes and methods of handles, system handles and built-in classes ([#684](https://github.com/oxabl-project/oxabl/issues/684)) ([6aabc24](https://github.com/oxabl-project/oxabl/commit/6aabc24d9901d62cf50984e4b78ea84eced71a36))
+
 ## [0.10.0](https://github.com/oxabl-project/oxabl/compare/oxabl_codegen-v0.9.0...oxabl_codegen-v0.10.0) (2026-11-27)
 
 

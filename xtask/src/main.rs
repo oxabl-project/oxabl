@@ -11,12 +11,13 @@ mod mutants;
 mod runner;
 mod tigerstyle;
 mod tools;
+mod version_only;
 
 use changed::{HEAVY_JOBS, Tests};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask mutants [--diff [--base <ref>]] [cargo-mutants args...]\n       cargo xtask tigerstyle [--update]";
+const USAGE: &str = "usage: cargo xtask ci [--list] [--verbose] [--changed [--base REF] [--lint-only]] [JOB...]\n       cargo xtask ci --is-version-only [--base REF]\n       cargo xtask lost-content <old-head> <new-head> [--base <ref>]\n       cargo xtask mutants [--diff [--base <ref>]] [cargo-mutants args...]\n       cargo xtask tigerstyle [--update]";
 const DEFAULT_BASE: &str = "origin/master";
 
 /// What every job and step needs to know about the run.
@@ -49,6 +50,7 @@ struct Request<'a> {
     verbose: bool,
     changed: bool,
     lint_only: bool,
+    version_only: bool,
     base: String,
     wanted: Vec<&'a str>,
 }
@@ -59,6 +61,7 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
         verbose: std::env::var_os("GITHUB_ACTIONS").is_some(),
         changed: false,
         lint_only: false,
+        version_only: false,
         base: DEFAULT_BASE.to_owned(),
         wanted: Vec::new(),
     };
@@ -70,6 +73,7 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
             "--verbose" => request.verbose = true,
             "--changed" => request.changed = true,
             "--lint-only" => request.lint_only = true,
+            "--is-version-only" => request.version_only = true,
             "--base" => {
                 request.base = iterator.next().ok_or("--base needs a ref")?.clone();
                 base_given = true;
@@ -78,7 +82,11 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
             name => request.wanted.push(name),
         }
     }
-    if !request.changed && (base_given || request.lint_only) {
+    if request.version_only && (request.changed || request.lint_only || !request.wanted.is_empty())
+    {
+        return Err("--is-version-only takes only --base".into());
+    }
+    if !request.changed && !request.version_only && (base_given || request.lint_only) {
         return Err("--base and --lint-only need --changed".into());
     }
     Ok(request)
@@ -92,6 +100,9 @@ fn ci(arguments: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if request.version_only {
+        return version_only_exit(&request.base);
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let root = plain_path(root.canonicalize().unwrap_or(root));
     let context = Context {
@@ -137,6 +148,22 @@ fn ci(arguments: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Exit 0 when the diff only bumps versions, 1 when it does not, and 1 when it cannot be read.
+fn version_only_exit(base: &str) -> ExitCode {
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match version_only::is_version_only(&root, base) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => {
+            eprintln!("The diff since {base} is not version-only.");
+            ExitCode::FAILURE
+        }
+        Err(message) => {
+            eprintln!("cannot tell if the diff is version-only: {message}");
+            ExitCode::FAILURE
+        }
     }
 }
 

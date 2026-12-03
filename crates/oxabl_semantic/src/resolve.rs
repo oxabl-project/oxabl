@@ -49,7 +49,7 @@ use crate::{
     IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam, MemberRecord, MemberType,
     NamespaceId, NodeIndexVec, ResolvedType, ScopeId, ScopeKind, ScopeTree, Site, SiteTarget,
     SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
-    WorkspaceIndex, builtins, diagnostics, resolve_span,
+    UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics, resolve_span,
 };
 
 fn method_signature(parameters: StmtList, pools: &AstPools) -> Vec<String> {
@@ -647,7 +647,11 @@ impl<'a> Walker<'a> {
                     .as_ref()
                     .and_then(|t| self.record_source_of(t, scope));
                 let routine = self.tree.var_binding_scope(scope);
-                self.declare_temp_table(stmt, routine, name, fields, like, flags);
+                let unresolved = like_table.is_some() && like.is_none();
+                let declared = self.declare_temp_table(stmt, routine, name, fields, like, flags);
+                if let (Some(sym), true) = (declared, unresolved) {
+                    self.symbols.record_unlinked(sym);
+                }
             }
 
             // ---- Buffer ---------------------------------------------------
@@ -1327,7 +1331,7 @@ impl<'a> Walker<'a> {
         fields: &[oxabl_ast::TempTableField],
         like: Option<RecordSource>,
         flags: SymbolFlags,
-    ) {
+    ) -> Option<SymbolId> {
         let tt_sym = self.declare(
             stmt,
             scope,
@@ -1347,9 +1351,7 @@ impl<'a> Walker<'a> {
         // twice in the *same* temp-table still raises SEM0001 within this
         // scope. Namespace `Values` is a simplification for v1 — Phase 4a
         // will likely route field lookups through the temp-table symbol.
-        let Some(tt_sym) = tt_sym else {
-            return;
-        };
+        let tt_sym = tt_sym?;
         let field_scope =
             self.tree
                 .push(ScopeKind::TempTable, scope, stmt.id, self.scope_span(stmt));
@@ -1372,6 +1374,7 @@ impl<'a> Walker<'a> {
                 None,
             );
         }
+        Some(tt_sym)
     }
 
     fn declare_simple(
@@ -1417,20 +1420,31 @@ impl<'a> Walker<'a> {
             flags,
             table_id,
         );
-        if let (Some(sym), Some(RecordSource::TempTable(tt))) = (sym, source) {
-            self.symbols.record_buffer_for(sym, tt);
+        match (sym, source) {
+            (Some(sym), Some(RecordSource::TempTable(tt))) => {
+                self.symbols.record_buffer_for(sym, tt);
+            }
+            (Some(sym), None) => self.symbols.record_unlinked(sym),
+            _ => {}
         }
     }
 
     /// The record a table name in a `FOR` / `LIKE` clause names: a temp-table
     /// visible from `scope` wins over a schema table of the same name, as in
-    /// ABL.
+    /// ABL. A buffer visible from `scope` names the record it reads.
     fn record_source_of(&self, table: &Identifier, scope: ScopeId) -> Option<RecordSource> {
         if let Some(folded) = self.lookup_fid(table)
             && let Some(sym) = self.tree.resolve(scope, NamespaceId::Buffers, folded)
-            && self.symbols.get(sym).kind == SymbolKind::TempTable
         {
-            return Some(RecordSource::TempTable(sym));
+            match self.symbols.get(sym).kind {
+                SymbolKind::TempTable => return Some(RecordSource::TempTable(sym)),
+                SymbolKind::Buffer => {
+                    if let Some(source) = self.symbols.record_source(sym) {
+                        return Some(source);
+                    }
+                }
+                _ => {}
+            }
         }
         self.schema_table_id(table).map(RecordSource::Schema)
     }
@@ -1917,6 +1931,11 @@ struct LazyWalkerState {
     /// lookup. The one later change of a buffer's source, `link_inherited_record`,
     /// runs before any lookup in its block scope.
     bare_fields: FxHashMap<ScopeId, ScopeBareFields>,
+    /// Where the statement of the `VAR` list that the walk is inside starts. The
+    /// statement of each declarator spans only its own text, and the type sits
+    /// between the `VAR` keyword and the first one. A list is rare, so it is
+    /// kept here and not in the walker.
+    var_list: Option<u32>,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -2100,6 +2119,29 @@ const _: () = assert!(
     std::mem::size_of::<ResolveWalker<'_>>() <= 328,
     "ResolveWalker grew: see the note above this assertion before raising the bound"
 );
+
+/// Where to look for a declared class type in the source text, and whether an
+/// unresolved miss should be recorded for `undefined-symbol`.
+#[derive(Clone, Copy)]
+enum TypeSearch {
+    /// Search `from..to` in the source text and record a miss.
+    Range(u32, u32),
+    /// The type name sits at the site span itself and a miss is recorded.
+    Exact,
+    /// Dependency bookkeeping only; do not record an unresolved type finding.
+    Silent,
+}
+
+/// The range after `name` within `stmt` where an `AS <type>` or `RETURNS
+/// <type>` clause sits.
+fn search_after(name: Span, stmt: Span, source_len: usize) -> TypeSearch {
+    let to = if stmt != Span::DUMMY && stmt.end > name.end {
+        stmt.end
+    } else {
+        u32::try_from(source_len.min(name.end as usize + 4096)).unwrap_or(u32::MAX)
+    };
+    TypeSearch::Range(name.end, to)
+}
 
 /// Where a type name was found, and therefore what a miss on it means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2565,10 +2607,39 @@ impl<'a> ResolveWalker<'a> {
         names_shipped_class(&self.imports(), raw)
     }
 
-    /// [`Self::absent_reason`] for a *type* name, with the shipped-namespace
-    /// carve-out applied to every spelling the search tried.
-    fn absent_type_reason(&self, raw: &str, name: &OxablAtom) -> UnresolvedReason {
-        if self.tried_a_shipped_namespace(raw) {
+    /// Whether any spelling the workspace search would have tried for `raw`
+    /// lies under a prefix configured in `[build.external_packages]`.
+    fn tried_an_external_package(&self, raw: &str) -> bool {
+        names_external_package(&self.imports(), self.ctx.external_packages, raw)
+    }
+
+    /// Whether the compile has already loaded the class that `raw` names, by
+    /// another spelling. The AVM answers a later spelling from the type it
+    /// holds, whatever its case, so only a spelling before the right one, or
+    /// with none, fails to resolve.
+    fn class_loaded_earlier(&self, raw: &str) -> bool {
+        matches!(
+            self.symbols.class_lookup(&self.class_miss_key(raw)),
+            Some(ClassLookup::Linked(_))
+        )
+    }
+
+    /// [`Self::absent_reason`] for a *type* name at `span`, failing closed when
+    /// the workspace or file may supply the class outside the source listing.
+    fn absent_type_reason_at(&self, raw: &str, name: &OxablAtom, span: Span) -> UnresolvedReason {
+        let unseen_include = !raw.contains('.')
+            && self
+                .ctx
+                .elided_includes
+                .first()
+                .is_some_and(|&at| at <= span.start);
+        if self.ctx.workspace_class_listing_opaque
+            || self.class_loaded_earlier(raw)
+            || self.imports().has_assembly_import()
+            || self.tried_a_shipped_namespace(raw)
+            || self.tried_an_external_package(raw)
+            || unseen_include
+        {
             UnresolvedReason::External
         } else {
             self.absent_reason(name)
@@ -2703,7 +2774,13 @@ impl<'a> ResolveWalker<'a> {
     /// where the name should be. Such a name is recorded only when a workspace
     /// class answers to it: a miss says more about the parser's reading than about
     /// the workspace.
-    fn note_declared_class(&mut self, raw: &str, scope: ScopeId, site: VirtualSpan) {
+    fn note_declared_class_at(
+        &mut self,
+        raw: &str,
+        scope: ScopeId,
+        site: VirtualSpan,
+        search: TypeSearch,
+    ) {
         if !self.ctx.index_loaded {
             return;
         }
@@ -2711,12 +2788,110 @@ impl<'a> ResolveWalker<'a> {
         if lookup == TypeLookup::NotFound && could_be_builtin_type(raw) {
             return;
         }
+        if lookup == TypeLookup::NotFound {
+            self.record_unresolved_declared_type(raw, site, search);
+        }
         let navigation = if self.ctx.record_sites {
             self.type_name_after(raw, site)
         } else {
             None
         };
         self.note_class_site_at(raw, lookup, site, navigation);
+    }
+
+    /// Record an unresolved declared class type for `undefined-symbol` when
+    /// `search` gives its span in the expanded text.
+    fn record_unresolved_declared_type(
+        &mut self,
+        raw: &str,
+        site: VirtualSpan,
+        search: TypeSearch,
+    ) {
+        let type_span = match search {
+            TypeSearch::Range(from, to) => self.find_type_span(raw, from, to),
+            TypeSearch::Exact => (site.start < site.end).then_some(Span {
+                start: site.start,
+                end: site.end,
+            }),
+            TypeSearch::Silent => None,
+        };
+        let Some(type_span) = type_span else {
+            return;
+        };
+        let atom = fold_atom(raw);
+        let reason = self.absent_type_reason_at(raw, &atom, type_span);
+        if reason == UnresolvedReason::AbsentFromWorkspace {
+            self.symbols.record_unresolved_type(UnresolvedTypeRef {
+                name: raw.to_string(),
+                span: type_span,
+                reason,
+            });
+        }
+    }
+
+    /// Whether the statement at `span` opens with the `VAR` keyword, so its
+    /// type comes before its name. A byte test: it runs for every declaration.
+    fn starts_with_var(&self, span: Span) -> bool {
+        if span == Span::DUMMY {
+            return false;
+        }
+        let bytes = self.ctx.source.as_bytes();
+        let start = span.start as usize;
+        bytes.get(start..start + 4).is_some_and(|head| {
+            head[..3].eq_ignore_ascii_case(b"var") && head[3].is_ascii_whitespace()
+        })
+    }
+
+    /// Locate `raw` as a token or dotted name inside `from..to`, skipping
+    /// comments and string literals.
+    fn find_type_span(&self, raw: &str, from: u32, to: u32) -> Option<Span> {
+        if raw.is_empty() || from >= to {
+            return None;
+        }
+        let text = self.ctx.source;
+        let to = (to as usize).min(text.len());
+        let from = (from as usize).min(to);
+        if from >= to || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+            return None;
+        }
+        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
+        let slice = &text[from..to];
+        for token in oxabl_lexer::Lexer::new(slice) {
+            if token.kind == oxabl_lexer::Kind::Eof {
+                break;
+            }
+            if matches!(
+                token.kind,
+                oxabl_lexer::Kind::Comment | oxabl_lexer::Kind::StringLiteral
+            ) {
+                continue;
+            }
+            let start = token.start as usize;
+            let end = start + raw.len();
+            let Some(candidate) = slice.get(start..end) else {
+                continue;
+            };
+            if !candidate.eq_ignore_ascii_case(raw) {
+                continue;
+            }
+            let before = start.checked_sub(1).map(|i| slice.as_bytes()[i]);
+            let after = slice.as_bytes().get(end).copied();
+            let dotted_continuation = after == Some(b'.')
+                && slice
+                    .as_bytes()
+                    .get(end + 1)
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+            let bounded = !before.is_some_and(is_word)
+                && !dotted_continuation
+                && !after.is_some_and(|byte| is_word(byte) && byte != b'.');
+            if bounded {
+                return Some(Span {
+                    start: u32::try_from(from + start).ok()?,
+                    end: u32::try_from(from + end).ok()?,
+                });
+            }
+        }
+        None
     }
 
     /// Where the declared type `raw` is written after the declared name at
@@ -2748,39 +2923,60 @@ impl<'a> ResolveWalker<'a> {
     /// [`Self::note_class_name`] for every class a declared type names — both
     /// arms of a `&IF` type included, since either may be the one compiled, and
     /// the arguments of a generic type.
-    fn note_data_type(&mut self, data_type: &DataType, scope: ScopeId, site: VirtualSpan) {
+    fn note_data_type_at(
+        &mut self,
+        data_type: &DataType,
+        scope: ScopeId,
+        site: VirtualSpan,
+        search: TypeSearch,
+    ) {
         if !self.ctx.index_loaded {
             return;
         }
         match data_type {
             DataType::Class(name) if is_builtin_type_name(name) => {}
-            DataType::Class(name) => self.note_declared_class(name, scope, site),
+            DataType::Class(name) => self.note_declared_class_at(name, scope, site, search),
             DataType::Generic(generic) => {
                 if !is_builtin_type_name(&generic.class) {
-                    self.note_declared_class(&generic.class, scope, site);
+                    self.note_declared_class_at(&generic.class, scope, site, search);
                 }
-                self.note_type_arguments(&generic.arguments, scope);
+                let arg_search = if matches!(search, TypeSearch::Silent) {
+                    TypeSearch::Silent
+                } else {
+                    TypeSearch::Exact
+                };
+                self.note_type_arguments(&generic.arguments, scope, arg_search);
             }
             DataType::PreprocIf(pif) => {
                 for branch in std::iter::once(&pif.then_branch)
                     .chain(pif.elseif_branches.iter().map(|(_, b)| b))
                     .chain(&pif.else_branch)
                 {
-                    self.note_data_type(branch, scope, site);
+                    self.note_data_type_at(branch, scope, site, TypeSearch::Silent);
                 }
             }
             _ => {}
         }
     }
 
-    /// [`Self::note_declared_class`] for each class a generic type's arguments
-    /// name, at the span of the name. An argument is read through the file's
-    /// imports like any other class name.
-    fn note_type_arguments(&mut self, arguments: &TypeArguments, scope: ScopeId) {
+    /// [`Self::note_declared_class_at`] for each class a generic type's
+    /// arguments name, at the span of the name. An argument is read through the
+    /// file's imports like any other class name.
+    fn note_type_arguments(
+        &mut self,
+        arguments: &TypeArguments,
+        scope: ScopeId,
+        search: TypeSearch,
+    ) {
         for argument in &arguments.0 {
             let name = &argument.name;
-            self.note_declared_class(self.ctx.pools.ident(*name), scope, identifier_span(name));
-            self.note_type_arguments(&argument.arguments, scope);
+            self.note_declared_class_at(
+                self.ctx.pools.ident(*name),
+                scope,
+                identifier_span(name),
+                search,
+            );
+            self.note_type_arguments(&argument.arguments, scope, search);
         }
     }
 
@@ -3273,7 +3469,15 @@ impl<'a> ResolveWalker<'a> {
             } => {
                 match type_source {
                     TypeSource::Explicit(dt) => {
-                        self.note_data_type(dt, scope, identifier_span(name))
+                        let var_list = self.lazy.as_ref().and_then(|lazy| lazy.var_list);
+                        let search = if let Some(list_start) = var_list {
+                            TypeSearch::Range(list_start, name.span.start)
+                        } else if self.starts_with_var(stmt.span) {
+                            TypeSearch::Range(stmt.span.start, name.span.start)
+                        } else {
+                            search_after(name.span, stmt.span, self.ctx.source.len())
+                        };
+                        self.note_data_type_at(dt, scope, identifier_span(name), search);
                     }
                     TypeSource::Like { source } => self.note_like_source(source, scope, false),
                 }
@@ -3292,7 +3496,12 @@ impl<'a> ResolveWalker<'a> {
                         name,
                         type_source: TypeSource::Explicit(dt),
                         ..
-                    } => self.note_data_type(dt, scope, identifier_span(name)),
+                    } => self.note_data_type_at(
+                        dt,
+                        scope,
+                        identifier_span(name),
+                        search_after(name.span, stmt.span, self.ctx.source.len()),
+                    ),
                     ParameterType::Variable {
                         type_source: TypeSource::Like { source },
                         ..
@@ -3319,9 +3528,12 @@ impl<'a> ResolveWalker<'a> {
                 }
                 for f in fields {
                     match &f.type_source {
-                        TypeSource::Explicit(dt) => {
-                            self.note_data_type(dt, scope, identifier_span(&f.name))
-                        }
+                        TypeSource::Explicit(dt) => self.note_data_type_at(
+                            dt,
+                            scope,
+                            identifier_span(&f.name),
+                            search_after(f.name.span, stmt.span, self.ctx.source.len()),
+                        ),
                         TypeSource::Like { source } => self.note_like_source(source, scope, false),
                     }
                     if let Some(init) = f.initial_value {
@@ -3388,7 +3600,12 @@ impl<'a> ResolveWalker<'a> {
                     is_static,
                     ..
                 } = &**def;
-                self.note_data_type(data_type, scope, identifier_span(name));
+                self.note_data_type_at(
+                    data_type,
+                    scope,
+                    identifier_span(name),
+                    search_after(name.span, stmt.span, self.ctx.source.len()),
+                );
                 let outer = std::mem::replace(&mut self.in_static, *is_static);
                 if let Some(body) = get_body
                     && let Some(gs) = self.find_child_scope(scope, stmt.id, ScopeKind::PropertyGet)
@@ -3416,7 +3633,12 @@ impl<'a> ResolveWalker<'a> {
                 body,
                 prototype_parameters,
             } => {
-                self.note_data_type(return_type, scope, identifier_span(name));
+                self.note_data_type_at(
+                    return_type,
+                    scope,
+                    identifier_span(name),
+                    search_after(name.span, stmt.span, self.ctx.source.len()),
+                );
                 // A prototype has no scope to bind them in, but the compiler
                 // resolves their types all the same.
                 for param in self.ctx.pools.stmt_iter(*prototype_parameters) {
@@ -3428,7 +3650,12 @@ impl<'a> ResolveWalker<'a> {
                             name,
                             type_source: TypeSource::Explicit(dt),
                             ..
-                        } => self.note_data_type(dt, scope, identifier_span(name)),
+                        } => self.note_data_type_at(
+                            dt,
+                            scope,
+                            identifier_span(name),
+                            search_after(name.span, param.span, self.ctx.source.len()),
+                        ),
                         ParameterType::Variable {
                             type_source: TypeSource::Like { source },
                             ..
@@ -3484,7 +3711,12 @@ impl<'a> ResolveWalker<'a> {
                 ..
             } => {
                 if let Some(rt) = return_type {
-                    self.note_data_type(rt, scope, identifier_span(name));
+                    let search = if stmt.span != Span::DUMMY && stmt.span.start < name.span.start {
+                        TypeSearch::Range(stmt.span.start, name.span.start)
+                    } else {
+                        TypeSearch::Silent
+                    };
+                    self.note_data_type_at(rt, scope, identifier_span(name), search);
                 }
                 if let Some(ms) = self.find_child_scope(scope, stmt.id, ScopeKind::Method) {
                     let outer = std::mem::replace(&mut self.in_static, *is_static);
@@ -3516,7 +3748,14 @@ impl<'a> ResolveWalker<'a> {
                 error_type,
                 body,
             } => {
-                self.note_class_name(error_type, scope, identifier_span(error_var));
+                if !is_builtin_type_name(error_type) {
+                    self.note_declared_class_at(
+                        error_type,
+                        scope,
+                        identifier_span(error_var),
+                        search_after(error_var.span, stmt.span, self.ctx.source.len()),
+                    );
+                }
                 if let Some(cs) = self.find_child_scope(scope, stmt.id, ScopeKind::Catch) {
                     self.walk_block(*body, cs);
                 }
@@ -3692,8 +3931,16 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_block(*o, scope);
                 }
             }
-            StatementKind::Block(body) | StatementKind::VariableDeclarationList(body) => {
+            StatementKind::Block(body) => {
                 self.walk_block(*body, scope);
+            }
+            StatementKind::VariableDeclarationList(body) => {
+                let lazy = self.lazy.get_or_insert_with(Default::default);
+                lazy.var_list = (stmt.span != Span::DUMMY).then_some(stmt.span.start);
+                self.walk_block(*body, scope);
+                if let Some(lazy) = &mut self.lazy {
+                    lazy.var_list = None;
+                }
             }
             StatementKind::Label { body, .. } => {
                 self.walk_statement(self.ctx.pools.stmt(*body), scope);
@@ -4606,7 +4853,7 @@ impl<'a> ResolveWalker<'a> {
                 let span = VirtualSpan::new(expr.span.start, expr.span.end);
                 if let Some(type_arguments) = type_arguments {
                     let type_arguments = self.ctx.pools.type_args(*type_arguments);
-                    self.note_type_arguments(type_arguments, scope);
+                    self.note_type_arguments(type_arguments, scope, TypeSearch::Exact);
                 }
                 // A `NEW` operand is unambiguously a type name, so unlike a
                 // receiver it gets the full workspace search and a miss is a
@@ -4626,10 +4873,17 @@ impl<'a> ResolveWalker<'a> {
                         self.bump_count(sym, AccessMode::Read);
                     }
                     TypeLookup::NotFound => {
+                        let name_span = self
+                            .find_type_span(
+                                class_name,
+                                expr.span.start.saturating_add(3),
+                                expr.span.end,
+                            )
+                            .unwrap_or(expr.span);
                         self.references.insert(
                             expr.id,
                             Resolution::Unresolved {
-                                reason: self.absent_type_reason(class_name, &atom),
+                                reason: self.absent_type_reason_at(class_name, &atom, name_span),
                                 name: atom,
                             },
                         );
@@ -5019,7 +5273,7 @@ impl<'a> ResolveWalker<'a> {
                     reason: if builtin_class(type_name).is_some() {
                         UnresolvedReason::External
                     } else {
-                        self.absent_type_reason(type_name, name.as_atom())
+                        self.absent_type_reason_at(type_name, name.as_atom(), name_span)
                     },
                     name: name.as_atom().clone(),
                 },
@@ -6187,7 +6441,7 @@ impl<'a> ResolveWalker<'a> {
                 Resolution::Resolved(sym)
             }
             TypeLookup::NotFound => Resolution::Unresolved {
-                reason: self.absent_type_reason(raw, &atom),
+                reason: self.absent_type_reason_at(raw, &atom, operand.span),
                 name: atom,
             },
             TypeLookup::Unusable => Resolution::Unresolved {
@@ -7976,6 +8230,46 @@ fn generic_new_arguments(
     (depth == 0 && tokens.get(next)?.kind == Kind::LeftParen).then_some((arguments, next))
 }
 
+/// Whether the `:` at `tokens[colon]` opens a member access or a method call
+/// (`receiver:member`), rather than ending a block header (`FOR EACH ... BY
+/// field:`), a block label (`lbl: DO:`), or a literal suffix (`"x":U`).
+///
+/// A block header's colon is the last token of the header, so there is no
+/// member after it. A label's colon is followed by the block statement, on the
+/// same line or the next. A member name starts with a letter or `_`; it may be
+/// an ABL keyword, and it may follow the colon on a later line.
+fn colon_starts_member(text: &str, tokens: &[oxabl_lexer::Token], colon: usize) -> bool {
+    use oxabl_lexer::Kind;
+    let Some(colon_token) = tokens.get(colon) else {
+        return false;
+    };
+    if colon_token.kind != Kind::Colon {
+        return false;
+    }
+    let mut next = colon + 1;
+    while tokens.get(next).is_some_and(|t| t.kind == Kind::Comment) {
+        next += 1;
+    }
+    let Some(member) = tokens.get(next) else {
+        return false;
+    };
+    if member.kind == Kind::Eof {
+        return false;
+    }
+    let starts_name = member
+        .slice(text)
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    if !starts_name {
+        return false;
+    }
+    // A label's block statement follows with a gap; a member call touches the
+    // colon (`lbl: DO:` against `MyClass:Do()`).
+    !(member.start > colon_token.end
+        && matches!(member.kind, Kind::Do | Kind::KwFor | Kind::Repeat))
+}
+
 /// The `NEW name(...)` constructors and `name:` member-access receivers in the
 /// text of one statement, and the class names a generic constructor takes as
 /// type arguments. Only a name the lexer reads as an identifier is offered: a
@@ -8022,7 +8316,8 @@ fn class_shaped_runs(text: &str) -> Vec<ClassShapedRun> {
         let after_new = i > 0 && tokens[i - 1].kind == Kind::New;
         let is_receiver = tokens
             .get(next)
-            .is_some_and(|t| t.kind == Kind::Colon && t.start == end);
+            .is_some_and(|t| t.kind == Kind::Colon && t.start == end)
+            && colon_starts_member(text, &tokens, next);
         let is_constructor =
             after_new && tokens.get(next).is_some_and(|t| t.kind == Kind::LeftParen);
         if !after_member && !in_path && (is_constructor || is_receiver) {
@@ -8358,6 +8653,37 @@ fn names_shipped_class(imports: &ImportContext, raw: &str) -> bool {
             .prefixes()
             .any(|prefix| is_system_namespace(&fold_atom(prefix))))
         || imports.implicit_lang_class(raw).is_some()
+}
+
+/// Whether `folded` starts with one of the lower-cased `[build.external_packages]`
+/// prefixes.
+fn matches_external_prefix(folded: &str, prefixes: &[String]) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| folded.starts_with(prefix.as_str()))
+}
+
+/// Whether any spelling the search over `imports` would have tried for `raw`
+/// lies under a configured `[build.external_packages]` prefix.
+fn names_external_package(imports: &ImportContext, prefixes: &[String], raw: &str) -> bool {
+    if prefixes.is_empty() {
+        return false;
+    }
+    if matches_external_prefix(fold_atom(raw).as_ref(), prefixes) {
+        return true;
+    }
+    let mut explicit = imports.explicit_all(raw).peekable();
+    if explicit.peek().is_some() {
+        return explicit
+            .any(|qualified| matches_external_prefix(fold_atom(qualified).as_ref(), prefixes));
+    }
+    if imports.has_unseen_imports() {
+        return false;
+    }
+    !raw.contains('.')
+        && imports
+            .prefixes()
+            .any(|prefix| matches_external_prefix(fold_atom(prefix).as_ref(), prefixes))
 }
 
 /// What the supertype name `raw`, written in a file with `imports`, means.
@@ -13543,6 +13869,56 @@ mod block_definition_tests {
                 ("src".to_string(), ScopeKind::File),
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod class_shaped_run_tests {
+    use super::class_shaped_runs;
+
+    fn runs(text: &str) -> Vec<(&str, bool)> {
+        class_shaped_runs(text)
+            .into_iter()
+            .map(|run| (&text[run.name], run.is_constructor))
+            .collect()
+    }
+
+    #[test]
+    fn a_trailing_block_header_colon_is_not_a_receiver() {
+        for text in [
+            "FOR EACH item NO-LOCK BREAK BY item_code:",
+            "FOR EACH item NO-LOCK USE-INDEX by_code:",
+            "FOR EACH item NO-LOCK BY sort_a BY sort_b: /* comment */",
+            "FOR EACH item NO-LOCK ON ERROR UNDO outer_lbl, NEXT outer_lbl:",
+            "BREAK BY a.b + \" \" + c.d:",
+            "outer_lbl: DO:",
+            "outer_lbl: FOR EACH item:",
+            "outer_lbl: REPEAT:",
+        ] {
+            assert_eq!(runs(text), Vec::<(&str, bool)>::new(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_member_after_the_colon_is_a_receiver() {
+        for text in [
+            "UnknownClass:StaticMethod()",
+            "UnknownClass:\n  StaticMethod()",
+            "MyClass:Do()",
+            "obj:attr",
+            "pkg.Unknown:Member",
+            "Foo: /* comment */ Bar()",
+        ] {
+            let found = runs(text);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert!(!found[0].1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_literal_suffix_is_not_a_receiver() {
+        assert!(runs("\"abc\":U").is_empty());
+        assert!(runs("02/01/2026:FORMAT").is_empty());
     }
 }
 

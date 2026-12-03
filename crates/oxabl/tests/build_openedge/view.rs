@@ -3,10 +3,12 @@
 //! compiler places a message that is in an include file or in an unsaved
 //! buffer. The printed `EVIDENCE` lines are the facts that the fake AVM models.
 
+use std::fs;
 use std::io::Write;
 use std::process::{Output, Stdio};
+use std::time::{Duration, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::common::openedge::compile::{Compile, compile_workspace};
 use crate::setup;
@@ -174,4 +176,85 @@ fn check_syntax_of_an_unsaved_buffer_names_the_file_and_the_line() {
         MAIN,
         "the file is not touched"
     );
+}
+
+/// Runs `--check-syntax` on `src/view_main.p` and checks that it is a full
+/// compile with no message, and that the r-code at `rcode` keeps its bytes
+/// and its modification time. The r-code is dated first, so a rewrite shows
+/// even on a file system with coarse timestamps.
+fn check_syntax_leaves_the_rcode(workspace: &Compile, rcode: &str) {
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(workspace.path(rcode))
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let before = workspace.bytes(rcode);
+
+    let output = run(
+        workspace,
+        &["--check-syntax", "--json", "src/view_main.p"],
+        None,
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let view = json(&output);
+    eprintln!("EVIDENCE check syntax with r-code beside the source: {view}");
+    assert_eq!(view["ok"], true, "{view}");
+    assert_eq!(view["messages"], json!([]), "{view}");
+    assert_eq!(view["output"], Value::Null, "{view}");
+    assert_eq!(workspace.bytes(rcode), before, "the r-code bytes changed");
+    assert_eq!(
+        fs::metadata(workspace.path(rcode))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        time,
+        "the r-code modification time changed"
+    );
+}
+
+/// With `[build].rcode = "beside-source"`, the r-code of a built unit sits
+/// beside it. A bare `COMPILE` without `SAVE` aborts with error 468 there;
+/// the check must compile with `LISTING` and leave the r-code alone.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn check_syntax_with_rcode_beside_the_source_in_beside_source_mode() {
+    let workspace = workspace();
+    workspace.remove("src/view_bad.p");
+    workspace.remove("src/view_bad.i");
+    let config = workspace.read("oxabl.toml");
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("output = \"build/r\"", "rcode = \"beside-source\""),
+    );
+    workspace.build(&[], 0);
+    assert!(workspace.exists("src/view_main.r"));
+
+    check_syntax_leaves_the_rcode(&workspace, "src/view_main.r");
+}
+
+/// The same with `[build].output`: a stray r-code beside the source must not
+/// make the check fail, and the check must not touch it.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn check_syntax_with_rcode_beside_the_source_in_output_mode() {
+    let workspace = workspace();
+    workspace.remove("src/view_bad.p");
+    workspace.remove("src/view_bad.i");
+    workspace.build(&[], 0);
+    fs::copy(
+        workspace.path("build/r/view_main.r"),
+        workspace.path("src/view_main.r"),
+    )
+    .unwrap();
+
+    check_syntax_leaves_the_rcode(&workspace, "src/view_main.r");
 }

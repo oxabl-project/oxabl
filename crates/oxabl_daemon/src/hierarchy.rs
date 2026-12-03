@@ -39,6 +39,9 @@ pub use crate::subtypes::{
     wait_for_subtype_index, want_subtype_index,
 };
 
+mod family;
+pub use family::{Member, MemberFamily, member_family};
+
 /// The most class files the reverse index reads. A workspace with more is
 /// cut, and the answer says so.
 pub const MAX_CLASSES: usize = 20_000;
@@ -557,7 +560,7 @@ fn subtypes(
             }
             answer
                 .gaps
-                .extend(index_gaps(index, &[IndexName::new(&key.name)]));
+                .extend(index_gaps(index, &[IndexName::new(&key.name)], &|_| false));
             Ok(answer)
         },
     )?;
@@ -690,7 +693,7 @@ fn implementations_below(
                     }
                 }
             }
-            answer.gaps.extend(index_gaps(index, &visited));
+            answer.gaps.extend(index_gaps(index, &visited, &|_| false));
             Ok(answer)
         },
     )?;
@@ -803,7 +806,7 @@ fn implementations_of_method(
                         .push(Gap::of_referent(unreadable(&found.class.path))),
                 }
             }
-            answer.gaps.extend(index_gaps(index, &visited));
+            answer.gaps.extend(index_gaps(index, &visited, &|_| false));
             Ok(answer)
         },
     )?;
@@ -1102,12 +1105,31 @@ fn class_files_of(
     match graph {
         Ok(Ok(graph)) => {
             gaps.extend(graph.gaps.into_iter().map(Gap::of_referent));
-            let unanalysed = graph.graph.unanalysed().len();
-            if unanalysed > 0 {
-                gaps.push(Gap::standing(format!(
-                    "{unanalysed} file(s) of the workspace could not be analysed: each can \
-                     hold a subtype"
-                )));
+            // A class file that oxabl cannot read is a gap of its own: a
+            // rename skips it and names it ([`Gap::unreadable`]).
+            let (mut unreadable, mut unanalysed): (Vec<_>, Vec<_>) = graph
+                .graph
+                .unanalysed()
+                .iter()
+                .filter(|entry| is_class_file(&entry.file))
+                .partition(|entry| entry.cannot_be_read());
+            for (files, unreadable) in [(&mut unanalysed, false), (&mut unreadable, true)] {
+                files.sort();
+                let Some(first) = files.first() else {
+                    continue;
+                };
+                let reason = format!(
+                    "{} class file(s) of the workspace could not be analysed, such as {} ({}): \
+                     each can hold a subtype",
+                    files.len(),
+                    first.file.display(),
+                    first.reason
+                );
+                gaps.push(if unreadable {
+                    Gap::unreadable(reason)
+                } else {
+                    Gap::standing(reason)
+                });
             }
             count = class_list(host, session_root, &graph.graph).count;
             kept = Some(graph.graph);
@@ -1160,7 +1182,7 @@ fn with_index<T>(
                 let none = ClassList::empty();
                 let files = none.with_open_classes(unit, session_root);
                 let index = unit
-                    .subtype_index(&files, &|| cancel.load(Ordering::Relaxed), &|| {})
+                    .subtype_index(&files, &|| cancel.load(Ordering::Relaxed), &|| {}, &|_| {})
                     .ok_or(ReferenceError::Cancelled)?;
                 answer(unit, &index)
             })??;
@@ -1189,8 +1211,13 @@ pub(crate) fn is_class_file(path: &Path) -> bool {
 /// A header that names a supertype oxabl cannot resolve, and spells it like a
 /// visited class, can extend that class: a gap of this answer. Any other such
 /// header, and any class file oxabl cannot read, can hold a subtype too: a
-/// standing gap.
-fn index_gaps(index: &SubtypeIndex, visited: &[IndexName]) -> Vec<Gap> {
+/// standing gap. A class file that `cannot_be_read` names is one gap of its own
+/// ([`Gap::unreadable`]): a rename skips it.
+pub(crate) fn index_gaps(
+    index: &SubtypeIndex,
+    visited: &[IndexName],
+    cannot_be_read: &dyn Fn(&Path) -> bool,
+) -> Vec<Gap> {
     let mut gaps = Vec::new();
     let mut spelled: BTreeMap<String, Vec<(&ClassNode, &IndexName, Unresolved)>> = BTreeMap::new();
     let mut others = 0;
@@ -1241,14 +1268,39 @@ fn index_gaps(index: &SubtypeIndex, visited: &[IndexName]) -> Vec<Gap> {
             why.describe()
         )));
     }
-    if let Some(first) = index.unreadable().first() {
-        gaps.push(Gap::standing(format!(
+    let (unreadable, broken): (Vec<&PathBuf>, Vec<&PathBuf>) = index
+        .unreadable()
+        .iter()
+        .partition(|path| cannot_be_read(path));
+    for (files, unreadable) in [(broken, false), (unreadable, true)] {
+        let Some(first) = files.first() else {
+            continue;
+        };
+        let reason = format!(
             "{} class file(s) could not be read, such as {}: each can hold a subtype",
-            index.unreadable().len(),
+            files.len(),
             first.display()
-        )));
+        );
+        gaps.push(if unreadable {
+            Gap::unreadable(reason)
+        } else {
+            Gap::standing(reason)
+        });
     }
     gaps
+}
+
+/// Whether the workspace pass `graph` shows that oxabl cannot read a file at
+/// all ([`oxabl_pipeline::Unanalysed::cannot_be_read`]). With no pass, no file.
+pub(crate) fn unreadable_in(graph: Option<&ReverseGraph>) -> impl Fn(&Path) -> bool + '_ {
+    move |path| {
+        graph.is_some_and(|graph| {
+            graph
+                .unanalysed()
+                .iter()
+                .any(|entry| entry.file == path && entry.cannot_be_read())
+        })
+    }
 }
 
 fn unreadable(path: &Path) -> String {

@@ -18,9 +18,11 @@ use super::reuse::{self, Origin, Schemas};
 use super::session::Session;
 use super::slot::{Restart, Worker};
 use super::start::{Slot, SlotFailure, start_slot};
+use super::startup::StartupSpec;
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::key::FileDigest;
+use crate::key::TreeAnswer;
 use crate::key::digest::hash_set_digest;
 use crate::key::image_store::Binding;
 use crate::key::{Environment, Profile, RawDigest, SchemaImage};
@@ -48,6 +50,9 @@ pub struct PoolSpec {
     /// The file where a build keeps its schema images for the next one;
     /// `None` images every database (the probe).
     pub images: Option<PathBuf>,
+    /// `[build.workers].startup`: the program each worker runs before its
+    /// first compile.
+    pub startup: Option<StartupSpec>,
 }
 
 /// The number of workers when none is configured: the CPUs, at most 8.
@@ -89,6 +94,11 @@ impl PoolSpec {
             .clone()
             .unwrap_or_else(|| host_root.to_string_lossy().to_string());
         let worker_root = worker_root.trim_end_matches('/').to_string();
+        let startup = configured
+            .startup
+            .as_deref()
+            .map(|path| StartupSpec::from_config(workspace, path, &worker_root))
+            .transpose()?;
         let count = workers
             .or(configured.count.map(|n| n as usize))
             .unwrap_or_else(default_count);
@@ -114,6 +124,7 @@ impl PoolSpec {
             preprocessor: workspace.config.workspace.preprocessor.clone(),
             schema_names,
             images: None,
+            startup,
         })
     }
 }
@@ -187,6 +198,21 @@ fn disagreement(sets: &[(usize, String)], expected: &str) -> String {
     }
 }
 
+/// Makes the private directory of the startup program, when there is one.
+fn prepare_startup(spec: &PoolSpec) -> Result<(), PoolError> {
+    let Some(startup) = &spec.startup else {
+        return Ok(());
+    };
+    startup
+        .prepare_directory(spec.start_timeout)
+        .map_err(|error| {
+            PoolError::Infra(format!(
+                "cannot prepare {} for the startup program: {error}",
+                startup.host_dir.display()
+            ))
+        })
+}
+
 impl Pool {
     /// Starts `spec.count` workers at the same time and checks that they
     /// agree. A configuration error, a cancel or an environment mismatch
@@ -199,6 +225,7 @@ impl Pool {
             })?;
         let logs = Logs::create(&spec.state_dir, &spec.build_id)
             .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
+        prepare_startup(spec)?;
         let slots: Vec<Slot> = thread::scope(|scope| {
             let handles: Vec<_> = (1..=spec.count)
                 .map(|number| {
@@ -401,6 +428,7 @@ impl Pool {
             })?;
         let logs = Logs::create_view(&spec.state_dir, &spec.build_id)
             .map_err(|error| PoolError::Infra(format!("cannot create the worker logs: {error}")))?;
+        prepare_startup(spec)?;
         match start_slot(spec, &program, &logs, cancel, 1) {
             Ok((session, profile, warnings)) => {
                 let restart = Arc::new(Restart {
@@ -478,6 +506,29 @@ impl Pool {
         let hashed = self.hash_shares(paths);
         self.dlc_hashing += started.elapsed();
         hashed
+    }
+
+    /// Lists the files below the directory `path` as the first live worker
+    /// sees them. The `$DLC` hash phase hashes the files.
+    pub fn list_dlc_tree(
+        &mut self,
+        path: &str,
+        limit: u64,
+        depth: u64,
+    ) -> Result<TreeAnswer, PoolError> {
+        let started = Instant::now();
+        let timeout = self.unit_timeout;
+        let Some(worker) = self.workers.iter_mut().find(|worker| !worker.is_dead()) else {
+            return Err(PoolError::Infra("the pool has no worker".into()));
+        };
+        let answer = worker
+            .session
+            .hash_tree(path, limit, depth, Instant::now() + timeout);
+        self.dlc_hashing += started.elapsed();
+        answer.map_err(|error| match error {
+            WorkerError::Cancelled => PoolError::Cancelled,
+            other => PoolError::Infra(other.to_string()),
+        })
     }
 
     fn hash_shares(&mut self, paths: &[String]) -> Result<Vec<(String, FileDigest)>, PoolError> {

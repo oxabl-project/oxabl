@@ -68,8 +68,9 @@ pub struct OutputRow {
 /// The results of one snapshot of the store.
 #[derive(Debug, Default)]
 pub struct Results {
-    /// A build has recorded results; before that, a plan compares with the
-    /// last refresh.
+    /// A build has recorded results. It gates whether a refresh needs the
+    /// graph and the stored environment of an unkeyed plan, not the judgment
+    /// of a unit.
     pub built: bool,
     pub by_unit: FxHashMap<u32, ResultRow>,
     pub outputs: FxHashMap<u32, Vec<OutputRow>>,
