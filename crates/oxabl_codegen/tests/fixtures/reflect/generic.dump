@@ -1,0 +1,92 @@
+OXABL-REFLECT	1
+OPENEDGE	OpenEdge Release 12.8.9 as of Mon Aug 11 16:51:41 EDT 2025
+PROVERSION	12.8
+REQUEST	Progress.Lang.Object	plain
+TYPE	Progress.Lang.Object	class	instantiable	-
+REQUEST	Progress.Lang.AppError	plain
+TYPE	Progress.Lang.AppError	class	instantiable	Progress.Lang.Object
+REQUEST	OpenEdge.Core.String	plain
+TYPE	OpenEdge.Core.String	class	final,instantiable	Progress.Lang.Object
+REQUEST	Progress.Collections.IIterator<T>	bare
+TYPE	Progress.Collections.IIterator	class	generic	Progress.Lang.Object
+METHOD	HasNext	Public	abstract	Logical:-:0	-
+PROPERTY	Current	Public	abstract	Object:Progress.Lang.Object:0	Public	-
+REQUEST	Progress.Collections.IIterator<T>	closed-a
+TYPE	Progress.Collections.IIterator<Progress.Lang.AppError>	class	generic	Progress.Lang.Object
+METHOD	HasNext	Public	abstract	Logical:-:0	-
+PROPERTY	Current	Public	abstract	Object:Progress.Lang.AppError:0	Public	-
+REQUEST	Progress.Collections.IIterator<T>	closed-b
+TYPE	Progress.Collections.IIterator<Progress.Json.ObjectModel.JsonObject>	class	generic	Progress.Lang.Object
+METHOD	HasNext	Public	abstract	Logical:-:0	-
+PROPERTY	Current	Public	abstract	Object:Progress.Json.ObjectModel.JsonObject:0	Public	-
+REQUEST	Progress.Collections.IList<T>	bare
+TYPE	Progress.Collections.IList	class	generic	Progress.Lang.Object
+METHOD	Count	Public	abstract	Int64:-:0	-
+REQUEST	Progress.Collections.IList<T>	closed-a
+TYPE	Progress.Collections.IList<Progress.Lang.AppError>	class	generic	Progress.Lang.Object
+METHOD	Count	Public	abstract	Int64:-:0	-
+REQUEST	Progress.Collections.IList<T>	closed-b
+TYPE	Progress.Collections.IList<Progress.Json.ObjectModel.JsonObject>	class	generic	Progress.Lang.Object
+METHOD	Count	Public	abstract	Int64:-:0	-
+REQUEST	Progress.Collections.ISet<E>	bare
+TYPE	Progress.Collections.ISet	class	generic	Progress.Lang.Object
+METHOD	Contains	Public	abstract	Logical:-:0	Input:element:Object:Progress.Lang.Object:0
+REQUEST	Progress.Collections.ISet<E>	closed-a
+TYPE	Progress.Collections.ISet<Progress.Lang.AppError>	class	generic	Progress.Lang.Object
+METHOD	Contains	Public	abstract	Logical:-:0	Input:element:Object:Progress.Lang.AppError:0
+REQUEST	Progress.Collections.ISet<E>	closed-b
+TYPE	Progress.Collections.ISet<Progress.Json.ObjectModel.JsonObject>	class	generic	Progress.Lang.Object
+METHOD	Contains	Public	abstract	Logical:-:0	Input:element:Object:Progress.Json.ObjectModel.JsonObject:0
+REQUEST	Progress.Collections.List<T>	bare
+TYPE	Progress.Collections.List	class	final,generic,serializable	Progress.Lang.Object
+IMPLEMENTS	Progress.Collections.IList
+METHOD	Add	Public	-	Logical:-:0	Input:element:Object:Progress.Lang.Object:0
+METHOD	Add	Public	-	Logical:-:0	Input:index:Integer:-:0;Input:element:Object:Progress.Lang.Object:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Lang.Object:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Lang.Object:0
+METHOD	GetIterator	Public	-	Object:Progress.Collections.IIterator:0	-
+METHOD	ToArray	Public	-	Object:Progress.Lang.Object:?	-
+METHOD	Failure	Public	-	Object:Progress.Lang.AppError:0	-
+METHOD	Wrap	Public	-	Object:Progress.Lang.Object:0	Input:value:Object:Progress.Lang.Object:0
+HIDDEN	method	Grow	Private
+REQUEST	Progress.Collections.List<T>	closed-a
+TYPE	Progress.Collections.List<Progress.Lang.AppError>	class	final,generic,serializable	Progress.Lang.Object
+IMPLEMENTS	Progress.Collections.IList<Progress.Lang.AppError>
+METHOD	Add	Public	-	Logical:-:0	Input:element:Object:Progress.Lang.AppError:0
+METHOD	Add	Public	-	Logical:-:0	Input:index:Integer:-:0;Input:element:Object:Progress.Lang.AppError:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Lang.AppError:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Lang.Object:0
+METHOD	GetIterator	Public	-	Object:Progress.Collections.IIterator<Progress.Lang.AppError>:0	-
+METHOD	ToArray	Public	-	Object:Progress.Lang.AppError:?	-
+METHOD	Failure	Public	-	Object:Progress.Lang.AppError:0	-
+METHOD	Wrap	Public	-	Object:Progress.Lang.Object:0	Input:value:Object:Progress.Lang.Object:0
+REQUEST	Progress.Collections.List<T>	closed-b
+TYPE	Progress.Collections.List<Progress.Json.ObjectModel.JsonObject>	class	final,generic,serializable	Progress.Lang.Object
+IMPLEMENTS	Progress.Collections.IList<Progress.Json.ObjectModel.JsonObject>
+METHOD	Add	Public	-	Logical:-:0	Input:element:Object:Progress.Json.ObjectModel.JsonObject:0
+METHOD	Add	Public	-	Logical:-:0	Input:index:Integer:-:0;Input:element:Object:Progress.Json.ObjectModel.JsonObject:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Json.ObjectModel.JsonObject:0
+METHOD	Find	Public	-	Integer:-:0	Input:item:Object:Progress.Lang.Object:0
+METHOD	GetIterator	Public	-	Object:Progress.Collections.IIterator<Progress.Json.ObjectModel.JsonObject>:0	-
+METHOD	ToArray	Public	-	Object:Progress.Json.ObjectModel.JsonObject:?	-
+METHOD	Failure	Public	-	Object:Progress.Lang.AppError:0	-
+METHOD	Wrap	Public	-	Object:Progress.Lang.Object:0	Input:value:Object:Progress.Lang.Object:0
+REQUEST	Progress.Collections.HashMap<K,V>	bare
+TYPE	Progress.Collections.HashMap	class	final,generic,serializable	Progress.Lang.Object
+METHOD	Put	Public	-	Logical:-:0	Input:key:Object:Progress.Lang.Object:0;Input:value:Object:Progress.Lang.Object:0
+METHOD	Swap	Public	-	Void:-:0	Input:value:Object:Progress.Lang.Object:0;Input:key:Object:Progress.Lang.Object:0
+METHOD	Get	Public	-	Object:Progress.Lang.Object:0	Input:key:Object:Progress.Lang.Object:0
+PROPERTY	Keys	Public	-	Object:Progress.Collections.ISet:0	Public	-
+REQUEST	Progress.Collections.HashMap<K,V>	closed-a
+TYPE	Progress.Collections.HashMap<Progress.Lang.AppError,Progress.Lang.SysError>	class	final,generic,serializable	Progress.Lang.Object
+METHOD	Put	Public	-	Logical:-:0	Input:key:Object:Progress.Lang.AppError:0;Input:value:Object:Progress.Lang.SysError:0
+METHOD	Swap	Public	-	Void:-:0	Input:value:Object:Progress.Lang.SysError:0;Input:key:Object:Progress.Lang.AppError:0
+METHOD	Get	Public	-	Object:Progress.Lang.SysError:0	Input:key:Object:Progress.Lang.AppError:0
+PROPERTY	Keys	Public	-	Object:Progress.Collections.ISet<OpenEdge.Core.String>:0	Public	-
+REQUEST	Progress.Collections.HashMap<K,V>	closed-b
+TYPE	Progress.Collections.HashMap<Progress.Json.ObjectModel.JsonObject,Progress.Json.ObjectModel.JsonArray>	class	final,generic,serializable	Progress.Lang.Object
+METHOD	Put	Public	-	Logical:-:0	Input:key:Object:Progress.Json.ObjectModel.JsonObject:0;Input:value:Object:Progress.Json.ObjectModel.JsonArray:0
+METHOD	Swap	Public	-	Void:-:0	Input:value:Object:Progress.Json.ObjectModel.JsonArray:0;Input:key:Object:Progress.Json.ObjectModel.JsonObject:0
+METHOD	Get	Public	-	Object:Progress.Json.ObjectModel.JsonArray:0	Input:key:Object:Progress.Json.ObjectModel.JsonObject:0
+PROPERTY	Keys	Public	-	Object:Progress.Collections.ISet<OpenEdge.Core.String>:0	Public	-
+END	18

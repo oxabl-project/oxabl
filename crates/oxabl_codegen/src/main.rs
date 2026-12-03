@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
+mod builtin_catalog;
 mod builtin_class_table;
 mod grammar;
 mod handle_table;
@@ -1573,6 +1574,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "builtin-catalog" => {
+            let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
+            if let Err(e) = builtin_catalog::run_builtin_catalog(&rest) {
+                eprintln!("builtin-catalog: {e}");
+                std::process::exit(1);
+            }
+        }
         "handles" => {
             let rest = args.iter().skip(2).cloned().collect::<Vec<_>>();
             if let Err(e) = progress_handles::run_handles(&rest) {
@@ -1644,6 +1652,9 @@ fn main() {
             eprintln!("      reference and ABL Reference bundles)");
             eprintln!("      Options: --bundle <id[,id...]> --refresh --catalog-only --limit <n>");
             eprintln!("                --names <a,b,c> --no-member-details --out <path>");
+            eprintln!("  builtin-catalog <dump> - Write resources/progress_builtin_reflected.json");
+            eprintln!("      from a reflection dump (docs/design/builtin-catalog.md)");
+            eprintln!("      Options: --out <path>");
             eprintln!("  handles  - Crawl the handle pages of the ABL Reference and write");
             eprintln!("      resources/progress_handles.json");
             eprintln!("      Options: --refresh --limit <n> --out <path>");

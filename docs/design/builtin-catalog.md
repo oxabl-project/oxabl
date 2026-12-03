@@ -99,7 +99,19 @@ HIDDEN	<constructor | method | property | event | variable>	<name>	<access>
 END	<number of TYPE lines>
 ```
 
-A `<type>` is `<DataType>:<DataTypeName or ->:<Extent>` (`Character:-:0`, `Object:OpenEdge.Core.Memptr:0`, `Character:-:?`). `<params>` is a list of `<Mode>:<Name>:<type>` separated by `;`, and `-` for none. Access is the name of the `Progress.Reflect.AccessMode` value. The member lines follow their `TYPE` line until the next `TYPE`, `NOTLOADED` or `END`.
+A `<type>` is `<DataType>:<DataTypeName or ->:<Extent>` (`Character:-:0`, `Object:OpenEdge.Core.Memptr:0`, `Character:-:?`). `<params>` is a list of `<Mode>:<Name>:<type>` separated by `;`, and `-` for none. Access is the name of the `Progress.Reflect.AccessMode` value. The member lines follow their `TYPE` line until the next `REQUEST` or `END`.
+
+The import reads these details. The program writes the same form, so that the import never guesses.
+
+- **Lines.** A line ends with a line feed. There is no blank line and no carriage return. A field is never empty, except the mode of a `BUFFER` parameter. A list with no item is `-`. A field has no TAB.
+- **Header.** `OXABL-REFLECT`, `OPENEDGE`, `PROVERSION` and `PROPATH` come before the first `REQUEST`, each one time. `OPENEDGE` is the first line of `$DLC/version`; the import takes the word after `Release `. The import does not use `PROPATH`.
+- **Requests.** One `REQUEST` line starts a group. The group has one result: one `NOTLOADED` line, or one `TYPE` line with its member lines. A request for a plain name has the form `plain`, or `closure` for a name that a reflected type names and that the list does not hold. A generic type has three groups: the forms `bare`, `closed-a` and `closed-b`, in any order. The name of the `bare` group is the documented name with its parameters (`Progress.Collections.HashMap<K,V>`, 1 to 3 parameters), and the other two groups carry the same name. `TYPE` and `NOTLOADED` give the name without the parameters (`Progress.Collections.HashMap`), except the `TYPE` line of a closed run, which gives the closed name (`Progress.Collections.HashMap<Progress.Lang.AppError,Progress.Lang.SysError>`). A type that does not load has no member lines, and a generic type whose bare run does not load has `NOTLOADED` in its other groups too.
+- **Type line.** The flags are a comma list of `abstract`, `final`, `flagsenum`, `generic`, `serializable`, `statics` and `instantiable`, or `-`. `flagsenum` is for an `enum` only. The catalog keeps `abstract`, `final`, `flagsenum` and `generic`; the other three are in the dump for a person who reads it. An `ENUM` line is for an `enum` type only.
+- **Members.** A member flag list is a comma list of `static`, `abstract`, `final` and `override`, or `-`. A member line holds a `Public` or `Protected` member. A private or package member is a `HIDDEN` line (`<constructor | method | property | event | variable>`, a name and an access that is not `Public` or `Protected`). A constructor line has an access and its parameters only. A getter or setter access is the name of an access mode, or `-` for none.
+- **Parameters.** The mode is the names of the `Progress.Reflect.ParameterMode` values that are set, separated by commas (`Input`, `Output`, `InputOutput`, and `Append`, `Bind`, `ByReference` with them: `Input,Bind`). One direction only. The mode is empty for a `BUFFER` parameter, and for no other.
+- **Data types.** The `DataType` is the name of a `Progress.Reflect.DataType` value, in any case. The catalog writes it as an ABL word (`COMHandle` is `COM-HANDLE`, `DateTimeTZ` is `DATETIME-TZ`, `DataSetHandle` is `DATASET-HANDLE`, `AnyType` is `ANY`, `UnsignedInt64` is `UNSIGNED-INT64`, `Integer` is `INTEGER`). A data type that the import does not know is an error. `Object` has a class name, and no other data type has one. An extent is `0`, a positive number or `?`.
+- **Class names.** A class name is a name with optional type arguments (`Progress.Collections.IIterator<Progress.Lang.AppError>`, nesting to depth 8, at most 8 arguments), and it has no space, `:`, `;` or `"`.
+- **End.** `END` gives the number of `TYPE` lines of the dump, with the closed runs. Nothing comes after it.
 
 ## The catalog
 
@@ -113,7 +125,7 @@ A `<type>` is `<DataType>:<DataTypeName or ->:<Extent>` (`Character:-:0`, `Objec
   "openedge": "12.8.9",
   "proversion": "12.8",
   "types": [
-    {"name": "OpenEdge.Core.Memptr", "kind": "class", "documented": true, "abstract": false, "final": false, "inherits": "Progress.Lang.Object", "implements": ["Ccs.Common.Support.IMemptrHolder", "..."],
+    {"name": "OpenEdge.Core.Memptr", "kind": "class", "documented": true, "abstract": false, "final": false, "flags_enum": false, "inherits": "Progress.Lang.Object", "implements": ["Ccs.Common.Support.IMemptrHolder", "..."],
      "constructors": [
       {"access": "protected", "params": []},
       {"access": "public", "params": [{"mode": "input", "name": "pmValue", "type": "MEMPTR"}]}
@@ -133,15 +145,17 @@ A `<type>` is `<DataType>:<DataTypeName or ->:<Extent>` (`Character:-:0`, `Objec
 ```
 
 - A type is an ABL type word in upper case (`CHARACTER`, `INT64`, `DATETIME-TZ`, `MEMPTR`, `HANDLE`, `COM-HANDLE`, `TABLE`, `TABLE-HANDLE`, `DATASET`, `DATASET-HANDLE`, `BUFFER`, `VOID`, `ANY` for `AnyType`), or a qualified class name. An array adds ` EXTENT` (indeterminate) or ` EXTENT <n>`. A data type that the codegen does not know is an error.
-- A class name is written as the catalog type that it names spells it, so `Progress.Lang.error` becomes `Progress.Lang.Error`. A class name that names no catalog type is an error, because the closure must hold it.
-- A generic type has `"type_params": ["K", "V"]`, from the documented name. Its members come from the bare run. A position is type parameter `i` when run A gives the sentinel `A[i]` and run B gives `B[i]` there, also inside the arguments of a generic instance (`Progress.Collections.IIterator<T>`). A position where the two runs disagree in any other way is an error. A member type of the bare run that names a generic type with no arguments gets them from the closed runs.
-- `mode` is `input`, `output`, `input-output` or `buffer` (no mode), and `append`, `bind`, `by-reference` add booleans of the same names.
-- `hidden` lists the private and package members by name and access only. The cross-check reads it. The 12.8 API reference lists 792 such members as if they were public.
-- `not_loaded` keeps the message number only, not the text.
+- A class name is written as the catalog type that it names spells it, so `Progress.Lang.error` becomes `Progress.Lang.Error`. This also holds for the name of a type argument and for `inherits` and `implements`. A class name that names no catalog type is an error, because the closure must hold it. A type that does not load is a catalog type.
+- `kind` is `class`, `interface` or `enum`. `flags_enum` is true for a flags enum. `inherits` is the superclass, and `null` for `Progress.Lang.Object` and for an interface. `documented` is false for a type of the closure.
+- A generic type has `"type_params": ["K", "V"]`, from the documented name, and its `name` is the bare name. Its members come from the bare run. A position is type parameter `i` when run A gives the sentinel `A[i]` and run B gives `B[i]` there, also inside the arguments of a generic instance (`Progress.Collections.IIterator<T>`). The same rule applies to `inherits` and `implements`. A position where both runs give one name is a class, also when the name is a sentinel. A position where the two runs disagree in any other way is an error. A member of the bare run needs a member of the closed runs with the same name, access, flags, parameter names, modes, data types and extents, and the closed runs add no member. A member type of the bare run that names a generic type with no arguments gets them from the closed runs. A member of the bare run that is a type parameter reads as a class (`Progress.Lang.Object`); the import does not check it.
+- A member of each list has the keys of the example. An event has the keys of a method without `returns`. A variable has the keys of a property without `get` and `set`. `get` and `set` are an access, or `null` for none.
+- `mode` is `input`, `output`, `input-output` or `buffer` (no mode), and the flags `Append`, `Bind` and `ByReference` add the booleans `append`, `bind` and `by_reference`, written only when true.
+- `hidden` lists the private and package members by name and access only, sorted by folded name, kind and access. The cross-check reads it. The 12.8 API reference lists 792 such members as if they were public.
+- `not_loaded` keeps the message number only, not the text. The entry has the name and `not_loaded`, and no other key.
 
 ### Order and stability
 
-The types are sorted by their name folded to ASCII lower case. In a type, each list is sorted: members by folded name, then by the text of the parameter types; `implements` by folded name; `enum` keeps the order that `GetEnumNames` gives. The writer puts one member on one line, so a change of one signature is a change of one line. The same dump gives the same bytes, and a dump with its lines in another order inside one type gives the same bytes. Each object has its keys in one fixed order.
+The types are sorted by their name folded to ASCII lower case. In a type, each list is sorted: members by folded name, then by the text of the parameter types (joined with `;`), then by their JSON text; `implements` by folded name; `hidden` as above; `enum` keeps the order that `ENUM` lines give, which is the order of `GetEnumNames`. The writer puts one member on one line, so a change of one signature is a change of one line. The same dump gives the same bytes, and a dump with its lines in another order inside one type, or its groups in another order, gives the same bytes. Each object has its keys in one fixed order.
 
 ### Version
 
@@ -149,7 +163,7 @@ The types are sorted by their name folded to ASCII lower case. In a type, each l
 
 ### Load failures
 
-The codegen fails, and writes nothing, when the dump has no `OXABL-REFLECT 1` header or no `END` line, when the `END` count differs from the `TYPE` lines, when a line does not have the form above, when a type is reflected twice, or when a closed run of a generic type is missing. The message names the line number of the dump.
+The codegen fails, and writes nothing, when the dump has no `OXABL-REFLECT 1` header or no `END` line, when the `END` count differs from the `TYPE` lines, when a line does not have the form above, when a type is reflected twice (two names that fold to one), when a generic type has no closed run A or no closed run B, when a closed run has a name that is not its sentinels, when the runs disagree at a position or do not have the members of the bare run, or when a class name names no catalog type. The message names the line number of the dump (`line 12: ...`) and the command exits with code 1. An existing catalog stays as it was. `cargo run -p oxabl_codegen -- builtin-catalog <dump> [--out <path>]` is the form of the command; the tests of the import run the binary on synthetic dumps (`crates/oxabl_codegen/tests/fixtures/reflect/`).
 
 ## The opt-in test
 

@@ -1,0 +1,96 @@
+OXABL-REFLECT	1
+OPENEDGE	OpenEdge Release 12.8.9 as of Mon Aug 11 16:51:41 EDT 2025
+PROVERSION	12.8
+PROPATH	,/psc/dlc/tty,/psc/dlc/tty/OpenEdge.Core.apl
+REQUEST	Progress.Lang.Object	plain
+TYPE	Progress.Lang.Object	class	serializable,instantiable	-
+CONSTRUCTOR	Public	-
+METHOD	ToString	Public	-	Character:-:0	-
+METHOD	GetClass	Public	-	Object:Progress.Lang.Class:0	-
+METHOD	Equals	Public	-	Logical:-:0	Input:objectRef:Object:Progress.Lang.Object:0
+PROPERTY	Next-Sibling	Public	-	Object:Progress.Lang.Object:0	Public	-
+HIDDEN	method	InternalReset	Private
+HIDDEN	property	Prev-Sibling	Package-Private
+REQUEST	Progress.Lang.Class	plain
+TYPE	Progress.Lang.Class	class	final,statics,serializable,instantiable	Progress.Lang.Object
+METHOD	GetClass	Public	static,final	Object:Progress.Lang.Class:0	Input:typeName:Character:-:0
+METHOD	GetClass	Public	static,final	Object:Progress.Lang.Class:0	Input:typeName:Character:-:0;Input:flags:Integer:-:0
+PROPERTY	TypeName	Public	final	Character:-:0	Public	-
+REQUEST	Progress.Lang.Error	plain
+TYPE	Progress.Lang.Error	interface	abstract	-
+METHOD	GetMessage	Public	abstract	Character:-:0	Input:index:Integer:-:0
+PROPERTY	ReturnValue	Public	abstract	Character:-:0	Public	-
+REQUEST	Progress.Lang.ProError	plain
+TYPE	Progress.Lang.ProError	class	abstract,serializable	Progress.Lang.Object
+IMPLEMENTS	Progress.Lang.Error
+REQUEST	Progress.Lang.AppError	plain
+TYPE	Progress.Lang.AppError	class	serializable,instantiable	Progress.Lang.ProError
+IMPLEMENTS	Progress.Lang.error
+CONSTRUCTOR	Public	-
+CONSTRUCTOR	Public	Input:returnValue:Character:-:0
+CONSTRUCTOR	Public	Input:errorMessage:Character:-:0;Input:messageNum:Integer:-:0
+METHOD	AddMessage	Public	-	Void:-:0	Input:errorMessage:Character:-:0;Input:messageNum:Integer:-:0
+METHOD	Wrap	Public	static	Object:Progress.Lang.error:0	Input:source:Object:Progress.Lang.error:0
+PROPERTY	ReturnValue	Public	final	Character:-:0	Public	Public
+REQUEST	OpenEdge.Core.Memptr	plain
+TYPE	OpenEdge.Core.Memptr	class	serializable,instantiable	Progress.Lang.Object
+CONSTRUCTOR	Protected	-
+CONSTRUCTOR	Public	Input:pmValue:Memptr:-:0
+METHOD	PutBytes	Public	-	Void:-:0	Input:pmData:Memptr:-:0
+PROPERTY	ExternalAllocation	Public	-	Logical:-:0	Public	Private
+PROPERTY	Value	Public	final	Memptr:-:0	Public	-
+REQUEST	OpenEdge.Core.ByteBucket	plain
+TYPE	OpenEdge.Core.ByteBucket	class	serializable,instantiable	Progress.Lang.Object
+METHOD	PutBytes	Public	-	Object:OpenEdge.Core.ByteBucket:0	Input:pmData:Memptr:-:0
+METHOD	PutBytes	Public	-	Object:OpenEdge.Core.ByteBucket:0	Input:poData:Object:OpenEdge.Core.ByteBucket:0
+METHOD	PutBytes	Public	-	Object:OpenEdge.Core.ByteBucket:0	Input:poData:Object:OpenEdge.Core.Memptr:0
+METHOD	PutBytes	Public	-	Object:OpenEdge.Core.ByteBucket:0	Input:piPointerValue:Int64:-:0;Input:piSize:Int64:-:0
+REQUEST	Ccs.Common.Support.ICharacterArrayHolder	plain
+TYPE	Ccs.Common.Support.ICharacterArrayHolder	interface	abstract	-
+PROPERTY	Value	Public	abstract	Character:-:?	Public	-
+REQUEST	Progress.Json.ObjectModel.JsonObject	plain
+TYPE	Progress.Json.ObjectModel.JsonObject	class	serializable,instantiable	Progress.Lang.Object
+METHOD	GetNames	Public	-	Character:-:?	-
+METHOD	GetCharacter	Public	-	Character:-:0	Input:propertyName:Character:-:0;Input:extentIndex:Integer:-:0
+METHOD	GetFixed	Public	-	Character:-:3	-
+REQUEST	OpenEdge.Core.Util.AnnotationWriter	plain
+TYPE	OpenEdge.Core.Util.AnnotationWriter	class	instantiable	Progress.Lang.Object
+METHOD	GetRefName	Protected	-	Character:-:0	:pSource:Buffer:-:0
+METHOD	Bind	Public	-	Void:-:0	Input,Bind:pData:DataSetHandle:-:0;InputOutput:pRows:TableHandle:-:0;Output,Append:pOut:Table:-:0;Input,ByReference:pRef:Dataset:-:0
+METHOD	CreateData	Protected	-	Void:-:0	InputOutput:hDataSet:DataSetHandle:-:0
+EVENT	DataRead	Public	-	Input:phReader:Handle:-:0;Output:pcFilePath:Character:-:0
+VARIABLE	Trace	Protected	static	Object:OpenEdge.Core.Util.AnnotationWriter:?
+HIDDEN	variable	mCache	Private
+HIDDEN	constructor	AnnotationWriter	Package-Protected
+REQUEST	OpenEdge.Core.HashAlgorithmEnum	plain
+TYPE	OpenEdge.Core.HashAlgorithmEnum	enum	final,statics,serializable	Progress.Lang.Object
+ENUM	SHA-512	3
+ENUM	MD5	0
+ENUM	SHA-256	2
+ENUM	SHA-1	1
+METHOD	GetEnum	Public	static	Object:OpenEdge.Core.HashAlgorithmEnum:0	Input:value:Int64:-:0
+REQUEST	Ccs.BusinessLogic.CommitScopeEnum	plain
+TYPE	Ccs.BusinessLogic.CommitScopeEnum	enum	final,statics,serializable	Progress.Lang.Object
+ENUM	All	1
+ENUM	Row	2
+ENUM	Default	2
+ENUM	Table	3
+ENUM	Nested	4
+REQUEST	Progress.Reflect.Flags	plain
+TYPE	Progress.Reflect.Flags	enum	final,flagsenum,statics,serializable	Progress.Lang.FlagsEnum
+ENUM	Public	1
+ENUM	Protected	2
+ENUM	Package-Protected	64
+REQUEST	Progress.Lang.FlagsEnum	plain
+TYPE	Progress.Lang.FlagsEnum	class	abstract	Progress.Lang.Enum
+REQUEST	Progress.Lang.Enum	plain
+TYPE	Progress.Lang.Enum	class	abstract	Progress.Lang.Object
+REQUEST	Progress.Windows.Form	plain
+NOTLOADED	Progress.Windows.Form	15287
+REQUEST	Progress.Data.BindingSource	plain
+NOTLOADED	Progress.Data.BindingSource	15287
+REQUEST	OpenEdge.Net.HTTP.HttpClient	closure
+TYPE	OpenEdge.Net.HTTP.HttpClient	class	serializable,instantiable	Progress.Lang.Object
+METHOD	RequestTraceStart	Protected	-	Void:-:0	InputOutput:pRequest:Object:Progress.Lang.Object:0
+PROPERTY	TraceData	Protected	-	Object:Progress.Lang.Object:?	Protected	Protected
+END	16
