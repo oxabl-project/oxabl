@@ -161,6 +161,9 @@ impl Session {
         };
         isolate(&mut command, runtime);
         command.env("OXABL_DAEMON_IDLE_TIMEOUT", TEST_IDLE_TIMEOUT);
+        // The shell of the person who runs the tests must not choose the folder of the
+        // class sources; a test that needs one sets it in `launch.env`.
+        command.env_remove("OXABL_DLC_SOURCES");
         for (name, value) in launch.env {
             command.env(name, value);
         }
