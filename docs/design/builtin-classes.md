@@ -2,7 +2,7 @@
 
 This document is the design of GitHub issue #154: oxabl knows the documented built-in classes of OpenEdge (`Progress.*`, `OpenEdge.*`, `Ccs.*`), gives a type to their members, and reports a call that no overload of a built-in method can take. The steps are in `docs/design/builtin-classes-steps.md`. The data under this design (the reflected catalog, the table and its reader) is in `docs/design/builtin-catalog.md`.
 
-**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, sure answers, the lattice), step 2 (built-in levels of a surface, the members on the resolve path), step 4 (one surface for every origin) and step 6 (hover, highlights, semantic tokens) are built. Step 3 (the overload pick), step 5 (`CL006` and `CL007`), step 7 (signature help, #853), step 8 (go to super method, #826) and step 11 (class sources from the installation, #854) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis reads the types and the members of the catalog (steps 1 and 2); the pick of an overload still ignores its modes (step 3). A section that describes a planned feature says so with the words "planned in step N".
+**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, sure answers, the lattice), step 2 (built-in levels of a surface, the members on the resolve path), step 4 (one surface for every origin) and step 6 (hover, highlights, semantic tokens) are built. Step 11 (class sources from the installation, #854) is built. Step 3 (the overload pick), step 5 (`CL006` and `CL007`), step 7 (signature help, #853) and step 8 (go to super method, #826) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis reads the types and the members of the catalog (steps 1 and 2); the pick of an overload still ignores its modes (step 3). A section that describes a planned feature says so with the words "planned in step N".
 
 This work extends the type layer of user classes (#437, `docs/design/class-members.md`). Read that document first: this document uses its terms (receiver, role, surface, candidate, complete surface, the pick) and changes only what it says about built-in classes.
 
@@ -255,12 +255,12 @@ The resolve pass records the `CL007` facts (`SymbolTable::unknown_members`, by n
 
 ## Hover and go to definition
 
-Built in step 6. A built-in type and its members have no source file (with a source from the installation, see "Class sources from the installation"). Each request answers:
+Built in step 6. A built-in type and its members have no source file of their own. With a class source from the installation (built in step 11, see "Class sources from the installation"), go to definition and the hover read it. Each request answers:
 
 | Request | On a built-in type name | On a built-in member |
 | --- | --- | --- |
 | Hover | The header and a line with the kind, the version and a link (below) | Each overload, the declaring type, the version, the link (below) |
-| Go to definition | No location | No location |
+| Go to definition | No location. With a class source: the name of the type in its file | No location. With a class source: each declaration of the member in the file of its declaring type |
 | Document link | None | None |
 | Document highlight | Each use of the type in the document | Each use of the member in the document, `Read` (a property that is assigned: `Write`) |
 | Find references | No location (a name with no definition has no references, `references.md`) | No location |
@@ -307,11 +307,11 @@ Planned in step 7 (#853). Signature help and the parameter-name hints read the r
 
 Planned in step 8 (#826). `oxabl/superMethod` answers a built-in method that a workspace method overrides or implements. The match is by name and by the parameter list (types, modes, extents; names do not count), as ABL matches an override: `builtin_declares(type, method, params)` in `oxabl_index::hierarchy`. A name match with other parameters is no answer and no gap when the type is reflected. The supertypes of a built-in interface are its `interfaces()`, each as `Inherits`.
 
-A location needs a source file, and a built-in type has none. So the answer gets a list `builtins`: one entry for each built-in method, with the class, the kind, the member, the signature and the JSON of `oxabl/docEntry`. A request without `"builtins": true` gets the same facts as gap texts, so an old client shows a warning and never "this method does not override or implement another". The VS Code command opens the documentation view at the member when the answer has one built-in match and no location, and offers "Open documentation" when it also has locations. With a class source from the installation (next section), the match is a location.
+A location needs a source file, and a built-in type has none. So the answer gets a list `builtins`: one entry for each built-in method, with the class, the kind, the member, the signature and the JSON of `oxabl/docEntry`. A request without `"builtins": true` gets the same facts as gap texts, so an old client shows a warning and never "this method does not override or implement another". The VS Code command opens the documentation view at the member when the answer has one built-in match and no location, and offers "Open documentation" when it also has locations. With a class source from the installation (next section), the match is a location, and it is no `builtins` entry.
 
 ## Class sources from the installation
 
-Planned in step 11 (#854). The `OpenEdge.*` and `Ccs.*` classes are ABL classes. Their source ships in procedure libraries under `$DLC/src`. oxabl reads plain `.cls` files only: a person extracts a library once with `prolib`, and `[workspace.sources].dlc` (or `OXABL_DLC_SOURCES`) names the folder that holds `<package path>.cls`. oxabl reads no `.pl` file (a `.pl` reader is a separate issue).
+Built in step 11 (#854). The `OpenEdge.*` and `Ccs.*` classes are ABL classes. Their source ships in procedure libraries under `$DLC/src`. oxabl reads plain `.cls` files only: a person extracts a library once with `prolib`, and `[workspace.sources].dlc` (or `OXABL_DLC_SOURCES`, which wins) names the folder that holds `<package path>.cls`. oxabl reads no `.pl` file (a `.pl` reader is a separate issue). The folder is the one that the `$DLC/` include entries already use: the includes of the installation are below `src` in it, and the class files start at its top.
 
 | Library | `.cls` files | Packages |
 | --- | --- | --- |
@@ -320,9 +320,57 @@ Planned in step 11 (#854). The `OpenEdge.*` and `Ccs.*` classes are ABL classes.
 | `$DLC/src/OpenEdge.ServerAdmin.pl` | 6 | `OpenEdge/ApplicationServer`, `OpenEdge/Rest`, `OpenEdge/Web` |
 | `$DLC/src/netlib/OpenEdge.Net.pl` | 255 | `OpenEdge/Mobile`, `OpenEdge/Net`, `OpenEdge/Web` |
 
-The member names of `OpenEdge.BusinessLogic.pl` use `\` as the separator. After the extract, a file name that holds `\` is read as a path. The step adds the extract commands here when it is built.
+There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". oxabl never asks for the file of a `Progress.*` type, even when the folder holds a file at that path.
 
-There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". The source gives locations only: go to definition and peek of the type and its members, the locations of the type hierarchy and of go to super method, and the doc comment in the hover. The members still come from the table. A workspace class of the same name wins, as today. The source is read-only. Find references and the reference lenses of a built-in member stay as they are.
+### How to fill the folder
+
+Run the commands in a folder that is the `dlc` folder. `prolib` writes each member below the folder where you run it.
+
+```sh
+cd "$OXABL_DLC_SOURCES"
+for library in \
+    "$DLC/src/OpenEdge.Core.pl" \
+    "$DLC/src/OpenEdge.BusinessLogic.pl" \
+    "$DLC/src/OpenEdge.ServerAdmin.pl" \
+    "$DLC/src/netlib/OpenEdge.Net.pl"; do
+  prolib "$library" -extract '*.cls'
+done
+```
+
+If your `prolib` does not take a wildcard, run `prolib <library> -list` and extract each member that the list shows with `prolib <library> -extract <member>`. Extract only the four libraries above: they are the ones that hold ABL source for these packages.
+
+The members of `OpenEdge.BusinessLogic.pl` use `\` as the separator, for example `Ccs\BusinessLogic\IBusinessEntity.cls`. After the extract, a file name that holds `\` is a path: read each `\` as `/`, and move the file to that path. oxabl looks for `Ccs/BusinessLogic/IBusinessEntity.cls` only, so a file that keeps its `\` in the name is not found.
+
+```sh
+for name in *\\*.cls; do
+  [ -e "$name" ] || continue
+  path=$(printf '%s' "$name" | tr '\\' '/')
+  mkdir -p "$(dirname "$path")"
+  mv -- "$name" "$path"
+done
+```
+
+Do not commit the extracted files to a repository: the source belongs to Progress. A project keeps the folder on the machine and names it with `OXABL_DLC_SOURCES`.
+
+### What oxabl reads
+
+For a type `OpenEdge.Core.String` oxabl reads one file, `<dlc>/OpenEdge/Core/String.cls`, and no other. It never lists or walks the folder. A file with no built-in type of the installation reads nothing from it: the read starts when a request asks about such a type, and each file is read once for each request. The file goes through the file system of the run, so an open buffer of the file shows its unsaved text. A name part that is not a plain name part (an empty part, `/`, `\`, `..`) has no path.
+
+The file is the source of the type only when it declares the type: its first `CLASS`, `INTERFACE` or `ENUM` statement must carry the full name of the type, in any case. Any other file at that path is not a source, and the type has no location.
+
+The members still come from the table. The file gives places and doc comments:
+
+| Request | With a class source |
+| --- | --- |
+| Go to definition and peek of a type name | The name of the type in its header. Each use is a place that names the type: a type in a `DEFINE`, a `NEW`, a type before a static call, a `USING` |
+| Go to definition and peek of a member | Each declaration of the name in the file, with the kind of the row: a method with two overloads in the file gives two places, because the file does not say which one the row is. A constructor needs only its kind. A member that the table has and the file does not show has no location |
+| Hover of a member | The doc comment of each declaration of the name in the file of the declaring type, after the code blocks of that type and before its "Declared in" line, at most 10 comments of at most 40 lines. The hover of a type has no doc comment |
+| Type hierarchy | The item of a built-in type with a source is placed at the name of the type in its file, with the detail `built-in type`. Its supertypes are still placed at the name that the code writes (the key of the item keeps it). A type with no source is placed as before |
+| Go to super method | A match in a type with a source is a place in its file, and is no `builtins` entry. When the file shows more than one member of the name, each is a place and a gap says so; when the match rests on a parameter that oxabl cannot compare, a gap says that the member of the file may be an overload. A match with no file, or in a file that does not show the member, stays a `builtins` entry |
+
+A workspace class of the same name wins, as it does for the types: the name then resolves to the class of the workspace and has no built-in place. A doc comment is the comment that stands directly above the declaration: one block comment, or a run of `//` lines, with annotation lines (`@name`) allowed between them and the declaration. A blank line, other code, or a comment that shares its line with other text means there is no doc comment. The marks, the lines of dashes and the common indent are removed. The Markdown characters of the text are escaped, and the lines keep their breaks.
+
+The source is read-only for oxabl: it never writes the folder. Find references, the reference lenses and rename of a built-in name do not read it: they stay as they are (find references of built-in names is a separate step).
 
 ## One surface for every origin
 

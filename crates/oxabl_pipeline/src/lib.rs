@@ -89,6 +89,7 @@ pub mod fixtures;
 
 pub mod appbuilder;
 mod builtin_signatures;
+mod builtin_source;
 mod effects;
 mod explain;
 pub mod fix;
@@ -120,6 +121,7 @@ mod syntax;
 mod unit;
 pub mod usings;
 
+pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
     configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,

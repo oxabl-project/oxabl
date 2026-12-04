@@ -23,7 +23,7 @@ features never disagree with it about what a name means
 | The name at the cursor | Type hierarchy and implementation | Super method |
 | --- | --- | --- |
 | A class, interface or enum name: a type in a `DEFINE`, a `NEW`, an `INHERITS`, or the name in its own header | That class | none |
-| The name of a built-in type (`Progress.Lang.AppError`): it has no file, so the item is placed at the name in the file that writes it | That type | none |
+| The name of a built-in type (`Progress.Lang.AppError`): it has no file, so the item is placed at the name in the file that writes it. A type with a class source from the installation (`[workspace.sources].dlc`) is placed at its name in that file | That type | none |
 | A method name: its declaration, or a call whose receiver oxabl resolves | For `implementation`, the method. | The method |
 | A method of a built-in class, or a name that does not resolve | `implementation` gives no locations and a gap. Type hierarchy gives the class that holds the cursor | `notAMethod`: the cursor is on no method that oxabl reads |
 | Any other name, or no name | The class that holds the cursor (type hierarchy only) | `notAMethod` |
@@ -200,6 +200,14 @@ file is placed at the header of the class that names it:
   `<keyword> (built-in type, no source file)`. Its own supertypes come from
   `oxabl_index::hierarchy::builtin_type`, and the answer says that the list is
   what oxabl's catalog gives.
+  A built-in type with a class source from the installation is placed at the
+  name of the type in `<dlc>/<package path>.cls`, with the detail
+  `<keyword> (built-in type)`. The item still carries the place that names the
+  type as its anchor, and the supertypes of the type are placed there. Only
+  `OpenEdge.*` and `Ccs.*` types have a source, and only when the file declares
+  the type (`docs/design/builtin-classes.md`, "Class sources from the
+  installation"). Without the folder, the file, or a declaration in it, the item
+  is placed as before.
 - A name that did not resolve has the kind `Null` and the detail
   `unresolved: <reason>`. A .NET type has the same kind and says that oxabl
   does not read assemblies.
@@ -332,13 +340,14 @@ match is listed and says that it may be an overload.
 
 ### Super method of a built-in method
 
-A built-in class has no file, so a method that overrides one of its methods
-has no location. The walk asks the catalog (`oxabl_semantic::builtin`) for
-the type that it reaches, and for `Progress.Lang.Object` at the end of a
-class chain that names no parent. `builtin_declares` takes the member name,
-finds its id, and reads the candidates of the name on the type
-(`members_named`, the flattened surface, nearest first) and, for a class, the
-tail of `Progress.Lang.Object`.
+A built-in class has no file of its own, so a method that overrides one of
+its methods has no location, unless the installation's class source gives one
+(see "A match with a class source" below). The walk asks the catalog
+(`oxabl_semantic::builtin`) for the type that it reaches, and for
+`Progress.Lang.Object` at the end of a class chain that names no parent.
+`builtin_declares` takes the member name, finds its id, and reads the
+candidates of the name on the type (`members_named`, the flattened surface,
+nearest first) and, for a class, the tail of `Progress.Lang.Object`.
 
 A row of the catalog matches a method of the workspace when both are methods
 of one name, the row is not `STATIC`, and the parameter lists agree: the same
@@ -393,6 +402,21 @@ answer only when the request has `"builtins": true`. A request without it
 gets each built-in match as a gap text, so a client that does not know the
 field shows a warning and never "this method does not override or implement
 another".
+
+#### A match with a class source
+
+When `[workspace.sources].dlc` (or `OXABL_DLC_SOURCES`) names a folder that holds
+the `.cls` file of the declaring type of a match (`<dlc>/<package path>.cls`,
+declared by that file), the match is a location: the name of each member of that
+name and kind in the file, and no `builtins` entry. The members still come from
+the catalog, so the file only places them. The answer adds a gap when the file
+declares more than one member of the name (oxabl does not tell which one the
+row is, so each is shown), and when the match rests on a parameter that oxabl
+cannot compare. A match whose type has no file, or whose file does not show the
+member, stays a `builtins` entry, with its `docEntry`. `Progress.*` types have no
+source, so `Progress.Lang.Object:ToString` is always a `builtins` entry. The file
+is read through the open buffers over the disk, and the request reads the file
+of each declaring type that it matched, and no other file of the folder.
 
 The command `oxabl.goToSuperMethod` ("oxabl: Go to Super Method", also in the
 editor context menu of an ABL file) sends the flag and does this:
@@ -459,9 +483,9 @@ same places as the call hierarchy:
   (`workspace/didChangeWatchedFiles`).
 - The classes of a `.NET` assembly and the built-in classes that extend a
   built-in class are not listed (see "Where built-in types are read").
-- When the sources of OpenEdge are known to oxabl, a built-in class that they
-  hold has a file, and a super method in it is a location, not a `builtins`
-  entry (a later change).
+- A built-in class has a file only when the folder of the class sources holds
+  it. oxabl does not read `.pl` libraries, and a `Progress.*` type has no
+  source.
 
 ## Cost
 

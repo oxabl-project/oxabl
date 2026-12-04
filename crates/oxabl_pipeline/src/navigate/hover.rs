@@ -327,7 +327,9 @@ impl Navigation<'_, '_> {
             return Some(builtin::type_hover(ty));
         }
         if let Some(row) = symbols.builtin_member(sym) {
-            return Some(builtin::member_hover(symbols, sym, row));
+            return Some(builtin::member_hover(symbols, sym, row, &|row| {
+                self.builtin_member_docs(row)
+            }));
         }
         if let Some(file) = symbols.program_file(sym) {
             return self.program_hover(file);

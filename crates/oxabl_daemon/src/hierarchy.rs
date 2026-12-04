@@ -25,8 +25,8 @@ use oxabl_index::hierarchy::{
     overrides_below, simple_name, super_methods, supertypes_of,
 };
 use oxabl_pipeline::{
-    ClassDecl, DocEntry, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target, class_decl,
-    class_name_span, member_doc_entry,
+    ClassDecl, ClassSource, DocEntry, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target,
+    builtin_class_path, class_decl, class_name_span, member_doc_entry,
 };
 use oxabl_semantic::builtin::Catalog;
 use oxabl_semantic::{ClassDescriptor, ClassKind, IndexName, MemberDescriptor};
@@ -340,7 +340,7 @@ fn builtin_item(
     if !texts.contains_key(file) {
         texts.insert(file.to_path_buf(), unit.read(file)?);
     }
-    Some(TypeItem {
+    let mut item = TypeItem {
         key: TypeKey {
             root: root.to_path_buf(),
             path: file.to_path_buf(),
@@ -353,7 +353,82 @@ fn builtin_item(
         path: file.to_path_buf(),
         span: at,
         selection: at,
-    })
+    };
+    if place_in_source(unit, &mut item, texts) {
+        item.detail = Some("built-in type".to_string());
+    }
+    Some(item)
+}
+
+/// The class source of the built-in type `name` under the folder of the class sources
+/// (`[workspace.sources].dlc`), read through the open buffers. `None` when there is no
+/// folder, the type has no source, or the file does not declare it.
+fn builtin_source(unit: &HierarchyUnit<'_>, name: &str) -> Option<ClassSource> {
+    let path = builtin_class_path(unit.builtin_sources_dir()?, name)?;
+    ClassSource::parse(&path, unit.read(&path)?, name)
+}
+
+/// Move the item of a built-in type to its declaration in the class source, when there is one:
+/// `true` then, and its text is in `texts`. The key keeps the place that names the type, where
+/// its own supertypes are placed.
+fn place_in_source(
+    unit: &HierarchyUnit<'_>,
+    item: &mut TypeItem,
+    texts: &mut HashMap<PathBuf, Arc<str>>,
+) -> bool {
+    let Some(source) = builtin_source(unit, &item.key.name) else {
+        return false;
+    };
+    let Some((span, selection)) = source.type_spans() else {
+        return false;
+    };
+    item.path = source.path().to_path_buf();
+    item.span = span;
+    item.selection = selection;
+    texts
+        .entry(item.path.clone())
+        .or_insert_with(|| Arc::clone(source.text()));
+    true
+}
+
+/// Where the class source of the declaring type shows the built-in method that `found` matched,
+/// and why the places are not exact. `None` when the type has no source or its file shows no
+/// such member: the answer then names the built-in method.
+fn builtin_locations(
+    unit: &HierarchyUnit<'_>,
+    found: &BuiltinMatch,
+    texts: &mut HashMap<PathBuf, Arc<str>>,
+) -> Option<(Vec<Target>, Vec<String>)> {
+    let catalog = Catalog::shipped();
+    let member = catalog.member(found.member);
+    let owner = catalog.ty(member.owner());
+    let source = builtin_source(unit, owner.name())?;
+    let targets = source.member_targets(member.name(), member.kind());
+    if targets.is_empty() {
+        return None;
+    }
+    let mut notes = Vec::new();
+    if targets.len() > 1 {
+        notes.push(format!(
+            "the source of `{}` declares {} members named `{}`, and oxabl does not tell which \
+             one the built-in method is: each is shown",
+            owner.name(),
+            targets.len(),
+            member.name()
+        ));
+    }
+    if !found.certain {
+        notes.push(format!(
+            "oxabl cannot compare every parameter of the built-in method `{}` of `{}`: the \
+             method of the source may be an overload",
+            member.name(),
+            owner.name()
+        ));
+    }
+    texts
+        .entry(source.path().to_path_buf())
+        .or_insert_with(|| Arc::clone(source.text()));
+    Some((targets, notes))
 }
 
 fn supertypes(
@@ -468,15 +543,21 @@ fn supertype_item(
             let path = unit.path_of(*file)?;
             class_item(unit, &from.root, &path, detail, texts)
         }
-        Supertype::Builtin { name, kind } => Some(placed(
-            name,
-            Form::Builtin,
-            item_kind(*kind),
-            Some(format!(
-                "{} (built-in type, no source file)",
-                supertype.relation.keyword()
-            )),
-        )),
+        Supertype::Builtin { name, kind } => {
+            let mut item = placed(
+                name,
+                Form::Builtin,
+                item_kind(*kind),
+                Some(format!(
+                    "{} (built-in type, no source file)",
+                    supertype.relation.keyword()
+                )),
+            );
+            if place_in_source(unit, &mut item, texts) {
+                item.detail = Some(format!("{} (built-in type)", supertype.relation.keyword()));
+            }
+            Some(item)
+        }
         Supertype::DotNet => {
             let reason = "a .NET type: oxabl does not read assemblies".to_string();
             Some(placed(
@@ -1003,7 +1084,15 @@ fn super_method_at(
         answer
             .gaps
             .extend(found.gaps.into_iter().map(Gap::of_referent));
-        answer.builtins = found.builtins.into_iter().map(BuiltinMethod::of).collect();
+        for matched in found.builtins {
+            match builtin_locations(unit, &matched, &mut answer.texts) {
+                Some((targets, notes)) => {
+                    answer.locations.extend(targets);
+                    answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
+                }
+                None => answer.builtins.push(BuiltinMethod::of(matched)),
+            }
+        }
         for matched in &found.found {
             let Some(path) = unit.path_of(matched.file) else {
                 answer.gaps.push(Gap::of_referent(format!(
