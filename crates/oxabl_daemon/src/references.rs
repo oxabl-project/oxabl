@@ -23,8 +23,8 @@ use std::time::Duration;
 use oxabl_index::calls::MAX_SITES;
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
-    RenameSubject, ReverseGraph, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
-    includers_of,
+    RenameSubject, ReverseGraph, Search, Target, UnitIncoming, UnitReferences, dedupe_spans,
+    fold_gaps, includers_of,
 };
 
 use crate::SessionHost;
@@ -333,12 +333,22 @@ pub fn answer_batch(
                     search
                         .gaps
                         .extend(graph.gaps.iter().cloned().map(Gap::of_referent));
-                    let found = search.referent.search_in(
-                        &graph.graph,
-                        root,
-                        Some(session_root),
-                        MAX_UNITS,
-                    );
+                    let found = if search.referent.is_builtin() {
+                        match builtin_search(host, session_root, root, graph, &search.referent) {
+                            Ok(found) => found,
+                            Err(reason) => {
+                                search.volatile = true;
+                                search.gaps.push(Gap::of_referent(format!(
+                                    "other files are not searched: {reason}"
+                                )));
+                                continue;
+                            }
+                        }
+                    } else {
+                        search
+                            .referent
+                            .search_in(&graph.graph, root, Some(session_root), MAX_UNITS)
+                    };
                     search.gaps.extend(found.gaps);
                     search.count_reasons = found.counts;
                     search.hidden = found.hidden;
@@ -491,6 +501,56 @@ pub fn answer_batch(
             .collect(),
         analysed,
     }
+}
+
+/// The other files that use the built-in type or member `referent`, from the built-in uses that
+/// the workspace pass kept for each file. The files under the sources of the OpenEdge
+/// installation are left out: they are not read. `Err` says why no search is possible.
+fn builtin_search(
+    host: &SessionHost,
+    session_root: &Path,
+    root: &Path,
+    graph: &ReferenceGraph,
+    referent: &Referent,
+) -> Result<Search, String> {
+    let held = host.with(|sessions| sessions.get(session_root)?.workspace());
+    // The pass that the graph came from keeps the uses: a later pass is another search.
+    let workspace = held
+        .filter(|workspace| Arc::ptr_eq(&workspace.graph, &graph.graph))
+        .ok_or_else(|| "the workspace pass changed while the search started".to_string())?;
+    let mut holders = workspace
+        .kept
+        .builtin_holders(referent.builtin_type(), referent.builtin_members());
+    let sources = installation_sources(&workspace, session_root);
+    holders.retain(|file| !sources.iter().any(|folder| file.starts_with(folder)));
+    Ok(referent.search_builtin(
+        &graph.graph,
+        (root, Some(session_root)),
+        &holders,
+        MAX_UNITS,
+    ))
+}
+
+/// The folders that hold the sources of the OpenEdge installation: `[workspace.sources].dlc`
+/// (or `OXABL_DLC_SOURCES`), and the include paths that came from a `$DLC` entry. No search
+/// of a built-in name reads a file in them.
+fn installation_sources(
+    workspace: &crate::session::WorkspaceSnapshot,
+    session_root: &Path,
+) -> Vec<PathBuf> {
+    let config_root = workspace
+        .config_stamps
+        .config_root
+        .clone()
+        .unwrap_or_else(|| session_root.to_path_buf());
+    let configured = oxabl_workspace::WorkspaceConfig::from_path(&config_root)
+        .ok()
+        .and_then(|config| config.workspace.sources.dlc);
+    let dlc = oxabl_workspace::dlc_sources(configured.as_deref(), &config_root);
+    dlc.into_iter()
+        .chain(workspace.config.dlc_include_paths.iter().cloned())
+        .map(|folder| oxabl_index::search::normalize_lexically(&folder))
+        .collect()
 }
 
 /// A rename edits a place in an include for each unit that expands it, so
@@ -786,7 +846,11 @@ fn local_answer(
             Local::Done(answer)
         }
         ReferenceQuery::References { file, offset, .. } => {
-            match navigation.referent_at(&unit.spelled(file), *offset) {
+            let file = unit.spelled(file);
+            let referent = navigation
+                .builtin_referent_at(&file, *offset)
+                .or_else(|| navigation.referent_at(&file, *offset));
+            match referent {
                 Some(referent) => {
                     let (part, texts) = unit_part(unit, (&referent, None), false, read, memo);
                     Local::Search(referent, part, texts, None)
@@ -824,6 +888,18 @@ fn rename_answer(
     read: &mut HashMap<PathBuf, Option<Arc<str>>>,
     memo: &mut ReferenceMemo,
 ) -> Local {
+    if let Some(builtin) = unit
+        .navigation
+        .builtin_referent_at(&unit.spelled(file), offset)
+    {
+        return Local::Done(ReferenceAnswer {
+            refusal: Some(format!(
+                "`{}` is built in: Progress declares it, so no file of the workspace can rename it",
+                builtin.name
+            )),
+            ..ReferenceAnswer::default()
+        });
+    }
     match unit.navigation.rename_subject(&unit.spelled(file), offset) {
         Ok(subject) => {
             let rename = Rename {
@@ -1193,20 +1269,27 @@ fn analyse_unit<T>(
     at: usize,
     answer: &dyn Fn(&NavigationUnit<'_, '_, '_>, usize) -> T,
 ) -> Result<T, String> {
-    oxabl_common::catch_panic(|| {
-        (0..ATTEMPTS)
-            .find_map(|_| {
-                analyse(host, session_root, unit, |unit| {
-                    oxabl_common::hold_if_injected(
-                        oxabl_common::panic_sites::REFERENCE_UNIT,
-                        &unit.source,
-                    );
-                    answer(unit, at)
+    let label = || format!("references {}", unit.display());
+    let outcome = oxabl_common::catch_panic(|| {
+        oxabl_common::test_tally::within(label, || {
+            (0..ATTEMPTS)
+                .find_map(|_| {
+                    analyse(host, session_root, unit, |unit| {
+                        oxabl_common::hold_if_injected(
+                            oxabl_common::panic_sites::REFERENCE_UNIT,
+                            &unit.source,
+                        );
+                        answer(unit, at)
+                    })
                 })
-            })
-            .unwrap_or_else(|| Err("edits kept cancelling its analysis".to_string()))
+                .unwrap_or_else(|| Err("edits kept cancelling its analysis".to_string()))
+        })
     })
-    .unwrap_or_else(|panic| Err(format!("its analysis failed: {panic}")))
+    .unwrap_or_else(|panic| Err(format!("its analysis failed: {panic}")));
+    if oxabl_common::INJECTION_ENABLED {
+        report_tally(&label());
+    }
+    outcome
 }
 
 /// Analyse `root` on a fresh snapshot of the session at `session_root`.

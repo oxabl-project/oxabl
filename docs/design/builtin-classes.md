@@ -263,7 +263,7 @@ Built in step 6. A built-in type and its members have no source file (with a sou
 | Go to definition | No location | No location |
 | Document link | None | None |
 | Document highlight | Each use of the type in the document | Each use of the member in the document, `Read` (a property that is assigned: `Write`) |
-| Find references | No location (a name with no definition has no references, `references.md`) | No location |
+| Find references | The uses in the workspace, from the id of the type (`references.md`, "Built-in names"); no declaration | The uses in the workspace, from the family of the row; no declaration |
 | Semantic tokens | `class`, or `interface` | `method`, `property` or `event`; an enum member is `property` |
 
 Hover of a type:
@@ -322,7 +322,7 @@ Planned in step 11 (#854). The `OpenEdge.*` and `Ccs.*` classes are ABL classes.
 
 The member names of `OpenEdge.BusinessLogic.pl` use `\` as the separator. After the extract, a file name that holds `\` is read as a path. The step adds the extract commands here when it is built.
 
-There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". The source gives locations only: go to definition and peek of the type and its members, the locations of the type hierarchy and of go to super method, and the doc comment in the hover. The members still come from the table. A workspace class of the same name wins, as today. The source is read-only. Find references and the reference lenses of a built-in member stay as they are.
+There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". The source gives locations only: go to definition and peek of the type and its members, the locations of the type hierarchy and of go to super method, and the doc comment in the hover. The members still come from the table. A workspace class of the same name wins, as today. The source is read-only. Find references of a built-in name never reads these files, and a built-in member has no reference lens.
 
 ## One surface for every origin
 
