@@ -720,8 +720,7 @@ impl KeptPass {
     /// The pairs (id, file) of every kept file, sorted.
     fn make_builtin_index(&self) -> BuiltinIndex {
         let mut index = BuiltinIndex::default();
-        for (at, path) in self.files.iter().enumerate() {
-            let at = u32::try_from(at).expect("a pass has fewer than u32::MAX files");
+        for (at, path) in (0u32..).zip(self.files.iter()) {
             let kept = self
                 .entries
                 .get(path)

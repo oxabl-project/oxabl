@@ -117,8 +117,7 @@ impl Referent {
     pub fn search_builtin(
         &self,
         graph: &ReverseGraph,
-        origin: &Path,
-        workspace_root: Option<&Path>,
+        (origin, workspace_root): (&Path, Option<&Path>),
         holders: &[PathBuf],
         limit: usize,
     ) -> Search {

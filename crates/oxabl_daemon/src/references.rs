@@ -523,7 +523,12 @@ fn builtin_search(
         .builtin_holders(referent.builtin_type(), referent.builtin_members());
     let sources = installation_sources(&workspace, session_root);
     holders.retain(|file| !sources.iter().any(|folder| file.starts_with(folder)));
-    Ok(referent.search_builtin(&graph.graph, root, Some(session_root), &holders, MAX_UNITS))
+    Ok(referent.search_builtin(
+        &graph.graph,
+        (root, Some(session_root)),
+        &holders,
+        MAX_UNITS,
+    ))
 }
 
 /// The folders that hold the sources of the OpenEdge installation: `[workspace.sources].dlc`
