@@ -70,7 +70,7 @@ struct Budget {
     bytes: u64,
 }
 
-/// The sources are those of `crates/oxabl_semantic/benches/semantic_bench.rs`; the test
+/// The sources are those of `crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`; the test
 /// `the_fixtures_are_those_of_the_bench` fails when they differ.
 const TINY: &str = r#"
 DEFINE VARIABLE x AS INTEGER NO-UNDO.
@@ -222,11 +222,11 @@ fn resolve_of_files_with_no_built_in_stays_in_budget() {
 /// The fixtures that the budgets count are the fixtures that `semantic_bench` measures.
 #[test]
 fn the_fixtures_are_those_of_the_bench() {
-    let bench = include_str!("../../oxabl_semantic/benches/semantic_bench.rs");
+    let bench = include_str!("../../oxabl_semantic/benches/semantic_fixtures/mod.rs");
     for budget in &BUDGETS {
         assert!(
             bench.contains(budget.source),
-            "the fixture {} differs from the one in semantic_bench.rs",
+            "the fixture {} differs from the one in semantic_fixtures/mod.rs",
             budget.fixture
         );
     }

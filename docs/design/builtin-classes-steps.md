@@ -234,3 +234,19 @@ The method: build the bench binary with `cargo bench -p oxabl_semantic --bench s
 The setup of the benches that have an index (`class_members_indexed` and the twins) calls `analyze_file` once for each of them, whatever the filter says, so every run holds those calls. Run the same command with a filter that matches no bench (`semantic/none/x`) and subtract its count: it is 1,750,367 for `resolve_pass` and 1,901,292 for `analyze_file`. The twin index keeps its types in a `BTreeMap`, so that the count does not move between runs (a `HashMap` with a random seed moved it by about 1,000). A later step uses the same commands on its branch, and compares.
 
 The pull request compares the CodSpeed runs of the base and of the branch, as `AGENTS.md`, "Benchmarks", says.
+
+### The gate: the warm probe
+
+The cold method above includes the setup of the bench and the first read of the catalog, so a small change in the atom table moves a no-built-in fixture by about 100 instructions. The gate of a step is the warm, isolated measure of the binary `semantic-probe` (`crates/oxabl_bench/src/bin/semantic_probe.rs`). It reads the fixtures and the indexes of `semantic_bench` from one shared file (`crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`), so the two cannot drift. A test (`crates/oxabl_bench/tests/semantic_probe.rs`) fails when a fixture is dropped or renamed, when the bench and the probe stop sharing the file, and when the measure takes in more than the pass.
+
+The probe runs one warm-up pass, and then one pass that it measures. It prints the allocations and the bytes of that pass. The pass runs inside `probe_resolve` or `probe_analyze_file`, so callgrind collects it alone:
+
+```sh
+cargo build --release -p oxabl_bench --bin semantic-probe
+target/release/semantic-probe --list
+target/release/semantic-probe class_members resolve
+valgrind --tool=callgrind --toggle-collect='*probe_resolve*' \
+  target/release/semantic-probe class_members resolve
+```
+
+The count of `Collected` in the output of callgrind is the number of instructions. Use `*probe_analyze_file*` and the argument `analyze_file` for `/analyze_file`. Build the probe on the base and on the branch, and compare the two counts and the two allocation counts. Every later step uses this method for its gate and states the cold method beside it. The count is the same on two runs.
