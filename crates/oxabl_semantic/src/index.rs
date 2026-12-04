@@ -529,6 +529,17 @@ impl ImportContext {
             .map(|(_, qualified, _)| IndexName::new(qualified))
     }
 
+    /// The qualified name an explicit import maps the bare name `raw` to, first import first,
+    /// as [`Self::explicit`] with no atom made.
+    pub(crate) fn explicit_qualified<'a>(&'a self, raw: &'a str) -> Option<&'a str> {
+        if raw.contains('.') {
+            return None;
+        }
+        self.explicit_imports(raw)
+            .next()
+            .map(|(_, qualified, _)| qualified.as_str())
+    }
+
     /// Every explicit import that maps the bare name `raw`, as qualified names.
     pub(crate) fn explicit_all(&self, raw: &str) -> impl Iterator<Item = &str> {
         let simple = fold_atom(raw);

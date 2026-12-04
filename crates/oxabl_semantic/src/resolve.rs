@@ -40,9 +40,10 @@ use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::builtin::format::member_flags;
 use crate::builtin::{
     BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinParam, BuiltinRun, BuiltinShape,
-    BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
+    BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, RowFacts, Tail, hash_member_name,
     may_be_object_member,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
@@ -401,7 +402,9 @@ impl ResolveNameCache {
         let cell = self.0.get_or_init(Box::default);
         let mut inner = cell.borrow_mut();
         if idx >= inner.atoms.len() {
-            inner.atoms.resize(idx + 1, None);
+            // Sized once for the whole pool: the names of a file are asked in no order, and a
+            // table grown to each higher id reallocates on the way.
+            inner.atoms.resize(pool.len().max(idx + 1), None);
         }
         inner.atoms[idx]
             .get_or_insert_with(|| match folded {
@@ -2315,8 +2318,41 @@ enum LookupStep {
     ProbeIf(bool),
 }
 
-/// The built-in rows of a name that a lookup reaches, with the flags of their symbols.
-type ReachableRows = SmallVec<[(BuiltinMemberId, SymbolFlags); 8]>;
+/// The rows of a name that a role reaches, with their facts: held on the stack for the
+/// overloads of a method of the shipped catalog (up to 17, `JsonObject:Add`).
+type ReachableRows = SmallVec<[(BuiltinMemberId, RowFacts, SymbolFlags); 24]>;
+
+/// The kind and the namespace of the member that a row of the catalog with the flags `flags`
+/// is, or `None` for a constructor, which is a candidate of `NEW` only.
+#[inline]
+fn row_shape(flags: u32) -> Option<(SymbolKind, NamespaceId)> {
+    match BuiltinMemberKind::from_bits(flags & member_flags::KIND_MASK)? {
+        BuiltinMemberKind::Method => Some((SymbolKind::Function, NamespaceId::Functions)),
+        BuiltinMemberKind::Property
+        | BuiltinMemberKind::Variable
+        | BuiltinMemberKind::EnumValue => Some((SymbolKind::Property, NamespaceId::Values)),
+        BuiltinMemberKind::Event => Some((SymbolKind::Event, NamespaceId::Events)),
+        BuiltinMemberKind::Constructor => None,
+    }
+}
+
+/// The access and the static flag that a symbol of a row with the flags `flags` has: an enum
+/// value is static.
+#[inline]
+fn row_symbol_flags(flags: u32) -> SymbolFlags {
+    let access = if flags & member_flags::PROTECTED != 0 {
+        SymbolFlags::PROTECTED
+    } else {
+        SymbolFlags::PUBLIC
+    };
+    let enum_value = BuiltinMemberKind::from_bits(flags & member_flags::KIND_MASK)
+        == Some(BuiltinMemberKind::EnumValue);
+    access
+        | flag_if(
+            flags & member_flags::STATIC != 0 || enum_value,
+            SymbolFlags::STATIC,
+        )
+}
 
 /// What the enclosing class's inherited surface says about a name.
 enum InheritedLookup {
@@ -8360,10 +8396,15 @@ impl<'a> ResolveWalker<'a> {
     /// make ([`SymbolTable::row_type`]).
     fn prepare_row(&mut self, row: BuiltinMemberId) -> RowRef {
         let facts = Catalog::shipped().row_facts(row);
-        crate::row_types::row_class_types(row, &facts, |ty| {
+        self.prepare_row_with(row, &facts)
+    }
+
+    /// [`Self::prepare_row`] of a row whose facts were read.
+    fn prepare_row_with(&mut self, row: BuiltinMemberId, facts: &RowFacts) -> RowRef {
+        crate::row_types::row_class_types(row, facts, |ty| {
             self.builtin_type_sym(ty);
         });
-        RowRef::of(row, &facts)
+        RowRef::of(row, facts)
     }
 
     /// Whether the members of the built-in type `ty` are read by name alone: a class or an
@@ -8399,7 +8440,8 @@ impl<'a> ResolveWalker<'a> {
                 InheritedLookup::Absent
             };
         }
-        let (shape, rows) = self.builtin_rows((class, ty), name, use_site);
+        let mut rows = ReachableRows::new();
+        let shape = self.builtin_rows((class, ty), name, use_site, &mut rows);
         let Some((kind, namespace)) = shape else {
             return self.builtin_absent(class, namespaces, use_site);
         };
@@ -8408,11 +8450,12 @@ impl<'a> ResolveWalker<'a> {
         }
         let atom = self.atom_of(use_site);
         let mut members: SmallVec<[Overload; 8]> = SmallVec::with_capacity(rows.len());
-        members.push(Overload::Row(self.prepare_row(rows[0].0)));
-        let anchor = self.mint_builtin_anchor(class, (&atom, namespace, kind), use_site, rows[0]);
-        for &(row, _) in &rows[1..] {
-            members.push(Overload::Row(self.prepare_row(row)));
+        for (row, facts, _) in &rows {
+            members.push(Overload::Row(self.prepare_row_with(*row, facts)));
         }
+        let (first, _, flags) = &rows[0];
+        let anchor =
+            self.mint_builtin_anchor(class, (&atom, namespace, kind), use_site, (*first, *flags));
         self.symbols.record_inherited_set(anchor, &members, class);
         if let Some(run) = self.builtin_run_mut() {
             run.keep_member(class, name, (anchor, namespace));
@@ -8438,17 +8481,17 @@ impl<'a> ResolveWalker<'a> {
         (class, ty): (SymbolId, BuiltinTypeId),
         name: BuiltinNameId,
         use_site: &Identifier,
-    ) -> (Option<(SymbolKind, NamespaceId)>, ReachableRows) {
+        rows: &mut ReachableRows,
+    ) -> Option<(SymbolKind, NamespaceId)> {
         let catalog = Catalog::shipped();
-        let mut rows = ReachableRows::new();
         let mut shape = None;
         let at = (class, use_site);
-        let found = self.reachable_rows(at, catalog.members_named(ty, name), &mut shape, &mut rows);
+        let found = self.reachable_rows(at, catalog.members_named(ty, name), &mut shape, rows);
         if !found {
             let object = catalog.tail_named(Tail::Object, name);
-            self.reachable_rows(at, object, &mut shape, &mut rows);
+            self.reachable_rows(at, object, &mut shape, rows);
         }
-        (shape, rows)
+        shape
     }
 
     /// The answer for a name that no row of a built-in type reaches: `Inaccessible` when a row
@@ -8489,17 +8532,11 @@ impl<'a> ResolveWalker<'a> {
         let catalog = Catalog::shipped();
         let any = !rows.is_empty();
         for id in rows {
-            let view = catalog.member(id);
-            let (kind, namespace) = match view.kind() {
-                BuiltinMemberKind::Method => (SymbolKind::Function, NamespaceId::Functions),
-                BuiltinMemberKind::Property
-                | BuiltinMemberKind::Variable
-                | BuiltinMemberKind::EnumValue => (SymbolKind::Property, NamespaceId::Values),
-                BuiltinMemberKind::Event => (SymbolKind::Event, NamespaceId::Events),
-                // A constructor is a candidate of `NEW` only.
-                BuiltinMemberKind::Constructor => continue,
+            let facts = catalog.row_facts(id);
+            let Some((kind, namespace)) = row_shape(facts.flags) else {
+                continue;
             };
-            if view.access() != AccessModifier::Public {
+            if facts.flags & member_flags::PROTECTED != 0 {
                 let atom = self.atom_of(use_site);
                 self.cross_file_mut()
                     .inherited_inaccessible
@@ -8510,14 +8547,8 @@ impl<'a> ResolveWalker<'a> {
                 continue;
             }
             *shape = Some((kind, namespace));
-            out.push((
-                id,
-                access_flag(view.access())
-                    | flag_if(
-                        view.is_static() || view.kind() == BuiltinMemberKind::EnumValue,
-                        SymbolFlags::STATIC,
-                    ),
-            ));
+            let flags = row_symbol_flags(facts.flags);
+            out.push((id, facts, flags));
         }
         any
     }
@@ -8716,17 +8747,11 @@ impl<'a> ResolveWalker<'a> {
         let mut batch: Vec<InheritedCandidate> = Vec::with_capacity(rows.len() as usize);
         let mut shape: Option<(SymbolKind, NamespaceId)> = None;
         for id in rows {
-            let view = catalog.member(id);
-            let (kind, namespace) = match view.kind() {
-                BuiltinMemberKind::Method => (SymbolKind::Function, NamespaceId::Functions),
-                BuiltinMemberKind::Property
-                | BuiltinMemberKind::Variable
-                | BuiltinMemberKind::EnumValue => (SymbolKind::Property, NamespaceId::Values),
-                BuiltinMemberKind::Event => (SymbolKind::Event, NamespaceId::Events),
-                // A constructor is a candidate of `NEW` only.
-                BuiltinMemberKind::Constructor => continue,
+            let flags = catalog.row_facts(id).flags;
+            let Some((kind, namespace)) = row_shape(flags) else {
+                continue;
             };
-            if outside && view.access() != AccessModifier::Public {
+            if outside && flags & member_flags::PROTECTED != 0 {
                 self.cross_file_mut().inherited_inaccessible.insert((
                     key.0,
                     namespace,
@@ -8740,11 +8765,7 @@ impl<'a> ResolveWalker<'a> {
             shape = Some((kind, namespace));
             batch.push(InheritedCandidate::Builtin {
                 row: id,
-                flags: access_flag(view.access())
-                    | flag_if(
-                        view.is_static() || view.kind() == BuiltinMemberKind::EnumValue,
-                        SymbolFlags::STATIC,
-                    ),
+                flags: row_symbol_flags(flags),
             });
         }
         shape.map(|shape| (shape, batch))
@@ -10164,12 +10185,10 @@ pub(crate) fn lookup_supertype_with(
 /// Whether the supertype name `raw`, written in a file with `imports`, is
 /// `Progress.Lang.Object`.
 fn names_root_object(imports: &ImportContext, raw: &str) -> bool {
-    match imports.explicit(raw) {
-        Some(qualified) => qualified.as_atom().as_ref() == "progress.lang.object",
-        None => {
-            let folded = fold_atom(raw);
-            folded.as_ref() == "progress.lang.object" || folded.as_ref() == "object"
-        }
+    const OBJECT: &str = "progress.lang.object";
+    match imports.explicit_qualified(raw) {
+        Some(qualified) => qualified.eq_ignore_ascii_case(OBJECT),
+        None => raw.eq_ignore_ascii_case(OBJECT) || raw.eq_ignore_ascii_case("object"),
     }
 }
 
