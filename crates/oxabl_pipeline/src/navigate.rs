@@ -46,7 +46,9 @@ pub(crate) mod hover;
 mod semantic;
 mod signature;
 
-pub use doc_entry::{DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind};
+pub use doc_entry::{
+    DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind, member_doc_entry,
+};
 pub use hover::Hover;
 pub use semantic::{SemanticKind, SemanticModifiers, SemanticToken};
 pub use signature::{

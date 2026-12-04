@@ -16,12 +16,12 @@
 //!
 //! Built-in Progress types have no source file. [`builtin_type`] says what
 //! oxabl knows about their names, kinds and supertypes, and
-//! [`builtin_may_declare`] says whether it knows their methods. Other code
-//! reads built-in types too: `ImportContext::resolve_class`, the built-in
-//! type at the cursor (`Navigation::builtin_type_at`), the implicit parent
-//! `Progress.Lang.Object` of the daemon, and `OBJECT_METHODS` here. A catalog
-//! of built-in classes with members changes all of them; see
-//! `docs/design/type-hierarchy.md`.
+//! [`builtin_declares`] finds the methods they declare for the walks about one
+//! signature (super method, implementation). [`builtin_may_declare`] is the
+//! older answer by name only, for the rename of a member family. Other code
+//! reads built-in types too: `ImportContext::resolve_class`, the built-in type at
+//! the cursor (`Navigation::builtin_type_at`) and the implicit parent
+//! `Progress.Lang.Object` of the daemon. See `docs/design/type-hierarchy.md`.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -30,11 +30,14 @@ use std::sync::Arc;
 
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
-use oxabl_semantic::builtin::Catalog;
+use oxabl_semantic::builtin::{
+    BuiltinMemberId, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType as CatalogType,
+    BuiltinTypeId, Catalog, Extent, MemberView, Tail,
+};
 use oxabl_semantic::{
     ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
     IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam,
-    MemberParamShape, MemberType, Signature, SymbolKind, WorkspaceIndex,
+    MemberParamShape, MemberType, ResolvedType, Signature, SymbolKind, WorkspaceIndex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -135,9 +138,10 @@ pub fn builtin_type(name: &str) -> Option<BuiltinType> {
 /// declare a method named `method`. `false` only when oxabl knows the methods
 /// and the name is not among them.
 ///
-/// This is the seam for the members of built-in classes: today oxabl knows
-/// only the methods of `Progress.Lang.Object`, and every other built-in type
-/// may declare any method.
+/// This answers by name only: oxabl knows only the methods of
+/// `Progress.Lang.Object`, and every other built-in type may declare any
+/// method. The member family of a rename reads it; [`builtin_declares`] reads
+/// the catalog.
 pub fn builtin_may_declare(type_name: &str, method: &IndexName) -> bool {
     if type_name.eq_ignore_ascii_case("Progress.Lang.Object") {
         return OBJECT_METHODS
@@ -147,8 +151,248 @@ pub fn builtin_may_declare(type_name: &str, method: &IndexName) -> bool {
     true
 }
 
+/// The root of every class chain.
+const OBJECT_TYPE: &str = "Progress.Lang.Object";
+
 /// The methods every class inherits from `Progress.Lang.Object`.
 const OBJECT_METHODS: &[&str] = &["clone", "equals", "getclass", "tostring"];
+
+/// A method of a built-in class that a workspace method overrides or
+/// implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinMatch {
+    /// The declaring row: its owner is the declaring type, which can be a
+    /// supertype of the type that was asked.
+    pub member: BuiltinMemberId,
+    /// False when the match rests on a parameter that oxabl cannot compare.
+    pub certain: bool,
+}
+
+/// What a built-in type declares that `wanted` can mean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinDeclared {
+    pub found: Vec<BuiltinMatch>,
+    /// False when the table may lack a method of the type: it is not
+    /// `complete`.
+    pub complete: bool,
+}
+
+/// The methods of the built-in type `type_name`, and of the types above it,
+/// that a method like one of `wanted` (the overloads the cursor can mean)
+/// overrides or implements. `None` when the table does not know the type.
+///
+/// A row matches by the member name and by its parameter list: the number of
+/// parameters, and for each its mode, its type and its extent. Parameter
+/// names do not count. A parameter that oxabl cannot compare (`LIKE`, a
+/// `TABLE`, a `BUFFER`, a class that does not resolve, a type of the table
+/// that is a type parameter or a .NET type) makes the match not certain. A
+/// static or private method never matches. The members of `Progress.Lang.Object` count
+/// for a class, and not for an interface.
+pub fn builtin_declares(
+    type_name: &str,
+    wanted: &[&MemberDescriptor],
+    wanted_in: &Declaring<'_>,
+) -> Option<BuiltinDeclared> {
+    let catalog = Catalog::shipped();
+    let id = catalog.type_named("", type_name)?;
+    let class = catalog.ty(id);
+    let mut declared = BuiltinDeclared {
+        found: Vec::new(),
+        complete: class.is_complete(),
+    };
+    let wanted: Vec<&MemberDescriptor> = wanted
+        .iter()
+        .copied()
+        .filter(|method| overridable(method))
+        .collect();
+    let Some(first) = wanted.first() else {
+        return Some(declared);
+    };
+    let Some(name) = catalog.member_name(first.name.as_str()) else {
+        return Some(declared);
+    };
+    let tail = (class.kind() == ClassKind::Class).then(|| catalog.tail_named(Tail::Object, name));
+    // The rows come nearest first. Like the walk of workspace classes, the
+    // search stops at the nearest class that has a match; an interface
+    // always gives its own match.
+    let mut class_owner: Option<BuiltinTypeId> = None;
+    for row in catalog
+        .members_named(id, name)
+        .into_iter()
+        .chain(tail.into_iter().flatten())
+    {
+        let member = catalog.member(row);
+        if member.kind() != BuiltinMemberKind::Method || member.is_static() {
+            continue;
+        }
+        let same = wanted
+            .iter()
+            .map(|method| same_builtin_signature(method, wanted_in, &member, catalog))
+            .fold(SameSignature::No, strongest);
+        if same == SameSignature::No {
+            continue;
+        }
+        let owner = member.owner();
+        if catalog.ty(owner).kind() != ClassKind::Interface {
+            if class_owner.is_some_and(|nearest| nearest != owner) {
+                continue;
+            }
+            class_owner = Some(owner);
+        }
+        declared.found.push(BuiltinMatch {
+            member: row,
+            certain: same == SameSignature::Yes,
+        });
+    }
+    Some(declared)
+}
+
+/// The better answer of two: `Yes`, then `Unknown`, then `No`.
+fn strongest(a: SameSignature, b: SameSignature) -> SameSignature {
+    match (a, b) {
+        (SameSignature::Yes, _) | (_, SameSignature::Yes) => SameSignature::Yes,
+        (SameSignature::Unknown, _) | (_, SameSignature::Unknown) => SameSignature::Unknown,
+        _ => SameSignature::No,
+    }
+}
+
+fn same_builtin_signature(
+    method: &MemberDescriptor,
+    method_in: &Declaring<'_>,
+    row: &MemberView<'_>,
+    catalog: &Catalog<'_>,
+) -> SameSignature {
+    let Some(user) = &method.params else {
+        return SameSignature::Unknown;
+    };
+    if user.len() != row.params().len() {
+        return SameSignature::No;
+    }
+    let mut unknown = false;
+    for (user, builtin) in user.iter().zip(row.params()) {
+        match same_builtin_param(user, method_in, &builtin, catalog) {
+            SameSignature::No => return SameSignature::No,
+            SameSignature::Unknown => unknown = true,
+            SameSignature::Yes => {}
+        }
+    }
+    if unknown {
+        SameSignature::Unknown
+    } else {
+        SameSignature::Yes
+    }
+}
+
+fn same_builtin_param(
+    user: &MemberParam,
+    within: &Declaring<'_>,
+    builtin: &BuiltinParam,
+    catalog: &Catalog<'_>,
+) -> SameSignature {
+    if user.mode != builtin.mode {
+        return SameSignature::No;
+    }
+    match (&user.shape, builtin.ty) {
+        (MemberParamShape::Like { .. }, CatalogType::Shape(_)) => SameSignature::No,
+        (MemberParamShape::Like { .. }, _) => SameSignature::Unknown,
+        (MemberParamShape::Value(ty), builtin) => same_builtin_type(ty, within, builtin, catalog),
+        (shape, CatalogType::Shape(kind)) => same_builtin_shape(shape, kind),
+        (_, CatalogType::Unknown | CatalogType::Any | CatalogType::External(..)) => {
+            SameSignature::Unknown
+        }
+        _ => SameSignature::No,
+    }
+}
+
+fn same_builtin_shape(shape: &MemberParamShape, kind: BuiltinShape) -> SameSignature {
+    match (shape, kind) {
+        (MemberParamShape::TableHandle, BuiltinShape::TableHandle)
+        | (MemberParamShape::DatasetHandle, BuiltinShape::DatasetHandle) => SameSignature::Yes,
+        // The table of the list is not in the table of built-in types.
+        (MemberParamShape::Buffer, BuiltinShape::Buffer)
+        | (MemberParamShape::Table, BuiltinShape::Table)
+        | (MemberParamShape::Dataset, BuiltinShape::Dataset) => SameSignature::Unknown,
+        _ => SameSignature::No,
+    }
+}
+
+/// An extent of the workspace (`None`: indeterminate) against one of the table.
+fn same_extent(user: Option<u32>, builtin: Extent) -> bool {
+    match (user, builtin) {
+        (None, Extent::Indeterminate) => true,
+        (Some(n), Extent::Fixed(m)) => n == u32::from(m),
+        _ => false,
+    }
+}
+
+fn same_builtin_type(
+    user: &MemberType,
+    within: &Declaring<'_>,
+    builtin: CatalogType,
+    catalog: &Catalog<'_>,
+) -> SameSignature {
+    // A type that the table cannot state, or states as a parameter or an
+    // instance of a generic type, is not comparable.
+    if matches!(
+        builtin,
+        CatalogType::Unknown
+            | CatalogType::Any
+            | CatalogType::External(..)
+            | CatalogType::TypeParam(..)
+            | CatalogType::GenericInstance(..)
+            | CatalogType::SelfType
+    ) {
+        return SameSignature::Unknown;
+    }
+    match user {
+        MemberType::Portable(ty) => match (ty.as_resolved(), builtin) {
+            (ResolvedType::Unknown | ResolvedType::Error, _) => SameSignature::Unknown,
+            (ResolvedType::Primitive(a), CatalogType::Primitive(b, Extent::Scalar)) => {
+                yes_when(*a == b)
+            }
+            (ResolvedType::Array { element, extent }, CatalogType::Primitive(b, scale)) => {
+                match element.as_ref() {
+                    ResolvedType::Primitive(a) => yes_when(*a == b && same_extent(*extent, scale)),
+                    _ => SameSignature::Unknown,
+                }
+            }
+            (ResolvedType::Primitive(_) | ResolvedType::Array { .. }, _) => SameSignature::No,
+            _ => SameSignature::Unknown,
+        },
+        MemberType::Named(name) => match builtin {
+            CatalogType::Class(id, Extent::Scalar) => same_builtin_class(name, within, id, catalog),
+            CatalogType::Class(..) | CatalogType::Primitive(..) | CatalogType::Shape(_) => {
+                SameSignature::No
+            }
+            _ => SameSignature::Unknown,
+        },
+        MemberType::Untyped => SameSignature::Unknown,
+    }
+}
+
+fn yes_when(same: bool) -> SameSignature {
+    if same {
+        SameSignature::Yes
+    } else {
+        SameSignature::No
+    }
+}
+
+fn same_builtin_class(
+    name: &IndexName,
+    within: &Declaring<'_>,
+    id: BuiltinTypeId,
+    catalog: &Catalog<'_>,
+) -> SameSignature {
+    match resolve_named(name, within) {
+        Named::Is(SuperKey::Builtin(known)) => {
+            yes_when(known == IndexName::new(catalog.ty(id).name()))
+        }
+        // A class of the workspace is never the type of a built-in parameter.
+        Named::Is(SuperKey::Class(..)) => SameSignature::No,
+        Named::Absent | Named::Unclear => SameSignature::Unknown,
+    }
+}
 
 /// A supertype name of a class header, resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1012,11 +1256,15 @@ pub fn overrides_below<'a>(
                     }
                 }
                 Supertype::Builtin { name: builtin, .. } => {
-                    if builtin_may_declare(builtin, &name) {
+                    // A method that the class inherits can implement the
+                    // interface method, and a built-in method has no file.
+                    let may = builtin_declares(builtin, wanted, wanted_in)
+                        .is_none_or(|known| !known.complete || !known.found.is_empty());
+                    if may {
                         gaps.push(format!(
-                            "`{}` extends the built-in type `{builtin}`: oxabl does not know \
-                             its methods",
-                            at.name.as_written()
+                            "`{}` extends the built-in type `{builtin}`, which may declare `{}`",
+                            at.name.as_written(),
+                            name.as_written()
                         ));
                     }
                     break;
@@ -1140,6 +1388,9 @@ pub struct SuperMatch {
 /// The methods a method of `start` overrides or implements.
 pub struct SuperMethods {
     pub found: Vec<SuperMatch>,
+    /// The methods of built-in classes that the method overrides or
+    /// implements, from the table of built-in types.
+    pub builtins: Vec<BuiltinMatch>,
     /// Why the answer can be short, one sentence each.
     pub gaps: Vec<String>,
 }
@@ -1166,10 +1417,48 @@ struct SuperWalk<'a> {
     records: &'a RecordNames,
     seen: FxHashSet<(IndexName, IndexedFileId)>,
     found: Vec<SuperMatch>,
+    builtins: Vec<BuiltinMatch>,
     gaps: Vec<String>,
 }
 
 impl SuperWalk<'_> {
+    /// Add what the built-in type `builtin` declares, or the gap that says
+    /// why oxabl cannot tell.
+    fn builtin(&mut self, child: &IndexName, builtin: &str) {
+        let Some(declared) = builtin_declares(builtin, self.wanted, &self.wanted_in) else {
+            self.gaps.push(format!(
+                "`{}` names the built-in type `{builtin}`, which oxabl does not know: it may \
+                 declare `{}`",
+                child.as_written(),
+                self.name.as_written()
+            ));
+            return;
+        };
+        if !declared.complete {
+            self.gaps.push(format!(
+                "oxabl does not know every member of the built-in type `{builtin}`: it may \
+                 declare `{}`",
+                self.name.as_written()
+            ));
+        }
+        for found in declared.found {
+            if !found.certain {
+                self.gaps.push(format!(
+                    "the built-in type `{builtin}` declares `{}` with parameters oxabl cannot \
+                     compare: it may be an overload",
+                    self.name.as_written()
+                ));
+            }
+            if self
+                .builtins
+                .iter()
+                .all(|known| known.member != found.member)
+            {
+                self.builtins.push(found);
+            }
+        }
+    }
+
     fn examine(&mut self, child: &IndexName, supertype: &SupertypeRef) -> Examined {
         match &supertype.resolved {
             Supertype::Class {
@@ -1227,13 +1516,7 @@ impl SuperWalk<'_> {
                 )
             }
             Supertype::Builtin { name: builtin, .. } => {
-                if builtin_may_declare(builtin, &self.name) {
-                    self.gaps.push(format!(
-                        "`{}` names the built-in type `{builtin}`: oxabl does not know its \
-                         methods",
-                        child.as_written()
-                    ));
-                }
+                self.builtin(child, builtin);
                 Examined::Stopped
             }
             Supertype::DotNet => {
@@ -1276,6 +1559,7 @@ pub fn super_methods(
     let Some(name) = wanted.first().map(|method| method.name.clone()) else {
         return SuperMethods {
             found: Vec::new(),
+            builtins: Vec::new(),
             gaps: Vec::new(),
         };
     };
@@ -1296,6 +1580,7 @@ pub fn super_methods(
         records: &records,
         seen: FxHashSet::default(),
         found: Vec::new(),
+        builtins: Vec::new(),
         gaps: Vec::new(),
     };
     walk.seen.insert((start.name.clone(), start.file));
@@ -1338,15 +1623,13 @@ pub fn super_methods(
     }
     // Only the parent chain decides: an interface match does not rule out an
     // override of an `Object` method.
-    if reaches_object && builtin_may_declare("Progress.Lang.Object", &name) {
-        walk.gaps.push(format!(
-            "`{}` can override a method of `Progress.Lang.Object`, which oxabl does not know",
-            name.as_written()
-        ));
+    if reaches_object {
+        walk.builtin(&start.name, OBJECT_TYPE);
     }
     dedupe(&mut walk.gaps);
     SuperMethods {
         found: walk.found,
+        builtins: walk.builtins,
         gaps: walk.gaps,
     }
 }

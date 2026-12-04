@@ -13,7 +13,7 @@ use std::path::Path;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::Kind;
 use oxabl_semantic::builtin::{
-    BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, Tail, TypeView,
+    BuiltinMemberId, BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, Tail, TypeView,
 };
 use oxabl_semantic::{Resolution, SiteTarget, SymbolKind};
 
@@ -317,6 +317,17 @@ fn class_member_entry(id: BuiltinTypeId, name: &str, called: bool) -> Option<Doc
         .chain(tails)
         .map(|row| catalog.member(row))
         .min_by_key(|row| !wanted(row))?;
+    Some(member_entry(&member, catalog))
+}
+
+/// The entry of one member row of the catalog: the page of its declaring type
+/// and the member in it.
+pub fn member_doc_entry(id: BuiltinMemberId) -> DocEntry {
+    let catalog = Catalog::shipped();
+    member_entry(&catalog.member(id), catalog)
+}
+
+fn member_entry(member: &MemberView<'_>, catalog: &Catalog<'_>) -> DocEntry {
     let owner = catalog.ty(member.owner());
     let mut entry = class_entry(&owner);
     entry.kind = DocEntryKind::Member;
@@ -331,7 +342,7 @@ fn class_member_entry(id: BuiltinTypeId, name: &str, called: bool) -> Option<Doc
             | BuiltinMemberKind::EnumValue => DocMemberKind::Property,
         },
     });
-    Some(entry)
+    entry
 }
 
 /// Whether `class` is, or inherits from, the type named `name`.

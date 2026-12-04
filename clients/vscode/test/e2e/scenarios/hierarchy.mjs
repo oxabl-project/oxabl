@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { bodyText, runCommand, screenshot, waitForLanguage } from "../lib/editor.mjs";
 import { stopDaemons } from "../lib/daemon.mjs";
+import { startFakeDocs } from "../lib/fake-docs.mjs";
 import { startFakeGitHub } from "../lib/fake-github.mjs";
 import { check, sleep, waitFor } from "../lib/report.mjs";
 import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 
 // A real `oxabl` (OXABL_E2E_OXABL) in a real VS Code: Go to Super Method, Go to Implementations and the
-// type hierarchy over made-up classes, in files that are not open. OXABL_E2E_RUNTIME names a short
+// type hierarchy over made-up classes, in files that are not open. A method that overrides a method of a
+// built-in class has no file to go to: Go to Super Method opens the documentation view at the member, from a
+// fake documentation API (`lib/fake-docs.mjs`, synthetic pages; no network). OXABL_E2E_RUNTIME names a short
 // directory.
 
 const SHAPE = [
@@ -30,12 +33,47 @@ const SQUARE = [
 
 const CIRCLE = SQUARE.replaceAll("Square", "Circle").replace('"square"', '"circle"');
 
+const PLAIN = [
+  "CLASS app.Plain:",
+  "    METHOD PUBLIC OVERRIDE CHARACTER ToString():",
+  '        RETURN "plain".',
+  "    END METHOD.",
+  "END CLASS.",
+  "",
+].join("\n");
+
 const FILES = {
-  "oxabl.toml": '[workspace]\nname = "hierarchy"\n[workspace.sources]\ninclude_paths = ["."]\n',
+  "oxabl.toml": [
+    '[workspace]\nname = "hierarchy"\n[workspace.preprocessor]\nproversion = "12.8"\n',
+    '[workspace.sources]\ninclude_paths = ["."]\n',
+  ].join("\n"),
   "app/Shape.cls": SHAPE,
   "app/Square.cls": SQUARE,
   "app/Circle.cls": CIRCLE,
+  "app/Plain.cls": PLAIN,
 };
+
+const REF = "openedge-abl-reference-128";
+const PAGES = {
+  [`${REF}/Progress.Lang.Object-class.html`]: {
+    html:
+      "<h1>Progress.Lang.Object class</h1>" +
+      `<ul><li><a href="https://docs-be.progress.com/bundle/${REF}/page/ToString-method.html">ToString( )</a></li></ul>`,
+  },
+  [`${REF}/ToString-method.html`]: "ToString method",
+};
+
+const tabNames = (page) =>
+  page.evaluate(() => [...document.querySelectorAll(".tab")].map((t) => t.textContent.replace(/\u00a0/g, " ").trim()));
+
+async function openFile(page, name) {
+  await page.keyboard.press("Control+P");
+  await page.locator(".quick-input-widget input").first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.keyboard.type(name);
+  await sleep(600);
+  await page.keyboard.press("Enter");
+  await waitFor(`${name} open`, async () => (await activeTab(page)).includes(name), { timeout: 15_000 });
+}
 
 const cursor = async (page) => {
   const text = await page.evaluate(() => document.querySelector('[id="status.editor.selection"]')?.textContent ?? "");
@@ -92,9 +130,10 @@ export async function hierarchy(ctx) {
   }
   installVsix(ctx.exe, profile, ctx.vsix);
   const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const docs = await startFakeDocs({ pages: PAGES, tocs: {} });
   const vs = await launch(ctx.exe, profile, {
     open: ["app/Square.cls"],
-    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },
+    env: { OXABL_UPDATE_API_URL: server.url, OXABL_DOCS_API_URL: docs.url, XDG_RUNTIME_DIR: runtimeDir },
   });
   const page = vs.page;
   try {
@@ -148,10 +187,30 @@ export async function hierarchy(ctx) {
     });
     check(`${name}: the type hierarchy lists the subtypes in files that are not open`, subtypes, `peek: ${(await peekText(page)).slice(0, 300)}`);
     await screenshot(page, `${name}-types`);
+    await page.keyboard.press("Escape");
+
+    // 4. Go to Super Method on a method that overrides a method of a built-in class: there is no file, so
+    // the documentation view opens at the member, and the fake server is asked for its pages only then.
+    check(`${name}: no documentation request goes out before the command`, docs.requests.length === 0, docs.requests.join(" | "));
+    await openFile(page, "Plain.cls");
+    const toString = lineCol(PLAIN, "ToString", 2);
+    await moveTo(page, toString.line, toString.col);
+    const pageRequests = () => docs.requests.filter((u) => u.startsWith("/bundle/"));
+    const wanted = [`/bundle/${REF}/page/Progress.Lang.Object-class.html`, `/bundle/${REF}/page/ToString-method.html`];
+    const documented = await until("the documentation of ToString", async () => {
+      await runCommand(page, "oxabl: Go to Super Method");
+      await sleep(1500);
+      return wanted.every((u) => pageRequests().includes(u));
+    }, 90_000);
+    check(`${name}: Go to Super Method on a built-in override asks for the page of the member`, documented, `requests: ${pageRequests().join(" | ")}`);
+    const titled = await until("the tab of the member", async () => (await tabNames(page)).some((t) => t.includes("Progress.Lang.Object:ToString")), 15_000);
+    check(`${name}: the documentation view shows the member`, titled, `tabs: ${(await tabNames(page)).join(" | ")}`);
+    await screenshot(page, `${name}-builtin`);
   } finally {
     await vs.close();
     await sleep(1500);
     await stopDaemons(name, runtimeDir);
+    await docs.close();
     await server.close();
   }
 }

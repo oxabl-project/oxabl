@@ -18,14 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use oxabl_index::hierarchy::BuiltinMatch;
 use oxabl_index::hierarchy::{
     ClassNode, Declaring, RecordNames, Relation, SubtypeIndex, SuperKey, Supertype, SupertypeRef,
     Unresolved, builtin_type, closure_records, has_like, methods_named, overridable,
     overrides_below, simple_name, super_methods, supertypes_of,
 };
 use oxabl_pipeline::{
-    ClassDecl, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target, class_decl, class_name_span,
+    ClassDecl, DocEntry, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target, class_decl,
+    class_name_span, member_doc_entry,
 };
+use oxabl_semantic::builtin::Catalog;
 use oxabl_semantic::{ClassDescriptor, ClassKind, IndexName, MemberDescriptor};
 
 use crate::SessionHost;
@@ -124,12 +127,70 @@ pub struct TypeItem {
     pub selection: Span,
 }
 
+/// A method of a built-in class that a method overrides or implements. It has
+/// no file, so the answer names it and gives the page of its documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinMethod {
+    /// The declaring type, which can be a supertype of the one the class names.
+    pub class: String,
+    /// `class`, `interface` or `enum`.
+    pub kind: &'static str,
+    pub member: String,
+    /// The member line, as hover shows it (`METHOD PUBLIC CHARACTER ToString ()`).
+    pub signature: String,
+    /// What `oxabl/docEntry` gives for the member.
+    pub doc: DocEntry,
+    /// False when the match rests on a parameter that oxabl cannot compare.
+    pub certain: bool,
+}
+
+impl BuiltinMethod {
+    fn of(found: BuiltinMatch) -> Self {
+        let catalog = Catalog::shipped();
+        let member = catalog.member(found.member);
+        let owner = catalog.ty(member.owner());
+        let mut signature = String::new();
+        member.write_signature(&mut signature);
+        BuiltinMethod {
+            class: owner.name().to_owned(),
+            kind: match owner.kind() {
+                ClassKind::Class => "class",
+                ClassKind::Interface => "interface",
+                ClassKind::Enum => "enum",
+            },
+            member: member.name().to_owned(),
+            signature,
+            doc: member_doc_entry(found.member),
+            certain: found.certain,
+        }
+    }
+
+    /// The match as a gap text, for a client that does not ask for `builtins`.
+    pub fn as_gap(&self) -> String {
+        format!(
+            "the method overrides or implements the built-in method `{}` of the built-in {} \
+             `{}`, which has no source file{}",
+            self.signature,
+            self.kind,
+            self.class,
+            if self.certain {
+                ""
+            } else {
+                " (oxabl cannot compare every parameter: it may be an overload)"
+            }
+        )
+    }
+}
+
 /// The answer to a [`HierarchyQuery`], with the text of every file it places a
 /// span in.
 #[derive(Debug, Clone, Default)]
 pub struct HierarchyAnswer {
     pub items: Vec<TypeItem>,
     pub locations: Vec<Target>,
+    /// For a super method: the methods of built-in classes that it overrides
+    /// or implements.
+    pub builtins: Vec<BuiltinMethod>,
     /// Why the answer can miss something. Empty for a complete answer.
     pub gaps: Vec<Gap>,
     /// For a request about a method: why the cursor is on none that oxabl
@@ -858,7 +919,9 @@ fn may_override_at(
     let enclosing = cursor.enclosing.clone();
     let answer = super_method_at(host, session_root, cursor)?;
     if answer.not_a_method.is_none() {
-        return Ok(!answer.locations.is_empty() || !answer.gaps.is_empty());
+        return Ok(!answer.locations.is_empty()
+            || !answer.builtins.is_empty()
+            || !answer.gaps.is_empty());
     }
     // Not a method: a property. It has no super-member lookup, so a class
     // with a parent or an interface counts.
@@ -940,6 +1003,7 @@ fn super_method_at(
         answer
             .gaps
             .extend(found.gaps.into_iter().map(Gap::of_referent));
+        answer.builtins = found.builtins.into_iter().map(BuiltinMethod::of).collect();
         for matched in &found.found {
             let Some(path) = unit.path_of(matched.file) else {
                 answer.gaps.push(Gap::of_referent(format!(

@@ -23,19 +23,31 @@ use lsp_types::{
 };
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::hierarchy::{
-    Form, HierarchyAnswer, HierarchyQuery, ItemKind, NoProgress, TypeItem, TypeKey,
+    BuiltinMethod, Form, HierarchyAnswer, HierarchyQuery, ItemKind, NoProgress, TypeItem, TypeKey,
     answer_hierarchy,
 };
 use oxabl_pipeline::{Gap, Span};
 use serde::{Deserialize, Serialize};
 
 use crate::Server;
+use crate::doc_entry::entry_json;
 use crate::path_to_uri;
 use crate::references::{Ropes, invalid, with_dropped};
 use crate::work_progress::{Ending, Report};
 
 /// The custom request that answers go to super method.
 pub(crate) const SUPER_METHOD: &str = "oxabl/superMethod";
+
+/// The params of `oxabl/superMethod`: a position, and whether the client shows
+/// the methods of built-in classes (`builtins`). A client that does not say so
+/// gets each of them as a gap text.
+#[derive(Deserialize)]
+struct SuperMethodParams {
+    #[serde(flatten)]
+    position: TextDocumentPositionParams,
+    #[serde(default)]
+    builtins: bool,
+}
 
 /// What a type hierarchy item carries back to the server, in `data`.
 #[derive(Serialize, Deserialize)]
@@ -152,6 +164,17 @@ fn marker(shown: &TypeHierarchyItem, gaps: &[Gap]) -> TypeHierarchyItem {
     }
 }
 
+/// A method of a built-in class, as `oxabl/superMethod` answers it.
+fn builtin_json(found: &BuiltinMethod) -> serde_json::Value {
+    serde_json::json!({
+        "class": found.class,
+        "kind": found.kind,
+        "member": found.member,
+        "signature": found.signature,
+        "docEntry": entry_json(&found.doc),
+    })
+}
+
 const STANDING: &str = "implementations and the type hierarchy";
 
 fn locations(answer: &HierarchyAnswer, encoding: &PositionEncodingKind) -> (Vec<Location>, usize) {
@@ -214,13 +237,16 @@ impl Server<'_> {
     /// and the reasons the list can be short. The gaps are in the answer, not
     /// a warning, because the client shows them with the locations.
     /// `notAMethod` is the reason when the cursor is on no method that oxabl
-    /// reads: the empty list then says nothing about overrides.
+    /// reads: the empty list then says nothing about overrides. The methods of
+    /// built-in classes have no file: they are the `builtins` of the answer
+    /// for a client that asks with `"builtins": true`, and gaps for any other.
     pub(crate) fn handle_super_method(&mut self, req: Request) -> anyhow::Result<()> {
-        let params: TextDocumentPositionParams = match serde_json::from_value(req.params) {
+        let params: SuperMethodParams = match serde_json::from_value(req.params) {
             Ok(params) => params,
             Err(error) => return self.respond(invalid(req.id, &error.to_string())),
         };
-        let Some((root, file, offset)) = self.cursor(&req.id, &params)? else {
+        let with_builtins = params.builtins;
+        let Some((root, file, offset)) = self.cursor(&req.id, &params.position)? else {
             return Ok(());
         };
         let query = HierarchyQuery::SuperMethod { file, offset };
@@ -232,13 +258,19 @@ impl Server<'_> {
                 answer_hierarchy(host, session_root, root, &query, cancel, &NoProgress)
             },
             |_: &HierarchyAnswer| Vec::new(),
-            |answer, encoding| {
+            move |answer, encoding| {
                 let (found, dropped) = locations(&answer, encoding);
-                let gaps: Vec<String> = with_dropped(&answer.gaps, dropped)
+                let mut gaps: Vec<String> = with_dropped(&answer.gaps, dropped)
                     .into_iter()
                     .map(|gap| gap.reason)
                     .collect();
-                let mut body = serde_json::json!({ "locations": found, "gaps": gaps });
+                let mut body = serde_json::json!({ "locations": found });
+                if with_builtins {
+                    body["builtins"] = answer.builtins.iter().map(builtin_json).collect();
+                } else {
+                    gaps.extend(answer.builtins.iter().map(BuiltinMethod::as_gap));
+                }
+                body["gaps"] = serde_json::json!(gaps);
                 if let Some(reason) = &answer.not_a_method {
                     body["notAMethod"] = serde_json::Value::String(reason.clone());
                 }
