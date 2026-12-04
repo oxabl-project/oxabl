@@ -56,17 +56,18 @@ fn resolved_names(sem: &Semantic, statik: bool) -> BTreeSet<String> {
         let Resolution::Resolved(anchor) = resolution else {
             continue;
         };
-        // The candidates of a method are linked under the first symbol.
-        let candidates = sem
-            .symbols
-            .method_overloads(*anchor)
-            .map_or_else(|| vec![*anchor], <[crate::SymbolId]>::to_vec);
-        for sym in candidates {
-            let Some(row) = sem.symbols.builtin_member(sym) else {
+        // The candidates of a method are the overload set of the first symbol.
+        for overload in sem.symbols.overloads(*anchor).iter() {
+            let crate::Overload::Row(row) = overload else {
                 continue;
             };
-            if sem.symbols.get(sym).flags.contains(SymbolFlags::STATIC) == statik {
-                names.insert(catalog.member(row).name().to_ascii_lowercase());
+            if sem
+                .symbols
+                .overload_flags(overload)
+                .contains(SymbolFlags::STATIC)
+                == statik
+            {
+                names.insert(catalog.member(row.member()).name().to_ascii_lowercase());
             }
         }
     }

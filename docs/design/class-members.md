@@ -293,7 +293,9 @@ The parameter list is a new fact:
   `DATASET-HANDLE`) and the type (`MemberType`, so a class name keeps its
   spelling).
 - A side map of the symbol table for each candidate symbol, with the class
-  names resolved in this file (`CallParam`, with a `ResolvedType`).
+  names resolved in this file (`CallParam`, with a `ResolvedType`). A row of
+  the built-in catalog has no symbol and no stored list: the pick reads its
+  parameters in place (see below).
 
 One function builds the portable list from the AST parameters, for the declare
 pass and for the index, so a local method and a workspace method are read by
@@ -302,7 +304,13 @@ the same code.
 A method of a built-in class is a candidate like a workspace one. Its rows come
 from the catalog (`members_named`, one contiguous range of the type), and each
 row has the mode, the shape and the type of every parameter, so the pick reads
-it as it reads a workspace list. A fixed `EXTENT n` is `Array { extent: Some(n) }`
+it as it reads a workspace list: the overload set of a built-in name holds the
+rows themselves (`Overload::Row`, see `builtin-data-layout.md`, "The resolve
+pass"), and the pick fits a parameter of a row from its mode and its type
+reference, with no `CallParam` and, for a scalar or an array of a primitive,
+no `ResolvedType` made. The pick is one generic function over the kind of its
+candidates (`Pickable`): a set of symbols, a set of rows and a mixed set each
+get code made for them. A fixed `EXTENT n` is `Array { extent: Some(n) }`
 and an indeterminate `EXTENT` is `Array { extent: None }`. A row that only the
 documentation lists has no runtime signature: it is not a candidate of the
 pick (hover and signature help still show it). The pick keeps the "modes are not

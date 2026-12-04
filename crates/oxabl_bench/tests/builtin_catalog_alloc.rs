@@ -203,16 +203,16 @@ const BUDGETS: [Budget; 3] = [
 /// The resolve pass of `builtin_members`: a `CATCH` variable, `JsonObject` calls with overloads, a
 /// static call, an enum member and a class of the file that inherits `Progress.Lang.AppError`.
 /// Its allocations are the ones that the members cost (step 2 of
-/// `docs/design/builtin-classes-steps.md`): the box and the vector of the `BuiltinRun`, the
-/// shared vectors of the symbol table that hold the rows, the parameter lists and the overload
-/// sets, one entry of the memo for each name, and the symbols. The count is the budget, with the
-/// same band: a pull request that makes the pass allocate less lowers it, and one that makes it
-/// allocate more states why.
+/// `docs/design/builtin-classes-steps.md`): the box and the vectors of the `BuiltinRun`, the
+/// shared vector of the symbol table that holds the declarations of the overload sets (a row of
+/// the catalog has no symbol), the memo of the members by ids, and the anchor symbols. The count
+/// is the budget, with the same band: a pull request that makes the pass allocate less lowers
+/// it, and one that makes it allocate more states why.
 const MEMBERS_BUDGET: Budget = Budget {
     fixture: "builtin_members",
     source: BUILTIN_MEMBERS,
-    allocations: 82,
-    bytes: 21988,
+    allocations: 76,
+    bytes: 19544,
 };
 
 /// One `resolve_pass`, with its `declare_pass` made before the measure.
@@ -280,9 +280,9 @@ fn resolve_of_built_in_members_stays_in_budget() {
         if let Some(side) = within(measured, limit) {
             problems.push(format!(
                 "resolve {}: {measured} {what}, {side} the budget of {limit} by more than {}%: \
-                 the members of built-in types cost one box, one vector, the shared vectors of the \
-                 symbol table, one memo entry for each name and one symbol for each candidate, \
-                 and a change of that sets the budget again in the same pull request",
+                 the members of built-in types cost one box, its vectors, the shared vector of the \
+                 symbol table, the memo of the members and one symbol for each name, and a \
+                 change of that sets the budget again in the same pull request",
                 MEMBERS_BUDGET.fixture,
                 BAND * 100.0
             ));

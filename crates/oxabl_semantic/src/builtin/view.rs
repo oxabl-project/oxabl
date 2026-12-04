@@ -36,6 +36,8 @@ pub struct Catalog<'a> {
     /// those of the shipped catalog, made by its first call and kept for the process. A catalog that `decode`
     /// made has none, so a lookup searches its sorted names and nothing allocates.
     lookup: Option<&'a Lookup>,
+    /// The decoded type references of `lookup`, read with no test of its tables.
+    refs: Option<&'a [BuiltinType]>,
     pub(super) version: (u16, u16),
     pub(super) source: BlobSource,
 }
@@ -163,6 +165,7 @@ impl<'a> Catalog<'a> {
             strs: cols[Column::StrPool.index()],
             hot,
             lookup: None,
+            refs: None,
             version,
             source,
         }
@@ -181,7 +184,12 @@ impl<'a> Catalog<'a> {
             (catalog.name_count(), catalog.name_pool()),
             (catalog.count(Group::TypeRefs), &decode),
         );
-        catalog
+        let refs = lookup.refs();
+        assert!(
+            refs.is_some_and(|refs| refs.len() == catalog.count(Group::TypeRefs) as usize),
+            "the lookup decoded every type reference"
+        );
+        Self { refs, ..catalog }
     }
 
     /// Every check of the validation (`docs/design/builtin-data-layout.md`). `None` for a blob
@@ -460,9 +468,10 @@ impl<'a> Catalog<'a> {
     }
 
     /// The type that a type reference names.
+    #[inline]
     pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType {
         let at = id.index() as usize;
-        match self.lookup.and_then(Lookup::refs) {
+        match self.refs {
             Some(refs) => refs[at],
             None => self.decode_ref(le32(self.hot.type_ref[at])),
         }
@@ -571,14 +580,52 @@ impl<'a> Catalog<'a> {
         }
     }
 
+    /// The facts of the member row `id` that an overload set keeps, read from their columns with
+    /// no view: its flags, its type reference and the rows of its parameter list.
+    #[inline]
+    pub(crate) fn row_facts(&self, id: BuiltinMemberId) -> RowFacts {
+        let at = id.index() as usize;
+        let list = le16(self.hot.member_params[at]);
+        RowFacts {
+            flags: le16(self.hot.member_flags[at]),
+            ty: BuiltinTypeRef::from_index(le16(self.hot.member_type[at])),
+            params: self.hot.param_list_start.range(list),
+        }
+    }
+
+    /// The class of `ty` when it has a symbol of its own in a file: a class of the catalog that
+    /// is not generic.
+    #[inline]
+    pub(crate) fn plain_class(&self, ty: BuiltinType) -> Option<BuiltinTypeId> {
+        match ty {
+            BuiltinType::Class(id, _)
+                if le16(self.hot.type_flags[id.index() as usize]) & type_flags::GENERIC == 0 =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    /// The direction of the parameter at `row` of the parameter columns, with no other field
+    /// decoded: the overload pick reads it for each candidate.
+    #[inline]
+    pub(crate) fn param_mode(&self, row: u32) -> ParamMode {
+        mode_of(u32::from(self.hot.param_mode[row as usize]))
+    }
+
+    /// The type of the parameter at `row` of the parameter columns.
+    #[inline]
+    pub(crate) fn param_type(&self, row: u32) -> BuiltinType {
+        self.type_ref(BuiltinTypeRef::from_index(le16(
+            self.hot.param_type[row as usize],
+        )))
+    }
+
     fn param(&self, row: u32) -> BuiltinParam {
         let at = row as usize;
         let bits = u32::from(self.hot.param_mode[at]);
-        let mode = match bits & param_mode::DIRECTION_MASK {
-            1 => ParamMode::Output,
-            2 => ParamMode::InputOutput,
-            _ => ParamMode::Input,
-        };
+        let mode = mode_of(bits);
         BuiltinParam {
             mode,
             append: bits & param_mode::APPEND != 0,
@@ -587,6 +634,26 @@ impl<'a> Catalog<'a> {
             name: StrRef::from_index(le16(self.hot.param_name[at])),
             ty: self.type_ref(BuiltinTypeRef::from_index(le16(self.hot.param_type[at]))),
         }
+    }
+}
+
+/// The facts of a member row ([`Catalog::row_facts`]).
+#[derive(Debug, Clone)]
+pub(crate) struct RowFacts {
+    /// The bits of `MEMBER_FLAGS` (`format::member_flags`).
+    pub(crate) flags: u32,
+    pub(crate) ty: BuiltinTypeRef,
+    /// The rows of the parameter list in the parameter columns.
+    pub(crate) params: Range<u32>,
+}
+
+/// The direction of the mode bits of a parameter.
+#[inline]
+fn mode_of(bits: u32) -> ParamMode {
+    match bits & param_mode::DIRECTION_MASK {
+        1 => ParamMode::Output,
+        2 => ParamMode::InputOutput,
+        _ => ParamMode::Input,
     }
 }
 
@@ -985,6 +1052,20 @@ impl<'c> MemberView<'c> {
     pub fn ty(&self) -> BuiltinType {
         let id = BuiltinTypeRef::from_index(le16(self.cat.hot.member_type[self.index as usize]));
         self.cat.type_ref(id)
+    }
+
+    /// The rows of the parameter list in the parameter columns, read with
+    /// [`Catalog::param_mode`] and [`Catalog::param_type`]: no parameter is decoded.
+    #[inline]
+    pub(crate) fn param_rows(&self) -> Range<u32> {
+        let list = le16(self.cat.hot.member_params[self.index as usize]);
+        self.cat.hot.param_list_start.range(list)
+    }
+
+    /// The id of the type reference of the member: two rows with the same id have the same type.
+    #[inline]
+    pub(crate) fn type_ref_id(&self) -> BuiltinTypeRef {
+        BuiltinTypeRef::from_index(le16(self.cat.hot.member_type[self.index as usize]))
     }
 
     pub fn params(&self) -> impl ExactSizeIterator<Item = BuiltinParam> + use<'c> {
