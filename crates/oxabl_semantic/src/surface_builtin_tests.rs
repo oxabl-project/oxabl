@@ -276,3 +276,206 @@ fn the_tail_rows_are_the_rows_of_the_catalog_tails() {
     // `GetEnum` rows of an enum and the 3 flag methods of a flags enum.
     assert_eq!(seen, [6, 2, 3]);
 }
+
+/// A source that has no class, and says whether its miss is a fact.
+struct Empty {
+    searched: bool,
+}
+
+impl crate::ClassSource for Empty {
+    fn class(
+        &self,
+        _name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassDescriptor>> {
+        crate::IndexAnswer::NotFound
+    }
+
+    fn class_members(
+        &self,
+        _name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
+        crate::IndexAnswer::NotFound
+    }
+
+    fn classes_in(&self, _package: &str) -> crate::ClassList {
+        crate::ClassList::default()
+    }
+
+    fn searches_paths(&self) -> bool {
+        self.searched
+    }
+}
+
+#[test]
+fn a_built_in_parent_is_read_only_after_a_miss_that_is_a_fact() {
+    // `AppError` can be `app.models.AppError` first: a source that did not look for it on its
+    // paths gives no fact, so the built-in class is not sure and the class is not read.
+    let sem = analyze("USING app.models.*.\nCLASS app.Sub INHERITS AppError:\nEND CLASS.\n");
+    let sub = sem
+        .symbols
+        .iter()
+        .find(|(_, s)| s.kind == SymbolKind::Class)
+        .map(|(sym, _)| sym)
+        .expect("the class of the file");
+    let names = |searched: bool| {
+        let surface = class_surface(
+            &sem,
+            &Empty { searched },
+            ClassRef::Local(sub),
+            MemberReach::ThisObject,
+            true,
+        );
+        (surface_names(&surface), surface.complete)
+    };
+    let (listed, complete) = names(true);
+    assert!(listed.contains("getmessage"), "{listed:?}");
+    assert!(complete);
+    let (listed, complete) = names(false);
+    assert!(!listed.contains("getmessage"), "{listed:?}");
+    assert!(!complete);
+}
+
+/// The chain of the records a class inherits ends at a built-in class other than
+/// `Progress.Lang.Object`: such a class may define any other name. The root of every chain
+/// hides nothing.
+#[test]
+fn a_chain_of_records_ends_opaque_at_a_built_in_class_but_the_root() {
+    let opaque = |parent: &str| {
+        let source = format!("CLASS app.Sub INHERITS {parent}:\nEND CLASS.\n");
+        let tokens = oxabl_lexer::tokenize(&source);
+        let program = oxabl_parser::Parser::new(&tokens, &source).parse_program();
+        crate::inherited_records(program.statements, &program.pools, &NullIndex).opaque
+    };
+    assert!(!opaque("Progress.Lang.Object"));
+    assert!(opaque("Progress.Lang.AppError"));
+}
+
+/// An index of one class, `pkg.base`, that inherits `parent`.
+struct Base {
+    parent: &'static str,
+}
+
+impl crate::WorkspaceIndex for Base {
+    fn class(
+        &self,
+        name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassDescriptor>> {
+        if name.as_atom().as_ref() != "pkg.base" {
+            return crate::IndexAnswer::NotFound;
+        }
+        crate::IndexAnswer::Found(std::sync::Arc::new(crate::ClassDescriptor {
+            name: name.clone(),
+            file: crate::IndexedFileId::new(1),
+            kind: ClassKind::Class,
+            inherits: Some(crate::IndexName::new(self.parent)),
+            implements: Vec::new(),
+            imports: Default::default(),
+            members_complete: true,
+            is_abstract: false,
+        }))
+    }
+
+    fn class_members(
+        &self,
+        _name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
+        crate::IndexAnswer::Found(std::sync::Arc::from(Vec::new()))
+    }
+
+    fn program(&self, _target: &crate::IndexName) -> crate::IndexAnswer<crate::IndexedFileId> {
+        crate::IndexAnswer::NotFound
+    }
+
+    fn shared_producer(
+        &self,
+        _name: &crate::IndexName,
+    ) -> crate::IndexAnswer<crate::IndexedFileId> {
+        crate::IndexAnswer::NotFound
+    }
+
+    fn revision(&self) -> crate::IndexRevision {
+        crate::IndexRevision::new(1)
+    }
+}
+
+#[test]
+fn a_chain_of_records_through_the_workspace_ends_opaque_at_a_built_in_class_but_the_root() {
+    let opaque = |parent: &'static str| {
+        let source = "CLASS app.Sub INHERITS pkg.base:\nEND CLASS.\n";
+        let tokens = oxabl_lexer::tokenize(source);
+        let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+        crate::inherited_records(program.statements, &program.pools, &Base { parent }).opaque
+    };
+    assert!(!opaque("Progress.Lang.Object"));
+    assert!(opaque("Progress.Lang.AppError"));
+}
+
+#[test]
+fn a_bare_supertype_name_is_a_built_in_type_only_when_no_import_was_left_unread() {
+    use crate::resolve::{SupertypeLookup, lookup_supertype_in};
+    let source = Empty { searched: true };
+    let read = crate::ImportContext::default();
+    assert!(matches!(
+        lookup_supertype_in(&source, &read, "AppError"),
+        SupertypeLookup::Builtin(_)
+    ));
+    // The file may import a class of that name that the index never read.
+    let unread = crate::ImportContext::default().with_unseen_imports();
+    assert!(matches!(
+        lookup_supertype_in(&source, &unread, "AppError"),
+        SupertypeLookup::Missing { .. }
+    ));
+    // A name with its package is sure.
+    assert!(matches!(
+        lookup_supertype_in(&source, &unread, "Progress.Lang.AppError"),
+        SupertypeLookup::Builtin(_)
+    ));
+}
+
+/// A source that has a class of every name.
+struct Everything;
+
+impl crate::ClassSource for Everything {
+    fn class(
+        &self,
+        name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassDescriptor>> {
+        crate::IndexAnswer::Found(std::sync::Arc::new(crate::ClassDescriptor {
+            name: name.clone(),
+            file: crate::IndexedFileId::new(1),
+            kind: ClassKind::Class,
+            inherits: None,
+            implements: Vec::new(),
+            imports: Default::default(),
+            members_complete: true,
+            is_abstract: false,
+        }))
+    }
+
+    fn class_members(
+        &self,
+        _name: &crate::IndexName,
+    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
+        crate::IndexAnswer::NotFound
+    }
+
+    fn classes_in(&self, _package: &str) -> crate::ClassList {
+        crate::ClassList::default()
+    }
+}
+
+#[test]
+fn a_progress_type_is_the_built_in_one_and_a_workspace_class_wins_for_the_others() {
+    use crate::resolve::{SupertypeLookup, lookup_supertype_in};
+    let imports = crate::ImportContext::default();
+    // The AVM implements `Progress.*`: no file of the workspace replaces it.
+    assert!(matches!(
+        lookup_supertype_in(&Everything, &imports, "Progress.Lang.AppError"),
+        SupertypeLookup::Builtin(_)
+    ));
+    // `OpenEdge.*` is ABL source on the path, where the workspace comes first.
+    assert!(matches!(
+        lookup_supertype_in(&Everything, &imports, "OpenEdge.Core.String"),
+        SupertypeLookup::Class(_)
+    ));
+}

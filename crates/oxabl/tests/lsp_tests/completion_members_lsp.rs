@@ -529,6 +529,31 @@ fn an_enum_of_the_workspace_lists_the_methods_of_progress_lang_enum() {
     assert!(!list.incomplete, "{}", list.summary());
 }
 
+/// A chain goes on through a property of the workspace whose type is a built-in class, and the
+/// list after it is the one of the built-in class.
+#[test]
+fn a_chain_follows_a_property_of_a_built_in_type() {
+    const HOLDER: &str = "CLASS app.Holder:
+    DEFINE PUBLIC PROPERTY Err AS Progress.Lang.AppError NO-UNDO GET. SET.
+    METHOD PUBLIC Progress.Lang.AppError Last():
+        RETURN ?.
+    END METHOD.
+END CLASS.
+";
+    for chain in ["oH:Err:|", "oH:Last():|"] {
+        let source = format!("DEFINE VARIABLE oH AS app.Holder NO-UNDO.\n{chain}\n");
+        let answer = files(Case::Upper)
+            .file("lib/app/Holder.cls", HOLDER)
+            .start()
+            .complete("main.p", &source);
+        let list = answer.list();
+        list.contains(METHOD, &["GetMessage", "ToString"]);
+        list.contains(PROPERTY, &["NumMessages"]);
+        list.lacks(&["Err", "Last"]);
+        assert!(!list.incomplete, "{}", list.summary());
+    }
+}
+
 /// A built-in class that the catalog does not hold whole leaves the list of its subclass open.
 #[test]
 fn a_class_that_inherits_an_incomplete_built_in_class_gives_an_incomplete_list() {
