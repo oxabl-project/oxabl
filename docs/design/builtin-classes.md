@@ -322,7 +322,7 @@ Built in step 11 (#854). The `OpenEdge.*` and `Ccs.*` classes are ABL classes. T
 | `$DLC/src/OpenEdge.ServerAdmin.pl` | 6 | `OpenEdge/ApplicationServer`, `OpenEdge/Rest`, `OpenEdge/Web` |
 | `$DLC/src/netlib/OpenEdge.Net.pl` | 255 | `OpenEdge/Mobile`, `OpenEdge/Net`, `OpenEdge/Web` |
 
-There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". oxabl never asks for the file of a `Progress.*` type, even when the folder holds a file at that path.
+There is no source for `OpenEdge.Messaging`, `OpenEdge.BusinessRules`, `OpenEdge.ABLUnit`, `OpenEdge.DataAdmin` and every `Progress.*` type: these keep "no location". oxabl never asks for the file of a `Progress.*` type, even when the folder holds a file at that path. oxabl looks at the file before it reads it: a path on disk that is not a regular file (a pipe, a device, a folder), or a file of more than 4 MiB, gives no source and is never opened, so a pipe cannot block the request.
 
 ### How to fill the folder
 

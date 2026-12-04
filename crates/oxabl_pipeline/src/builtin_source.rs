@@ -9,6 +9,7 @@
 //! The source gives locations and doc comments only. The members of a type come from the shipped
 //! catalog, so a member that the catalog has and the file does not show has no location.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ use crate::outline::{OutlineKind, OutlineSymbol, outline};
 /// The packages that an installation ships as source.
 const SHIPPED_PACKAGES: [&str; 2] = ["OpenEdge.", "Ccs."];
 
-/// The largest class file read. The sources of the installation are far smaller.
+/// The largest class file read, and parsed. The sources of the installation are far smaller.
 const MAX_BYTES: usize = 4 << 20;
 
 /// The file of the built-in type `type_name` under the folder `dlc`: `<dlc>/<package path>.cls`.
@@ -56,6 +57,17 @@ pub fn class_path(dlc: &Path, type_name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Whether the file at `path` may be read: a path on disk must be a regular file of at most
+/// `MAX_BYTES`, so a pipe or a device cannot block the reader, and a huge file is never read.
+/// Nothing on disk is left to the file system of the run, which may hold the text in memory;
+/// any other failure to look is a no (fail closed).
+fn may_read(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.len() <= MAX_BYTES as u64,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 /// The class file of one built-in type, outlined once.
 #[derive(Debug)]
 pub struct ClassSource {
@@ -69,6 +81,9 @@ impl ClassSource {
     /// source, the file is not there, or it does not declare the type.
     pub fn read(fs: &dyn FileSystem, dlc: &Path, type_name: &str) -> Option<ClassSource> {
         let path = class_path(dlc, type_name)?;
+        if !may_read(&path) {
+            return None;
+        }
         let text = fs.read(&path).ok()?;
         ClassSource::parse(&path, text, type_name)
     }
@@ -286,7 +301,84 @@ fn is_rule(row: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use oxabl_workspace::RealFileSystem;
+
     use super::*;
+
+    /// The real file system, with a count of the reads that reach it.
+    struct Counting(AtomicUsize);
+
+    impl FileSystem for Counting {
+        fn read(&self, path: &Path) -> Result<Arc<str>, io::Error> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            RealFileSystem.read(path)
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            RealFileSystem.exists(path)
+        }
+    }
+
+    const SMALL: &str = "CLASS OpenEdge.Core.Small:\nEND CLASS.\n";
+
+    /// A folder with the file of `OpenEdge.Core.<name>` holding `text`, and its path.
+    fn folder_with(name: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = class_path(dir.path(), &format!("OpenEdge.Core.{name}")).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn a_class_file_over_the_limit_is_not_read_at_all() {
+        let mut big = String::from("CLASS OpenEdge.Core.Big:\nEND CLASS.\n");
+        big.push_str(&"/* padding */\n".repeat(MAX_BYTES / 14 + 1));
+        assert!(big.len() > MAX_BYTES);
+        let (dir, _) = folder_with("Big", &big);
+        let fs = Counting(AtomicUsize::new(0));
+        assert!(ClassSource::read(&fs, dir.path(), "OpenEdge.Core.Big").is_none());
+        assert_eq!(
+            fs.0.load(Ordering::SeqCst),
+            0,
+            "the file was read before its size was checked"
+        );
+
+        // A file under the limit is read, once.
+        let (dir, _) = folder_with("Small", SMALL);
+        assert!(ClassSource::read(&fs, dir.path(), "OpenEdge.Core.Small").is_some());
+        assert_eq!(fs.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_a_class_file_gives_no_source_and_does_not_block() {
+        use std::process::Command;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (dir, file) = folder_with("Piped", SMALL);
+        std::fs::remove_file(&file).unwrap();
+        let made = Command::new("mkfifo").arg(&file).status().expect("mkfifo");
+        assert!(made.success());
+        // A read of the pipe blocks until a writer opens it, so it runs on a thread that the
+        // test abandons when the code under test hangs.
+        let (sender, receiver) = mpsc::channel();
+        let root = dir.path().to_path_buf();
+        std::thread::spawn(move || {
+            let fs = Counting(AtomicUsize::new(0));
+            let found = ClassSource::read(&fs, &root, "OpenEdge.Core.Piped").is_some();
+            let _ = sender.send((found, fs.0.load(Ordering::SeqCst)));
+        });
+        let answer = receiver.recv_timeout(Duration::from_secs(10));
+        assert_eq!(
+            answer,
+            Ok((false, 0)),
+            "a pipe must give no source and must not be opened"
+        );
+    }
 
     #[test]
     fn the_path_of_a_shipped_type_is_its_package_path() {
