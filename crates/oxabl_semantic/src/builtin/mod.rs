@@ -5,16 +5,15 @@
 //! counts and the cost are in `docs/design/builtin-data-layout.md`.
 
 pub mod format;
-mod hash;
 mod ids;
 mod kinds;
+mod names;
 mod run;
 mod shipped;
 mod text;
 mod validate;
 mod view;
 
-pub use hash::{cmp_folded, first_slot, name_hash, next_slot};
 pub use ids::{
     BuiltinGenericId, BuiltinMemberId, BuiltinNameId, BuiltinTypeId, BuiltinTypeRef, StrRef,
 };
@@ -22,6 +21,7 @@ pub use kinds::{
     BlobSource, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, Extent, PageForm,
     ParamMode, PrimitiveTy, Tail,
 };
+pub use names::{cmp_folded_bytes, name_bucket};
 pub use oxabl_ast::AccessModifier;
 pub(crate) use run::{BuiltinRun, hash_member_name, may_be_object_member, object_type};
 pub use shipped::shipped_bytes;

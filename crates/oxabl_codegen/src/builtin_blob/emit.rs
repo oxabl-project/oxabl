@@ -3,9 +3,9 @@
 use oxabl_semantic::ClassKind;
 use oxabl_semantic::builtin::format::{
     COLUMN_COUNT, COLUMNS, Column, ENTRY_BYTES, FORMAT_VERSION, Group, HEADER_BYTES, MAGIC,
-    NAME_HASH_FNV1A, NONE_ID, TAIL_ENTRIES, slots_for, type_flags,
+    NAME_BUCKETS, NAME_INDEX_BUCKETS, NONE_ID, TAIL_ENTRIES, type_flags,
 };
-use oxabl_semantic::builtin::{first_slot, name_hash, next_slot};
+use oxabl_semantic::builtin::name_bucket;
 
 use super::graph::Graph;
 use super::index::{Names, TypeIndex};
@@ -152,7 +152,7 @@ fn assemble(model: &CatalogModel, columns: &Columns) -> Result<Vec<u8>, WriteErr
     out.extend_from_slice(&model.version.0.to_le_bytes());
     out.extend_from_slice(&model.version.1.to_le_bytes());
     out.extend_from_slice(&model.source.bits().to_le_bytes());
-    out.extend_from_slice(&NAME_HASH_FNV1A.to_le_bytes());
+    out.extend_from_slice(&NAME_INDEX_BUCKETS.to_le_bytes());
     out.extend_from_slice(&count_u32(COLUMN_COUNT)?.to_le_bytes());
     let mut offset = HEADER_BYTES + COLUMN_COUNT * ENTRY_BYTES;
     for column in COLUMNS {
@@ -164,10 +164,23 @@ fn assemble(model: &CatalogModel, columns: &Columns) -> Result<Vec<u8>, WriteErr
     }
     for column in COLUMNS {
         let data = &columns.data[column.index()];
-        out.extend_from_slice(data);
+        if column.is_planar() {
+            out.extend_from_slice(&planes(data, column.width()));
+        } else {
+            out.extend_from_slice(data);
+        }
         out.resize(out.len() + (data.len().next_multiple_of(4) - data.len()), 0);
     }
     Ok(out)
+}
+
+/// The bytes of a column of entries of `width` bytes as planes: byte `k` of every entry, for each
+/// `k` in turn. The entries were written one after the other.
+fn planes(data: &[u8], width: usize) -> Vec<u8> {
+    assert_eq!(data.len() % width, 0);
+    (0..width)
+        .flat_map(|byte| data.iter().skip(byte).step_by(width).copied())
+        .collect()
 }
 
 fn csr(
@@ -208,7 +221,7 @@ fn type_columns(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteErr
         let ty = &parts.model.types[position];
         let (name, tparams) = &parts.type_strings[id];
         let rows = &parts.rows.per_type[id];
-        columns.put16(Column::TypeName, *name)?;
+        assert_eq!(*name as usize, id, "the string of a type is its name");
         columns.put16(Column::TypeFlags, flags_of(parts, id)?)?;
         columns.put16(
             Column::TypeParent,
@@ -337,7 +350,7 @@ fn pool_columns(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteErr
         Column::StrPool,
         &parts.pools.strings,
     )?;
-    name_hash_table(parts, columns)
+    name_buckets(parts, columns)
 }
 
 fn text_pool(
@@ -356,21 +369,16 @@ fn text_pool(
     Ok(())
 }
 
-/// Open addressing with linear probing: 0 is a free slot, else the name id plus one. The load is
-/// within `MAX_LOAD_PERCENT`, so a table has a free slot and a probe ends within a few steps.
-fn name_hash_table(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteError> {
+/// The first name of each bucket and, last, the count of names: the names are sorted, so the
+/// names of a bucket are a run.
+fn name_buckets(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteError> {
     let names = &parts.names.texts;
-    let slots = slots_for(count_u32(names.len())?);
-    let mut table = vec![0u32; slots as usize];
-    for (id, text) in names.iter().enumerate() {
-        let mut slot = first_slot(name_hash(text), slots);
-        while table[slot as usize] != 0 {
-            slot = next_slot(slot, slots);
+    let mut next = 0;
+    for bucket in 0..=NAME_BUCKETS {
+        while next < names.len() && name_bucket(names[next].as_bytes()) < bucket {
+            next += 1;
         }
-        table[slot as usize] = count_u32(id + 1)?;
-    }
-    for entry in table {
-        columns.put16(Column::MnameHash, entry)?;
+        columns.put16(Column::MnameBucket, count_u32(next)?)?;
     }
     Ok(())
 }

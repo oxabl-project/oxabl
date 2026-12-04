@@ -80,14 +80,41 @@ fn the_control_blob_decodes() {
     assert!(Catalog::decode(&blob.0).is_some());
 }
 
+/// The name of the type with the id `n` is the string `n`: a blob with fewer strings than types is
+/// refused by the structure checks, which the load of the shipped catalog runs.
+#[test]
+fn fewer_strings_than_types_is_refused_by_the_structure_checks() {
+    let control = synthetic_blob();
+    assert!(Catalog::decode_trusted(&control.0).is_some());
+    let types = control.entries(Column::TypeFlags);
+    let strings = control.entries(Column::StrStart) - 1;
+    assert!(
+        strings > types,
+        "the control has strings that are no type names"
+    );
+    let mut blob = control.clone();
+    let cut = (strings - types + 1) * 4;
+    let len = blob.field(Column::StrStart, Field::Len);
+    blob.set_field(
+        Column::StrStart,
+        Field::Len,
+        len - u32::try_from(cut).expect("a length"),
+    );
+    assert!(Catalog::decode_trusted(&blob.0).is_none());
+}
+
 #[test]
 fn a_blob_with_a_damaged_header_or_column_table_is_refused() {
-    let first = Column::TypeName;
+    let first = Column::TypeFlags;
     let cases: Vec<(&str, Damage)> = vec![
         ("magic", Box::new(|b, _| b.0[0] ^= 1)),
         ("format version", Box::new(|b, _| b.set_word(8, 2))),
         ("source", Box::new(|b, _| b.set_word(16, 9))),
-        ("name hash id", Box::new(|b, _| b.set_word(20, 2))),
+        ("the old name hash id", Box::new(|b, _| b.set_word(20, 1))),
+        (
+            "an unknown name index id",
+            Box::new(|b, _| b.set_word(20, 3)),
+        ),
         (
             "one column fewer",
             Box::new(|b, _| b.set_word(24, COLUMN_COUNT as u32 - 1)),
@@ -132,8 +159,8 @@ fn a_blob_with_a_damaged_header_or_column_table_is_refused() {
         (
             "two columns overlap",
             Box::new(|b, _| {
-                let at = b.field(Column::TypeName, Field::Offset);
-                b.set_field(Column::TypeFlags, Field::Offset, at);
+                let at = b.field(Column::TypeFlags, Field::Offset);
+                b.set_field(Column::TypeParent, Field::Offset, at);
             }),
         ),
         (
@@ -158,30 +185,10 @@ fn a_blob_with_a_damaged_header_or_column_table_is_refused() {
             }),
         ),
         (
-            "slots not a power of two",
+            "a bucket column with one entry fewer",
             Box::new(|b, _| {
-                let len = b.field(Column::MnameHash, Field::Len);
-                b.set_field(Column::MnameHash, Field::Len, len - 6);
-            }),
-        ),
-        (
-            "no free slot",
-            Box::new(|b, _| {
-                let names = b.entries(Column::MnameStart) - 1;
-                let slots = b.entries(Column::MnameHash);
-                assert!(
-                    slots / 2 <= names * 2,
-                    "the fixture table has about twice the names"
-                );
-                let mut small = 1;
-                while small * 2 <= names {
-                    small *= 2;
-                }
-                b.set_field(
-                    Column::MnameHash,
-                    Field::Len,
-                    u32::try_from(small * 2).expect("a length"),
-                );
+                let len = b.field(Column::MnameBucket, Field::Len);
+                b.set_field(Column::MnameBucket, Field::Len, len - 2);
             }),
         ),
     ];
@@ -242,7 +249,6 @@ fn a_start_column_that_is_wrong_is_refused() {
 #[test]
 fn an_id_out_of_range_is_refused() {
     let id_columns = [
-        Column::TypeName,
         Column::TypeParent,
         Column::Iface,
         Column::Tparam,
@@ -294,7 +300,7 @@ fn a_string_pool_that_is_not_text_is_refused() {
 }
 
 #[test]
-fn member_names_and_the_hash_table_that_are_wrong_are_refused() {
+fn member_names_and_the_name_buckets_that_are_wrong_are_refused() {
     refuses("member names out of order", &|b, _| {
         let (offset, _) = b.span(Column::MnamePool);
         let second = b.idx(Column::MnameStart, 1);
@@ -309,45 +315,33 @@ fn member_names_and_the_hash_table_that_are_wrong_are_refused() {
         let first: Vec<u8> = b.0[offset + a0..offset + a1].to_vec();
         b.0[offset + a1..offset + a2].copy_from_slice(&first);
     });
-    refuses("a used slot made free", &|b, _| {
-        let used = (0..b.entries(Column::MnameHash))
-            .find(|&i| b.get(Column::MnameHash, i) != 0)
-            .expect("a slot");
-        b.set(Column::MnameHash, used, 0);
+    refuses("a bucket that starts after 0", &|b, _| {
+        b.set(Column::MnameBucket, 0, 1);
     });
-    refuses("a name twice in the table", &|b, _| {
-        let used = (0..b.entries(Column::MnameHash))
-            .find(|&i| b.get(Column::MnameHash, i) != 0)
-            .expect("a slot");
-        let free = (0..b.entries(Column::MnameHash))
-            .rev()
-            .find(|&i| b.get(Column::MnameHash, i) == 0)
-            .expect("a free slot");
-        let value = b.get(Column::MnameHash, used);
-        b.set(Column::MnameHash, free, value);
+    refuses("a bucket column that ends before the names", &|b, _| {
+        let last = b.entries(Column::MnameBucket) - 1;
+        let names = b.get(Column::MnameBucket, last);
+        b.set(Column::MnameBucket, last, names - 1);
     });
-    refuses("a slot past the names", &|b, _| {
-        let free = (0..b.entries(Column::MnameHash))
-            .find(|&i| b.get(Column::MnameHash, i) == 0)
-            .expect("a free slot");
-        b.set(Column::MnameHash, free, 0xFFFE);
+    refuses("a bucket start past the names", &|b, _| {
+        let last = b.entries(Column::MnameBucket) - 1;
+        b.set(Column::MnameBucket, last - 1, 0xFFFE);
     });
-    refuses("a name that its probe does not find", &|b, _| {
-        let used: Vec<usize> = (0..b.entries(Column::MnameHash))
-            .filter(|&i| b.get(Column::MnameHash, i) != 0)
-            .collect();
-        let (first, last) = (used[0], used[used.len() - 1]);
-        let (x, y) = (
-            b.get(Column::MnameHash, first),
-            b.get(Column::MnameHash, last),
-        );
-        b.set(Column::MnameHash, first, y);
-        b.set(Column::MnameHash, last, x);
+    refuses("a name in the bucket of another name", &|b, _| {
+        // The last name of the first bucket that has a name moves to the next bucket: the starts
+        // still rise and end at the count, and only the name is in the wrong bucket.
+        let first = (0..b.entries(Column::MnameBucket) - 1)
+            .find(|&i| b.get(Column::MnameBucket, i + 1) > b.get(Column::MnameBucket, i))
+            .expect("a bucket with a name");
+        let end = b.get(Column::MnameBucket, first + 1);
+        b.set(Column::MnameBucket, first + 1, end - 1);
     });
     refuses("types out of order", &|b, _| {
-        let (x, y) = (b.get(Column::TypeName, 0), b.get(Column::TypeName, 1));
-        b.set(Column::TypeName, 0, y);
-        b.set(Column::TypeName, 1, x);
+        // The first type is `Demo.Abstract` and the second `Demo.Annotated`: `Demo.Azstract`
+        // sorts after both.
+        let (offset, _) = b.span(Column::StrPool);
+        assert_eq!(&b.0[offset..offset + 13], b"Demo.Abstract");
+        b.0[offset + 6] = b'z';
     });
 }
 
@@ -416,7 +410,7 @@ fn a_type_reference_that_is_wrong_is_refused() {
         (
             "a class past the types",
             Box::new(move |b, _| {
-                let n = count(b, Column::TypeName);
+                let n = count(b, Column::TypeFlags);
                 b.set(
                     Column::TypeRef,
                     0,

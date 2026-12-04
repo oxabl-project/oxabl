@@ -2,7 +2,7 @@
 //! of the header table.
 
 use oxabl_semantic::builtin::format::{Column, ENTRY_BYTES, HEADER_BYTES};
-use oxabl_semantic::builtin::{first_slot, name_hash, next_slot};
+use oxabl_semantic::builtin::name_bucket;
 
 #[derive(Clone)]
 pub struct Blob(pub Vec<u8>);
@@ -47,28 +47,36 @@ impl Blob {
         self.span(column).1 / column.width()
     }
 
-    /// An entry of a column of any width, as a number.
-    pub fn get(&self, column: Column, index: usize) -> u64 {
+    /// The position in the blob of byte `byte` of entry `index` of a column: the bytes of an
+    /// entry are together, or in planes for a planar column.
+    fn byte_at(&self, column: Column, index: usize, byte: usize) -> usize {
         let (offset, len) = self.span(column);
-        let at = offset + index * column.width();
         assert!(
             (index + 1) * column.width() <= len,
             "{column:?}[{index}] is in the column"
         );
+        if column.is_planar() {
+            offset + byte * (len / column.width()) + index
+        } else {
+            offset + index * column.width() + byte
+        }
+    }
+
+    /// An entry of a column of any width, as a number.
+    pub fn get(&self, column: Column, index: usize) -> u64 {
         let mut bytes = [0u8; 8];
-        bytes[..column.width()].copy_from_slice(&self.0[at..at + column.width()]);
+        for (byte, out) in bytes.iter_mut().enumerate().take(column.width()) {
+            *out = self.0[self.byte_at(column, index, byte)];
+        }
         u64::from_le_bytes(bytes)
     }
 
     pub fn set(&mut self, column: Column, index: usize, value: u64) {
-        let (offset, len) = self.span(column);
-        let at = offset + index * column.width();
-        assert!(
-            (index + 1) * column.width() <= len,
-            "{column:?}[{index}] is in the column"
-        );
         let bytes = value.to_le_bytes();
-        self.0[at..at + column.width()].copy_from_slice(&bytes[..column.width()]);
+        for (byte, value) in bytes.iter().enumerate().take(column.width()) {
+            let at = self.byte_at(column, index, byte);
+            self.0[at] = *value;
+        }
     }
 
     /// An entry of a column of ids as an index.
@@ -119,28 +127,22 @@ impl Blob {
             .collect()
     }
 
-    /// Write the hash table of the member names again, with `slots` slots (at most the slots it
-    /// has), as the writer does: linear probing, 0 for a free slot, else the id plus one.
-    pub fn rebuild_hash(&mut self, slots: usize) {
-        assert!(slots <= self.entries(Column::MnameHash));
-        let slots32 = u32::try_from(slots).expect("slots");
-        let mut table = vec![0u16; slots];
-        for (id, name) in self.member_names().iter().enumerate() {
-            let mut slot = first_slot(name_hash(name), slots32);
-            while table[slot as usize] != 0 {
-                slot = next_slot(slot, slots32);
+    /// Write the buckets of the member names again from the names in the pool, as the writer
+    /// does: the first name of each bucket, and last the count of names.
+    pub fn rebuild_buckets(&mut self) {
+        let names = self.member_names();
+        let mut next = 0;
+        for bucket in 0..self.entries(Column::MnameBucket) {
+            let bucket32 = u32::try_from(bucket).expect("a bucket");
+            while next < names.len() && name_bucket(names[next].as_bytes()) < bucket32 {
+                next += 1;
             }
-            table[slot as usize] = u16::try_from(id + 1).expect("an id");
+            self.set(
+                Column::MnameBucket,
+                bucket,
+                u64::try_from(next).expect("a count"),
+            );
         }
-        let (offset, _) = self.span(Column::MnameHash);
-        for (i, entry) in table.iter().enumerate() {
-            self.0[offset + 2 * i..offset + 2 * i + 2].copy_from_slice(&entry.to_le_bytes());
-        }
-        self.set_field(
-            Column::MnameHash,
-            Field::Len,
-            u32::try_from(slots * 2).expect("a length"),
-        );
     }
 
     /// Swap two member rows, and make each entry of a surface point at the row that has its

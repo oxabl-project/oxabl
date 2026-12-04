@@ -59,10 +59,20 @@ pub(super) struct Names {
 }
 
 impl Names {
-    pub fn build(model: &CatalogModel, types: &TypeIndex) -> Result<Self, WriteError> {
+    pub fn build(
+        model: &CatalogModel,
+        types: &TypeIndex,
+        limits: Limits,
+    ) -> Result<Self, WriteError> {
         let mut spelled: BTreeMap<String, &str> = BTreeMap::new();
         for &position in &types.order {
             for member in &model.types[position].members {
+                if member.name.len() > limits.name_bytes {
+                    return Err(WriteError::Invalid(format!(
+                        "the member name `{}` is over {} bytes",
+                        member.name, limits.name_bytes
+                    )));
+                }
                 spelled.entry(fold(&member.name)).or_insert(&member.name);
             }
         }

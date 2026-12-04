@@ -42,6 +42,8 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
         reads += rows(catalog, list, &mut text);
         reads += u64::from(catalog.members_named(list, name).len());
         reads += u64::from(catalog.tail_named(Tail::Object, name).len());
+        reads += u64::from(catalog.tail(Tail::Enum).len());
+        reads += u64::from(catalog.member_at(catalog.member_count() - 1).is_some());
         reads
     });
     assert!(reads > 10_000, "the reads did their work: {reads}");

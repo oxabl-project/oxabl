@@ -1,7 +1,8 @@
 //! The reads of the shipped built-in catalog (`docs/design/builtin-data-layout.md`, "Cost"):
-//! the candidates of a name on a type, a type by its name, a member name to its id, and the
-//! decode of the blob with every check. The pairs are drawn from the surfaces with a fixed seed,
-//! as the probe of the design did, so a run reads the same names each time. One thread.
+//! the candidates of a name on a type, a type by its name, a member name to its id, the structure
+//! checks of the first read and the decode of the blob with every check. The pairs are drawn from
+//! the surfaces with a fixed seed, as the probe of the design did, so a run reads the same names
+//! each time. One thread.
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use oxabl_semantic::builtin::{BuiltinNameId, BuiltinTypeId, Catalog, shipped_bytes};
@@ -83,6 +84,10 @@ fn catalog_benchmarks(c: &mut Criterion) {
             }
             black_box(found)
         })
+    });
+    // The checks that the first read of `Catalog::shipped()` runs: no pool and no column is read.
+    group.bench_function("decode_trusted", |b| {
+        b.iter(|| black_box(Catalog::decode_trusted(black_box(shipped_bytes())).is_some()))
     });
     group.bench_function("decode", |b| {
         b.iter(|| black_box(Catalog::decode(black_box(shipped_bytes())).is_some()))

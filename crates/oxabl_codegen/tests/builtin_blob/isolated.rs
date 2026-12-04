@@ -8,7 +8,8 @@ use oxabl_codegen::builtin_blob::{
 };
 use oxabl_semantic::ClassKind;
 use oxabl_semantic::builtin::format::{
-    Column, ENTRY_BYTES, HEADER_BYTES, MAX_BLOB_BYTES, member_flags, type_flags,
+    Column, ENTRY_BYTES, HEADER_BYTES, MAX_BLOB_BYTES, MAX_NAME_BYTES, MAX_TYPE_NAME_BYTES,
+    member_flags, type_flags,
 };
 use oxabl_semantic::builtin::{BlobSource, BuiltinMemberKind, Catalog, ParamMode, PrimitiveTy};
 
@@ -99,35 +100,20 @@ fn a_column_table_that_is_wrong_in_one_way_is_refused() {
 }
 
 #[test]
-fn a_hash_table_that_is_wrong_in_one_way_is_refused() {
+fn a_name_bucket_that_is_wrong_in_one_way_is_refused() {
     only_refused(empty_blob(), |b| {
-        b.set_field(Column::MnameHash, Field::Len, 12)
+        b.set_field(Column::MnameBucket, Field::Len, 12)
     });
-    // Two names: a table of 2 slots has no free slot, a table of 4 slots has.
+    // Two names, `a` and `b`: `a` is in the bucket 58 and `b` in the bucket 87. Both in the
+    // first bucket keeps the starts in order and at the count, and puts `b` in the wrong bucket.
     let mut control = two_names_blob();
-    control.rebuild_hash(4);
-    assert!(decodes(&control), "four slots for two names");
-    let mut full = two_names_blob();
-    full.rebuild_hash(2);
-    assert!(!decodes(&full), "no free slot");
-}
-
-#[test]
-fn a_hash_table_that_is_too_full_is_refused() {
-    // Three names in 4 slots: one slot is free and every name is found, but the load is 75
-    // percent and the bound is 55. The writer gives 8 slots.
-    let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
-    let mut ty = class_type("T", None);
-    ty.members = ["a", "b", "c"]
-        .map(|name| method(name, prim(PrimitiveTy::Integer), vec![]))
-        .to_vec();
-    model.types = vec![ty];
-    let mut blob = Blob(write(&model).expect("valid"));
-    assert_eq!(blob.entries(Column::MnameHash), 8, "the writer's table");
-    blob.rebuild_hash(8);
-    assert!(decodes(&blob), "the control decodes");
-    blob.rebuild_hash(4);
-    assert!(!decodes(&blob), "a load of 75 percent");
+    control.rebuild_buckets();
+    assert!(decodes(&control), "the buckets that the writer makes");
+    let mut wrong = two_names_blob();
+    for bucket in 59..88 {
+        wrong.set(Column::MnameBucket, bucket, 2);
+    }
+    assert!(!decodes(&wrong), "a name in the first bucket");
 }
 
 #[test]
@@ -136,7 +122,7 @@ fn member_names_out_of_order_or_equal_are_refused() {
         let (pool, _) = b.span(Column::MnamePool);
         b.0[pool] = first;
         b.0[pool + 1] = second;
-        b.rebuild_hash(b.entries(Column::MnameHash));
+        b.rebuild_buckets();
     };
     assert_eq!(two_names_blob().member_names(), ["a", "b"]);
     only_refused(two_names_blob(), |b| write_names(b, b'b', b'a'));
@@ -147,15 +133,13 @@ fn member_names_out_of_order_or_equal_are_refused() {
 #[test]
 fn ancestor_lists_that_are_wrong_in_one_way_are_refused() {
     let control = synthetic_blob();
-    let last = control.entries(Column::TypeName) - 1;
+    let last = control.entries(Column::TypeFlags) - 1;
     assert_eq!(
         type_index(&control, "Progress.Lang.Object"),
         last,
         "the last type"
     );
     only_refused(synthetic_blob(), |b| {
-        let object = b.get(Column::TypeName, last);
-        let _ = object;
         b.push_to_last_list(Column::TypeAncestorStart, Column::Ancestor, last as u64);
     });
     only_refused(synthetic_blob(), |b| {
@@ -185,7 +169,7 @@ fn replacement(b: &Blob, ty: usize, old: usize) -> u64 {
     let high = entries
         .get(at + 1)
         .copied()
-        .unwrap_or(b.entries(Column::TypeName));
+        .unwrap_or(b.entries(Column::TypeFlags));
     (low..high)
         .find(|&candidate| {
             let theirs = list_of(b, Column::TypeAncestorStart, candidate);
@@ -238,7 +222,7 @@ fn a_subtype_list_that_lacks_a_direct_subtype_is_refused() {
 #[test]
 fn a_constructor_count_past_the_rows_is_refused() {
     only_refused(synthetic_blob(), |b| {
-        let last = b.entries(Column::TypeName) - 1;
+        let last = b.entries(Column::TypeFlags) - 1;
         b.set(Column::TypeCtorCount, last, 255);
     });
 }
@@ -313,11 +297,12 @@ fn a_type_over_a_per_type_bound_of_the_reader_is_refused() {
         ..Limits::default()
     };
     let control = write_unchecked(&params(255), wide).expect("255 parameters");
-    assert!(Catalog::decode(&control).is_some(), "255 is the most");
+    assert!(Catalog::decode(&control).is_some(), "the most is accepted");
     let over = write_unchecked(&params(256), wide).expect("the writer takes 256");
     assert!(Catalog::decode(&over).is_none(), "256 parameters");
 
-    // `type_named` folds its key into a buffer of 255 bytes: a longer name names no type.
+    // `type_named` folds its key into a buffer of `MAX_TYPE_NAME_BYTES`: a longer name names no
+    // type.
     let named = |len: usize| {
         let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
         model.types = vec![class_type(&"n".repeat(len), None)];
@@ -327,17 +312,63 @@ fn a_type_over_a_per_type_bound_of_the_reader_is_refused() {
         type_name_bytes: 300,
         ..Limits::default()
     };
-    let control = write_unchecked(&named(255), wide).expect("255 bytes");
-    let catalog = Catalog::decode(&control).expect("255 is the most");
-    assert!(catalog.type_named("", &"n".repeat(255)).is_some());
-    let over = write_unchecked(&named(256), wide).expect("the writer takes 256");
-    assert!(Catalog::decode(&over).is_none(), "a name of 256 bytes");
+    let control = write_unchecked(&named(MAX_TYPE_NAME_BYTES), wide).expect("the most bytes");
+    let catalog = Catalog::decode(&control).expect("the most is accepted");
+    assert!(
+        catalog
+            .type_named("", &"n".repeat(MAX_TYPE_NAME_BYTES))
+            .is_some()
+    );
+    let over =
+        write_unchecked(&named(MAX_TYPE_NAME_BYTES + 1), wide).expect("the writer takes one more");
+    assert!(
+        Catalog::decode(&over).is_none(),
+        "a type name of one byte more"
+    );
     assert_eq!(
-        write_with(&named(256), wide),
+        write_with(&named(MAX_TYPE_NAME_BYTES + 1), wide),
         Err(WriteError::SelfCheck),
         "the writer decodes its own bytes"
     );
-    assert!(matches!(write(&named(256)), Err(WriteError::Invalid(_))));
+    assert!(matches!(
+        write(&named(MAX_TYPE_NAME_BYTES + 1)),
+        Err(WriteError::Invalid(_))
+    ));
+    assert!(
+        catalog
+            .type_named("", &"n".repeat(MAX_TYPE_NAME_BYTES + 1))
+            .is_none()
+    );
+
+    // `member_name` folds its key into a buffer of `MAX_NAME_BYTES`, like `type_named`.
+    let member = |len: usize| {
+        let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
+        let mut ty = class_type("c", None);
+        ty.members = vec![method(&"m".repeat(len), prim(PrimitiveTy::Integer), vec![])];
+        model.types = vec![ty];
+        model
+    };
+    let wide = Limits {
+        name_bytes: 300,
+        ..Limits::default()
+    };
+    let control = write_unchecked(&member(MAX_NAME_BYTES), wide).expect("the most bytes");
+    let catalog = Catalog::decode(&control).expect("the most is accepted");
+    assert!(catalog.member_name(&"m".repeat(MAX_NAME_BYTES)).is_some());
+    assert!(
+        catalog
+            .member_name(&"m".repeat(MAX_NAME_BYTES + 1))
+            .is_none()
+    );
+    let over = write_unchecked(&member(MAX_NAME_BYTES + 1), wide).expect("one more");
+    assert!(
+        Catalog::decode(&over).is_none(),
+        "a member name of one byte more"
+    );
+    assert!(matches!(
+        write(&member(MAX_NAME_BYTES + 1)),
+        Err(WriteError::Invalid(_))
+    ));
 }
 
 #[test]

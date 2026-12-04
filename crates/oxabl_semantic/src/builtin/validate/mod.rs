@@ -10,7 +10,7 @@ mod types;
 
 use super::format::{
     COLUMN_COUNT, COLUMNS, Column, ENTRY_BYTES, FORMAT_VERSION, GROUP_COUNT, Group, HEADER_BYTES,
-    Len, MAGIC, MAX_BLOB_BYTES, NAME_HASH_FNV1A, load_is_within_bound,
+    Len, MAGIC, MAX_BLOB_BYTES, NAME_INDEX_BUCKETS,
 };
 use super::kinds::BlobSource;
 use super::view::Catalog;
@@ -55,7 +55,7 @@ pub(super) fn decode_trusted(bytes: &[u8]) -> Option<Catalog<'_>> {
     let counts = read_counts(&cols)?;
     check_lengths(&cols, &counts)?;
     Some(Catalog::assemble(
-        cols,
+        &cols,
         counts,
         header.version,
         header.source,
@@ -74,7 +74,7 @@ impl Header {
         let major = u16::from_le_bytes(bytes.get(12..14)?.try_into().ok()?);
         let minor = u16::from_le_bytes(bytes.get(14..16)?.try_into().ok()?);
         let source = BlobSource::from_bits(read_u32(bytes, 16)?)?;
-        ensure(read_u32(bytes, 20)? == NAME_HASH_FNV1A)?;
+        ensure(read_u32(bytes, 20)? == NAME_INDEX_BUCKETS)?;
         ensure(usize::try_from(read_u32(bytes, 24)?).ok()? == COLUMN_COUNT)?;
         Some(Header {
             version: (major, minor),
@@ -145,17 +145,14 @@ fn read_counts(cols: &[&[u8]; COLUMN_COUNT]) -> Option<[u32; GROUP_COUNT]> {
 
 /// The length of each other column follows from the counts.
 fn check_lengths(cols: &[&[u8]; COLUMN_COUNT], counts: &[u32; GROUP_COUNT]) -> Option<()> {
+    // The strings that come first are the names of the types, one for each type.
+    ensure(counts[Group::Strings.index()] >= counts[Group::Types.index()])?;
     for column in COLUMNS {
         let entries = u32::try_from(cols[column.index()].len() / column.width()).ok()?;
         let expected = match column.len_rule() {
             Len::Of(group) => counts[group.index()],
             Len::OfPlusOne(group) => counts[group.index()] + 1,
             Len::Fixed(count) => count,
-            Len::Slots => {
-                ensure(entries.is_power_of_two())?;
-                ensure(load_is_within_bound(entries, counts[Group::Names.index()]))?;
-                entries
-            }
             Len::Defines(_) | Len::DefinesPlusOne(_) | Len::Bytes => entries,
         };
         ensure(entries == expected)?;
@@ -185,11 +182,11 @@ mod tests {
         let mut cols = empty_counts(&zeros);
         assert!(read_counts(&cols).is_some(), "the control: no rows");
         let at_bound = 2 * MAX_COUNT as usize;
-        cols[Column::TypeName.index()] = &zeros[..at_bound];
+        cols[Column::TypeFlags.index()] = &zeros[..at_bound];
         assert!(read_counts(&cols).is_some(), "the most that a kind holds");
-        cols[Column::TypeName.index()] = &zeros[..at_bound + 2];
+        cols[Column::TypeFlags.index()] = &zeros[..at_bound + 2];
         assert!(read_counts(&cols).is_none(), "one more");
-        cols[Column::TypeName.index()] = &[];
+        cols[Column::TypeFlags.index()] = &[];
         cols[Column::SurfaceMember.index()] = &zeros[..2 * MAX_SURFACE_ENTRIES as usize];
         assert!(
             read_counts(&cols).is_some(),
