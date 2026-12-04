@@ -42,7 +42,7 @@ use smallvec::SmallVec;
 
 use crate::builtin::{
     BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinRun, BuiltinShape, BuiltinType,
-    BuiltinTypeId, Catalog, Extent, MemberView, Tail, may_be_object_member,
+    BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name, may_be_object_member,
 };
 use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
@@ -8078,7 +8078,7 @@ impl<'a> ResolveWalker<'a> {
     fn builtin_name_id(&mut self, name: oxabl_ast::NameId) -> Option<BuiltinNameId> {
         let pools = &self.ctx.pools;
         let text = pools.names.try_get(name)?;
-        let hash = || Catalog::shipped().member_name(text);
+        let hash = || hash_member_name(text);
         match self
             .cross_file
             .as_deref_mut()

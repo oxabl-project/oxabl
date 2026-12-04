@@ -18,6 +18,9 @@ use crate::SymbolId;
 /// The event that a test build counts for each [`BuiltinRun`] made (`oxabl_common::test_tally`).
 const BUILTIN_RUN_EVENT: &str = "builtin.run";
 
+/// The event that a test build counts for each name that is hashed for the catalog.
+const NAME_HASH_EVENT: &str = "builtin.name-hash";
+
 /// The label that the count is charged to. A pass has no file name, so a test that reads the
 /// count runs one file at a time.
 const BUILTIN_RUN_LABEL: &str = "resolve";
@@ -138,6 +141,16 @@ impl BuiltinRun {
         let earlier = self.types.insert(ty, sym);
         assert!(earlier.is_none(), "a built-in type has one symbol");
     }
+}
+
+/// The member name id of `text`: one hash of the name. Counted in a test build, so a test sees
+/// that a name is hashed once for the file and not once for each use.
+pub(crate) fn hash_member_name(text: &str) -> Option<BuiltinNameId> {
+    oxabl_common::test_tally::within(
+        || BUILTIN_RUN_LABEL.to_owned(),
+        || oxabl_common::test_tally::count(NAME_HASH_EVENT),
+    );
+    Catalog::shipped().member_name(text)
 }
 
 /// The names of the rows of `Progress.Lang.Object` that every class and interface has (its

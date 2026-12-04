@@ -5,7 +5,7 @@
 //!
 //! The steps of `docs/design/builtin-classes-steps.md` add their rows here as
 //! they build the feature: this file holds the rows of the type symbols and the
-//! class lattice (step 1).
+//! class lattice (step 1) and the rows of the members (step 2).
 //!
 //! Variable names are chosen on purpose: `oF` and `oN` lex as the keywords `OF`
 //! and `ON`, so no variable has such a name.
@@ -350,6 +350,133 @@ pub fn errors_lint0004() -> Vec<Finding> {
     let mut all = lint0004_of(&errors_rows(), true);
     all.extend(lint0004_of(&errors_catch_rows(), true));
     all
+}
+
+// ---------------------------------------------------------------------------
+// Step 2. Members of a built-in class
+// ---------------------------------------------------------------------------
+
+const MEMBERS_DECLS: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+    DEFINE VARIABLE oHold AS Ccs.Common.Support.ICharacterArrayHolder NO-UNDO.\n\
+    DEFINE VARIABLE oBucket AS OpenEdge.Core.ByteBucket NO-UNDO.\n\
+    DEFINE VARIABLE oArr AS OpenEdge.Core.Collections.Array NO-UNDO.\n\
+    DEFINE VARIABLE oCfg AS OpenEdge.Security.Provider.ProviderConfig NO-UNDO.\n\
+    DEFINE VARIABLE oStr AS OpenEdge.Core.String NO-UNDO.\n\
+    DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
+    DEFINE VARIABLE oShape AS app.IShape NO-UNDO.\n\
+    DEFINE VARIABLE oThing AS app.Thing NO-UNDO.\n\
+    DEFINE VARIABLE oNamed AS app.Named NO-UNDO.\n\
+    DEFINE VARIABLE oOE AS app.OrderError NO-UNDO.\n\
+    DEFINE VARIABLE mp AS MEMPTR NO-UNDO.\n\
+    DEFINE VARIABLE lc AS LONGCHAR NO-UNDO.\n\
+    DEFINE VARIABLE i AS INTEGER NO-UNDO.\n\
+    DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+    DEFINE VARIABLE l AS LOGICAL NO-UNDO.\n";
+
+const MEMBERS_TAIL: &str =
+    "MESSAGE oErr oJson oHold oBucket oArr oCfg oStr oObj oShape oThing oNamed oOE mp lc i c l.\n";
+
+/// The members of a value of a built-in class, of an interface and of a class of the workspace
+/// that inherits a built-in class: the type that the catalog gives each member shows through
+/// the `LINT0004` finding of an assignment.
+pub fn members_rows() -> Vec<Row> {
+    let bad = mismatch_row;
+    vec![
+        // A method and a property of the class itself and of its ancestors.
+        bad("l = oErr:GetMessage(1).", "CHARACTER", "LOGICAL", "l"),
+        bad("l = oErr:NumMessages.", "INTEGER", "LOGICAL", "l"),
+        bad("l = oErr:ReturnValue.", "CHARACTER", "LOGICAL", "l"),
+        bad(
+            "i = oJson:GetCharacter(\"a\").",
+            "CHARACTER",
+            "INTEGER",
+            "i",
+        ),
+        bad("i = oJson:Has(\"a\").", "LOGICAL", "INTEGER", "i"),
+        // The arguments pick the candidates that they can take: a class never converts to
+        // `CHARACTER`, so no candidate is left.
+        silent("l = oJson:GetCharacter(oObj)."),
+        // A method that returns an `EXTENT` and a property that holds one are arrays.
+        bad(
+            "c = oJson:GetNames().",
+            "CHARACTER EXTENT",
+            "CHARACTER",
+            "c",
+        ),
+        bad("c = oHold:Value.", "CHARACTER EXTENT", "CHARACTER", "c"),
+        // A `MEMPTR` is the primitive, never the class `OpenEdge.Core.Memptr`.
+        bad("i = oBucket:Value.", "MEMPTR", "INTEGER", "i"),
+        silent("oBucket:PutBytes(mp)."),
+        // A `PROTECTED` member is not reached through an instance.
+        bad("l = oArr:Size.", "INTEGER", "LOGICAL", "l"),
+        silent("l = oArr:Length."),
+        // A type that does not load has members with no type.
+        silent("l = oCfg:FileCheckInterval."),
+        // A type that does not give every member it has at run time (`OpenEdge.Core.String`,
+        // `Progress.Lang.Class`) types no method, because another overload may be the one. A
+        // property of it keeps its type.
+        silent("l = oStr:ToString()."),
+        bad("l = oStr:Value.", "LONGCHAR", "LOGICAL", "l"),
+        silent("l = Progress.Lang.Class:GetClass(\"x\")."),
+        // `Progress.Lang.Object` is the last level of every class and interface.
+        bad("l = oObj:ToString().", "CHARACTER", "LOGICAL", "l"),
+        bad("l = oShape:ToString().", "CHARACTER", "LOGICAL", "l").sources(),
+        bad("l = oThing:ToString().", "CHARACTER", "LOGICAL", "l").sources(),
+        bad("l = oNamed:ToString().", "CHARACTER", "LOGICAL", "l").sources(),
+        // A class of the workspace with a built-in ancestor: its own members and the built-in
+        // levels.
+        bad("l = oOE:GetMessage(1).", "CHARACTER", "LOGICAL", "l").sources(),
+        bad("l = oOE:NumMessages.", "INTEGER", "LOGICAL", "l").sources(),
+        bad("l = oOE:OrderNum.", "INTEGER", "LOGICAL", "l").sources(),
+        bad("l = oOE:Describe().", "CHARACTER", "LOGICAL", "l").sources(),
+        // A member that the built-in class does not have.
+        silent("l = oErr:NoSuchMember."),
+        silent("l = oErr:NoSuchMethod(1)."),
+        // An enum value is a static property of the enum, and the methods of an enum value
+        // come from `Progress.Lang.Enum`.
+        bad(
+            "l = Progress.ApplicationServer.AdapterTypes:SOAP.",
+            "Progress.ApplicationServer.AdapterTypes",
+            "LOGICAL",
+            "l",
+        ),
+        bad(
+            "l = OpenEdge.Core.HashAlgorithmEnum:SHA-256:GetValue().",
+            "INT64",
+            "LOGICAL",
+            "l",
+        ),
+    ]
+}
+
+pub fn members_program() -> String {
+    program(MEMBERS_DECLS, &members_rows(), MEMBERS_TAIL)
+}
+
+/// The complete `LINT0004` list of `members.p`, or of `members.p` with no search path.
+pub fn members_lint0004(sources: bool) -> Vec<Finding> {
+    lint0004_of(&members_rows(), sources)
+}
+
+/// The rows of the class `app.ErrorUser` of the workspace (`INHERITS Progress.Lang.AppError`):
+/// the built-in members through `THIS-OBJECT`, `SUPER` and a bare name. `MESSAGE NumMessagez`
+/// is the one name that no level has.
+pub fn error_user_lint() -> (Vec<Finding>, Vec<Finding>) {
+    let message = |line: &str, from: &str, to: &str| finding(line, mismatch(from, to), "l");
+    (
+        vec![
+            message("l = THIS-OBJECT:GetMessage(1).", "CHARACTER", "LOGICAL"),
+            message("l = SUPER:GetMessage(1).", "CHARACTER", "LOGICAL"),
+            message("l = GetMessage(1).", "CHARACTER", "LOGICAL"),
+            message("l = NumMessages.", "INTEGER", "LOGICAL"),
+        ],
+        vec![finding(
+            "MESSAGE NumMessagez.",
+            "undefined symbol `NumMessagez`".to_string(),
+            "NumMessagez",
+        )],
+    )
 }
 
 // ---------------------------------------------------------------------------

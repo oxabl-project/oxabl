@@ -23,6 +23,6 @@ pub use kinds::{
     ParamMode, PrimitiveTy, Tail,
 };
 pub use oxabl_ast::AccessModifier;
-pub(crate) use run::{BuiltinRun, may_be_object_member, object_type};
+pub(crate) use run::{BuiltinRun, hash_member_name, may_be_object_member, object_type};
 pub use shipped::shipped_bytes;
 pub use view::{Catalog, MemberIds, MemberRange, MemberView, TypeView};
