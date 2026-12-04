@@ -908,6 +908,31 @@ fn only_the_file_of_the_asked_type_is_read() {
     );
 }
 
+/// A named pipe where the class file of a built-in type would be: the type hierarchy must not
+/// open it (a read would block until a writer comes), and the type stays where the code names it.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_place_of_a_class_file_is_not_opened_by_the_type_hierarchy() {
+    let project = Project::new(
+        Folder::Config,
+        &[("Ccs/Common/IManager.cls", MANAGER_CLS)],
+        &[("use.p", PROGRAM), ("app/Mgr.cls", MANAGER_CLASS)],
+    );
+    let wires = Tripwires::lay(&[project.dlc_path("OpenEdge/Core/String.cls")]);
+    let mut session = project.session();
+    let program = open_program(&project, &mut session);
+    let item = prepared(&mut session, &program, PROGRAM, "OpenEdge.Core.String", 0);
+    let opened: Vec<PathBuf> = wires.opened().into_iter().map(Path::to_path_buf).collect();
+    wires.release();
+    assert_eq!(
+        opened,
+        Vec::<PathBuf>::new(),
+        "the pipe was opened by the server"
+    );
+    assert_eq!(item["uri"], json!(file_uri(&program)));
+    assert_eq!(item["detail"], "built-in type, no source file");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_with_no_built_in_type_of_the_installation_reads_nothing_from_the_folder() {

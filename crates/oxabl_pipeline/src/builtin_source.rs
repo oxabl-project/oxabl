@@ -80,12 +80,22 @@ impl ClassSource {
     /// Read the source of `type_name` from `dlc` through `fs`. `None` when the type has no
     /// source, the file is not there, or it does not declare the type.
     pub fn read(fs: &dyn FileSystem, dlc: &Path, type_name: &str) -> Option<ClassSource> {
+        ClassSource::read_with(dlc, type_name, |path| fs.read(path).ok())
+    }
+
+    /// [`ClassSource::read`] with the reader of the caller (a file system over open buffers).
+    /// The one rule of what may be read is here: the reader is called only for a path that
+    /// passes `may_read`.
+    pub fn read_with(
+        dlc: &Path,
+        type_name: &str,
+        read: impl FnOnce(&Path) -> Option<Arc<str>>,
+    ) -> Option<ClassSource> {
         let path = class_path(dlc, type_name)?;
         if !may_read(&path) {
             return None;
         }
-        let text = fs.read(&path).ok()?;
-        ClassSource::parse(&path, text, type_name)
+        ClassSource::parse(&path, read(&path)?, type_name)
     }
 
     /// The source of `type_name` that `text` holds, read from `path`. `None` when `text` does
