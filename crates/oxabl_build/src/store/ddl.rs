@@ -1,7 +1,8 @@
 /// The format of the store. Any change to the tables, to a blob encoding or to
 /// the meaning of a column increments it; a store of another format is
-/// replaced, never migrated.
-pub const STORE_FORMAT: i32 = 5;
+/// replaced, never migrated. `tests/store_format.rs` fails when the tables or an
+/// encoding change and this number does not.
+pub const STORE_FORMAT: i32 = 6;
 
 /// `OXBL`: marks a file as an oxabl store.
 pub const APPLICATION_ID: i32 = 0x4F58_424C;
