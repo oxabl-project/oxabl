@@ -384,9 +384,17 @@ This work makes the lattice fail closed. The resolve pass records each class
 whose header names a workspace supertype that did not resolve
 (`TypeLookup::NotFound`, `Unusable` or `Unknowable`). `widens_to` gives
 "unknown" when its climb reaches such a class before it finds the target, and
-`assignable` treats "unknown" as assignable. A built-in or .NET supertype does
-not make the chain incomplete for a workspace target: a built-in class cannot
-inherit a workspace class or implement a workspace interface.
+`assignable` treats "unknown" as assignable. A .NET supertype does not make the
+chain incomplete for a workspace target: a .NET class cannot inherit a
+workspace class or implement a workspace interface.
+
+A built-in supertype is the symbol of a built-in type (`builtin-classes.md`,
+"A symbol for the type"). The climb ends at it and asks the catalog for the
+rest of the chain. Every class, interface and enum widens to
+`Progress.Lang.Object`. A built-in type never widens to a type of the
+workspace, because a built-in class cannot inherit a workspace class or
+implement a workspace interface. A built-in chain that leaves the catalog is
+"unknown".
 
 ## Where the work happens
 

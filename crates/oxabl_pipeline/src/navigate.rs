@@ -619,19 +619,27 @@ impl Navigation<'_, '_> {
             let Some(virt) = self.expanded_at(&file, at) else {
                 continue;
             };
+            let symbols = &self.model.semantic.symbols;
             let site = self.innermost(
                 virt,
                 &|_| None,
                 &|target, span| match target {
-                    SiteTarget::Type(Resolution::Unresolved { .. }) => Some(Some(span)),
+                    // A sure built-in name resolves to the symbol of the built-in type.
+                    SiteTarget::Type(Resolution::Resolved(sym)) => symbols
+                        .builtin_class(*sym)
+                        .map(|known| Some((span, Some(known)))),
+                    SiteTarget::Type(Resolution::Unresolved { .. }) => Some(Some((span, None))),
                     _ => None,
                 },
-                &|answer: &Option<VirtualSpan>| answer.is_some(),
+                &|answer: &Option<(VirtualSpan, Option<BuiltinTypeId>)>| answer.is_some(),
                 || None,
             );
-            let Some(span) = site.flatten() else {
+            let Some((span, known)) = site.flatten() else {
                 continue;
             };
+            if let Some(known) = known {
+                return Some((known, self.physical(span, &file)?));
+            }
             let written = self.text(span)?;
             let imports = ImportContext::from_statements(
                 self.parsed().program.statements,

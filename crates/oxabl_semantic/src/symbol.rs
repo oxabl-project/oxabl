@@ -503,6 +503,15 @@ struct RecordLinks {
     unlinked: FxHashSet<SymbolId>,
 }
 
+/// What the side map keeps for a symbol of the built-in catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuiltinRef {
+    /// The built-in type, by its id in the catalog. Kept for the symbol of the type and for
+    /// each declaration whose type it is. A member of the catalog comes with the member
+    /// lookups.
+    Type(BuiltinTypeId),
+}
+
 /// The `SymbolTable` side maps only a class-bearing file or an index-backed run
 /// populates. Reached exclusively through `SymbolTable`'s accessors, which is
 /// what lets the box be created lazily without any caller knowing.
@@ -611,12 +620,9 @@ struct SymbolSideMaps {
     /// The name each synthesized class symbol was asked of the index under,
     /// with the spelling the source used, which a file path derives from.
     indexed_class_names: FxHashMap<SymbolId, IndexName>,
-    /// The documented built-in class each declaration of a built-in class
-    /// type names (`DEFINE VARIABLE e AS Progress.Lang.AppError`), by its id in
-    /// [`Catalog::shipped`](crate::builtin::Catalog::shipped). Its
-    /// `data_type` stays `Unknown`: the type lattice does not know built-in
-    /// classes.
-    builtin_types: FxHashMap<SymbolId, BuiltinTypeId>,
+    /// What each symbol that stands for, or is declared with, a documented built-in class
+    /// means in [`Catalog::shipped`](crate::builtin::Catalog::shipped).
+    builtin: FxHashMap<SymbolId, BuiltinRef>,
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
@@ -1132,14 +1138,29 @@ impl SymbolTable {
         self.side_mut().indexed_class_names.insert(sym, name);
     }
 
-    pub(crate) fn record_builtin_type(&mut self, sym: SymbolId, class: BuiltinTypeId) {
-        self.side_mut().builtin_types.insert(sym, class);
+    /// Record that `sym` is the symbol of the built-in type `ty`, or that its declaration
+    /// names `ty` as its type.
+    pub(crate) fn record_builtin_type(&mut self, sym: SymbolId, ty: BuiltinTypeId) {
+        self.side_mut().builtin.insert(sym, BuiltinRef::Type(ty));
     }
 
-    /// The documented built-in class that the declaration of `sym` names as
-    /// its type, for code completion. `None` for any other type.
+    /// The documented built-in class that `sym` is, or that its declaration names as its
+    /// type. `None` for any other symbol.
     pub fn builtin_type(&self, sym: SymbolId) -> Option<BuiltinTypeId> {
-        self.side.as_deref()?.builtin_types.get(&sym).copied()
+        match self.side.as_deref()?.builtin.get(&sym)? {
+            BuiltinRef::Type(ty) => Some(*ty),
+        }
+    }
+
+    /// The built-in type that the class or interface symbol `sym` stands for. `None` for a
+    /// declaration of that type, and for any other symbol.
+    pub fn builtin_class(&self, sym: SymbolId) -> Option<BuiltinTypeId> {
+        let ty = self.builtin_type(sym)?;
+        matches!(
+            self.get(sym).kind,
+            SymbolKind::Class | SymbolKind::Interface
+        )
+        .then_some(ty)
     }
 
     /// The qualified name under which the synthesized class symbol `sym` was

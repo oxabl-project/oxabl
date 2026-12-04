@@ -40,7 +40,7 @@ use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::builtin::BuiltinTypeId;
+use crate::builtin::{BuiltinRun, BuiltinTypeId, Catalog};
 use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
@@ -2087,6 +2087,9 @@ struct CrossFileState {
     /// resolved to, so two `RUN post-order.p` sites in one file point at the
     /// *same* symbol rather than minting one each.
     synth_programs: FxHashMap<IndexName, SymbolId>,
+    /// What the file keeps about the built-in types it uses. Made at the first built-in
+    /// answer that mints a symbol, and never for a file that names no built-in type.
+    builtin: Option<Box<BuiltinRun>>,
 }
 
 /// The atom carried by the resolution recorded for a run-time-computed `RUN`
@@ -2153,9 +2156,17 @@ enum TypeLookup {
     Indexed(SymbolId),
     /// Supplied by an explicitly external source such as `FROM ASSEMBLY`.
     External,
-    /// A documented built-in type. The AVM supplies it, so it is no
-    /// dependency and no gap, and a reference to it stays `External`.
+    /// A documented built-in type that the answer does not settle: an earlier
+    /// candidate spelling could be a workspace class that oxabl did not look up,
+    /// or the type is generic. The AVM supplies it, so it is no dependency and
+    /// no gap, and a reference to it stays `External`.
     Builtin(BuiltinTypeId),
+    /// A documented built-in type, and the answer is sure (no earlier candidate
+    /// spelling could be a workspace class that oxabl did not look up) and the
+    /// type is not generic: a reference to it resolves to the symbol of the
+    /// type. The symbol gives the type back (`SymbolTable::builtin_class`), so
+    /// that this value stays as small as the others.
+    BuiltinSure(SymbolId),
     /// An index is attached and no candidate spelling matched a class.
     NotFound,
     /// A file that would declare the class was located and could not be used.
@@ -2167,6 +2178,51 @@ enum TypeLookup {
     /// No index is attached and no built-in matched. The workspace is unknown,
     /// so callers use [`UnresolvedReason::External`].
     NotLooked,
+}
+
+// `type_lookups` holds one of these for each spelling of a type name that a file writes. The
+// answer for a sure built-in type is the symbol alone, so that no variant grows it.
+const _: () = assert!(std::mem::size_of::<TypeLookup>() <= 8);
+
+/// What one candidate spelling of a type name is, in the compiler's order
+/// (OpenEdge 12.8): a `Progress.*` built-in type first, whatever the workspace
+/// holds; then a workspace class; then an `OpenEdge.*` or `Ccs.*` built-in
+/// type. The AVM implements the `Progress.*` classes, and the others are ABL
+/// source on the PROPATH, where the workspace comes first.
+pub(crate) enum CandidateAnswer<T> {
+    Builtin(BuiltinTypeId),
+    Index(T),
+    /// Neither: try the next candidate.
+    Next,
+}
+
+/// [`CandidateAnswer`] for the candidate `name`. `ask_index` asks the
+/// workspace, and is not called for a `Progress.*` type; `Some` is an answer
+/// the search stops on.
+pub(crate) fn lookup_candidate<T>(
+    name: &IndexName,
+    ask_index: impl FnOnce() -> Option<T>,
+) -> CandidateAnswer<T> {
+    let native = is_progress_name(name);
+    if native && let Some(ty) = builtin_type_named(name.as_atom()) {
+        return CandidateAnswer::Builtin(ty);
+    }
+    if let Some(answer) = ask_index() {
+        return CandidateAnswer::Index(answer);
+    }
+    if !native && let Some(ty) = builtin_type_named(name.as_atom()) {
+        return CandidateAnswer::Builtin(ty);
+    }
+    CandidateAnswer::Next
+}
+
+/// Whether `name` is in `Progress.*`, whose types the AVM supplies itself, so that the
+/// compiler binds the built-in type whatever the workspace holds.
+fn is_progress_name(name: &IndexName) -> bool {
+    name.as_atom()
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"progress."))
 }
 
 /// Which of a class's members are in play, and how visible they must be.
@@ -2418,13 +2474,17 @@ impl<'a> ResolveWalker<'a> {
                     self.resolve_type_name(parent.name.as_written(), scope, parent.name_span);
                 self.note_class_site(parent.name.as_written(), lookup, parent.name_span);
                 match lookup {
-                    TypeLookup::Local(parent) | TypeLookup::Indexed(parent) => {
+                    TypeLookup::Local(parent)
+                    | TypeLookup::Indexed(parent)
+                    | TypeLookup::BuiltinSure(parent) => {
                         if !resolved.contains(&parent) {
                             resolved.push(parent);
                         }
                     }
-                    // A built-in or .NET class never inherits a workspace class.
-                    TypeLookup::Builtin(_) | TypeLookup::External => {}
+                    // A .NET class never inherits a workspace class. A built-in type that
+                    // may not be the one meant leaves the chain open.
+                    TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(class),
+                    TypeLookup::External => {}
                     TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(class)
                     }
@@ -2487,10 +2547,7 @@ impl<'a> ResolveWalker<'a> {
     /// to decide whether it is foreign at all.
     fn resolve_type_in_workspace(&mut self, raw: &str, use_span: VirtualSpan) -> TypeLookup {
         if !self.ctx.index_loaded {
-            return match self.search_type_in_workspace(raw, use_span) {
-                TypeLookup::NotFound => TypeLookup::NotLooked,
-                answer => answer,
-            };
+            return self.search_without_index(raw, use_span);
         }
         // The as-written spelling, *not* `fold_atom(raw)`. Every candidate this
         // memo caches an answer for is derived from `raw` verbatim and looked up
@@ -2521,6 +2578,30 @@ impl<'a> ResolveWalker<'a> {
         answer
     }
 
+    /// [`Self::resolve_type_in_workspace`] with no index. Only a sure built-in answer is kept (in
+    /// the `BuiltinRun`, by spelling): it is the one that mints a symbol, and a file asks for it
+    /// again (`DEFINE VARIABLE e AS AppError` and then `NEW AppError()`). Any other answer is a
+    /// catalog search that missed, and a file that has no built-in type must make no state for it.
+    fn search_without_index(&mut self, raw: &str, use_span: VirtualSpan) -> TypeLookup {
+        if let Some(sym) = self
+            .cross_file()
+            .and_then(|cf| cf.builtin.as_deref())
+            .and_then(|run| run.spelled(raw))
+        {
+            return TypeLookup::BuiltinSure(sym);
+        }
+        match self.search_type_in_workspace(raw, use_span) {
+            TypeLookup::NotFound => TypeLookup::NotLooked,
+            answer @ TypeLookup::BuiltinSure(sym) => {
+                if let Some(run) = self.cross_file_mut().builtin.as_deref_mut() {
+                    run.keep_spelling(raw, sym);
+                }
+                answer
+            }
+            answer => answer,
+        }
+    }
+
     /// The uncached search. Never call directly — [`Self::resolve_type_in_workspace`]
     /// is the memoized door, and an index lookup per reference is exactly the
     /// cost this unit is benchmarked against.
@@ -2537,6 +2618,12 @@ impl<'a> ResolveWalker<'a> {
     /// `local` also looks each candidate up in this file's `Types` namespace,
     /// for a header written elsewhere whose parent may be a class declared
     /// here; a name written in this file has had step 1 already.
+    ///
+    /// Each candidate spelling is read in the compiler's order (OpenEdge 12.8):
+    /// a `Progress.*` built-in type first, whatever the workspace holds; then
+    /// the workspace; then an `OpenEdge.*` or `Ccs.*` built-in type. The answer
+    /// for a built-in type is sure only when every earlier candidate was
+    /// looked up (see [`TypeLookup::Builtin`]).
     fn search_in_imports(
         &mut self,
         raw: &str,
@@ -2544,6 +2631,9 @@ impl<'a> ResolveWalker<'a> {
         local: bool,
         use_span: VirtualSpan,
     ) -> TypeLookup {
+        let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
+        let unseen = !raw.contains('.') && imports.has_unseen_imports();
+        let mut unlooked = false;
         for candidate in imports.candidates(raw) {
             let ImportCandidate::Name(name) = candidate else {
                 return TypeLookup::External;
@@ -2555,14 +2645,54 @@ impl<'a> ResolveWalker<'a> {
             {
                 return TypeLookup::Local(sym);
             }
-            if let Some(answer) = self.try_indexed_class(&name, use_span) {
-                return answer;
-            }
-            if let Some(class) = builtin_type_named(name.as_atom()) {
-                return TypeLookup::Builtin(class);
+            match lookup_candidate(&name, || self.try_indexed_class(&name, use_span)) {
+                CandidateAnswer::Builtin(ty) => {
+                    return self.builtin_lookup(ty, &name, !unlooked && !unseen);
+                }
+                CandidateAnswer::Index(answer) => return answer,
+                CandidateAnswer::Next => unlooked |= !searched,
             }
         }
         TypeLookup::NotFound
+    }
+
+    /// The answer for the built-in type `ty`, which the candidate spelling `name`
+    /// spells, with its symbol when the answer is `sure` and the type is not generic.
+    fn builtin_lookup(&mut self, ty: BuiltinTypeId, name: &IndexName, sure: bool) -> TypeLookup {
+        if sure && !Catalog::shipped().ty(ty).is_generic() {
+            TypeLookup::BuiltinSure(self.builtin_type_symbol(ty, name))
+        } else {
+            TypeLookup::Builtin(ty)
+        }
+    }
+
+    /// The symbol of the built-in type `ty`, which `name` spells (a type that is not generic
+    /// has no other spelling than the case of its letters): one for each type the file uses,
+    /// minted on first use. Its supertypes get no symbol: the class lattice reads the
+    /// ancestors of the catalog.
+    fn builtin_type_symbol(&mut self, ty: BuiltinTypeId, name: &IndexName) -> SymbolId {
+        if let Some(sym) = self
+            .cross_file()
+            .and_then(|cf| cf.builtin.as_deref())
+            .and_then(|run| run.type_symbol(ty))
+        {
+            return sym;
+        }
+        let sym = self.symbols.insert(Symbol::synthesized(
+            name.as_atom().clone(),
+            NamespaceId::Types,
+            match Catalog::shipped().ty(ty).kind() {
+                ClassKind::Class | ClassKind::Enum => SymbolKind::Class,
+                ClassKind::Interface => SymbolKind::Interface,
+            },
+            VirtualSpan::new(0, 0),
+        ));
+        self.cross_file_mut()
+            .builtin
+            .get_or_insert_with(BuiltinRun::new)
+            .insert_type(ty, sym);
+        self.symbols.record_builtin_type(sym, ty);
+        sym
     }
 
     /// The reason a literal `RUN` target that no configured path supplies gets.
@@ -2748,6 +2878,7 @@ impl<'a> ResolveWalker<'a> {
             TypeLookup::Unknowable => (self.class_miss_key(raw), ClassLookup::Unknowable),
             TypeLookup::Local(_)
             | TypeLookup::Builtin(_)
+            | TypeLookup::BuiltinSure(_)
             | TypeLookup::External
             | TypeLookup::NotLooked => return,
         };
@@ -3097,12 +3228,15 @@ impl<'a> ResolveWalker<'a> {
                     use_span,
                 );
                 match lookup {
-                    TypeLookup::Local(parent) | TypeLookup::Indexed(parent) => {
+                    TypeLookup::Local(parent)
+                    | TypeLookup::Indexed(parent)
+                    | TypeLookup::BuiltinSure(parent) => {
                         if !resolved.contains(&parent) {
                             resolved.push(parent);
                         }
                     }
-                    TypeLookup::Builtin(_) | TypeLookup::External => {}
+                    TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(sym),
+                    TypeLookup::External => {}
                     TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(sym)
                     }
@@ -3135,9 +3269,9 @@ impl<'a> ResolveWalker<'a> {
             let (scope, span) = (symbol.declared_in, symbol.name_span);
             let params = crate::signature::call_params(&decls, |name| {
                 match self.resolve_type_name(name.as_written(), scope, span) {
-                    TypeLookup::Local(class) | TypeLookup::Indexed(class) => {
-                        ResolvedType::Class(class)
-                    }
+                    TypeLookup::Local(class)
+                    | TypeLookup::Indexed(class)
+                    | TypeLookup::BuiltinSure(class) => ResolvedType::Class(class),
                     TypeLookup::Builtin(_)
                     | TypeLookup::External
                     | TypeLookup::NotFound
@@ -3161,9 +3295,8 @@ impl<'a> ResolveWalker<'a> {
                 ClassTypedDecl::Local(sid, rt) => self.symbols.get_mut(sid).data_type = Some(rt),
                 ClassTypedDecl::Catch(sid, scope, raw) => {
                     let span = self.symbols.get(sid).name_span;
-                    if let TypeLookup::Builtin(class) = self.resolve_type_name(&raw, scope, span) {
-                        self.symbols.record_builtin_type(sid, class);
-                    }
+                    let lookup = self.resolve_type_name(&raw, scope, span);
+                    self.upgrade_builtin_decl(sid, lookup);
                 }
                 // A class only the workspace knows. Written into `data_type`
                 // exactly as the local branch above does: the declaration's type
@@ -3174,9 +3307,12 @@ impl<'a> ResolveWalker<'a> {
                         TypeLookup::Indexed(class) => {
                             self.symbols.get_mut(sid).data_type = Some(ResolvedType::Class(class));
                         }
-                        // The declaration keeps `Unknown`; completion reads
-                        // the members of the built-in class from the table.
-                        TypeLookup::Builtin(class) => self.symbols.record_builtin_type(sid, class),
+                        // A sure answer types the declaration as the built-in class. An answer
+                        // that is not sure leaves `Unknown`. Both record the class, which code
+                        // completion reads.
+                        lookup @ (TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_)) => {
+                            self.upgrade_builtin_decl(sid, lookup)
+                        }
                         // Nothing to link. The declaration keeps `Unknown`,
                         // which is what it has today, and a member access
                         // through it stays unresolved.
@@ -3189,6 +3325,21 @@ impl<'a> ResolveWalker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// The declaration `sid` is typed with the answer `lookup`. A built-in type is recorded for
+    /// code completion, and a sure answer also types the declaration.
+    fn upgrade_builtin_decl(&mut self, sid: SymbolId, lookup: TypeLookup) {
+        match lookup {
+            TypeLookup::Builtin(ty) => self.symbols.record_builtin_type(sid, ty),
+            TypeLookup::BuiltinSure(class) => {
+                if let Some(ty) = self.symbols.builtin_class(class) {
+                    self.symbols.record_builtin_type(sid, ty);
+                }
+                self.symbols.get_mut(sid).data_type = Some(ResolvedType::Class(class));
+            }
+            _ => {}
         }
     }
 
@@ -3418,17 +3569,15 @@ impl<'a> ResolveWalker<'a> {
                 ResolvedType::Class(class_sym),
             ));
         }
-        // No such class in this file. With an index attached the workspace may
-        // still have it, and that is worth recording *because* a member access
-        // through this declaration needs to know its class. Without one there is
-        // nothing to ask, so the declaration keeps today's `Unknown`.
-        self.ctx.index_loaded.then(|| {
-            ClassTypedDecl::Foreign(
-                decl_sym,
-                IndexName::new(class_name),
-                identifier_span(decl_name),
-            )
-        })
+        // No such class in this file. The workspace index or the built-in
+        // catalog may still have it, and that is worth recording *because* a
+        // member access through this declaration needs to know its class. With
+        // no index only a built-in type can answer.
+        Some(ClassTypedDecl::Foreign(
+            decl_sym,
+            IndexName::new(class_name),
+            identifier_span(decl_name),
+        ))
     }
 
     fn walk_block(&mut self, stmts: StmtList, scope: ScopeId) {
@@ -4873,6 +5022,10 @@ impl<'a> ResolveWalker<'a> {
                         self.references.insert(expr.id, Resolution::Resolved(sym));
                         self.bump_count(sym, AccessMode::Read);
                     }
+                    // No rule judges how often a built-in type is used.
+                    TypeLookup::BuiltinSure(sym) => {
+                        self.references.insert(expr.id, Resolution::Resolved(sym));
+                    }
                     TypeLookup::NotFound => {
                         let name_span = self
                             .find_type_span(
@@ -5250,11 +5403,17 @@ impl<'a> ResolveWalker<'a> {
         // A `USING` name is always fully qualified as written — it is what
         // *defines* an import, so it is not resolved through other imports.
         let name = IndexName::new(type_name);
+        let named = builtin_type_named(type_name);
+        let builtin = named.filter(|ty| !Catalog::shipped().ty(*ty).is_generic());
+        let native = is_progress_name(&name);
         let resolution = if source == UsingSource::Assembly {
             Resolution::Unresolved {
                 name: name.as_atom().clone(),
                 reason: UnresolvedReason::External,
             }
+        } else if let Some(ty) = builtin.filter(|_| native) {
+            // The AVM supplies it, whatever the workspace holds.
+            Resolution::Resolved(self.builtin_type_symbol(ty, &name))
         } else {
             match self.try_indexed_class(&name, span) {
                 Some(TypeLookup::Indexed(sym)) => Resolution::Resolved(sym),
@@ -5266,12 +5425,16 @@ impl<'a> ResolveWalker<'a> {
                     name: name.as_atom().clone(),
                     reason: UnresolvedReason::PresentButUnusable,
                 },
+                // A qualified built-in name that no workspace file supplies.
+                None if let Some(ty) = builtin => {
+                    Resolution::Resolved(self.builtin_type_symbol(ty, &name))
+                }
                 // `None` is the index's `NotFound`: an index was attached, it looked
                 // on the configured paths, and no file declares this class. That is
                 // a fact about the workspace, not a missing capability — unless there
                 // were no paths to look on, which `absent_reason` handles.
                 None => Resolution::Unresolved {
-                    reason: if builtin_type_named(type_name).is_some() {
+                    reason: if named.is_some() {
                         UnresolvedReason::External
                     } else {
                         self.absent_type_reason_at(type_name, name.as_atom(), name_span)
@@ -5283,6 +5446,7 @@ impl<'a> ResolveWalker<'a> {
                 // fall-through.
                 Some(TypeLookup::Local(_))
                 | Some(TypeLookup::Builtin(_))
+                | Some(TypeLookup::BuiltinSure(_))
                 | Some(TypeLookup::External)
                 | Some(TypeLookup::NotFound)
                 | Some(TypeLookup::NotLooked) => {
@@ -5759,7 +5923,22 @@ impl<'a> ResolveWalker<'a> {
     /// Reads only what the walk already recorded for the receiver node, so the
     /// receiver is always walked first. `None` when oxabl does not know the
     /// class: a handle, an unresolved name, a built-in class, a dynamic form.
+    /// The members of a built-in class are not read yet, so a built-in class
+    /// symbol gives `None` too.
     fn receiver_class(&mut self, object_id: ExprId) -> Option<(SymbolId, ReceiverRole)> {
+        let found = self.receiver_class_of_any_origin(object_id)?;
+        // A file that made no `BuiltinRun` has no built-in type symbol.
+        let built_in = self.cross_file().is_some_and(|cf| {
+            cf.builtin.is_some() && self.symbols.builtin_class(found.0).is_some()
+        });
+        (!built_in).then_some(found)
+    }
+
+    /// [`Self::receiver_class`], with the class symbol of a built-in type too.
+    fn receiver_class_of_any_origin(
+        &mut self,
+        object_id: ExprId,
+    ) -> Option<(SymbolId, ReceiverRole)> {
         let object = self.ctx.pools.expr(object_id);
         let resolved = match self.references.get(object.id) {
             Some(Resolution::Resolved(sym)) => Some(*sym),
@@ -6024,7 +6203,9 @@ impl<'a> ResolveWalker<'a> {
         }
         let span = VirtualSpan::new(expr.span.start, expr.span.end);
         let lookup = self.resolve_receiver_type(expr.id, &raw, scope, span);
-        if matches!(lookup, TypeLookup::Builtin(_)) || is_system_namespace(&fold_atom(&raw)) {
+        if matches!(lookup, TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_))
+            || is_system_namespace(&fold_atom(&raw))
+        {
             self.soften_package_receiver(expr);
         }
         if lookup == TypeLookup::NotFound
@@ -6114,7 +6295,7 @@ impl<'a> ResolveWalker<'a> {
             return TypeLookup::Local(sym);
         }
         let lookup = self.resolve_type_in_workspace(raw, use_span);
-        if let TypeLookup::Indexed(sym) = lookup {
+        if let TypeLookup::Indexed(sym) | TypeLookup::BuiltinSure(sym) = lookup {
             self.references.insert(expr_id, Resolution::Resolved(sym));
         }
         lookup
@@ -6362,7 +6543,9 @@ impl<'a> ResolveWalker<'a> {
     fn note_type_site(&mut self, raw: &str, lookup: TypeLookup, site: VirtualSpan) {
         let name = fold_atom(raw);
         let resolution = match lookup {
-            TypeLookup::Local(sym) | TypeLookup::Indexed(sym) => Resolution::Resolved(sym),
+            TypeLookup::Local(sym) | TypeLookup::Indexed(sym) | TypeLookup::BuiltinSure(sym) => {
+                Resolution::Resolved(sym)
+            }
             TypeLookup::NotFound => Resolution::Unresolved {
                 name,
                 reason: UnresolvedReason::AbsentFromWorkspace,
@@ -6441,6 +6624,7 @@ impl<'a> ResolveWalker<'a> {
                 self.bump_count(sym, AccessMode::Read);
                 Resolution::Resolved(sym)
             }
+            TypeLookup::BuiltinSure(sym) => Resolution::Resolved(sym),
             TypeLookup::NotFound => Resolution::Unresolved {
                 reason: self.absent_type_reason_at(raw, &atom, operand.span),
                 name: atom,
@@ -6955,7 +7139,10 @@ impl<'a> ResolveWalker<'a> {
                 lookup @ (TypeLookup::Indexed(_) | TypeLookup::Unusable) => {
                     self.note_class_site(name, lookup, site)
                 }
-                TypeLookup::Local(_) | TypeLookup::Builtin(_) | TypeLookup::External => {}
+                TypeLookup::Local(_)
+                | TypeLookup::Builtin(_)
+                | TypeLookup::BuiltinSure(_)
+                | TypeLookup::External => {}
                 TypeLookup::NotFound if self.receiver_is_no_class(name, scope) => {}
                 TypeLookup::NotFound | TypeLookup::Unknowable | TypeLookup::NotLooked => {
                     self.symbols.record_unattributed_unmodelled_use(site)
@@ -7558,7 +7745,9 @@ impl<'a> ResolveWalker<'a> {
             return ResolvedType::Unknown;
         }
         match self.search_in_imports(raw, imports, true, identifier_span(use_site)) {
-            TypeLookup::Local(class) | TypeLookup::Indexed(class) => ResolvedType::Class(class),
+            TypeLookup::Local(class)
+            | TypeLookup::Indexed(class)
+            | TypeLookup::BuiltinSure(class) => ResolvedType::Class(class),
             TypeLookup::Builtin(_)
             | TypeLookup::External
             | TypeLookup::NotFound
@@ -13508,7 +13697,7 @@ mod class_site_guard_tests {
                 assert!(
                     matches!(
                         walker.resolve_type_name(raw, ScopeId::ROOT, VirtualSpan::new(0, 1)),
-                        TypeLookup::Builtin(_)
+                        TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_)
                     ),
                     "indexed={indexed}: {raw}"
                 );
@@ -13525,7 +13714,7 @@ mod class_site_guard_tests {
     }
 
     #[test]
-    fn imported_builtin_constructors_are_external_without_dependency_sites() {
+    fn imported_builtin_constructors_resolve_to_the_built_in_type_without_dependency_sites() {
         for indexed in [false, true] {
             let source = "USING Ccs.Common.*.\nMESSAGE NEW Application().\n";
             let tokens = oxabl_lexer::tokenize(source);
@@ -13541,13 +13730,17 @@ mod class_site_guard_tests {
             let sem = crate::analyze_file(program.statements, &ctx);
             assert!(sem.symbols.class_sites().is_empty());
             assert_eq!(sem.symbols.class_lookups().count(), 0);
+            // The first candidate spelling is the one that was looked up, so the answer is
+            // sure: the reference is the symbol of the built-in type.
+            let catalog = Catalog::shipped();
             assert!(
                 sem.references.iter().any(|(_, resolution)| matches!(
                     resolution,
-                    Resolution::Unresolved { reason: UnresolvedReason::External, name }
-                        if name.as_ref() == "application"
+                    Resolution::Resolved(sym)
+                        if sem.symbols.builtin_class(*sym)
+                            .is_some_and(|ty| catalog.ty(ty).name() == "Ccs.Common.Application")
                 )),
-                "{:?}",
+                "indexed={indexed}: {:?}",
                 sem.references
             );
         }
@@ -13926,3 +14119,7 @@ mod class_shaped_run_tests {
 #[cfg(test)]
 #[path = "resolve_member_tests.rs"]
 mod member_tests;
+
+#[cfg(test)]
+#[path = "resolve_builtin_tests.rs"]
+mod builtin_tests;

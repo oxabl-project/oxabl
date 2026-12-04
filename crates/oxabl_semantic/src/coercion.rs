@@ -18,6 +18,7 @@
 
 use smallvec::SmallVec;
 
+use crate::builtin::{BuiltinTypeId, Catalog, object_type};
 use crate::symbol::{SymbolId, SymbolTable};
 use crate::types::{PrimitiveTy, ResolvedType};
 
@@ -78,8 +79,19 @@ impl<'a> ClassLattice<'a> {
     /// Whether `from` widens to `to`, with a third answer for a climb that
     /// meets a class whose header names a supertype that did not resolve
     /// before it finds `to`: then the chain past that class is not known.
+    ///
+    /// **Built-in types.** `Progress.Lang.Object` is the top: every class,
+    /// interface and enum widens to it, whether its chain names it or not. A
+    /// built-in type symbol has no supertype symbols. The climb ends at it and
+    /// asks the catalog for the rest ([`TypeView::is_subtype_of`]). A built-in
+    /// type never widens to a type of the workspace. A built-in chain that
+    /// leaves the catalog is not known.
     pub fn reaches(self, from: SymbolId, to: SymbolId) -> Reach {
         if from == to {
+            return Reach::Widens;
+        }
+        let to_builtin = self.symbols.builtin_class(to);
+        if to_builtin == Some(object_type()) {
             return Reach::Widens;
         }
         let mut incomplete = false;
@@ -90,6 +102,14 @@ impl<'a> ClassLattice<'a> {
         // Depth-first: the question is reachability, so visit order is
         // immaterial, and a stack keeps both containers the same shape.
         while let Some(current) = stack.pop() {
+            if let Some(ty) = self.symbols.builtin_class(current) {
+                match builtin_reach(ty, to_builtin) {
+                    Reach::Widens => return Reach::Widens,
+                    Reach::NotKnown => incomplete = true,
+                    Reach::DoesNot => {}
+                }
+                continue;
+            }
             incomplete |= self.symbols.has_incomplete_chain(current);
             for &ancestor in self.symbols.resolved_supertypes(current) {
                 if ancestor == to {
@@ -106,6 +126,29 @@ impl<'a> ClassLattice<'a> {
         } else {
             Reach::DoesNot
         }
+    }
+}
+
+/// Whether the built-in type `from` widens to `to`, read from the catalog. `to` is the
+/// built-in type that the target symbol stands for, or `None` for a type of the workspace
+/// (which no built-in type inherits).
+fn builtin_reach(from: BuiltinTypeId, to: Option<BuiltinTypeId>) -> Reach {
+    let catalog = Catalog::shipped();
+    let from = catalog.ty(from);
+    if to.is_some_and(|to| from.is_subtype_of(to)) {
+        return Reach::Widens;
+    }
+    // A type that does not load has its header from the documentation, which can name a
+    // supertype that the catalog does not hold (a .NET type): the chain past it is not
+    // known. A generic supertype is in the catalog, and so are its own supertypes.
+    let known = from.is_reflected()
+        && from
+            .ancestors()
+            .all(|ancestor| catalog.ty(ancestor).is_reflected());
+    if known {
+        Reach::DoesNot
+    } else {
+        Reach::NotKnown
     }
 }
 
