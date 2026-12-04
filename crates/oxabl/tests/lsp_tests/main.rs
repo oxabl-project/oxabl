@@ -17,6 +17,14 @@ mod ws;
 #[cfg(unix)]
 mod block_class_variable_lsp;
 #[cfg(unix)]
+mod builtin_members_lsp;
+#[cfg(unix)]
+mod builtin_navigation_lsp;
+#[cfg(unix)]
+mod builtin_references_lsp;
+#[cfg(unix)]
+mod builtin_sources_lsp;
+#[cfg(unix)]
 mod class_members_lsp;
 #[cfg(unix)]
 mod code_actions_lsp;
@@ -142,6 +150,8 @@ mod schema_cache_lsp;
 mod schema_lsp;
 #[cfg(unix)]
 mod semantic_tokens_lsp;
+#[cfg(unix)]
+mod signature_help_builtin_lsp;
 #[cfg(unix)]
 mod signature_help_include_lsp;
 #[cfg(unix)]
