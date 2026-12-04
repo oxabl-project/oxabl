@@ -13,7 +13,7 @@
 //! signature. When the arguments do not pick one overload, the answer lists
 //! all of them and names none as active. See `docs/design/signature-help.md`.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -414,9 +414,6 @@ fn same_list(text: &[CallParam], analysed: &[CallParam]) -> bool {
 struct Resolver<'n, 's, 'a> {
     nav: &'n Navigation<'s, 'a>,
     files: RefCell<HashMap<PathBuf, Option<Rc<Loaded>>>>,
-    /// The symbol that the analysed file made for each built-in class, read on
-    /// the first constructor of a built-in class.
-    builtin_symbols: OnceCell<HashMap<BuiltinTypeId, SymbolId>>,
 }
 
 /// The built-in class that the receiver of a method call is.
@@ -431,7 +428,6 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         Resolver {
             nav,
             files: RefCell::new(HashMap::new()),
-            builtin_symbols: OnceCell::new(),
         }
     }
 
@@ -823,17 +819,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
     fn builtin_call_params(&self, row: &MemberView<'_>) -> Vec<CallParam> {
         let symbols = &self.nav.model.semantic.symbols;
         let catalog = Catalog::shipped();
-        let class_symbol = |ty: BuiltinTypeId| {
-            self.builtin_symbols
-                .get_or_init(|| {
-                    symbols
-                        .iter()
-                        .filter_map(|(sym, _)| Some((symbols.builtin_class(sym)?, sym)))
-                        .collect()
-                })
-                .get(&ty)
-                .copied()
-        };
+        let class_symbol = |ty: BuiltinTypeId| symbols.builtin_type_symbol(ty);
         let with_extent = |element: ResolvedType, extent: Extent| match extent {
             Extent::Scalar => element,
             _ if matches!(element, ResolvedType::Unknown) => element,

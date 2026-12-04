@@ -1794,13 +1794,12 @@ pub fn resolve_pass(
     walker.link_shared_consumers();
 
     // The built-in types and member rows the file used, for the workspace pass.
-    if let Some(run) = walker
+    if walker
         .cross_file
         .as_deref()
-        .and_then(|cf| cf.builtin.as_deref())
+        .is_some_and(|cf| cf.builtin.is_some())
     {
-        let types = run.type_uses();
-        walker.symbols.record_builtin_uses(types);
+        walker.symbols.record_builtin_uses();
     }
 
     // Flush symbol-level read/write counts exactly once at pass end.
@@ -2877,11 +2876,7 @@ impl<'a> ResolveWalker<'a> {
     /// minted on first use. Its supertypes get no symbol: the class lattice reads the
     /// ancestors of the catalog.
     fn builtin_type_symbol(&mut self, ty: BuiltinTypeId, name: &IndexName) -> SymbolId {
-        if let Some(sym) = self
-            .cross_file()
-            .and_then(|cf| cf.builtin.as_deref())
-            .and_then(|run| run.type_symbol(ty))
-        {
+        if let Some(sym) = self.symbols.builtin_type_symbol(ty) {
             return sym;
         }
         let sym = self.symbols.insert(Symbol::synthesized(
@@ -2895,9 +2890,8 @@ impl<'a> ResolveWalker<'a> {
         ));
         self.cross_file_mut()
             .builtin
-            .get_or_insert_with(BuiltinRun::new)
-            .insert_type(ty, sym);
-        self.symbols.record_builtin_type(sym, ty);
+            .get_or_insert_with(BuiltinRun::new);
+        self.symbols.record_builtin_type_symbol(sym, ty);
         sym
     }
 
@@ -8799,11 +8793,7 @@ impl<'a> ResolveWalker<'a> {
 
     /// The symbol of the built-in type `ty`: the one the file made, else a new one.
     fn builtin_type_sym(&mut self, ty: BuiltinTypeId) -> SymbolId {
-        match self
-            .cross_file()
-            .and_then(|cf| cf.builtin.as_deref())
-            .and_then(|run| run.type_symbol(ty))
-        {
+        match self.symbols.builtin_type_symbol(ty) {
             Some(sym) => sym,
             None => {
                 let name = IndexName::new(Catalog::shipped().ty(ty).name());

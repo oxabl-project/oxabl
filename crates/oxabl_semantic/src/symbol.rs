@@ -550,6 +550,9 @@ struct Run {
     len: u32,
 }
 
+/// The built-in types that the table of [`SymbolSideMaps::builtin_types`] holds before it grows.
+const BUILTIN_TYPES_UP_FRONT: usize = 8;
+
 /// A place in a shared vector of [`InheritedSets`]. A file has far fewer than `u32::MAX`
 /// symbols, so the place saturates only on a table that cannot exist.
 fn position(len: usize) -> u32 {
@@ -750,6 +753,10 @@ struct SymbolSideMaps {
     /// What each symbol that stands for, or is declared with, a documented built-in class
     /// means in [`Catalog::shipped`](crate::builtin::Catalog::shipped).
     builtin: FxHashMap<SymbolId, BuiltinTypeId>,
+    /// The symbol of each built-in type that the file uses: the reverse of the type symbols of
+    /// `builtin`. A supertype that the file does not name gets none: the class lattice reads the
+    /// ancestors of the catalog.
+    builtin_types: FxHashMap<BuiltinTypeId, SymbolId>,
     /// The overload sets and the built-in member rows of the inherited members.
     inherited_sets: InheritedSets,
     /// The built-in types and member rows that the file uses.
@@ -1309,10 +1316,27 @@ impl SymbolTable {
         self.side_mut().indexed_class_names.insert(sym, name);
     }
 
-    /// Record that `sym` is the symbol of the built-in type `ty`, or that its declaration
-    /// names `ty` as its type.
+    /// Record that the declaration `sym` names the built-in type `ty` as its type.
     pub(crate) fn record_builtin_type(&mut self, sym: SymbolId, ty: BuiltinTypeId) {
         self.side_mut().builtin.insert(sym, ty);
+    }
+
+    /// Record that `sym` is the symbol of the built-in type `ty`: a file has one for each type
+    /// that it uses.
+    pub(crate) fn record_builtin_type_symbol(&mut self, sym: SymbolId, ty: BuiltinTypeId) {
+        let side = self.side_mut();
+        side.builtin.insert(sym, ty);
+        // A file names a few built-in types: one allocation holds them.
+        if side.builtin_types.capacity() == 0 {
+            side.builtin_types.reserve(BUILTIN_TYPES_UP_FRONT);
+        }
+        let earlier = side.builtin_types.insert(ty, sym);
+        assert!(earlier.is_none(), "a built-in type has one symbol");
+    }
+
+    /// The symbol of the built-in type `ty`, if the file has one: one read of a map.
+    pub fn builtin_type_symbol(&self, ty: BuiltinTypeId) -> Option<SymbolId> {
+        self.side.as_deref()?.builtin_types.get(&ty).copied()
     }
 
     /// The documented built-in class that `sym` is, or that its declaration names as its
@@ -1355,8 +1379,10 @@ impl SymbolTable {
 
     /// Keep the built-in types that the file has a symbol for and, with them, the member rows
     /// of the symbols that stand for a built-in member (the end of the resolve pass).
-    pub(crate) fn record_builtin_uses(&mut self, types: Vec<BuiltinTypeId>) {
+    pub(crate) fn record_builtin_uses(&mut self) {
         let side = self.side_mut();
+        let mut types: Vec<BuiltinTypeId> = side.builtin_types.keys().copied().collect();
+        types.sort_unstable();
         let mut members: Vec<BuiltinMemberId> = side.inherited_sets.rows.clone();
         members.sort_unstable();
         members.dedup();
@@ -1832,7 +1858,7 @@ mod tests {
             let sym = placeholder(&mut table);
             table.record_builtin_member(sym, row);
         }
-        table.record_builtin_uses(Vec::new());
+        table.record_builtin_uses();
         assert_eq!(table.builtin_uses().members, rows);
     }
 }
