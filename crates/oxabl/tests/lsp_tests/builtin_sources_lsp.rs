@@ -257,7 +257,27 @@ fn ask(session: &mut Session, method: &str, params: Value) -> Value {
         "`{method}` gave an error: {}",
         answer["error"]
     );
-    answer["result"].clone()
+    same_form(answer["result"].clone())
+}
+
+/// `value` with each `uri` written as `file_uri` writes it: a server percent-encodes a Windows
+/// drive colon, so the text of two URIs for one file can differ.
+fn same_form(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(same_form).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, field)| match field {
+                    Value::String(uri) if key == "uri" && uri.starts_with("file:") => {
+                        (key, Value::String(file_uri(&uri_path(&uri))))
+                    }
+                    other => (key, same_form(other)),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 #[track_caller]
