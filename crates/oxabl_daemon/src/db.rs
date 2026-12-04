@@ -2051,7 +2051,7 @@ fn navigate(
         match query {
             NavigationQuery::Definition { file, offset } => {
                 let file = unit.spelled(file);
-                answer.definitions = unit.navigation.definitions(&file, *offset);
+                answer.definitions = unit.navigation.definitions_with_sources(&file, *offset);
             }
             NavigationQuery::Hover {
                 file,
@@ -2339,6 +2339,12 @@ impl<'a> HierarchyUnit<'a> {
     /// A file's text through the open buffers over the disk.
     pub fn read(&self, path: &Path) -> Option<Arc<str>> {
         self.fs.read(path).ok()
+    }
+
+    /// The folder that holds the class sources of the `OpenEdge.*` and `Ccs.*` built-in types
+    /// (`[workspace.sources].dlc`, or `OXABL_DLC_SOURCES`), when one is set.
+    pub fn builtin_sources_dir(&self) -> Option<&Path> {
+        self.snapshot.config().pipeline.dlc_sources.as_deref()
     }
 
     /// The open buffers that hold a class file, by the path the editor gave.

@@ -1,7 +1,9 @@
 //! The hover of a built-in type and of a built-in member. A built-in type has no source file,
 //! so the text comes from the rows of the shipped catalog (`docs/design/builtin-classes.md`,
 //! "Hover and go to definition"). The signature of a member is `MemberView::write_signature`,
-//! and the link is the page of the declaring type.
+//! and the link is the page of the declaring type. When the class source of the declaring type is
+//! under the `dlc` folder, the doc comment of the member comes from that file
+//! (`docs/design/builtin-classes.md`, "Class sources").
 
 use oxabl_semantic::builtin::{
     BuiltinMemberId, BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, TypeView,
@@ -9,10 +11,16 @@ use oxabl_semantic::builtin::{
 use oxabl_semantic::{ClassKind, SymbolId, SymbolTable};
 
 use crate::navigate::class_page_url;
-use crate::schema_hover::{code, inline};
+use crate::schema_hover::{code, inline, plain};
 
 /// At most this many signatures in one hover.
 const MAX_SIGNATURES: usize = 10;
+
+/// At most this many lines of one doc comment in a hover.
+const MAX_DOC_LINES: usize = 40;
+
+/// At most this many doc comments of the declarations of one member of one declaring type.
+const MAX_DOCS: usize = 10;
 
 /// The note of a row that only the documentation lists.
 const DOCS_ONLY_NOTE: &str = "From the documentation only: oxabl has no runtime signature for it.";
@@ -155,8 +163,34 @@ fn rows_of(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMemberId) -> Vec<Bu
     vec![row]
 }
 
-/// The last paragraph of a group of rows that one type declares.
-fn push_declared(out: &mut String, owner: &TypeView<'_>, docs_only: bool) {
+/// The doc comments of the declarations of one member, each as Markdown paragraphs: the lines
+/// keep their breaks, and the characters that Markdown reads as markup are escaped.
+fn push_docs(out: &mut String, docs: &[String]) {
+    for (at, doc) in docs.iter().take(MAX_DOCS).enumerate() {
+        out.push_str(if at == 0 { "\n\n" } else { "\n\n---\n\n" });
+        let mut joined = false;
+        for line in doc.lines().take(MAX_DOC_LINES) {
+            if line.trim().is_empty() {
+                out.push_str("\n\n");
+                joined = false;
+                continue;
+            }
+            if joined {
+                out.push_str("  \n");
+            }
+            out.push_str(&plain(line));
+            joined = true;
+        }
+        if doc.lines().count() > MAX_DOC_LINES {
+            out.push_str("\n\n…");
+        }
+    }
+}
+
+/// The last paragraphs of a group of rows that one type declares: the doc comments of the
+/// declarations, the note of a row that only the documentation lists, and the declaring type.
+fn push_declared(out: &mut String, owner: &TypeView<'_>, docs_only: bool, docs: &[String]) {
+    push_docs(out, docs);
     if docs_only {
         out.push_str("\n\n");
         out.push_str(DOCS_ONLY_NOTE);
@@ -171,7 +205,15 @@ fn push_declared(out: &mut String, owner: &TypeView<'_>, docs_only: bool) {
 /// The hover of the built-in member that the symbol `sym` stands for with the row `row`: each
 /// declaration of its overload set as a code block (at most 10), then one line for each
 /// declaring type.
-pub(super) fn member_hover(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMemberId) -> String {
+///
+/// `docs` gives the doc comments of the declarations of the member that the first row of a
+/// declaring type's group stands for, from the class source of that type.
+pub(super) fn member_hover(
+    symbols: &SymbolTable,
+    sym: SymbolId,
+    row: BuiltinMemberId,
+    docs: &dyn Fn(BuiltinMemberId) -> Vec<String>,
+) -> String {
     let catalog = Catalog::shipped();
     let first = catalog.member(row);
     let owner = catalog.ty(first.owner());
@@ -187,7 +229,7 @@ pub(super) fn member_hover(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMem
     }
     let rows = rows_of(symbols, sym, row);
     let mut out = String::new();
-    let mut group: Option<(TypeView<'_>, bool)> = None;
+    let mut group: Option<(TypeView<'_>, bool, BuiltinMemberId)> = None;
     for (shown, &id) in rows.iter().enumerate() {
         if shown == MAX_SIGNATURES {
             out.push_str("\n\n");
@@ -197,14 +239,15 @@ pub(super) fn member_hover(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMem
         }
         let member = catalog.member(id);
         let owner = catalog.ty(member.owner());
-        if let Some((previous, docs_only)) = group
+        if let Some((previous, docs_only, first)) = group
             && previous.id() != owner.id()
         {
-            push_declared(&mut out, &previous, docs_only);
+            push_declared(&mut out, &previous, docs_only, &docs(first));
             group = None;
         }
-        let docs_only = group.is_some_and(|(_, docs_only)| docs_only) || member.is_docs_only();
-        group = Some((owner, docs_only));
+        let docs_only = group.is_some_and(|(_, docs_only, _)| docs_only) || member.is_docs_only();
+        let first = group.map_or(id, |(_, _, first)| first);
+        group = Some((owner, docs_only, first));
         let mut text = String::new();
         member.write_signature(&mut text);
         if !out.is_empty() {
@@ -212,8 +255,8 @@ pub(super) fn member_hover(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMem
         }
         out.push_str(&code(&text));
     }
-    if let Some((owner, docs_only)) = group {
-        push_declared(&mut out, &owner, docs_only);
+    if let Some((owner, docs_only, first)) = group {
+        push_declared(&mut out, &owner, docs_only, &docs(first));
     }
     out
 }
