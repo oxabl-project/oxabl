@@ -8,7 +8,7 @@
 mod libraries;
 mod runner;
 
-use crate::{builtin_catalog, builtin_class_table, progress_docs};
+use crate::{builtin_catalog, progress_docs};
 use runner::{DUMP_FILE, Environment, LIST_FILE, PROGRAM_FILE, Setup, Workdir};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ struct Options {
 
 pub fn run_builtin_reflect(args: &[String]) -> Result<(), String> {
     let options = parse_args(args)?;
-    let crawl = progress_docs::workspace_root().join(builtin_class_table::JSON_PATH);
+    let crawl = progress_docs::workspace_root().join(progress_docs::BUILTIN_CLASSES_JSON);
     let names = crawl_names(&crawl)?;
     let setup = runner::setup(&Environment::from_process())?;
     let dump = reflect(&setup, &names)?;
@@ -76,7 +76,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
 
 /// The names of the documented types, from the crawl.
 fn crawl_names(path: &Path) -> Result<Vec<String>, String> {
-    let index = builtin_class_table::read_index(path)?;
+    let index = progress_docs::read_index(path)?;
     if index.types.is_empty() {
         return Err("the crawl lists no type".to_string());
     }

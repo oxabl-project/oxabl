@@ -56,6 +56,7 @@ use std::sync::Arc;
 use oxabl_ast::{AccessModifier, AstPools, StatementKind, StmtList, UsingSource};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
+use crate::builtin::{BuiltinTypeId, Catalog};
 use crate::resolve::fold_atom;
 use crate::{MemberParam, ResolvedType, Signature, SymbolKind};
 
@@ -509,8 +510,8 @@ pub enum ClassResolution {
     /// A class or interface of the workspace.
     Class(Arc<ClassDescriptor>),
     /// A documented built-in type. The AVM supplies it, so no workspace file
-    /// holds it.
-    Builtin(&'static crate::BuiltinClass),
+    /// holds it. The id is that of [`Catalog::shipped`](crate::builtin::Catalog::shipped).
+    Builtin(BuiltinTypeId),
     /// An import from a .NET assembly, which oxabl does not read.
     Assembly,
     /// An index is attached and no candidate spelling matched a class.
@@ -541,12 +542,41 @@ impl ImportContext {
                 IndexAnswer::Unusable => return ClassResolution::Unusable,
                 IndexAnswer::Unknowable => return ClassResolution::Unknowable,
             }
-            if let Some(class) = crate::builtin_class(name.as_written()) {
+            if let Some(class) = builtin_type_named(name.as_written()) {
                 return ClassResolution::Builtin(class);
             }
         }
         ClassResolution::NotFound
     }
+
+    /// The documented built-in type that the type name `raw` stands for, in
+    /// the search order of the resolve pass (the implicit `Progress.Lang`
+    /// import last). `None` when no candidate is a built-in type.
+    pub fn builtin_type(&self, raw: &str) -> Option<BuiltinTypeId> {
+        self.candidates(raw).find_map(|candidate| match candidate {
+            ImportCandidate::Name(name) => builtin_type_named(name.as_written()),
+            ImportCandidate::Assembly => None,
+        })
+    }
+}
+
+/// The first segment of every built-in type name. A name with another first segment, or with
+/// none, is no built-in type, and the answer needs no read of the catalog: the first read
+/// checks the whole blob, and a file that names no built-in type must not pay for it. The test
+/// `the_roots_name_every_built_in_type` keeps this list equal to the catalog.
+const BUILTIN_ROOTS: [&str; 3] = ["Progress", "OpenEdge", "Ccs"];
+
+/// The type of the shipped catalog that `name` spells, in any case and with
+/// generic arguments left out.
+pub(crate) fn builtin_type_named(name: &str) -> Option<BuiltinTypeId> {
+    let (root, _) = name.split_once('.')?;
+    if !BUILTIN_ROOTS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(root))
+    {
+        return None;
+    }
+    Catalog::shipped().type_named("", name)
 }
 
 /// What the index knows about one class or interface, *before* any chain
@@ -1074,6 +1104,74 @@ mod tests {
             spellings(&imports, "Gauge"),
             ["<assembly>", "b.Gauge", "Gauge"]
         );
+    }
+
+    /// A name reaches the same built-in type through the implicit `Progress.Lang` import, a
+    /// wildcard and its qualified name, in any case, and a name that no candidate spells does not.
+    #[test]
+    fn a_built_in_type_is_found_through_the_imports_of_the_file() {
+        let catalog = Catalog::shipped();
+        let app_error = catalog
+            .type_named("", "Progress.Lang.AppError")
+            .expect("AppError is in the catalog");
+        assert_eq!(
+            ImportContext::new().builtin_type("apperror"),
+            Some(app_error)
+        );
+        assert_eq!(
+            imports("USING Progress.Lang.*.\n").builtin_type("AppError"),
+            Some(app_error)
+        );
+        assert_eq!(
+            ImportContext::new().builtin_type("Progress.Lang.AppError"),
+            Some(app_error)
+        );
+        let hash_map = imports("USING Progress.Collections.*.\n").builtin_type("HashMap");
+        assert_eq!(
+            hash_map.map(|id| catalog.ty(id).name()),
+            Some("Progress.Collections.HashMap")
+        );
+        assert_eq!(ImportContext::new().builtin_type("HashMap"), None);
+        assert_eq!(ImportContext::new().builtin_type("NoSuchType"), None);
+        // A type of an assembly ends the candidates: it is no built-in type.
+        assert_eq!(
+            imports("USING Dotnet.AppError FROM ASSEMBLY.\n").builtin_type("AppError"),
+            None
+        );
+    }
+
+    /// The roots that `builtin_type_named` tests before it reads the catalog are the first
+    /// segments of the type names of the catalog: no type has another root, and each root has a
+    /// type. Names with another root, a bare name and a name with only the root are no type.
+    #[test]
+    fn the_roots_name_every_built_in_type() {
+        let catalog = Catalog::shipped();
+        let mut used = [false; BUILTIN_ROOTS.len()];
+        for id in catalog.types() {
+            let name = catalog.ty(id).name();
+            let (root, _) = name.split_once('.').expect("a type name is qualified");
+            let at = BUILTIN_ROOTS
+                .iter()
+                .position(|known| *known == root)
+                .unwrap_or_else(|| panic!("{name} has a root that the list does not name"));
+            used[at] = true;
+            assert_eq!(builtin_type_named(name), Some(id), "{name}");
+            assert_eq!(
+                builtin_type_named(&name.to_ascii_uppercase()),
+                Some(id),
+                "{name} in upper case"
+            );
+        }
+        assert_eq!(used, [true; BUILTIN_ROOTS.len()]);
+        for name in [
+            "x",
+            "Progress",
+            "app.Util",
+            "Other.Progress.Lang.Object",
+            "",
+        ] {
+            assert_eq!(builtin_type_named(name), None, "{name:?}");
+        }
     }
 
     #[test]

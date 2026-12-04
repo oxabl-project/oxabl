@@ -64,7 +64,7 @@ The command **oxabl: Open Documentation at Cursor** (`Shift+F1` in an ABL editor
 | A system handle | The name of the system handle symbol |
 | An attribute or method after `:` | The table of handle attributes and methods by name; a `(` after the name picks the method when both exist. A name that the workspace's own class declares has no page (`member_resolves`). A receiver that is a variable declared with a class type, found or not (`declares_class`: the type is a class, or `Unknown` because the class is not on the include path), is an object and never a handle, so its members that do not resolve have no page either |
 | A built-in class | The type name resolved through the `USING` imports of the file (`Navigation::builtin_type_at`) |
-| A member of a built-in class | The class of the variable or type name before the `:`, then the member on the surface of that class and its supertypes (`builtin_surface`); the page is the page of the class that declares it |
+| A member of a built-in class | The class of the variable or type name before the `:`, then the member on the surface of that class and its supertypes (`Catalog::members_named` and the shared tails); the page is the page of the class that declares it |
 
 A name that is none of these answers `null`, and the extension says so.
 

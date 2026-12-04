@@ -12,9 +12,10 @@ use std::path::Path;
 
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::Kind;
-use oxabl_semantic::{
-    BuiltinClass, BuiltinMemberKind, Resolution, SiteTarget, SymbolKind, builtin_surface,
+use oxabl_semantic::builtin::{
+    BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, Tail, TypeView,
 };
+use oxabl_semantic::{Resolution, SiteTarget, SymbolKind};
 
 use super::hover::find_doc;
 use super::{Navigation, search};
@@ -75,7 +76,7 @@ pub struct DocEntry {
 /// What stands before the `:` of a member access.
 enum Receiver {
     /// A variable or a type name of a built-in class.
-    Class(&'static BuiltinClass),
+    Class(BuiltinTypeId),
     /// A variable whose declared type is a class that has no built-in page: an
     /// object, never a handle, whether or not the class resolves.
     Declared,
@@ -108,10 +109,8 @@ impl Navigation<'_, '_> {
             if let Some(doc) = self.keyword_doc_at(virt) {
                 return Some(keyword_entry(doc));
             }
-            if let Some((name, _)) = self.builtin_type_at(&file, at)
-                && let Some(entry) = oxabl_semantic::builtin_class(name).map(class_entry)
-            {
-                return Some(entry);
+            if let Some((class, _)) = self.builtin_type_id_at(&file, at) {
+                return Some(class_entry(&Catalog::shipped().ty(class)));
             }
         }
         None
@@ -229,8 +228,8 @@ impl Navigation<'_, '_> {
         // A type name: `OpenEdge.Core.String:Method`. The word lies before the
         // cursor in the same text, so the offsets keep their distance.
         let back = at.checked_sub(virt.checked_sub(word.end.checked_sub(1)?)?)?;
-        let (name, _) = self.builtin_type_at(file, back)?;
-        oxabl_semantic::builtin_class(name).map(Receiver::Class)
+        let (class, _) = self.builtin_type_id_at(file, back)?;
+        Some(Receiver::Class(class))
     }
 }
 
@@ -264,37 +263,82 @@ fn keyword_entry(doc: &'static KeywordDoc) -> DocEntry {
     }
 }
 
-fn class_entry(class: &'static BuiltinClass) -> DocEntry {
-    let url = class.url();
-    let (bundle, page) = split_url(&url);
+/// The bundle and the file name of the page of `class`.
+fn class_page(class: &TypeView<'_>) -> (DocBundle, String) {
+    let bundle = if class.in_abl_reference() {
+        DocBundle::Reference
+    } else {
+        DocBundle::ApiReference
+    };
+    let mut page = String::new();
+    class.write_page(&mut page);
+    (bundle, page)
+}
+
+/// The URL of the page of `class` in the Progress documentation.
+pub(crate) fn class_page_url(class: &TypeView<'_>) -> String {
+    let (bundle, page) = class_page(class);
+    let bundle = match bundle {
+        DocBundle::Reference => "abl-reference",
+        DocBundle::ApiReference => "openedge-abl-api-reference-128",
+    };
+    format!("https://docs-be.progress.com/bundle/{bundle}/page/{page}")
+}
+
+fn class_entry(class: &TypeView<'_>) -> DocEntry {
+    let (bundle, page) = class_page(class);
     DocEntry {
         kind: DocEntryKind::Class,
-        title: class.name.to_owned(),
-        bundle: bundle_of(bundle),
-        page: page.to_owned(),
+        title: class.name().to_owned(),
+        bundle,
+        page,
         member: None,
     }
 }
 
-fn class_member_entry(class: &'static BuiltinClass, name: &str, called: bool) -> Option<DocEntry> {
-    let (members, _) = builtin_surface(class);
-    let wanted = |kind: BuiltinMemberKind| (kind == BuiltinMemberKind::Method) == called;
-    let (owner, member) = members
-        .iter()
-        .filter(|(_, member)| member.name.eq_ignore_ascii_case(name))
-        .min_by_key(|(_, member)| !wanted(member.kind))?;
-    let mut entry = class_entry(owner);
+/// The member `name` of the class `id` and of its supertypes, nearest first.
+/// A row of the kind that the source asks for (`called`) comes before another.
+fn class_member_entry(id: BuiltinTypeId, name: &str, called: bool) -> Option<DocEntry> {
+    let catalog = Catalog::shipped();
+    let name_id = catalog.member_name(name)?;
+    let class = catalog.ty(id);
+    let tails = [Tail::FlagsEnum, Tail::Enum, Tail::Object]
+        .into_iter()
+        .filter(|tail| match tail {
+            Tail::Object => true,
+            Tail::Enum => enum_like(catalog, &class, "Progress.Lang.Enum"),
+            Tail::FlagsEnum => enum_like(catalog, &class, "Progress.Lang.FlagsEnum"),
+        })
+        .flat_map(|tail| catalog.tail_named(tail, name_id));
+    let wanted = |row: &MemberView<'_>| (row.kind() == BuiltinMemberKind::Method) == called;
+    let member = catalog
+        .members_named(id, name_id)
+        .into_iter()
+        .chain(tails)
+        .map(|row| catalog.member(row))
+        .min_by_key(|row| !wanted(row))?;
+    let owner = catalog.ty(member.owner());
+    let mut entry = class_entry(&owner);
     entry.kind = DocEntryKind::Member;
-    entry.title = format!("{}:{}", owner.name, member.name);
+    entry.title = format!("{}:{}", owner.name(), member.name());
     entry.member = Some(DocMember {
-        name: member.name.to_owned(),
-        kind: match member.kind {
-            BuiltinMemberKind::Method => DocMemberKind::Method,
-            BuiltinMemberKind::Property => DocMemberKind::Property,
+        name: member.name().to_owned(),
+        kind: match member.kind() {
+            BuiltinMemberKind::Method | BuiltinMemberKind::Constructor => DocMemberKind::Method,
             BuiltinMemberKind::Event => DocMemberKind::Event,
+            BuiltinMemberKind::Property
+            | BuiltinMemberKind::Variable
+            | BuiltinMemberKind::EnumValue => DocMemberKind::Property,
         },
     });
     Some(entry)
+}
+
+/// Whether `class` is, or inherits from, the type named `name`.
+fn enum_like(catalog: &Catalog<'_>, class: &TypeView<'_>, name: &str) -> bool {
+    catalog
+        .type_named("", name)
+        .is_some_and(|other| class.is_subtype_of(other))
 }
 
 fn handle_member_entry(name: &str, called: bool) -> Option<DocEntry> {
@@ -338,10 +382,63 @@ fn split_url(url: &str) -> (&str, &str) {
     rest.split_once("/page/").unwrap_or(("", ""))
 }
 
-fn bundle_of(bundle: &str) -> DocBundle {
-    if bundle.contains("api-reference") {
-        DocBundle::ApiReference
-    } else {
-        DocBundle::Reference
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pages of the crawl (`resources/progress_builtin_classes.json`) are the pages that the
+    /// catalog writes, and each page is in the bundle that its suffix says: a page of the ABL
+    /// Reference ends in the kind of the type, and a page of the API reference does not.
+    #[test]
+    fn the_catalog_writes_the_page_and_the_bundle_of_each_documented_type() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/progress_builtin_classes.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the crawl is in the repository");
+        let crawl: serde_json::Value = serde_json::from_str(&text).expect("the crawl is JSON");
+        let types = crawl["types"].as_object().expect("the crawl has types");
+        assert!(types.len() > 1000, "{} types", types.len());
+        let catalog = Catalog::shipped();
+        let (mut reference, mut api) = (0, 0);
+        for (name, entry) in types {
+            let id = catalog
+                .type_named("", name)
+                .unwrap_or_else(|| panic!("{name} is documented and not in the catalog"));
+            let class = catalog.ty(id);
+            let page = entry["page"].as_str().expect("a page");
+            let (bundle, written) = class_page(&class);
+            assert_eq!(written, page, "{name}");
+            let stem = page.trim_end_matches(".html");
+            let in_reference = ["-class", "-interface", "-enumeration"]
+                .iter()
+                .any(|kind| stem.ends_with(kind));
+            let expected = if in_reference {
+                reference += 1;
+                DocBundle::Reference
+            } else {
+                api += 1;
+                DocBundle::ApiReference
+            };
+            assert_eq!(bundle, expected, "{name}: {page}");
+        }
+        assert!(reference > 100 && api > 100, "{reference} and {api} pages");
+    }
+
+    #[test]
+    fn the_url_of_a_page_names_its_bundle() {
+        let catalog = Catalog::shipped();
+        let url = |name: &str| {
+            let id = catalog.type_named("", name).expect("a type of the catalog");
+            class_page_url(&catalog.ty(id))
+        };
+        assert_eq!(
+            url("Progress.Lang.AppError"),
+            "https://docs-be.progress.com/bundle/abl-reference/page/Progress.Lang.AppError-class.html"
+        );
+        assert_eq!(
+            url("OpenEdge.Core.String"),
+            "https://docs-be.progress.com/bundle/openedge-abl-api-reference-128/page/OpenEdge.Core.String.html"
+        );
     }
 }

@@ -46,6 +46,16 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+/// The crawl of the documentation, relative to the workspace root. The join of the built-in
+/// catalog reads it (`builtin-catalog-table`).
+pub const BUILTIN_CLASSES_JSON: &str = "resources/progress_builtin_classes.json";
+
+/// Read the crawl at `path`.
+pub fn read_index(path: &Path) -> Result<BuiltinIndex, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
+}
+
 pub const DEFAULT_BUNDLE_ID: &str = "openedge-abl-api-reference-128";
 /// The "ABL Reference" bundle, which documents the `Progress.*` built-in
 /// classes (plus every keyword/statement/function). Its type pages use a
@@ -146,8 +156,8 @@ pub struct BuiltinIndex {
     /// UTC timestamp of generation (RFC 3339).
     pub generated_at: String,
     /// One record for each bundle in `bundle_ids`: which documentation it
-    /// was and when it was crawled. `builtin-class-table` refuses an index
-    /// where a bundle has no complete record.
+    /// was and when it was crawled. `builtin-catalog-table` reads the version
+    /// of each bundle it needs and refuses a crawl that has no record of it.
     #[serde(default)]
     pub crawls: Vec<BundleCrawl>,
     /// Every package in the bundles, including the root packages, as dotted
@@ -171,34 +181,6 @@ pub struct BundleCrawl {
     /// `--refresh` this is the start of the crawl; pages that come from the
     /// cache give the time that they were fetched.
     pub crawled_at: String,
-}
-
-impl BuiltinIndex {
-    /// The record of `bundle_id`, when the crawl made one.
-    pub fn crawl_of(&self, bundle_id: &str) -> Option<&BundleCrawl> {
-        self.crawls.iter().find(|c| c.bundle_id == bundle_id)
-    }
-
-    /// Fail unless every bundle of the index has a record with a docs
-    /// version, a last modified date and a crawl time. An index that mixes
-    /// crawls cannot say which docs a type comes from.
-    pub fn check_crawls(&self) -> Result<(), String> {
-        for bundle in &self.bundle_ids {
-            let crawl = self
-                .crawl_of(bundle)
-                .ok_or_else(|| format!("bundle `{bundle}` has no crawl record"))?;
-            for (field, value) in [
-                ("docs_version", &crawl.docs_version),
-                ("docs_last_modified", &crawl.docs_last_modified),
-                ("crawled_at", &crawl.crawled_at),
-            ] {
-                if value.is_empty() {
-                    return Err(format!("bundle `{bundle}` has no `{field}`"));
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

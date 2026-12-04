@@ -797,8 +797,61 @@ fn wasm() -> Job {
             .needing(Need::RustTarget {
                 name: "wasm32-unknown-unknown",
             }),
+            check("the module is the size of its budget", wasm_size_in_budget),
         ],
     )
+}
+
+/// The module that the `build oxabl_wasm` step writes, below the target directory.
+const WASM_MODULE: &str = "wasm32-unknown-unknown/release/oxabl_wasm.wasm";
+/// The budget of the module, in bytes, one number on its own line after the comment lines.
+const WASM_SIZE_BUDGET: &str = "crates/oxabl_wasm/size-budget.txt";
+
+/// The module is at most 1% over its budget and at most 5% under it. A size under the budget by
+/// more than 5% is a failure too: the pull request that made the module smaller writes the new
+/// number, so the budget never drifts away from the build.
+fn wasm_size_in_budget(context: &Context) -> Outcome {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| context.root.join("target"), |dir| context.root.join(dir));
+    let module = target.join(WASM_MODULE);
+    let size = std::fs::metadata(&module)
+        .map_err(|error| format!("cannot read the size of {}: {error}", module.display()))?
+        .len();
+    let path = context.root.join(WASM_SIZE_BUDGET);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    judge_wasm_size(size, &text)
+}
+
+fn judge_wasm_size(size: u64, budget_file: &str) -> Outcome {
+    let budget: u64 = budget_file
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .ok_or_else(|| format!("{WASM_SIZE_BUDGET} holds no number"))?
+        .parse()
+        .map_err(|error| format!("{WASM_SIZE_BUDGET} does not start with a number: {error}"))?;
+    if budget == 0 {
+        return Err(format!("{WASM_SIZE_BUDGET} holds a budget of 0 bytes"));
+    }
+    let most = budget + budget / 100;
+    let least = budget - budget / 20;
+    if size > most {
+        Err(format!(
+            "oxabl_wasm.wasm is {size} bytes, over its budget of {budget} bytes by more than 1% \
+             (at most {most} bytes). Make the module smaller, or raise {WASM_SIZE_BUDGET} on \
+             purpose.\n"
+        ))
+    } else if size < least {
+        Err(format!(
+            "oxabl_wasm.wasm is {size} bytes, under its budget of {budget} bytes by more than \
+             5% (at least {least} bytes). Write {size} in {WASM_SIZE_BUDGET}.\n"
+        ))
+    } else {
+        Ok(format!(
+            "oxabl_wasm.wasm is {size} bytes; its budget is {budget} bytes\n"
+        ))
+    }
 }
 
 fn diff(name: &'static str, path: &str) -> Step {
@@ -830,7 +883,6 @@ fn grammar_drift() -> Job {
     let docs = "crates/oxabl_pipeline/src/keyword_docs.rs";
     let snippets = "crates/oxabl_pipeline/src/completion/snippets.rs";
     let handles = "crates/oxabl_pipeline/src/handle_table.rs";
-    let classes = "crates/oxabl_semantic/src/builtin_classes.rs";
     let catalog = "crates/oxabl_semantic/src/builtin_catalog.bin";
     let join = "resources/progress_builtin_join.txt";
     let generate = |what: &str| Command::cargo(&["run", "-p", "oxabl_codegen", "--", what]);
@@ -846,11 +898,6 @@ fn grammar_drift() -> Job {
             step("regenerate the handle tables", generate("handle-table")),
             diff("assert no handle table drift", handles),
             step(
-                "regenerate the built-in class table",
-                generate("builtin-class-table"),
-            ),
-            diff("assert no built-in class table drift", classes),
-            step(
                 "regenerate the built-in catalog blob and the join report",
                 generate("builtin-catalog-table"),
             ),
@@ -858,7 +905,7 @@ fn grammar_drift() -> Job {
             diff("assert no built-in join report drift", join),
         ],
     )
-    .restoring(&[grammar, docs, snippets, handles, classes, catalog, join])
+    .restoring(&[grammar, docs, snippets, handles, catalog, join])
 }
 
 fn pnpm(name: &'static str, args: &[&str]) -> Step {
@@ -1222,6 +1269,42 @@ mod tests {
     fn the_tree_has_no_conflict_markers() {
         let outcome = checks::no_conflict_markers(&context());
         assert!(outcome.is_ok(), "{outcome:?}");
+    }
+
+    /// The wasm job fails on a module over its budget, and on a module far under it.
+    #[test]
+    fn the_wasm_budget_holds_the_module_in_a_band() {
+        let file = "# the budget\n\n1000000\n";
+        assert!(judge_wasm_size(1_000_000, file).is_ok());
+        assert!(
+            judge_wasm_size(1_010_000, file).is_ok(),
+            "1% over is the limit"
+        );
+        assert!(
+            judge_wasm_size(950_000, file).is_ok(),
+            "5% under is the limit"
+        );
+        let over = judge_wasm_size(1_010_001, file).expect_err("over the budget");
+        assert!(over.contains("over its budget"), "{over}");
+        let under = judge_wasm_size(949_999, file).expect_err("far under the budget");
+        assert!(under.contains("Write 949999"), "{under}");
+    }
+
+    /// A budget file that holds no number, a word or a zero is not a pass.
+    #[test]
+    fn a_wasm_budget_file_that_is_not_a_number_fails() {
+        for file in ["", "# only a comment\n", "big\n", "0\n"] {
+            assert!(judge_wasm_size(1, file).is_err(), "{file:?}");
+        }
+    }
+
+    /// The committed budget is a number that the job can read.
+    #[test]
+    fn the_committed_wasm_budget_is_a_number() {
+        let text = std::fs::read_to_string(context().root.join(WASM_SIZE_BUDGET))
+            .expect("the budget file exists");
+        let budget = judge_wasm_size(0, &text).expect_err("a module of 0 bytes is under budget");
+        assert!(budget.contains("under its budget"), "{budget}");
     }
 
     #[test]

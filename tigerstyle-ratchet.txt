@@ -36,9 +36,9 @@ oxabl_build clippy::unwrap_used 22
 oxabl_codegen clippy::cast_possible_truncation 3
 oxabl_codegen clippy::cast_possible_wrap 1
 oxabl_codegen clippy::cast_sign_loss 3
-oxabl_codegen clippy::expect_used 42
-oxabl_codegen clippy::let_underscore_must_use 8
-oxabl_codegen clippy::too_many_lines 10
+oxabl_codegen clippy::expect_used 41
+oxabl_codegen clippy::let_underscore_must_use 2
+oxabl_codegen clippy::too_many_lines 9
 oxabl_codegen clippy::unwrap_used 8
 oxabl_daemon clippy::cast_possible_truncation 12
 oxabl_daemon clippy::cast_possible_wrap 1

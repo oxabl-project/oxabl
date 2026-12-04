@@ -641,7 +641,7 @@ impl Typing<'_, '_, '_, '_> {
 }
 
 /// The class whose body holds `scope`, as its symbol.
-fn current_class(semantic: &Semantic, scope: ScopeId) -> Option<SymbolId> {
+pub(super) fn current_class(semantic: &Semantic, scope: ScopeId) -> Option<SymbolId> {
     let tree = &semantic.scope_tree;
     let class = tree
         .ancestors(scope)

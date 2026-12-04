@@ -26,7 +26,7 @@ const MAX_TYPE_PARAMS: usize = 3;
 pub fn run_builtin_catalog(args: &[String]) -> Result<(), String> {
     let mut dump_path = None;
     let mut out_path = PathBuf::from(CATALOG_PATH);
-    let mut crawl_path = PathBuf::from(crate::builtin_class_table::JSON_PATH);
+    let mut crawl_path = PathBuf::from(crate::progress_docs::BUILTIN_CLASSES_JSON);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -64,7 +64,8 @@ pub(crate) fn check_dump(text: &str) -> Result<(), String> {
 /// Write the catalog of `text` to `out`, filtered by the committed crawl. `label` names the dump
 /// in a message. A dump that does not read writes no file.
 pub(crate) fn import(text: &str, label: &str, out: &Path) -> Result<(), String> {
-    let crawl = crate::progress_docs::workspace_root().join(crate::builtin_class_table::JSON_PATH);
+    let crawl =
+        crate::progress_docs::workspace_root().join(crate::progress_docs::BUILTIN_CLASSES_JSON);
     import_with(text, label, out, &crawl)
 }
 

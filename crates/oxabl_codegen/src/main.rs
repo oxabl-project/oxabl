@@ -6,7 +6,6 @@ use std::fs;
 use std::path::Path;
 
 mod builtin_catalog;
-mod builtin_class_table;
 mod builtin_reflect;
 mod grammar;
 mod handle_table;
@@ -1322,20 +1321,7 @@ pub fn generate_formatter_spelling_rs(keywords: &[Keyword]) -> String {
     out
 }
 
-/// Write generated content to a file
-/// Compile the checked-in built-in class index into the semantic crate's table.
-fn write_builtin_class_table() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let content = builtin_class_table::read_index(&root.join(builtin_class_table::JSON_PATH))
-        .and_then(|index| builtin_class_table::generate(&index))
-        .unwrap_or_else(|e| {
-            eprintln!("builtin-class-table: {e}");
-            std::process::exit(1);
-        });
-    write_generated_file(builtin_class_table::TABLE_RS_PATH, &content)
-        .expect("Failed to write builtin_classes.rs");
-}
-
+/// Compile the checked-in handle index into the pipeline's handle tables.
 fn write_handle_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let content = handle_table::read_index(&root.join(handle_table::JSON_PATH))
@@ -1564,7 +1550,6 @@ fn main() {
             write_generated_file(KEYWORD_DOCS_PATH, &content)
                 .expect("Failed to write keyword_docs.rs");
         }
-        "builtin-class-table" => write_builtin_class_table(),
         "handle-table" => write_handle_table(),
         "snippets" => write_snippets(),
         "grammar" => write_grammar(&resources_dir, args.get(2).map(String::as_str)),
@@ -1626,8 +1611,6 @@ fn main() {
             write_generated_file(KEYWORD_DOCS_PATH, &docs_content)
                 .expect("Failed to write keyword_docs.rs");
 
-            write_builtin_class_table();
-
             write_handle_table();
 
             write_grammar(&resources_dir, None);
@@ -1653,8 +1636,6 @@ fn main() {
             eprintln!(
                 "  snippets - Write the server's snippet table from the extension's abl.json"
             );
-            eprintln!("  builtin-class-table - Write the semantic crate's built-in class table");
-            eprintln!("      from resources/progress_builtin_classes.json");
             eprintln!("  handle-table - Write the pipeline's handle attribute and method tables");
             eprintln!("      from resources/progress_handles.json");
             eprintln!(

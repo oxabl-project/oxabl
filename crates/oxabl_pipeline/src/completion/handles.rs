@@ -4,17 +4,22 @@
 //! The receiver is read from the tokens of the current text, as in
 //! [`super::members`]. The type a handle holds comes from the statements of
 //! the base that store into the variable (`CREATE BUFFER h`, `h = BUFFER
-//! b:HANDLE`). The tables are static ([`crate::handle_table`] and the
-//! built-in class table of `oxabl_semantic`), read only here.
+//! b:HANDLE`). The handle tables are static ([`crate::handle_table`]); the
+//! built-in classes are read from the catalog of `oxabl_semantic`
+//! (`oxabl_semantic::builtin::Catalog`).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::Kind;
+use oxabl_semantic::builtin::{
+    AccessModifier, BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinShape, BuiltinType,
+    BuiltinTypeId, Catalog, Extent, MemberView, TypeView,
+};
 use oxabl_semantic::{
-    BuiltinClass, BuiltinMember, BuiltinMemberKind, ClassKind, NamespaceId, PrimitiveTy,
-    Resolution, ResolvedType, ScopeId, SiteTarget, SymbolId, SymbolKind, builtin_class,
-    builtin_class_named, builtin_surface,
+    ClassResolution, NamespaceId, PrimitiveTy, Resolution, ResolvedType, ScopeId, SiteTarget,
+    SymbolId, SymbolKind,
 };
 
 use super::context::is_word_byte;
@@ -32,6 +37,9 @@ const MAX_COPY_DEPTH: u8 = 4;
 const MAX_VALUE_TOKENS: usize = 24;
 /// How many `same_as` links one handle type follows.
 const MAX_SAME_AS: usize = 4;
+/// The most classes one walk up the `INHERITS` chain of the class of the file
+/// reads, to find its built-in parent.
+const MAX_PARENTS: usize = 32;
 
 /// The event that a test counts: one read of the statement at a site.
 pub const STORED_AT: &str = "handles.stored_at";
@@ -44,10 +52,7 @@ enum Special {
     /// A handle whose type is not known.
     AnyHandle,
     /// A value of a built-in class (`statics: false`), or its type name.
-    Builtin {
-        class: &'static BuiltinClass,
-        statics: bool,
-    },
+    Builtin { class: BuiltinTypeId, statics: bool },
 }
 
 /// The attributes and methods whose value is a handle of a known type, for
@@ -312,7 +317,7 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
     /// A built-in type name as a receiver of static members.
     fn builtin_type_name(&self, raw: &str) -> Option<Special> {
         let imports = self.symbols().imports().cloned().unwrap_or_default();
-        let class = builtin_class_named(&imports, raw)?;
+        let class = imports.builtin_type(raw)?;
         Some(Special::Builtin {
             class,
             statics: true,
@@ -681,7 +686,8 @@ impl Engine<'_, '_, '_, '_> {
             },
             Special::AnyHandle => Some((self.any_handle_items(), true)),
             Special::Builtin { class, statics } => {
-                let (items, complete) = self.builtin_items(class, statics);
+                let parents = builtin_parents(base, scope);
+                let (items, complete) = self.builtin_items(class, statics, &parents);
                 Some((items, incomplete || !complete))
             }
         }
@@ -752,45 +758,133 @@ impl Engine<'_, '_, '_, '_> {
 
     /// The members of the built-in class `class` that a value reaches
     /// (`statics` false) or that its type name reaches (`statics` true), one
-    /// item for each name, and whether the walk of its supertypes read them
-    /// all.
-    fn builtin_items(&self, class: &'static BuiltinClass, statics: bool) -> (Vec<Candidate>, bool) {
-        let (members, complete) = builtin_surface(class);
-        let reached: Vec<&(&'static BuiltinClass, BuiltinMember)> = members
-            .iter()
-            .filter(|(_, m)| m.is_static == statics)
-            .collect();
-        let mut items: Vec<Candidate> = Vec::new();
-        let mut names: Vec<&str> = Vec::new();
-        for (owner, member) in &reached {
-            if names.iter().any(|n| n.eq_ignore_ascii_case(member.name)) {
+    /// item for each name, and whether the catalog holds every member the
+    /// class has. A `PROTECTED` member is listed only when the class of the
+    /// file inherits from the class that declares it (`parents` are the
+    /// built-in classes it inherits from).
+    fn builtin_items(
+        &self,
+        class: BuiltinTypeId,
+        statics: bool,
+        parents: &[BuiltinTypeId],
+    ) -> (Vec<Candidate>, bool) {
+        let catalog = Catalog::shipped();
+        let reaches = |row: &MemberView<'_>| {
+            row.is_static() == statics
+                && (row.access() == AccessModifier::Public
+                    || parents
+                        .iter()
+                        .any(|parent| catalog.ty(*parent).is_subtype_of(row.owner())))
+        };
+        let mut names: Vec<BuiltinNameId> = Vec::new();
+        let mut by_name: HashMap<BuiltinNameId, Vec<BuiltinMemberId>> = HashMap::new();
+        let surface = catalog.surface(class).into_iter();
+        for id in surface.chain(tail_rows(catalog, class)) {
+            let row = catalog.member(id);
+            if !reaches(&row) {
                 continue;
             }
-            names.push(member.name);
-            let overloads = reached
-                .iter()
-                .filter(|(_, m)| m.kind == member.kind && m.name.eq_ignore_ascii_case(member.name))
-                .count();
-            items.push(builtin_item(owner, member, overloads));
+            let rows = by_name.entry(row.name_id()).or_default();
+            if rows.is_empty() {
+                names.push(row.name_id());
+            }
+            rows.push(id);
         }
-        (items, complete)
+        let items = names
+            .iter()
+            .map(|name| builtin_item(catalog, &by_name[name]))
+            .collect();
+        (items, catalog.ty(class).is_complete())
     }
 }
 
-/// The item of the member `member` of `owner`, which has `overloads`
-/// declarations of its name.
-fn builtin_item(
-    owner: &'static BuiltinClass,
-    member: &BuiltinMember,
-    overloads: usize,
-) -> Candidate {
-    let statik = if member.is_static { "STATIC " } else { "" };
-    let (kind, detail) = match member.kind {
+/// The built-in classes that the class around `scope` inherits from: the
+/// built-in class that its `INHERITS` chain reaches, through the classes of
+/// the workspace. Empty outside a class, and when the chain is cut.
+fn builtin_parents(base: &CompletionBase<'_, '_, '_>, scope: ScopeId) -> Vec<BuiltinTypeId> {
+    let semantic = &base.navigation.model.semantic;
+    let symbols = &semantic.symbols;
+    let Some(current) = super::members::current_class(semantic, scope) else {
+        return Vec::new();
+    };
+    let Some(parent) = symbols
+        .supertypes(current)
+        .and_then(|supertypes| supertypes.inherits.as_ref())
+    else {
+        return Vec::new();
+    };
+    let mut raw = parent.name.as_written().to_string();
+    let mut imports = symbols.imports().cloned().unwrap_or_default();
+    base.navigation.run.with_run_index(|index| {
+        for _ in 0..MAX_PARENTS {
+            match imports.resolve_class(&raw, index) {
+                ClassResolution::Builtin(found) => return vec![found],
+                ClassResolution::Class(parent) => {
+                    let Some(next) = &parent.inherits else {
+                        break;
+                    };
+                    raw = next.as_written().to_string();
+                    imports = Arc::clone(&parent.imports);
+                }
+                _ => break,
+            }
+        }
+        Vec::new()
+    })
+}
+
+/// The rows that a surface does not hold and every type of its kind reaches
+/// after a miss: the members of `Progress.Lang.Object`, and the implicit
+/// methods of an enum and of a flags enum. The catalog names the tails by
+/// name only (`Catalog::tail_named`), so the rows come from the types that own
+/// them; a test compares both ways.
+fn tail_rows(catalog: &Catalog<'_>, class: BuiltinTypeId) -> Vec<BuiltinMemberId> {
+    let ty = catalog.ty(class);
+    let owned = |name: &str, implicit: bool| -> Vec<BuiltinMemberId> {
+        let Some(owner) = catalog.type_named("", name) else {
+            return Vec::new();
+        };
+        catalog
+            .ty(owner)
+            .own_members()
+            .into_iter()
+            .filter(|id| {
+                let row = catalog.member(*id);
+                row.is_implicit() == implicit
+                    && (implicit || row.kind() != BuiltinMemberKind::Constructor)
+            })
+            .collect()
+    };
+    let is = |name: &str| {
+        catalog
+            .type_named("", name)
+            .is_some_and(|other| ty.is_subtype_of(other))
+    };
+    let mut rows = owned("Progress.Lang.Object", false);
+    if is("Progress.Lang.Enum") {
+        rows.extend(owned("Progress.Lang.Enum", true));
+    }
+    if is("Progress.Lang.FlagsEnum") {
+        rows.extend(owned("Progress.Lang.FlagsEnum", true));
+    }
+    rows
+}
+
+/// The item of the member whose rows are `rows`, the nearest first: its
+/// declaration of the name, and the overloads that share it.
+fn builtin_item(catalog: &Catalog<'_>, rows: &[BuiltinMemberId]) -> Candidate {
+    let member = catalog.member(rows[0]);
+    let owner = catalog.ty(member.owner());
+    let overloads = rows
+        .iter()
+        .filter(|id| catalog.member(**id).kind() == member.kind())
+        .count();
+    let statik = if member.is_static() { "STATIC " } else { "" };
+    let (kind, mut detail) = match member.kind() {
         BuiltinMemberKind::Method => {
             let params = member
-                .param_types()
-                .split(", ")
-                .filter(|t| !t.is_empty())
+                .params()
+                .map(|param| type_text(catalog, &owner, param.ty))
                 .collect::<Vec<_>>()
                 .join(", ");
             let more = match overloads.saturating_sub(1) {
@@ -805,28 +899,82 @@ fn builtin_item(
             };
             (
                 ItemKind::Method,
-                format!("METHOD {statik}{}{params}{more}", member.ty),
+                format!(
+                    "METHOD {statik}{}{params}{more}",
+                    type_text(catalog, &owner, member.ty())
+                ),
             )
         }
-        BuiltinMemberKind::Property if owner.kind == ClassKind::Enum && member.is_static => {
-            (ItemKind::EnumMember, owner.name.to_string())
+        BuiltinMemberKind::EnumValue => (ItemKind::EnumMember, owner.name().to_string()),
+        BuiltinMemberKind::Property => {
+            (ItemKind::Property, type_text(catalog, &owner, member.ty()))
         }
-        BuiltinMemberKind::Property => (ItemKind::Property, member.ty.to_string()),
+        BuiltinMemberKind::Variable => {
+            (ItemKind::Variable, type_text(catalog, &owner, member.ty()))
+        }
         BuiltinMemberKind::Event => (ItemKind::Event, "EVENT".to_string()),
+        // A constructor is no member of a surface.
+        BuiltinMemberKind::Constructor => (ItemKind::Method, "CONSTRUCTOR".to_string()),
     };
-    let line = owner
-        .member_lines()
-        .position(|l| std::ptr::eq(l, member.line))
-        .unwrap_or(0);
+    if member.is_docs_only() {
+        detail.push_str(" (documentation only)");
+    }
     Candidate {
-        insert: member.name.to_string(),
-        label: member.name.to_string(),
+        insert: member.name().to_string(),
+        label: member.name().to_string(),
         kind,
         detail: Some(detail),
         snippet: false,
-        data: ItemData::Reference(format!("member:{}:{line}", owner.name)),
+        data: ItemData::Reference(format!("member:{}", member.id().index())),
         fit: fit::OTHER,
         nearness: nearness::SCOPE,
+    }
+}
+
+/// A type as the detail of an item writes it: the ABL name, with `EXTENT`
+/// after an array.
+fn type_text(catalog: &Catalog<'_>, owner: &TypeView<'_>, ty: BuiltinType) -> String {
+    let extent = |extent: Extent| match extent {
+        Extent::Scalar => String::new(),
+        Extent::Indeterminate => " EXTENT".to_string(),
+        Extent::Fixed(count) => format!(" EXTENT {count}"),
+    };
+    match ty {
+        BuiltinType::Void => "VOID".to_string(),
+        BuiltinType::Primitive(primitive, e) => format!("{}{}", primitive.abl_keyword(), extent(e)),
+        BuiltinType::Class(id, e) => format!("{}{}", catalog.ty(id).name(), extent(e)),
+        BuiltinType::GenericInstance(id, e) => {
+            let args = catalog
+                .generic_args(id)
+                .map(|arg| type_text(catalog, owner, arg))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{}<{args}>{}",
+                catalog.ty(catalog.generic_base(id)).name(),
+                extent(e)
+            )
+        }
+        BuiltinType::TypeParam(index, e) => {
+            let name = owner
+                .type_params()
+                .nth(usize::from(index))
+                .unwrap_or("T")
+                .to_string();
+            format!("{name}{}", extent(e))
+        }
+        BuiltinType::External(name, e) => format!("{}{}", catalog.str(name), extent(e)),
+        BuiltinType::Shape(shape) => match shape {
+            BuiltinShape::Buffer => "BUFFER",
+            BuiltinShape::Table => "TABLE",
+            BuiltinShape::TableHandle => "TABLE-HANDLE",
+            BuiltinShape::Dataset => "DATASET",
+            BuiltinShape::DatasetHandle => "DATASET-HANDLE",
+        }
+        .to_string(),
+        BuiltinType::Any => "ANY".to_string(),
+        BuiltinType::SelfType => "Self".to_string(),
+        BuiltinType::Unknown => "?".to_string(),
     }
 }
 
@@ -838,10 +986,9 @@ pub fn reference_documentation(key: &str) -> Option<String> {
         "attribute" => attribute(rest).map(|(_, a)| attribute_doc(a)),
         "method" => method(rest).map(|(_, m)| method_doc(m)),
         "member" => {
-            let (class, line) = rest.rsplit_once(':')?;
-            let class = builtin_class(class)?;
-            let line: usize = line.parse().ok()?;
-            member_doc(class, class.member_lines().nth(line)?)
+            let index: usize = rest.parse().ok()?;
+            let catalog = Catalog::shipped();
+            member_doc(catalog, catalog.members().nth(index)?)
         }
         _ => None,
     }
@@ -893,29 +1040,92 @@ fn method_doc(m: &HandleMethod) -> String {
     doc
 }
 
-/// Every declaration of the name of `line` in `class`, and the class page.
-fn member_doc(class: &'static BuiltinClass, line: &'static str) -> Option<String> {
-    let member = BuiltinMember::parse(line)?;
-    let overloads: Vec<&str> = class
-        .member_lines()
-        .filter_map(BuiltinMember::parse)
-        .filter(|m| m.kind == member.kind && m.name.eq_ignore_ascii_case(member.name))
-        .map(|m| m.line)
-        .collect();
+/// Every declaration of the name of `member` in its class, and the class page.
+fn member_doc(catalog: &Catalog<'_>, member: BuiltinMemberId) -> Option<String> {
+    let member = catalog.member(member);
+    let owner = catalog.ty(member.owner());
+    let mut signatures = String::new();
+    let mut docs_only = false;
+    for id in owner.own_members() {
+        let row = catalog.member(id);
+        if row.name_id() != member.name_id() || row.kind() != member.kind() {
+            continue;
+        }
+        if !signatures.is_empty() {
+            signatures.push('\n');
+        }
+        row.write_signature(&mut signatures);
+        docs_only |= row.is_docs_only();
+    }
+    let note = if docs_only {
+        "From the documentation only: oxabl has no runtime signature for it.\n\n"
+    } else {
+        ""
+    };
     Some(format!(
-        "```abl\n{}\n```\n\nIn the built-in class `{}`\n\n[Reference]({})",
-        overloads.join("\n"),
-        class.name,
-        class.url()
+        "```abl\n{signatures}\n```\n\n{note}In the built-in class `{}`\n\n[Reference]({})",
+        owner.name(),
+        crate::navigate::class_page_url(&owner)
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxabl_semantic::builtin::Tail;
 
     fn sorted<T>(items: &[T], key: impl Fn(&T) -> &str) -> bool {
         items.windows(2).all(|w| key(&w[0]) < key(&w[1]))
+    }
+
+    /// The rows that `tail_rows` reads from the owners of the tails are the rows that the
+    /// catalog calls its tails: for each member name, `Catalog::tail_named` gives the same rows.
+    #[test]
+    fn the_tail_rows_are_the_rows_of_the_catalog_tails() {
+        let catalog = Catalog::shipped();
+        let ids = |name: &str| catalog.type_named("", name).expect("a type of the catalog");
+        let of = |class: &str| tail_rows(catalog, ids(class));
+        let object = of("Progress.Lang.Object");
+        let enum_rows = of("Progress.Lang.Enum");
+        let flags_rows = of("Progress.Lang.FlagsEnum");
+        assert_eq!(object.len(), 6, "the six members of Progress.Lang.Object");
+        let mut names: Vec<_> = catalog
+            .members()
+            .map(|id| catalog.member(id).name_id())
+            .collect();
+        names.sort();
+        names.dedup();
+        let named = |tail: Tail, name| -> Vec<BuiltinMemberId> {
+            catalog.tail_named(tail, name).into_iter().collect()
+        };
+        let mut seen = [0usize; 3];
+        for name in names {
+            let by_name = |rows: &[BuiltinMemberId]| -> Vec<BuiltinMemberId> {
+                rows.iter()
+                    .copied()
+                    .filter(|id| catalog.member(*id).name_id() == name)
+                    .collect()
+            };
+            // A type that is an enum and a flags enum reads all three tails.
+            let flags_only: Vec<_> = by_name(&flags_rows)
+                .into_iter()
+                .filter(|id| !object.contains(id) && !enum_rows.contains(id))
+                .collect();
+            let enum_only: Vec<_> = by_name(&enum_rows)
+                .into_iter()
+                .filter(|id| !object.contains(id))
+                .collect();
+            let object_only = by_name(&object);
+            assert_eq!(named(Tail::Object, name), object_only);
+            seen[0] += object_only.len();
+            assert_eq!(named(Tail::Enum, name), enum_only);
+            seen[1] += enum_only.len();
+            assert_eq!(named(Tail::FlagsEnum, name), flags_only);
+            seen[2] += flags_only.len();
+        }
+        // Every row of each tail was compared: 6 of the object, the 2 `GetEnum` rows of an enum
+        // and the 3 flag methods of a flags enum.
+        assert_eq!(seen, [6, 2, 3]);
     }
 
     #[test]

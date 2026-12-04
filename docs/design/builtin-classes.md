@@ -2,7 +2,7 @@
 
 This document is the design of GitHub issue #154: oxabl knows the documented built-in classes of OpenEdge (`Progress.*`, `OpenEdge.*`, `Ccs.*`), gives a type to their members, and reports a call that no overload of a built-in method can take. The steps are in `docs/design/builtin-classes-steps.md`. The data under this design (the reflected catalog, the table and its reader) is in `docs/design/builtin-catalog.md`.
 
-**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, the lattice), step 2 (built-in levels of a surface), step 3 (the overload pick), step 4 (one surface for every origin), step 5 (`CL006` and `CL007`), step 6 (hover, highlights, semantic tokens), step 7 (signature help, #853), step 8 (go to super method, #826) and step 11 (class sources from the installation, #854) of `builtin-classes-steps.md` are planned and not built. The table and its reader (`builtin-catalog.md`) come first. A section that describes a planned feature says so with the words "planned in step N".
+**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, the lattice), step 2 (built-in levels of a surface), step 3 (the overload pick), step 4 (one surface for every origin), step 5 (`CL006` and `CL007`), step 6 (hover, highlights, semantic tokens), step 7 (signature help, #853), step 8 (go to super method, #826) and step 11 (class sources from the installation, #854) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis does not read members yet. A section that describes a planned feature says so with the words "planned in step N".
 
 This work extends the type layer of user classes (#437, `docs/design/class-members.md`). Read that document first: this document uses its terms (receiver, role, surface, candidate, complete surface, the pick) and changes only what it says about built-in classes.
 
@@ -19,9 +19,9 @@ Two kinds of facts have different risks:
 
 On `master`:
 
-- `resources/progress_builtin_classes.json` is the crawl of the Progress documentation. `cargo run -p oxabl_codegen -- builtin-class-table` compiles it into `crates/oxabl_semantic/src/builtin_classes.rs`, a sorted static slice with a case-insensitive binary search, `builtin_class(name)`. The reflected catalog and the new table replace the data (`builtin-catalog.md`, issues #850 to #852).
-- The resolve pass asks the table after the workspace index, for each candidate spelling of a type name (`search_in_imports`), and answers `TypeLookup::Builtin(&'static BuiltinClass)`. A built-in name is therefore no `LINT0001` finding, on every client, with or without an index. The reference stays `Unresolved { reason: External }`, and the type stays `Unknown`. `record_builtin_type` keeps a side map for completion.
-- Completion (#684) and `oxabl/docEntry` (#735) read the table through `builtin_members.rs` (`builtin_surface`, `BuiltinMember`).
+- `resources/progress_builtin_classes.json` is the crawl of the Progress documentation. The join (`cargo run -p oxabl_codegen -- builtin-catalog-table`) reads it with the reflected catalog and writes the blob `crates/oxabl_semantic/src/builtin_catalog.bin`, which `oxabl_semantic::builtin::Catalog::shipped()` reads (`builtin-catalog.md`, "The join", and `builtin-data-layout.md`). The old text table (`builtin_classes.rs`, `builtin_class(name)`, `BuiltinClass`) and its reader `builtin_members.rs` are gone: every reader takes a `BuiltinTypeId` or a `TypeView` from the catalog.
+- The resolve pass asks the catalog after the workspace index, for each candidate spelling of a type name (`search_in_imports`, `type_named`), and answers `TypeLookup::Builtin(BuiltinTypeId)`. A built-in name is therefore no `LINT0001` finding, on every client, with or without an index. The reference stays `Unresolved { reason: External }`, and the type stays `Unknown`. `record_builtin_type` keeps a side map from a declaration to the `BuiltinTypeId` for completion and `oxabl/docEntry`.
+- Completion after a built-in receiver (#684, `oxabl_pipeline::completion::handles`), completion of types (`completion::types`), `oxabl/docEntry` (#735), the `USING` fix and the type hierarchy (`oxabl_index::hierarchy::builtin_type`) read the catalog. They read the surface of a type (`surface()`) and the shared tails (`Progress.Lang.Object`, the implicit enum methods), the access of each row, `can_new()`, `is_final()`, `parent()` and `interfaces()`. The analysis does not read members yet: the resolve pass still gives a built-in member no type (steps 2 and 3).
 - Signature help has two empty seams for built-in classes (`crates/oxabl_pipeline/src/navigate/signature.rs`), and the type hierarchy answers a built-in method by name only (`builtin_may_declare`).
 - A user class that `INHERITS` a built-in class has an opaque surface: its methods are `Unknown`, its properties keep their types.
 - The four methods of `Progress.Lang.Object` (`Clone`, `Equals`, `GetClass`, `ToString`) are `Unknown` on every class (`method_set_open`, a name rule).
@@ -33,7 +33,7 @@ The first acceptance criterion of #154 (names) is met. The second (members, arit
 
 The data comes from `builtin-catalog.md`. This design reads these facts from it:
 
-- **The reader.** `crates/oxabl_semantic/src/builtin_members.rs` is the one reader. The table holds one text line for each member. A line has its kind, access, `STATIC`, `ABSTRACT`, `FINAL` and `OVERRIDE` words, the type, and the parameters with their modes, extents and the flags `Append`, `Bind` and `ByReference`. The resolve pass, the overload pick, `class_surface`, completion, hover, signature help and the type hierarchy all read it. No feature adds a second reader, and no `ClassSource` is made over the table: it would allocate a member list for nothing.
+- **The reader.** `oxabl_semantic::builtin::Catalog` is the one reader (`builtin-data-layout.md`, "The reader"). A member row has its kind, access, `STATIC`, `ABSTRACT`, `FINAL` and `OVERRIDE` flags, the type, and the parameters with their modes, extents and the flags `Append`, `Bind` and `ByReference`, as columns of integers. The resolve pass, the overload pick, `class_surface`, completion, hover, signature help and the type hierarchy all read it. No feature adds a second reader, and no `ClassSource` is made over the table: it would allocate a member list for nothing.
 - **The type rows.** A type has its kind, `abstract`, `final`, `flags_enum`, `generic`, `reflected`, `can_new`, its parent and interfaces (as rows), its type parameter names and its documentation page.
 - **The order.** The lines of a type are sorted by the folded member name, after the constructors. `members_named(name)` is a binary search that allocates nothing and parses only the lines of the name. `BuiltinMember::params()` parses one parameter at a time.
 - **The version.** The table is the catalog of OpenEdge 12.8 (`BUILTIN_CATALOG_VERSION`). A member from a newer documentation page is a documentation-only row with `since`.
@@ -77,7 +77,7 @@ What changes is what a built-in answer gives.
 
 The resolve pass mints one symbol for each built-in type that a file uses (planned in step 1), as it does for a workspace class (`indexed_class_symbol`): kind `Class` (an enum too) or `Interface`, `NodeId::DUMMY`, the folded name, a memo in the boxed `CrossFileState`. A side map of `SymbolTable` (`builtin_class(sym)`) gives the table row back.
 
-**Its supertypes get no symbol.** The class lattice climbs the rows of the table (`BuiltinClass::supertypes()`), not symbols. A symbol for each level of each chain was the main cost of the first attempt.
+**Its supertypes get no symbol.** The class lattice climbs the rows of the catalog (`TypeView::is_subtype_of`, `parent()`, `interfaces()`), not symbols. A symbol for each level of each chain was the main cost of the first attempt.
 
 The reference of a type name, a `NEW`, a `CAST` operand, a `USING` and a static receiver becomes `Resolved(<the built-in symbol>)`, and the declared type becomes `Class(<the built-in symbol>)`. This holds only when the answer is **sure** (next section). Else the reference stays `Unresolved { reason: External }` and the type stays `Unknown`, as today.
 
@@ -119,9 +119,9 @@ A surface is a list of levels, nearest first (`class-members.md`, "The surface o
 | --- | --- | --- |
 | A class of the analysed file | Its body scope | `symbols.supertypes` |
 | A workspace class | `WorkspaceIndex::class_members` | `ClassDescriptor` |
-| **A built-in type** | `BuiltinClass::members_named`, `members` | The table row (`parent`, `interfaces`) |
+| **A built-in type** | `Catalog::members_named` and the shared tails | The catalog row (`parent()`, `interfaces()`) |
 
-`SupertypeLookup` gets the variant `Builtin(&'static BuiltinClass)` (planned in step 2). The walk (`walk_member_surface`) reads a built-in level from the static table with `members_named`, once for each name, on the first lookup of that name. It needs no index and builds no map of the whole level. So the members of a built-in receiver, and the built-in levels of a user class, are found in a single-file run, in the WASM client and in the language server alike. A workspace level still needs the index: with no index, a user class with a workspace parent stays as today.
+`SupertypeLookup` gets the variant `Builtin(BuiltinTypeId)` (planned in step 2). The walk (`walk_member_surface`) reads a built-in level from the static table with `members_named`, once for each name, on the first lookup of that name. It needs no index and builds no map of the whole level. So the members of a built-in receiver, and the built-in levels of a user class, are found in a single-file run, in the WASM client and in the language server alike. A workspace level still needs the index: with no index, a user class with a workspace parent stays as today.
 
 When the resolve pass mints the symbol of a candidate:
 
@@ -265,7 +265,7 @@ Built-in class of OpenEdge 12.8. [Progress documentation](https://docs-be.progre
 
 - The header is `CLASS`, `INTERFACE` or `ENUM`, the documented name with its generic parameters (`Progress.Collections.List<T>`), `INHERITS` and `IMPLEMENTS` as the table gives them, and `FINAL` and `ABSTRACT` when the table says so.
 - The line says "Built-in class", "Built-in interface" or "Built-in enum".
-- The link is the page of the type, in the documentation bundle of the type (`reference` for `Progress.*`, `api-reference` for the others; `BuiltinClass::docs_url`).
+- The link is the page of the type, in the documentation bundle of the type (`reference` for `Progress.*`, `api-reference` for the others; `class_page_url` of `oxabl_pipeline::navigate`, from `TypeView::write_page`).
 
 Hover of a member:
 

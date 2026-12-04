@@ -6,8 +6,7 @@
 //! name of a member that no page lists, or of a member that is private or package at runtime.
 
 use super::dump::{Member, MemberKind, Node, Reflected, TypeKind, fold};
-use crate::builtin_class_table;
-use crate::progress_docs::{BuiltinIndex, is_identifier, strip_type_prefix};
+use crate::progress_docs::{BuiltinIndex, is_identifier, read_index, strip_type_prefix};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -23,7 +22,7 @@ pub struct Pages {
 
 impl Pages {
     pub fn read(path: &Path) -> Result<Pages, String> {
-        let index = builtin_class_table::read_index(path)?;
+        let index = read_index(path)?;
         Ok(Pages::from_index(&index))
     }
 

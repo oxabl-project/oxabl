@@ -199,7 +199,7 @@ file is placed at the header of the class that names it:
 - A built-in type has its kind (class, interface or enum) and the detail
   `<keyword> (built-in type, no source file)`. Its own supertypes come from
   `oxabl_index::hierarchy::builtin_type`, and the answer says that the list is
-  what oxabl's table gives.
+  what oxabl's catalog gives.
 - A name that did not resolve has the kind `Null` and the detail
   `unresolved: <reason>`. A .NET type has the same kind and says that oxabl
   does not read assemblies.
@@ -212,16 +212,18 @@ that extend it are not listed.
 types is in these places:
 
 - `builtin_type(name)` gives the name, the kind and the supertypes of a
-  built-in type. Today it reads the table of documented types in
-  `oxabl_semantic`.
+  built-in type. It reads the shipped catalog (`oxabl_semantic::builtin`): the
+  parent class and the interfaces of the row, and the interfaces that an
+  interface extends (`IList` shows `ICollection`).
 - `builtin_may_declare(type, method)` says whether a built-in type may declare
   a method of that name. Today oxabl knows only the four methods of
   `Progress.Lang.Object`; every other built-in type may declare any method.
   The super method walk and the walk up from an interface implementation call
   it, and add the gap "oxabl does not know its methods" only when it answers
   `true`.
-- `ImportContext::resolve_class` asks `builtin_class`, as the resolve pass
-  does, for each name of a header and for the name at the cursor.
+- `ImportContext::resolve_class` asks the catalog for the type (`type_named`),
+  as the resolve pass does, for each name of a header and for the name at the
+  cursor.
 - `Navigation::builtin_type_at` keys on a type that the resolve pass leaves
   `Unresolved`, and then asks `resolve_class` for a built-in answer.
 - `implicit_object`, `OBJECT` and `is_object` in `oxabl_daemon::hierarchy`

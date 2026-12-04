@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
+use oxabl_semantic::builtin::Catalog;
 use oxabl_semantic::{
     ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
     IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam,
@@ -95,30 +96,36 @@ pub struct BuiltinType {
     /// The documented qualified name.
     pub name: &'static str,
     pub kind: ClassKind,
-    /// The supertypes the documentation gives it.
+    /// The direct supertypes the catalog gives it: the parent class, then the
+    /// interfaces. An interface lists the interfaces it extends.
     pub supertypes: Vec<(Relation, &'static str)>,
 }
 
 /// The built-in type named `name`, or `None` when oxabl does not know it.
 ///
-/// This is the seam for the catalog of built-in classes: a type that a catalog
-/// knows is shown by name and kind with no file, and its own supertypes come
-/// from here.
+/// A type that the catalog knows is shown by name and kind with no file, and
+/// its own supertypes come from the catalog row (`oxabl_semantic::builtin`).
 pub fn builtin_type(name: &str) -> Option<BuiltinType> {
-    let class = oxabl_semantic::builtin_class(name)?;
-    let kind = class.kind;
+    let catalog = Catalog::shipped();
+    let id = catalog.type_named("", name)?;
+    let class = catalog.ty(id);
+    let kind = class.kind();
     let mut supertypes = Vec::new();
-    if let Some(parent) = class.inherits {
-        supertypes.push((Relation::Inherits, parent));
+    if let Some(parent) = class.parent() {
+        supertypes.push((Relation::Inherits, catalog.ty(parent).name()));
     }
     let implements = if kind == ClassKind::Interface {
         Relation::Inherits
     } else {
         Relation::Implements
     };
-    supertypes.extend(class.implements.iter().map(|name| (implements, *name)));
+    supertypes.extend(
+        class
+            .interfaces()
+            .map(|interface| (implements, catalog.ty(interface).name())),
+    );
     Some(BuiltinType {
-        name: class.name,
+        name: class.name(),
         kind,
         supertypes,
     })
@@ -209,10 +216,13 @@ fn resolve_supertype(
             file: found.file,
             kind: found.kind,
         },
-        ClassResolution::Builtin(known) => Supertype::Builtin {
-            name: known.name,
-            kind: known.kind,
-        },
+        ClassResolution::Builtin(known) => {
+            let known = Catalog::shipped().ty(known);
+            Supertype::Builtin {
+                name: known.name(),
+                kind: known.kind(),
+            }
+        }
         ClassResolution::Assembly => Supertype::DotNet,
         ClassResolution::Unusable => Supertype::Unresolved(Unresolved::Unusable),
         ClassResolution::Unknowable => Supertype::Unresolved(Unresolved::Unknowable),
@@ -739,7 +749,9 @@ fn resolve_named(name: &IndexName, within: &Declaring<'_>) -> Named {
         .resolve_class(name.as_written(), within.index)
     {
         ClassResolution::Class(found) => Named::Is(SuperKey::Class(found.name.clone(), found.file)),
-        ClassResolution::Builtin(known) => Named::Is(SuperKey::Builtin(IndexName::new(known.name))),
+        ClassResolution::Builtin(known) => Named::Is(SuperKey::Builtin(IndexName::new(
+            Catalog::shipped().ty(known).name(),
+        ))),
         ClassResolution::NotFound => Named::Absent,
         ClassResolution::Assembly | ClassResolution::Unusable | ClassResolution::Unknowable => {
             Named::Unclear
