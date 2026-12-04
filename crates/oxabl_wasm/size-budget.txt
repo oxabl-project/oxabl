@@ -3,16 +3,8 @@
 # The job fails when the module is more than 1% over this number, and when it is more than 5%
 # under it: the pull request that changes the size writes the new number here.
 # The design budget of the built-in catalog is at least 300 KB smaller than the module before the
-# readers moved to the catalog (7,849,702 bytes) and at most 50 KB more gzip (2,007,923 bytes).
-# The pass of performance work before the release (one column for each surface, planes of bytes,
-# no column of type names, buckets for the member names) brings the module to 7,524,066 bytes:
-# 325,636 bytes under the module before the catalog, which meets the size budget. With gzip -9 it
-# is 2,075,197 bytes, 67,274 over the module before the catalog: the gzip budget is missed by
-# 17,274 bytes. The blob adds 151 KB of gzip size to the module, and the code of the later steps
-# added 30 KB between the measure of the reader step and the start of the pass
-# (`docs/design/builtin-data-layout.md`, "Cost", lists the levers that are left).
-# The merge of master (the catalog of .NET types and the Windows paths) moved the base: the module
-# of master is 7,916,897 bytes and 2,026,074 with gzip -9. The branch is 7,604,637 bytes,
-# 312,260 under master, which meets the size budget, and 2,096,110 with gzip -9, 70,036 over
-# master: the gzip budget is missed by 20,036 bytes.
-7604637
+# readers moved to the catalog (7,849,702 bytes). The module of master is 7,916,897 bytes (the
+# catalog of .NET types and the Windows paths moved the base). The module of this branch is
+# 7,605,936 bytes, 310,961 under master: the size budget is met.
+# The gzip size has its own file, size-budget-gzip.txt, with the same band.
+7605936

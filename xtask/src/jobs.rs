@@ -984,6 +984,10 @@ fn wasm() -> Job {
                 name: "wasm32-unknown-unknown",
             }),
             check("the module is the size of its budget", wasm_size_in_budget),
+            check(
+                "the gzip size of the module is the size of its budget",
+                wasm_gzip_in_budget,
+            ),
         ],
     )
 }
@@ -992,50 +996,111 @@ fn wasm() -> Job {
 const WASM_MODULE: &str = "wasm32-unknown-unknown/release/oxabl_wasm.wasm";
 /// The budget of the module, in bytes, one number on its own line after the comment lines.
 const WASM_SIZE_BUDGET: &str = "crates/oxabl_wasm/size-budget.txt";
+/// The same for the size of the module with `gzip -9`, the size that a browser downloads.
+const WASM_GZIP_BUDGET: &str = "crates/oxabl_wasm/size-budget-gzip.txt";
+
+/// A size that a budget file holds in a band, and the names that its messages use.
+struct SizeBudget {
+    what: &'static str,
+    file: &'static str,
+}
+
+const WASM_RAW: SizeBudget = SizeBudget {
+    what: "oxabl_wasm.wasm",
+    file: WASM_SIZE_BUDGET,
+};
+const WASM_GZIP: SizeBudget = SizeBudget {
+    what: "oxabl_wasm.wasm with gzip -9",
+    file: WASM_GZIP_BUDGET,
+};
+
+fn wasm_module(context: &Context) -> std::path::PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| context.root.join("target"), |dir| context.root.join(dir));
+    target.join(WASM_MODULE)
+}
+
+fn read_budget(context: &Context, file: &str) -> Result<String, String> {
+    let path = context.root.join(file);
+    std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
 
 /// The module is at most 1% over its budget and at most 5% under it. A size under the budget by
 /// more than 5% is a failure too: the pull request that made the module smaller writes the new
 /// number, so the budget never drifts away from the build.
 fn wasm_size_in_budget(context: &Context) -> Outcome {
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| context.root.join("target"), |dir| context.root.join(dir));
-    let module = target.join(WASM_MODULE);
+    let module = wasm_module(context);
     let size = std::fs::metadata(&module)
         .map_err(|error| format!("cannot read the size of {}: {error}", module.display()))?
         .len();
-    let path = context.root.join(WASM_SIZE_BUDGET);
-    let text = std::fs::read_to_string(&path)
+    judge_wasm_size(size, &read_budget(context, WASM_SIZE_BUDGET)?)
+}
+
+/// The same band for the size of the module with `gzip -9`.
+fn wasm_gzip_in_budget(context: &Context) -> Outcome {
+    let size = gzip_size(&wasm_module(context))?;
+    judge_wasm_gzip(size, &read_budget(context, WASM_GZIP_BUDGET)?)
+}
+
+/// The bytes of `gzip -9` of the file, as `gzip -9 < file | wc -c` counts them (no file name in
+/// the header). The program is the `gzip` of the machine: the standard library has no deflate
+/// and this crate has no dependency. A machine with no `gzip` fails the check.
+fn gzip_size(path: &std::path::Path) -> Result<u64, String> {
+    let input = std::fs::File::open(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    judge_wasm_size(size, &text)
+    let output = std::process::Command::new("gzip")
+        .args(["-9", "-c"])
+        .stdin(std::process::Stdio::from(input))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|error| format!("cannot run gzip (put it on PATH): {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "gzip failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    u64::try_from(output.stdout.len()).map_err(|error| format!("gzip output too large: {error}"))
 }
 
 fn judge_wasm_size(size: u64, budget_file: &str) -> Outcome {
-    let budget: u64 = budget_file
+    judge_size(&WASM_RAW, size, budget_file)
+}
+
+fn judge_wasm_gzip(size: u64, budget_file: &str) -> Outcome {
+    judge_size(&WASM_GZIP, size, budget_file)
+}
+
+fn judge_size(budget: &SizeBudget, size: u64, budget_file: &str) -> Outcome {
+    let (what, file) = (budget.what, budget.file);
+    let allowed: u64 = budget_file
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with('#'))
-        .ok_or_else(|| format!("{WASM_SIZE_BUDGET} holds no number"))?
+        .ok_or_else(|| format!("{file} holds no number"))?
         .parse()
-        .map_err(|error| format!("{WASM_SIZE_BUDGET} does not start with a number: {error}"))?;
-    if budget == 0 {
-        return Err(format!("{WASM_SIZE_BUDGET} holds a budget of 0 bytes"));
+        .map_err(|error| format!("{file} does not start with a number: {error}"))?;
+    if allowed == 0 {
+        return Err(format!("{file} holds a budget of 0 bytes"));
     }
-    let most = budget + budget / 100;
-    let least = budget - budget / 20;
+    let most = allowed + allowed / 100;
+    let least = allowed - allowed / 20;
     if size > most {
         Err(format!(
-            "oxabl_wasm.wasm is {size} bytes, over its budget of {budget} bytes by more than 1% \
-             (at most {most} bytes). Make the module smaller, or raise {WASM_SIZE_BUDGET} on \
-             purpose.\n"
+            "{what} is {size} bytes, over its budget of {allowed} bytes by more than 1% \
+             (at most {most} bytes). Make the module smaller, or raise {file} on purpose.\n"
         ))
     } else if size < least {
         Err(format!(
-            "oxabl_wasm.wasm is {size} bytes, under its budget of {budget} bytes by more than \
-             5% (at least {least} bytes). Write {size} in {WASM_SIZE_BUDGET}.\n"
+            "{what} is {size} bytes, under its budget of {allowed} bytes by more than \
+             5% (at least {least} bytes). Write {size} in {file}.\n"
         ))
     } else {
         Ok(format!(
-            "oxabl_wasm.wasm is {size} bytes; its budget is {budget} bytes\n"
+            "{what} is {size} bytes; its budget is {allowed} bytes\n"
         ))
     }
 }
@@ -1790,6 +1855,57 @@ mod tests {
             .expect("the budget file exists");
         let budget = judge_wasm_size(0, &text).expect_err("a module of 0 bytes is under budget");
         assert!(budget.contains("under its budget"), "{budget}");
+    }
+
+    /// The gzip size has the same band as the raw size, and its message names the gzip budget.
+    #[test]
+    fn the_wasm_gzip_budget_holds_the_gzip_size_in_a_band() {
+        let file = "# the budget\n\n1000000\n";
+        assert!(judge_wasm_gzip(1_000_000, file).is_ok());
+        assert!(
+            judge_wasm_gzip(1_010_000, file).is_ok(),
+            "1% over is the limit"
+        );
+        assert!(
+            judge_wasm_gzip(950_000, file).is_ok(),
+            "5% under is the limit"
+        );
+        let over = judge_wasm_gzip(1_010_001, file).expect_err("over the budget");
+        assert!(over.contains("with gzip -9"), "{over}");
+        assert!(over.contains("over its budget"), "{over}");
+        assert!(over.contains(WASM_GZIP_BUDGET), "{over}");
+        let under = judge_wasm_gzip(949_999, file).expect_err("far under the budget");
+        assert!(
+            under.contains(&format!("Write 949999 in {WASM_GZIP_BUDGET}")),
+            "{under}"
+        );
+        for file in ["", "# only a comment\n", "big\n", "0\n"] {
+            assert!(judge_wasm_gzip(1, file).is_err(), "{file:?}");
+        }
+    }
+
+    /// The committed gzip budget is a number that the job can read.
+    #[test]
+    fn the_committed_wasm_gzip_budget_is_a_number() {
+        let text = std::fs::read_to_string(context().root.join(WASM_GZIP_BUDGET))
+            .expect("the gzip budget file exists");
+        let budget =
+            judge_wasm_gzip(0, &text).expect_err("a module of 0 bytes is under the budget");
+        assert!(budget.contains("under its budget"), "{budget}");
+    }
+
+    /// `gzip_size` is the size that `gzip -9` gives for the bytes of a file: the shipped catalog
+    /// compresses to about a quarter, and a file that does not exist is an error, not a size.
+    #[test]
+    fn the_gzip_size_is_the_compressed_size_of_the_file() {
+        let blob = context()
+            .root
+            .join("crates/oxabl_semantic/src/builtin_catalog.bin");
+        let raw = std::fs::metadata(&blob).expect("the shipped blob").len();
+        let packed = gzip_size(&blob).expect("gzip is on the PATH");
+        assert!(packed > raw / 8 && packed < raw / 2, "{packed} of {raw}");
+        let missing = context().root.join("no/such/file");
+        assert!(gzip_size(&missing).is_err());
     }
 
     #[test]
