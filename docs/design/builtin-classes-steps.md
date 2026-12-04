@@ -373,8 +373,8 @@ The last measure of each budget, from the reports of B21a and B21b (the method o
 | `builtin_catalog/decode`: at most 3 M | 8,754,027 | **missed** (no hot path runs it) |
 | Allocations of a catalog read: 0 | 0 | met |
 | `builtin_catalog.bin`: at most 650 KB | 540,720 bytes | met |
-| `oxabl_wasm` raw: at least 300 KB under | 325,636 under | met |
-| `oxabl_wasm` gzip: at most +50 KB | +67,274 | **missed** by 17,274 |
+| `oxabl_wasm` raw: at least 300 KB under | 325,636 under (B21a); after the merge of master, 312,260 under the module of master (7,604,637 against 7,916,897) | met |
+| `oxabl_wasm` gzip: at most +50 KB | +67,274 (B21a); after the merge of master, +70,036 over the module of master (2,096,110 against 2,026,074) | **missed** by 17,274 at B21a and by 20,036 after the merge |
 | `oxabl_semantic` build time: not more | measured at B8c only (4,418 ms and 4,341 ms against 4,471 ms and 4,409 ms before; `handle-completion.md`), not again after B21 | not established for the final state |
 
-The misses and what each lever that is left would give are in `builtin-data-layout.md`, "Cost". Two of them are decisions for the maintainer: the gzip budget of `oxabl_wasm` (the surface as the walk of the levels would meet it and costs about 467 instructions for each `members_named` call), and the resolve cost of `builtin_members` (the remaining cost is the decode of the types of the candidates: no symbol for a candidate would save 4%).
+The module of master moved between the two measures (the catalog of .NET types and the Windows work came in), so the last two rows are measured again against the module of master with the same build (`cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release`, `gzip -9`). The misses and what each lever that is left would give are in `builtin-data-layout.md`, "Cost". Two of them are decisions for the maintainer: the gzip budget of `oxabl_wasm` (the surface as the walk of the levels would meet it and costs about 467 instructions for each `members_named` call), and the resolve cost of `builtin_members` (the remaining cost is the decode of the types of the candidates: no symbol for a candidate would save 4%).
