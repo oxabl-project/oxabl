@@ -40,16 +40,68 @@ pub struct Catalog<'a> {
     pub(super) source: BlobSource,
 }
 
-/// The columns that the lookups read, as slices of records: a read of one of them then needs no
-/// division of a length and no second look at the column table.
+/// The columns that the reads use, typed: a read of one of them needs no division of a length,
+/// no second look at the column table and no test of the layout of the column.
 #[derive(Debug, Clone, Copy)]
 struct Hot<'a> {
     surface_start: &'a [[u8; 4]],
-    /// The low and the high bytes of the member of each surface entry (a planar column).
-    surface_member: (&'a [u8], &'a [u8]),
+    surface_member: Planes<'a>,
     member_name: &'a [[u8; 2]],
     str_start: &'a [[u8; 4]],
     mname_start: &'a [[u8; 4]],
+    type_flags: &'a [[u8; 2]],
+    type_parent: &'a [[u8; 2]],
+    type_member_start: Planes<'a>,
+    type_ctor_count: &'a [u8],
+    type_ancestor_start: Planes<'a>,
+    ancestor: &'a [[u8; 2]],
+    member_owner: &'a [[u8; 2]],
+    member_flags: &'a [[u8; 2]],
+    member_type: &'a [[u8; 2]],
+    member_params: &'a [[u8; 2]],
+    param_list_start: Planes<'a>,
+    param_name: &'a [[u8; 2]],
+    param_type: &'a [[u8; 2]],
+    param_mode: &'a [u8],
+    type_ref: &'a [[u8; 4]],
+    tails: &'a [[u8; 2]],
+}
+
+/// A planar column of `u16` entries (`format::PLANAR`): the low bytes of every entry, then the
+/// high bytes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Planes<'a> {
+    low: &'a [u8],
+    high: &'a [u8],
+}
+
+impl<'a> Planes<'a> {
+    fn of(column: &'a [u8]) -> Self {
+        let (low, high) = column.split_at(column.len() / 2);
+        Self { low, high }
+    }
+
+    /// The entry at `index`.
+    #[inline]
+    fn at(self, index: u32) -> u32 {
+        let at = index as usize;
+        u32::from(self.low[at]) | u32::from(self.high[at]) << 8
+    }
+
+    /// The entries `index` and `index + 1`: the range of a start column.
+    #[inline]
+    fn range(self, index: u32) -> Range<u32> {
+        self.at(index)..self.at(index + 1)
+    }
+
+    /// The same column, entries `start..end`.
+    fn slice(self, start: u32, end: u32) -> Self {
+        let (start, end) = (start as usize, end as usize);
+        Self {
+            low: &self.low[start..end],
+            high: &self.high[start..end],
+        }
+    }
 }
 
 /// The text of a string of a pool. A string that is not UTF-8 reads as the empty text: `decode`
@@ -77,13 +129,32 @@ impl<'a> Catalog<'a> {
     ) -> Self {
         let chunks2 = |column: Column| cols[column.index()].as_chunks::<2>().0;
         let chunks4 = |column: Column| cols[column.index()].as_chunks::<4>().0;
+        let planes = |column: Column| {
+            debug_assert!(column.is_planar());
+            Planes::of(cols[column.index()])
+        };
         let hot = Hot {
             surface_start: chunks4(Column::TypeSurfaceStart),
-            surface_member: cols[Column::SurfaceMember.index()]
-                .split_at(cols[Column::SurfaceMember.index()].len() / 2),
+            surface_member: planes(Column::SurfaceMember),
             member_name: chunks2(Column::MemberName),
             str_start: chunks4(Column::StrStart),
             mname_start: chunks4(Column::MnameStart),
+            type_flags: chunks2(Column::TypeFlags),
+            type_parent: chunks2(Column::TypeParent),
+            type_member_start: planes(Column::TypeMemberStart),
+            type_ctor_count: cols[Column::TypeCtorCount.index()],
+            type_ancestor_start: planes(Column::TypeAncestorStart),
+            ancestor: chunks2(Column::Ancestor),
+            member_owner: chunks2(Column::MemberOwner),
+            member_flags: chunks2(Column::MemberFlags),
+            member_type: chunks2(Column::MemberType),
+            member_params: chunks2(Column::MemberParams),
+            param_list_start: planes(Column::ParamListStart),
+            param_name: chunks2(Column::ParamName),
+            param_type: chunks2(Column::ParamType),
+            param_mode: cols[Column::ParamMode.index()],
+            type_ref: chunks4(Column::TypeRef),
+            tails: chunks2(Column::Tails),
         };
         Self {
             cols: *cols,
@@ -320,76 +391,62 @@ impl<'a> Catalog<'a> {
         let len = le32(self.hot.surface_start[at + 1]) - start;
         let key = name.index();
         let names = self.hot.member_name;
-        let low = &self.hot.surface_member.0[start as usize..(start + len) as usize];
-        let high = &self.hot.surface_member.1[start as usize..(start + len) as usize];
-        let name_of = |entry: u32| {
-            let row = usize::from(low[entry as usize]) | usize::from(high[entry as usize]) << 8;
-            le16(names[row])
-        };
+        let entries = self.hot.surface_member.slice(start, start + len);
+        let name_of = |entry: u32| le16(names[entries.at(entry) as usize]);
         // The first entry with the name: a search that halves the range with a test of its middle.
-        let (mut lo, mut hi) = (0, len);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if name_of(mid) < key {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let first = lo;
+        let first = lower_bound(0, len, |entry| name_of(entry) < key);
         // Most names have one or two candidates: look at the next entries before a search.
         let mut last = first;
         while last < len.min(first + GALLOP) && name_of(last) == key {
             last += 1;
         }
         if last == first + GALLOP {
-            let (mut lo, mut hi) = (last, len);
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                if name_of(mid) <= key {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            last = lo;
+            last = lower_bound(last, len, |entry| name_of(entry) <= key);
         }
         MemberRange::surface(self.hot.surface_member, start + first, start + last)
     }
 
     /// Every row of a shared tail, in the order of the name ids.
     pub fn tail(&self, tail: Tail) -> MemberRange<'_> {
-        let start = self.at16(Column::Tails, tail.slot());
-        let end = self.at16(Column::Tails, tail.slot() + 1);
-        MemberRange::rows(start, end)
+        MemberRange::rows(self.tail_start(tail), self.tail_end(tail))
     }
 
     /// The members of a shared tail that are called `name`.
     pub fn tail_named(&self, tail: Tail, name: BuiltinNameId) -> MemberRange<'_> {
-        let start = self.at16(Column::Tails, tail.slot());
-        let end = self.at16(Column::Tails, tail.slot() + 1);
+        let (start, end) = (self.tail_start(tail), self.tail_end(tail));
         let key = name.index();
-        let lo = lower_bound(start, end, |i| self.at16(Column::MemberName, i) < key);
-        let hi = lower_bound(lo, end, |i| self.at16(Column::MemberName, i) <= key);
+        let names = self.hot.member_name;
+        let lo = lower_bound(start, end, |i| le16(names[i as usize]) < key);
+        let hi = lower_bound(lo, end, |i| le16(names[i as usize]) <= key);
         MemberRange::rows(lo, hi)
+    }
+
+    fn tail_start(&self, tail: Tail) -> u32 {
+        le16(self.hot.tails[tail.slot() as usize])
+    }
+
+    fn tail_end(&self, tail: Tail) -> u32 {
+        le16(self.hot.tails[tail.slot() as usize + 1])
     }
 
     /// The whole flattened surface of a type, in name order.
     pub fn surface(&self, ty: BuiltinTypeId) -> MemberRange<'_> {
-        let span = self.range32(Column::TypeSurfaceStart, ty.index());
-        MemberRange::surface(self.hot.surface_member, span.start, span.end)
+        let at = ty.index() as usize;
+        let start = le32(self.hot.surface_start[at]);
+        let end = le32(self.hot.surface_start[at + 1]);
+        MemberRange::surface(self.hot.surface_member, start, end)
     }
 
     /// The constructors of a type.
     pub fn constructors(&self, ty: BuiltinTypeId) -> MemberRange<'_> {
-        let start = self.at16(Column::TypeMemberStart, ty.index());
-        let count = u32::from(self.u8s(Column::TypeCtorCount)[ty.index() as usize]);
+        let start = self.hot.type_member_start.at(ty.index());
+        let count = u32::from(self.hot.type_ctor_count[ty.index() as usize]);
         MemberRange::rows(start, start + count)
     }
 
     /// The type that a type reference names.
     pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType {
-        self.decode_ref(self.at32(Column::TypeRef, id.index()))
+        self.decode_ref(le32(self.hot.type_ref[id.index() as usize]))
     }
 
     /// The generic type of an instance.
@@ -496,7 +553,8 @@ impl<'a> Catalog<'a> {
     }
 
     fn param(&self, row: u32) -> BuiltinParam {
-        let bits = self.at8(Column::ParamMode, row);
+        let at = row as usize;
+        let bits = u32::from(self.hot.param_mode[at]);
         let mode = match bits & param_mode::DIRECTION_MASK {
             1 => ParamMode::Output,
             2 => ParamMode::InputOutput,
@@ -507,10 +565,8 @@ impl<'a> Catalog<'a> {
             append: bits & param_mode::APPEND != 0,
             bind: bits & param_mode::BIND != 0,
             by_reference: bits & param_mode::BY_REFERENCE != 0,
-            name: StrRef::from_index(self.at16(Column::ParamName, row)),
-            ty: self.type_ref(BuiltinTypeRef::from_index(
-                self.at16(Column::ParamType, row),
-            )),
+            name: StrRef::from_index(le16(self.hot.param_name[at])),
+            ty: self.type_ref(BuiltinTypeRef::from_index(le16(self.hot.param_type[at]))),
         }
     }
 }
@@ -593,15 +649,14 @@ fn cmp_folded_from(stored: &[u8], key: &[u8], from: usize) -> (Ordering, usize) 
 /// A `Copy` range of surface entries or of member rows. Iterate it for the member ids.
 #[derive(Debug, Clone, Copy)]
 pub struct MemberRange<'c> {
-    /// The low and the high bytes of the member of each surface entry, or `None` when the range
-    /// is of member rows.
-    entries: Option<(&'c [u8], &'c [u8])>,
+    /// The member of each surface entry, or `None` when the range is of member rows.
+    entries: Option<Planes<'c>>,
     start: u32,
     end: u32,
 }
 
 impl<'c> MemberRange<'c> {
-    fn surface(entries: (&'c [u8], &'c [u8]), start: u32, end: u32) -> Self {
+    fn surface(entries: Planes<'c>, start: u32, end: u32) -> Self {
         assert!(start <= end);
         Self {
             entries: Some(entries),
@@ -634,9 +689,7 @@ impl<'c> MemberRange<'c> {
         }
         let at = self.start + position;
         Some(match self.entries {
-            Some((low, high)) => BuiltinMemberId::from_index(
-                u32::from(low[at as usize]) | u32::from(high[at as usize]) << 8,
-            ),
+            Some(entries) => BuiltinMemberId::from_index(entries.at(at)),
             None => BuiltinMemberId::from_index(at),
         })
     }
@@ -751,7 +804,7 @@ impl<'c> TypeView<'c> {
 
     /// The parent class, or none for `Progress.Lang.Object` and an interface.
     pub fn parent(&self) -> Option<BuiltinTypeId> {
-        let parent = self.cat.at16(Column::TypeParent, self.index);
+        let parent = le16(self.cat.hot.type_parent[self.index as usize]);
         (parent != NONE_ID).then(|| BuiltinTypeId::from_index(parent))
     }
 
@@ -775,12 +828,11 @@ impl<'c> TypeView<'c> {
         if other == self.id() {
             return true;
         }
-        let span = self.cat.range16(Column::TypeAncestorStart, self.index);
+        let span = self.cat.hot.type_ancestor_start.range(self.index);
         let key = other.index();
-        let at = lower_bound(span.start, span.end, |i| {
-            self.cat.at16(Column::Ancestor, i) < key
-        });
-        at < span.end && self.cat.at16(Column::Ancestor, at) == key
+        let ancestors = self.cat.hot.ancestor;
+        let at = lower_bound(span.start, span.end, |i| le16(ancestors[i as usize]) < key);
+        at < span.end && le16(ancestors[at as usize]) == key
     }
 
     /// The names of the type parameters of a generic type (`K`, `V`).
@@ -793,17 +845,15 @@ impl<'c> TypeView<'c> {
     /// Every row that the type declares: its constructors, its enum values, its other members
     /// and its implicit members, in this order. Each part is in the order of the name ids.
     pub fn own_members(&self) -> MemberRange<'c> {
-        MemberRange::rows(
-            self.cat.at16(Column::TypeMemberStart, self.index),
-            self.cat.at16(Column::TypeMemberStart, self.index + 1),
-        )
+        let span = self.cat.hot.type_member_start.range(self.index);
+        MemberRange::rows(span.start, span.end)
     }
 
     /// The enum values of an enum with their numbers, in the order of the rows.
     pub fn enum_values(&self) -> impl ExactSizeIterator<Item = (BuiltinMemberId, i64)> + use<'c> {
         let cat = self.cat;
-        let first = cat.at16(Column::TypeMemberStart, self.index)
-            + cat.at8(Column::TypeCtorCount, self.index);
+        let first = cat.hot.type_member_start.at(self.index)
+            + u32::from(cat.hot.type_ctor_count[self.index as usize]);
         let values = cat.range16(Column::TypeEnumStart, self.index);
         values.clone().map(move |i| {
             (
@@ -828,7 +878,7 @@ impl<'c> TypeView<'c> {
     }
 
     fn flags(&self) -> u32 {
-        self.cat.at16(Column::TypeFlags, self.index)
+        le16(self.cat.hot.type_flags[self.index as usize])
     }
 
     fn flag(&self, bit: u32) -> bool {
@@ -863,12 +913,12 @@ impl<'c> MemberView<'c> {
     }
 
     pub fn name_id(&self) -> BuiltinNameId {
-        BuiltinNameId::from_index(self.cat.at16(Column::MemberName, self.index))
+        BuiltinNameId::from_index(le16(self.cat.hot.member_name[self.index as usize]))
     }
 
     /// The type that declares the member.
     pub fn owner(&self) -> BuiltinTypeId {
-        BuiltinTypeId::from_index(self.cat.at16(Column::MemberOwner, self.index))
+        BuiltinTypeId::from_index(le16(self.cat.hot.member_owner[self.index as usize]))
     }
 
     pub fn kind(&self) -> BuiltinMemberKind {
@@ -914,14 +964,16 @@ impl<'c> MemberView<'c> {
 
     /// The type of a method, property or variable. `Void` for a constructor and an event.
     pub fn ty(&self) -> BuiltinType {
-        let id = BuiltinTypeRef::from_index(self.cat.at16(Column::MemberType, self.index));
+        let id = BuiltinTypeRef::from_index(le16(self.cat.hot.member_type[self.index as usize]));
         self.cat.type_ref(id)
     }
 
     pub fn params(&self) -> impl ExactSizeIterator<Item = BuiltinParam> + use<'c> {
         let cat = self.cat;
-        let list = cat.at16(Column::MemberParams, self.index);
-        cat.range16(Column::ParamListStart, list)
+        let list = le16(cat.hot.member_params[self.index as usize]);
+        cat.hot
+            .param_list_start
+            .range(list)
             .map(move |row| cat.param(row))
     }
 
@@ -936,7 +988,7 @@ impl<'c> MemberView<'c> {
     }
 
     pub(super) fn flags(&self) -> u32 {
-        self.cat.at16(Column::MemberFlags, self.index)
+        le16(self.cat.hot.member_flags[self.index as usize])
     }
 
     fn flag(&self, bit: u32) -> bool {
