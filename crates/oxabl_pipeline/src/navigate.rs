@@ -30,7 +30,7 @@ use oxabl_index::calls::{
 };
 use oxabl_index::search::{self, NameKind};
 use oxabl_schema::{FieldResolution, TableId};
-use oxabl_semantic::builtin::{BuiltinTypeId, Catalog};
+use oxabl_semantic::builtin::{BuiltinNameId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
     SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, UnresolvedReason,
@@ -131,6 +131,11 @@ enum Identity {
     Declared(SymbolId),
     /// A target from a lookup that found one or several files.
     At(Target),
+    /// A built-in type.
+    BuiltinType(BuiltinTypeId),
+    /// A member of a built-in type: the declaring type and the name. Each use of a name
+    /// through one receiver reads the same row, and an overload set shares its name.
+    BuiltinMember(BuiltinTypeId, BuiltinNameId),
 }
 
 /// The analysis of one expansion with its navigation sites recorded, apart from
@@ -550,6 +555,13 @@ impl Navigation<'_, '_> {
     fn symbol_identity(&self, sym: SymbolId) -> Option<Identity> {
         let symbols = &self.model.semantic.symbols;
         let symbol = symbols.get(sym);
+        if let Some(ty) = symbols.builtin_class(sym) {
+            return Some(Identity::BuiltinType(ty));
+        }
+        if let Some(row) = symbols.builtin_member(sym) {
+            let row = Catalog::shipped().member(row);
+            return Some(Identity::BuiltinMember(row.owner(), row.name_id()));
+        }
         if let Some(file) = symbols
             .program_file(sym)
             .or_else(|| symbols.class_file(sym))
