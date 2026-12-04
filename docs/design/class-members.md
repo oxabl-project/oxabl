@@ -299,6 +299,17 @@ One function builds the portable list from the AST parameters, for the declare
 pass and for the index, so a local method and a workspace method are read by
 the same code.
 
+A method of a built-in class is a candidate like a workspace one. Its rows come
+from the catalog (`members_named`, one contiguous range of the type), and each
+row has the mode, the shape and the type of every parameter, so the pick reads
+it as it reads a workspace list. A fixed `EXTENT n` is `Array { extent: Some(n) }`
+and an indeterminate `EXTENT` is `Array { extent: None }`. A row that only the
+documentation lists has no runtime signature: it is not a candidate of the
+pick (hover and signature help still show it). The pick keeps the "modes are not
+known" rule only for the built-in functions, whose parameters carry no mode. A
+user method hides the built-in candidate with the same parameter types (see
+"The surface of a class").
+
 ### How an argument fits a parameter
 
 Each argument gets one fit against each parameter at its position:
@@ -307,8 +318,8 @@ Each argument gets one fit against each parameter at its position:
 | --- | --- |
 | Exact | The argument type and the parameter type are the same: the same primitive, the same class, or arrays with the same element and extent. |
 | Widen | The parameter is `INPUT` and the argument widens to it, or the parameter is `OUTPUT` and the parameter type widens to the argument. Primitive widening: `INTEGER` to `INT64` to `DECIMAL`, `CHARACTER` to `LONGCHAR`, `DATE` to `DATETIME` to `DATETIME-TZ`. Class widening: a subclass to its parent or to an interface it implements, through a complete chain (see "Assignability"). An `INPUT-OUTPUT` parameter takes only Exact. |
-| No | The two types are of families that never convert: a class and a primitive, a class whose complete chain does not reach the class it must widen to, a scalar and an array, `LOGICAL` and any other primitive, a character type and a numeric, date or `LOGICAL` type, a numeric type and a date type. |
-| Maybe | Anything else: an argument of type `Unknown` or `Error` (also `?`), a `BUFFER`, `TABLE` or `DATASET` shape on either side, a parameter type oxabl does not know, a narrowing between numeric types, a class chain that is not complete. |
+| No | The two types are of families that never convert: a class and a primitive, a class whose complete chain does not reach the class it must widen to, a scalar and an array, two arrays whose elements never convert (whatever their extents), `LOGICAL` and any other primitive, a character type and a numeric, date or `LOGICAL` type, a numeric type and a date type. |
+| Maybe | Anything else: an argument of type `Unknown` or `Error` (also `?`), a `BUFFER`, `TABLE` or `DATASET` shape on either side, a parameter type oxabl does not know, a narrowing between numeric types, arrays of the same element with other extents (a fixed `EXTENT n` and an indeterminate `EXTENT`, or two fixed ones that differ), a class chain that is not complete. |
 
 "No" removes a candidate, so a "No" must be sure. When oxabl is not sure, the
 fit is "Maybe", which never removes a candidate.

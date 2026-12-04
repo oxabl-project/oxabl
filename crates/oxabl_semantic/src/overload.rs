@@ -8,6 +8,7 @@
 
 use smallvec::SmallVec;
 
+use crate::builtin::Catalog;
 use crate::coercion::{ClassLattice, Reach};
 use crate::signature::{CallParam, CallParamKind, ParamMode};
 use crate::symbol::{SymbolId, SymbolTable};
@@ -48,20 +49,39 @@ pub(crate) fn candidates_of(symbols: &SymbolTable, anchor: SymbolId) -> SmallVec
     out
 }
 
-/// The type of a call to the overload set of `anchor` with `args`.
+/// Whether the symbol `id`, of the type `ty`, stands for a row that only the documentation
+/// lists. Such a row has no runtime signature, so it is no candidate of the pick: it would pick
+/// or remove a declaration on a parameter list that no compiler has. The resolve pass gives its
+/// symbol the type `Unknown`, so a symbol of any other type is read no further.
+fn is_docs_only(symbols: &SymbolTable, id: SymbolId, ty: Option<&ResolvedType>) -> bool {
+    matches!(ty, Some(ResolvedType::Unknown))
+        && symbols
+            .builtin_member(id)
+            .is_some_and(|row| Catalog::shipped().member(row).is_docs_only())
+}
+
+/// The type of a call to the overload set of `anchor` with `args`. A built-in declaration is a
+/// candidate like a workspace one: its parameters have the modes and extents of the catalog.
 pub(crate) fn call_type(
     symbols: &SymbolTable,
     anchor: SymbolId,
     args: &[ResolvedType],
 ) -> ResolvedType {
     let ids = candidates_of(symbols, anchor);
-    let candidates: SmallVec<[Candidate<'_>; 8]> = ids
-        .iter()
-        .map(|&id| Candidate {
-            ret: symbols.get(id).data_type.as_ref(),
+    // A lone documentation-only row gives the same answer in or out of the pick (its type is
+    // `Unknown`), so only an overload set pays for the test.
+    let alone = ids.len() < 2;
+    let mut candidates: SmallVec<[Candidate<'_>; 8]> = SmallVec::with_capacity(ids.len());
+    for &id in &ids {
+        let ret = symbols.get(id).data_type.as_ref();
+        if !alone && is_docs_only(symbols, id, ret) {
+            continue;
+        }
+        candidates.push(Candidate {
+            ret,
             params: symbols.method_params(id),
-        })
-        .collect();
+        });
+    }
     pick(&candidates, args, ClassLattice::new(symbols))
 }
 
@@ -276,6 +296,8 @@ fn never_converts(
     use ResolvedType::{Array, Class, Primitive};
     match (arg, param) {
         (Class(_), Primitive(_)) | (Primitive(_), Class(_)) => true,
+        // Two arrays never convert when their elements never convert, whatever their extents.
+        (Array { element: a, .. }, Array { element: p, .. }) => never_converts(a, p, lattice, mode),
         (Array { .. }, Primitive(_) | Class(_)) | (Primitive(_) | Class(_), Array { .. }) => true,
         (Class(a), Class(p)) => {
             // The class that must widen to the other one.
@@ -549,5 +571,99 @@ mod tests {
             pick(&candidates, &[], ClassLattice::new(&table)),
             ResolvedType::Unknown
         );
+    }
+
+    fn array(element: PrimitiveTy, extent: Option<u32>) -> ResolvedType {
+        ResolvedType::Array {
+            element: Box::new(prim(element)),
+            extent,
+        }
+    }
+
+    #[test]
+    fn two_arrays_never_convert_when_their_elements_never_convert() {
+        let table = SymbolTable::new();
+        let lattice = ClassLattice::new(&table);
+        let param = input(array(Date, None));
+        // The elements are of families that never convert: no extent can help.
+        assert_eq!(fit(&param, &array(Character, None), lattice), Fit::No);
+        assert_eq!(fit(&param, &array(Character, Some(3)), lattice), Fit::No);
+        // The elements may convert: oxabl is not sure.
+        assert_eq!(
+            fit(
+                &input(array(Longchar, None)),
+                &array(Character, None),
+                lattice
+            ),
+            Fit::Maybe
+        );
+    }
+
+    #[test]
+    fn the_extents_of_two_arrays_fit_as_the_design_says() {
+        let table = SymbolTable::new();
+        let lattice = ClassLattice::new(&table);
+        let cases = [
+            // The same element and the same extent, fixed or indeterminate.
+            (array(Integer, Some(3)), array(Integer, Some(3)), Fit::Exact),
+            (array(Integer, None), array(Integer, None), Fit::Exact),
+            // A fixed extent against an indeterminate one, or two fixed ones that differ: the
+            // elements are the same, so the arrays may convert.
+            (array(Integer, None), array(Integer, Some(3)), Fit::Maybe),
+            (array(Integer, Some(3)), array(Integer, None), Fit::Maybe),
+            (array(Integer, Some(3)), array(Integer, Some(4)), Fit::Maybe),
+        ];
+        for (param, arg, want) in cases {
+            assert_eq!(
+                fit(&input(param.clone()), &arg, lattice),
+                want,
+                "{param:?} <- {arg:?}"
+            );
+        }
+    }
+
+    /// A symbol that stands for the catalog row `row`, with the given parameters and type.
+    fn built_in_method(
+        table: &mut SymbolTable,
+        row: crate::builtin::BuiltinMemberId,
+        ty: ResolvedType,
+    ) -> SymbolId {
+        use crate::{IndexName, NamespaceId, Symbol, SymbolKind};
+        let sym = table.insert(Symbol {
+            data_type: Some(ty),
+            ..Symbol::synthesized(
+                IndexName::new("m").as_atom().clone(),
+                NamespaceId::Functions,
+                SymbolKind::Function,
+                oxabl_common::VirtualSpan::new(0, 0),
+            )
+        });
+        table.record_builtin_member(sym, row);
+        table.record_method_params(sym, Vec::new().into());
+        sym
+    }
+
+    #[test]
+    fn a_documentation_only_row_is_no_candidate() {
+        use crate::builtin::BuiltinMemberKind;
+        let catalog = Catalog::shipped();
+        let method = |docs_only: bool| {
+            catalog
+                .members()
+                .find(|&id| {
+                    let row = catalog.member(id);
+                    row.kind() == BuiltinMemberKind::Method && row.is_docs_only() == docs_only
+                })
+                .expect("the catalog has such a method row")
+        };
+        let mut table = SymbolTable::new();
+        let reflected = built_in_method(&mut table, method(false), prim(Character));
+        let docs_only = built_in_method(&mut table, method(true), ResolvedType::Unknown);
+        table.record_method_overload(reflected, docs_only);
+        // The documentation-only row has the same empty parameter list and the type `Unknown`,
+        // as the resolve pass gives it. It would make the call `Unknown` if it were a candidate.
+        assert_eq!(call_type(&table, reflected, &[]), prim(Character));
+        // The signature readers still see it: it is a declaration of the name.
+        assert_eq!(call_candidates(&table, reflected), [reflected, docs_only]);
     }
 }
