@@ -60,7 +60,7 @@ struct Workspace {
 impl Workspace {
     fn new(config: &str, files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         std::fs::write(root.join("oxabl.toml"), config).unwrap();
         for (name, text) in files {
             let path = root.join(name);
