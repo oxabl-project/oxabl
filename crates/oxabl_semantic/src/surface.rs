@@ -767,6 +767,12 @@ struct BuiltinLevels {
 /// The entries of a surface while its levels are merged.
 struct Merge<'a> {
     source: &'a dyn ClassSource,
+    /// The role: a type name reaches the static members only.
+    statik: bool,
+    /// The cursor is in the body of the class.
+    inside: bool,
+    /// The type name of a parent, read from inside a subclass.
+    subclass: bool,
     out: Vec<SurfaceMember>,
     /// The imports of the declaring file of each signature of each entry.
     declared_under: Vec<Vec<Arc<ImportContext>>>,
@@ -793,8 +799,13 @@ fn reachable(
     inside: bool,
     built: &BuiltinLevels,
 ) -> (Vec<SurfaceMember>, bool) {
+    // `Super` skips the own level, so the first level it holds is a parent.
+    let first_depth = usize::from(reach == MemberReach::Super);
     let mut merge = Merge {
         source,
+        statik: matches!(reach, MemberReach::TypeName | MemberReach::ParentTypeName),
+        inside,
+        subclass: reach == MemberReach::ParentTypeName,
         out: Vec::new(),
         declared_under: Vec::new(),
         rows: Vec::new(),
@@ -803,30 +814,19 @@ fn reachable(
         named: FxHashSet::default(),
         open: false,
     };
-    // `Super` skips the own level, so the first level it holds is a parent.
-    let first_depth = usize::from(reach == MemberReach::Super);
-    let statik = matches!(reach, MemberReach::TypeName | MemberReach::ParentTypeName);
-    let subclass = reach == MemberReach::ParentTypeName;
     let user_levels = levels.len();
     for (depth, level) in levels.into_iter().enumerate() {
-        merge.add_level(level, depth + first_depth, statik, inside, subclass);
+        merge.add_level(level, depth + first_depth);
     }
-    merge.add_builtin(built, user_levels + first_depth, statik, inside, subclass);
+    merge.add_builtin(built, user_levels + first_depth);
     merge.finish()
 }
 
 impl Merge<'_> {
-    fn add_level(
-        &mut self,
-        level: Level,
-        depth: usize,
-        statik: bool,
-        inside: bool,
-        subclass: bool,
-    ) {
+    fn add_level(&mut self, level: Level, depth: usize) {
         for declared in level.members {
-            if declared.is_static != statik
-                || !is_reachable(declared.access, depth, inside, subclass)
+            if declared.is_static != self.statik
+                || !is_reachable(declared.access, depth, self.inside, self.subclass)
             {
                 continue;
             }
@@ -881,15 +881,9 @@ impl Merge<'_> {
     /// The built-in levels: the flattened surface of each type, nearest first, and then the
     /// tails that every surface shares, which give only a name that no level gave (as the
     /// resolve pass reads them: on a miss).
-    fn add_builtin(
-        &mut self,
-        built: &BuiltinLevels,
-        user_depth: usize,
-        statik: bool,
-        inside: bool,
-        subclass: bool,
-    ) {
+    fn add_builtin(&mut self, built: &BuiltinLevels, user_depth: usize) {
         let catalog = Catalog::shipped();
+        let (statik, inside, subclass) = (self.statik, self.inside, self.subclass);
         // A name takes the kind of its first row that the access rule reaches, as the resolve
         // pass reads a batch of rows; the static rule is read after it.
         let reaches = |batch: &mut Batch, row: &MemberView<'_>, depth: usize| {
