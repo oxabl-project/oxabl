@@ -2296,6 +2296,9 @@ enum LookupStep {
     ProbeIf(bool),
 }
 
+/// The built-in rows of a name that a lookup reaches, with the flags of their symbols.
+type ReachableRows = SmallVec<[(BuiltinMemberId, SymbolFlags); 8]>;
+
 /// What the enclosing class's inherited surface says about a name.
 enum InheritedLookup {
     /// A member the class inherits, with the symbol synthesized for it.
@@ -2381,13 +2384,6 @@ pub(crate) enum Sameness {
 }
 
 impl InheritedCandidate {
-    fn flags(&self) -> SymbolFlags {
-        match self {
-            InheritedCandidate::Workspace { flags, .. }
-            | InheritedCandidate::Builtin { flags, .. } => *flags,
-        }
-    }
-
     /// Whether `self` and `other` have the same parameter list, as far as oxabl can tell. A
     /// workspace list is compared as the declaring file wrote it, a built-in list as the
     /// catalog gives it, with the types of the catalog written as qualified names.
@@ -2507,6 +2503,7 @@ fn builtin_primitive(primitive: crate::PrimitiveTy, extent: Extent) -> ResolvedT
 
 /// `element` with the extent of a signature: an array type, or `Unknown` for an element that is
 /// not known (as `ResolvedType::from_declared` does).
+#[inline]
 fn wrap_builtin_extent(element: ResolvedType, extent: Extent) -> ResolvedType {
     let extent = match extent {
         Extent::Scalar => return element,
@@ -6267,7 +6264,8 @@ impl<'a> ResolveWalker<'a> {
         // A built-in type is read by name: its set is whole when the catalog has every member
         // that the type has at run time.
         if let Some(ty) = self.builtin_receiver(class) {
-            return !Catalog::shipped().ty(ty).is_complete() || self.entry_open(class, atom);
+            return !Catalog::shipped().ty(ty).is_complete()
+                || (!self.reads_by_name(ty) && self.entry_open(class, atom));
         }
         let symbol = self.symbols.get(class);
         let needs_interfaces =
@@ -7895,6 +7893,12 @@ impl<'a> ResolveWalker<'a> {
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> InheritedLookup {
+        // A built-in type is read by name, with no walk and no entry to prepare.
+        if let Some(ty) = self.builtin_receiver(class)
+            && self.reads_by_name(ty)
+        {
+            return self.lookup_builtin_member((class, ty), atom, namespaces, use_site);
+        }
         // With no index, no built-in state and no class with a supertype, nothing can answer
         // but a member of `Progress.Lang.Object`, and most names are none: the answer is the
         // one that a file with no index always had.
@@ -8040,27 +8044,28 @@ impl<'a> ResolveWalker<'a> {
         // declaration's would. For a method, each candidate is its own symbol
         // with its own type and parameter list, linked as an overload set
         // under the nearest one; the type-check pass picks among them.
-        let mut anchor: Option<SymbolId> = None;
+        let mut minted: SmallVec<[SymbolId; 8]> = SmallVec::with_capacity(candidates.len());
         for candidate in &candidates {
-            let data_type = match candidate {
-                InheritedCandidate::Workspace { ty, imports, .. } => {
-                    self.inherited_member_type(ty, imports, use_site)
-                }
-                InheritedCandidate::Builtin { row, .. } => self.builtin_member_type(*row, class),
-            };
-            let sym = self.symbols.insert(Symbol {
-                data_type,
-                flags: candidate.flags() | SymbolFlags::INHERITED,
-                table_id,
-                ..Symbol::synthesized(atom.clone(), namespace, kind, identifier_span(use_site))
-            });
-            match candidate {
+            let sym = match candidate {
                 InheritedCandidate::Workspace {
+                    ty,
                     params,
                     file,
                     imports,
-                    ..
+                    flags,
                 } => {
+                    let data_type = self.inherited_member_type(ty, imports, use_site);
+                    let sym = self.symbols.insert(Symbol {
+                        data_type,
+                        flags: *flags | SymbolFlags::INHERITED,
+                        table_id,
+                        ..Symbol::synthesized(
+                            atom.clone(),
+                            namespace,
+                            kind,
+                            identifier_span(use_site),
+                        )
+                    });
                     if self.ctx.record_sites {
                         self.symbols.record_member_file(sym, *file);
                     }
@@ -8073,21 +8078,23 @@ impl<'a> ResolveWalker<'a> {
                         });
                         self.symbols.record_method_params(sym, params.into());
                     }
+                    sym
                 }
-                InheritedCandidate::Builtin { row, .. } => {
-                    self.symbols.record_builtin_member(sym, *row);
-                    if kind == SymbolKind::Function {
-                        let params = self.builtin_call_params(*row, class);
-                        self.symbols.record_method_params(sym, params);
-                    }
-                }
-            }
-            match anchor {
-                None => anchor = Some(sym),
-                Some(first) => self.symbols.record_method_overload(first, sym),
-            }
+                InheritedCandidate::Builtin { row, flags } => self.mint_builtin_candidate(
+                    class,
+                    (atom, namespace, kind),
+                    use_site,
+                    (*row, *flags),
+                ),
+            };
+            minted.push(sym);
         }
-        let sym = anchor.expect("an inherited member has at least one candidate");
+        let sym = *minted
+            .first()
+            .expect("an inherited member has at least one candidate");
+        if minted.len() > 1 {
+            self.symbols.record_inherited_set(&minted);
+        }
         // Put back for the readers of the surface, with the anchor recorded.
         if let Some(member) = self.cross_file_mut().inherited.get_mut(key) {
             member.candidates = candidates;
@@ -8096,11 +8103,202 @@ impl<'a> ResolveWalker<'a> {
         sym
     }
 
+    /// The symbol of one built-in candidate of the inherited member `atom` of `class`: the type
+    /// and the flags of its row, and for a method its parameter list, kept with the row.
+    fn mint_builtin_candidate(
+        &mut self,
+        class: SymbolId,
+        (atom, namespace, kind): (&OxablAtom, NamespaceId, SymbolKind),
+        use_site: &Identifier,
+        (row, flags): (BuiltinMemberId, SymbolFlags),
+    ) -> SymbolId {
+        let data_type = self.builtin_member_type(row, class);
+        let sym = self.symbols.insert(Symbol {
+            data_type,
+            flags: flags | SymbolFlags::INHERITED,
+            ..Symbol::synthesized(atom.clone(), namespace, kind, identifier_span(use_site))
+        });
+        if kind == SymbolKind::Function {
+            self.symbols.begin_builtin_method(sym, row);
+            for param in Catalog::shipped().member(row).params() {
+                let param = self.builtin_call_param(param, class);
+                self.symbols.record_builtin_param(param);
+            }
+            self.symbols.end_builtin_method();
+        } else {
+            self.symbols.record_builtin_member(sym, row);
+        }
+        sym
+    }
+
+    /// Whether the members of the built-in type `ty` are read by name alone: a class or an
+    /// interface that has no implicit members of an enum.
+    fn reads_by_name(&self, ty: BuiltinTypeId) -> bool {
+        let view = Catalog::shipped().ty(ty);
+        view.kind() != ClassKind::Enum && !view.is_flags_enum()
+    }
+
+    /// [`Self::lookup_inherited`] for a receiver that is a built-in type: the rows of the name
+    /// in the type, else the members of `Progress.Lang.Object`, read from the catalog. The
+    /// symbols are minted at once and the entry of the name keeps only the first of them, so a
+    /// name that the file uses again is one lookup.
+    fn lookup_builtin_member(
+        &mut self,
+        (class, ty): (SymbolId, BuiltinTypeId),
+        atom: &OxablAtom,
+        namespaces: &[NamespaceId],
+        use_site: &Identifier,
+    ) -> InheritedLookup {
+        let key = (class, atom.clone());
+        if let Some(member) = self.cross_file().and_then(|cf| cf.inherited.get(&key)) {
+            return match member.symbol {
+                Some(sym) if namespaces.contains(&member.namespace) => InheritedLookup::Member(sym),
+                _ => InheritedLookup::Absent,
+            };
+        }
+        // No row is a buffer or a table: a record name is not a member name.
+        let name = if is_member_namespace(namespaces) {
+            self.builtin_name_id(use_site.name)
+        } else {
+            None
+        };
+        let (shape, rows) = match name {
+            Some(name) => self.builtin_rows(&key, ty, name),
+            None => (None, SmallVec::new()),
+        };
+        let Some((kind, namespace)) = shape else {
+            return self.builtin_absent(&key, namespaces);
+        };
+        if !namespaces.contains(&namespace) {
+            return InheritedLookup::Absent;
+        }
+        let mut minted: SmallVec<[SymbolId; 8]> = SmallVec::with_capacity(rows.len());
+        for &candidate in &rows {
+            minted.push(self.mint_builtin_candidate(
+                class,
+                (atom, namespace, kind),
+                use_site,
+                candidate,
+            ));
+        }
+        let anchor = minted[0];
+        if minted.len() > 1 {
+            self.symbols.record_inherited_set(&minted);
+        }
+        self.cross_file_mut().inherited.insert(
+            key,
+            InheritedMember {
+                kind,
+                namespace,
+                candidates: Vec::new(),
+                record: None,
+                symbol: Some(anchor),
+                open: false,
+                probed: true,
+            },
+        );
+        InheritedLookup::Member(anchor)
+    }
+
+    /// The rows of the name `name` that a role outside the built-in type `ty` reaches, with
+    /// the kind and the namespace of the entry: those of the type, else those of
+    /// `Progress.Lang.Object`.
+    fn builtin_rows(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        ty: BuiltinTypeId,
+        name: BuiltinNameId,
+    ) -> (Option<(SymbolKind, NamespaceId)>, ReachableRows) {
+        let catalog = Catalog::shipped();
+        let mut rows = ReachableRows::new();
+        let mut shape = None;
+        let found =
+            self.reachable_rows(key, catalog.members_named(ty, name), &mut shape, &mut rows);
+        if !found {
+            let object = catalog.tail_named(Tail::Object, name);
+            self.reachable_rows(key, object, &mut shape, &mut rows);
+        }
+        (shape, rows)
+    }
+
+    /// The answer for a name that no row of a built-in type reaches: `Inaccessible` when a row
+    /// of the name exists and its access hides it from the namespaces of the reference.
+    fn builtin_absent(
+        &self,
+        key: &(SymbolId, OxablAtom),
+        namespaces: &[NamespaceId],
+    ) -> InheritedLookup {
+        let inaccessible = self.cross_file().is_some_and(|cf| {
+            namespaces.iter().any(|&ns| {
+                cf.inherited_inaccessible
+                    .contains(&(key.0, ns, key.1.clone()))
+            })
+        });
+        if inaccessible {
+            InheritedLookup::Inaccessible
+        } else {
+            InheritedLookup::Absent
+        }
+    }
+
+    /// Add to `out` the rows of `rows` that a role outside the type reaches, with the kind and
+    /// the namespace of the first one in `shape` (a row of another kind is not a candidate of
+    /// a name that its nearer row made a method), and note the others as inaccessible. Whether
+    /// `rows` had a row.
+    fn reachable_rows(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        rows: crate::builtin::MemberRange<'static>,
+        shape: &mut Option<(SymbolKind, NamespaceId)>,
+        out: &mut ReachableRows,
+    ) -> bool {
+        let catalog = Catalog::shipped();
+        let any = !rows.is_empty();
+        for id in rows {
+            let view = catalog.member(id);
+            let (kind, namespace) = match view.kind() {
+                BuiltinMemberKind::Method => (SymbolKind::Function, NamespaceId::Functions),
+                BuiltinMemberKind::Property
+                | BuiltinMemberKind::Variable
+                | BuiltinMemberKind::EnumValue => (SymbolKind::Property, NamespaceId::Values),
+                BuiltinMemberKind::Event => (SymbolKind::Event, NamespaceId::Events),
+                // A constructor is a candidate of `NEW` only.
+                BuiltinMemberKind::Constructor => continue,
+            };
+            if view.access() != AccessModifier::Public {
+                self.cross_file_mut().inherited_inaccessible.insert((
+                    key.0,
+                    namespace,
+                    key.1.clone(),
+                ));
+                continue;
+            }
+            if shape.is_some_and(|(first, _)| first != kind) {
+                continue;
+            }
+            *shape = Some((kind, namespace));
+            out.push((
+                id,
+                access_flag(view.access())
+                    | flag_if(
+                        view.is_static() || view.kind() == BuiltinMemberKind::EnumValue,
+                        SymbolFlags::STATIC,
+                    ),
+            ));
+        }
+        any
+    }
+
     /// The built-in type that the class symbol `class` is, when the file has made one.
     fn builtin_receiver(&self, class: SymbolId) -> Option<BuiltinTypeId> {
         // A file with no built-in type symbol made no `BuiltinRun`: no side map is read.
-        self.cross_file()?.builtin.as_ref()?;
-        self.symbols.builtin_class(class)
+        let run = self.cross_file()?.builtin.as_deref()?;
+        if let Some(ty) = run.last_receiver(class) {
+            return Some(ty);
+        }
+        let ty = self.symbols.builtin_class(class)?;
+        run.keep_receiver(class, ty);
+        Some(ty)
     }
 
     /// The member name id of the name `name` of the program's pool, or `None` when no row of
@@ -8413,22 +8611,19 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// The parameters of the built-in method `row`, with their modes and extents.
-    fn builtin_call_params(&mut self, row: BuiltinMemberId, class: SymbolId) -> Arc<[CallParam]> {
-        let view = Catalog::shipped().member(row);
-        view.params()
-            .map(|param| CallParam {
-                mode: param.mode,
-                kind: match param.ty {
-                    BuiltinType::Shape(BuiltinShape::Buffer) => CallParamKind::Buffer,
-                    BuiltinType::Shape(BuiltinShape::Table) => CallParamKind::Table,
-                    BuiltinType::Shape(BuiltinShape::TableHandle) => CallParamKind::TableHandle,
-                    BuiltinType::Shape(BuiltinShape::Dataset) => CallParamKind::Dataset,
-                    BuiltinType::Shape(BuiltinShape::DatasetHandle) => CallParamKind::DatasetHandle,
-                    other => CallParamKind::Value(self.builtin_resolved(other, class)),
-                },
-            })
-            .collect()
+    /// The parameter `param` of a built-in method, with its mode and extent.
+    fn builtin_call_param(&mut self, param: BuiltinParam, class: SymbolId) -> CallParam {
+        CallParam {
+            mode: param.mode,
+            kind: match param.ty {
+                BuiltinType::Shape(BuiltinShape::Buffer) => CallParamKind::Buffer,
+                BuiltinType::Shape(BuiltinShape::Table) => CallParamKind::Table,
+                BuiltinType::Shape(BuiltinShape::TableHandle) => CallParamKind::TableHandle,
+                BuiltinType::Shape(BuiltinShape::Dataset) => CallParamKind::Dataset,
+                BuiltinType::Shape(BuiltinShape::DatasetHandle) => CallParamKind::DatasetHandle,
+                other => CallParamKind::Value(self.builtin_resolved(other, class)),
+            },
+        }
     }
 
     /// The symbol of the built-in type `ty`: the one the file made, else a new one.

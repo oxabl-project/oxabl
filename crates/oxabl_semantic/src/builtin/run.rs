@@ -9,6 +9,8 @@
 //! (one hash for each name of the program's pool, not for each use) and the built-in ancestors
 //! ("tails") of its classes.
 
+use std::cell::Cell;
+
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -62,6 +64,9 @@ pub(crate) struct BuiltinRun {
     /// The nearest built-in ancestors of the classes of the walks, a class with none included
     /// (the walk of the class was done).
     tails: FxHashMap<SymbolId, Tails>,
+    /// The built-in class symbol of the last member lookup and its type: a lookup asks for it
+    /// a few times in a row.
+    last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
 }
 
 impl BuiltinRun {
@@ -74,6 +79,7 @@ impl BuiltinRun {
             spellings: FxHashMap::default(),
             names: Vec::new(),
             tails: FxHashMap::default(),
+            last_receiver: Cell::new(None),
         })
     }
 
@@ -105,6 +111,19 @@ impl BuiltinRun {
             NAME_ABSENT => None,
             id => Some(BuiltinNameId::from_index(u32::from(id) - 2)),
         }
+    }
+
+    /// The built-in type that `class` was the last time it was asked about, if it was one.
+    pub(crate) fn last_receiver(&self, class: SymbolId) -> Option<BuiltinTypeId> {
+        self.last_receiver
+            .get()
+            .filter(|&(sym, _)| sym == class)
+            .map(|(_, ty)| ty)
+    }
+
+    /// Keep that the class symbol `class` is the built-in type `ty`.
+    pub(crate) fn keep_receiver(&self, class: SymbolId, ty: BuiltinTypeId) {
+        self.last_receiver.set(Some((class, ty)));
     }
 
     /// The tails of `class`, if its walk was done.
