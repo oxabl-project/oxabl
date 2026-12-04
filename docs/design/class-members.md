@@ -192,8 +192,9 @@ candidates, because the compiler does not remove them.
 An enum member is a static property whose type is the enum itself:
 `Shade:Dark` has the type `Class(Shade)`. The index gives it
 `MemberType::Named(<the enum name>)`. A method of an enum
-(`Shade:Dark:GetValue()`) comes from `Progress.Lang.Enum`, which this work
-does not model, so it is `Unknown`.
+(`Shade:Dark:GetValue()`) comes from `Progress.Lang.Enum`: the index gives an
+`ENUM` of the workspace that tail, so `GetValue()` is `INT64`
+(`builtin-classes.md`, "Enums").
 
 ### When a surface is not complete
 
@@ -204,8 +205,10 @@ surface of a class"). A surface is not complete when:
 
 1. **An `INHERITS` ancestor was not read**: no file supplies it, its file does
    not parse, the index declined to choose between two files, or it is a
-   built-in class (`INHERITS Progress.Lang.AppError`). The walk already
-   records this as an opaque surface (`CrossFileState::opaque_surfaces`). An
+   built-in class that the catalog does not give whole (a type that is not
+   `complete`, or a generic one). The walk records this as an opaque surface
+   (`CrossFileState::opaque_surfaces`). A built-in ancestor that is whole is
+   read from the catalog (`builtin-classes.md`, "Members"). An
    unread `IMPLEMENTS` interface of a concrete class does not count: the class
    or one of its read ancestors declares the methods of its interfaces. For an
    interface receiver and for an `ABSTRACT` class, every unread supertype
@@ -224,10 +227,13 @@ surface of a class"). A surface is not complete when:
    `CLASS b INHERITS a` does not compile. The walk stops on its visited set,
    as today, and every member of a class on the cycle has the type `Unknown`,
    properties too.
-4. **The method name is a method of `Progress.Lang.Object`** (`Clone`,
-   `Equals`, `GetClass`, `ToString`). Every class inherits these, and oxabl
-   does not model their signatures until #154. So `obj:ToString()` is
-   `Unknown`, also when the class overrides it.
+4. **A built-in level is not whole.** A built-in ancestor that the catalog
+   does not give whole (a type that is not `complete`, which includes a type
+   with a row that only the documentation has) or that is generic leaves the
+   method set open (`builtin-classes.md`, "Members"). The methods of
+   `Progress.Lang.Object` are no cause: every class and interface reaches them
+   as the last level, so `obj:ToString()` is `CHARACTER`, also when the class
+   overrides it.
 
 ### Includes that hold part of a class
 
@@ -491,7 +497,7 @@ State the numbers in the pull request.
 
 | Work | Issue | Seam |
 | --- | --- | --- |
-| Members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`), including the four methods of `Progress.Lang.Object` and the methods of `Progress.Lang.Enum` | #154 | The surface walk treats a built-in ancestor as opaque. #154 gives it members through the same candidate list, and then removes the opaque mark and the `Progress.Lang.Object` name rule. |
+| Members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`), including the methods of `Progress.Lang.Object` and of `Progress.Lang.Enum` | #154 (done in steps 1 and 2 of `builtin-classes-steps.md`) | The resolve pass reads them from the catalog by name, through the same candidate list as a workspace level; a built-in ancestor that is whole is no longer opaque, and the name rule for the four methods of `Progress.Lang.Object` is gone. |
 | .NET types | #465 | A `FROM ASSEMBLY` import already gives `TypeLookup::External`; a .NET receiver stays `Unknown`. |
 | Completion after `obj:` | #436, #614 (done: `completion.md`, "Members") | `oxabl_semantic::class_surface` reads the same rules as the resolve pass: the access and static rules above, and the walk of the supertypes with `lookup_supertype` and a visited set. It lists the members a role reaches and says when the list is not whole; the resolve pass is not changed by it. |
 | Signature help, parameter inlay hints | #438 (done: `signature-help.md`) | `oxabl_semantic::reachable_overloads` returns the candidates and the picked one; `call_candidates` gives the set. |
