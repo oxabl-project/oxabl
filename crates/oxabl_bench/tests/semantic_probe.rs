@@ -8,7 +8,7 @@ use std::process::Command;
 
 /// The fixtures of the bench and the probe, as `<group>/<name>`. A step compares each of them
 /// by name, so a change of this list is a decision, and the steps note changes with it.
-const FIXTURES: [&str; 10] = [
+const FIXTURES: [&str; 11] = [
     "semantic/tiny",
     "semantic/medium",
     "semantic/skipped",
@@ -16,6 +16,7 @@ const FIXTURES: [&str; 10] = [
     "semantic/class_members",
     "semantic/builtin_members",
     "semantic/class_members_indexed",
+    "semantic/builtin_members_indexed",
     "semantic/builtin_classes_twin",
     "semantic/builtin_members_twin",
     "schema_resolve/schema_heavy",

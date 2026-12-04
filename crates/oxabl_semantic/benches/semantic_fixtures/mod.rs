@@ -101,7 +101,7 @@ MESSAGE OpenEdge.Net.URI:Decode("example").
 /// Members of built-in types read from the static catalog: a `CATCH`
 /// variable, `JsonObject` calls with overloads, a static call, an enum
 /// member, and a class of the file that inherits `Progress.Lang.AppError`.
-/// No index.
+/// No index here; `builtin_members_indexed` reads the same source with one.
 pub const BUILTIN_MEMBERS: &str = r#"
 CLASS bench.OrderError INHERITS Progress.Lang.AppError:
     METHOD PUBLIC CHARACTER Describe():
@@ -606,6 +606,17 @@ pub fn fixtures() -> Vec<Fixture> {
             group: "semantic",
             name: "class_members_indexed",
             source: CLASS_MEMBERS_INDEXED.to_string(),
+            environment: Environment::Bench(BenchIndex),
+        },
+        // The members of built-in types as `oxabl check`, the daemon and the language server
+        // read them: always with an index, which answers `NotFound` for every name of the source
+        // (it holds `bench.Person` and `bench.Employee` only). An `OpenEdge.*` or `Ccs.*` name is
+        // asked of the index before the catalog, and a class of the file is walked through
+        // `walk_member_surface`.
+        Fixture {
+            group: "semantic",
+            name: "builtin_members_indexed",
+            source: BUILTIN_MEMBERS.to_string(),
             environment: Environment::Bench(BenchIndex),
         },
         twin("builtin_classes_twin", BUILTIN_CLASSES),
