@@ -12,9 +12,14 @@ use oxabl_common::FileId;
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxabl_ast::AccessModifier;
+use oxabl_semantic::builtin::{
+    BuiltinMemberKind, BuiltinShape, BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView,
+};
 use oxabl_semantic::{
     AnalysisContext, ClassDescriptor, ClassKind, IndexAnswer, IndexName, IndexRevision,
     IndexedFileId, MemberDescriptor, MemberParam, MemberParamShape, MemberType, ParamMode,
@@ -305,6 +310,202 @@ impl WorkspaceIndex for BenchIndex {
     }
 }
 
+/// The packages of the built-in types that the two built-in fixtures name. A twin source writes
+/// each of them as `twin.`.
+const TWIN_PACKAGES: [&str; 5] = [
+    "Progress.Lang.",
+    "Progress.Json.ObjectModel.",
+    "Progress.ApplicationServer.",
+    "OpenEdge.Core.",
+    "OpenEdge.Net.",
+];
+
+/// The source of a twin fixture: `source` with each built-in type written as the workspace class
+/// of the same simple name in the package `twin`.
+fn twin_source(source: &str) -> String {
+    let mut twin = source.to_string();
+    for package in TWIN_PACKAGES {
+        twin = twin.replace(package, "twin.");
+    }
+    for package in TWIN_PACKAGES {
+        assert!(!twin.contains(package), "{package} is left in the twin");
+    }
+    twin
+}
+
+/// A stub of the environment that answers each `twin.<Name>` class with the rows of the built-in
+/// type of that simple name, from the shipped catalog: the members of the twin are those of the
+/// built-in type by construction, and the resolve pass reads them through the index.
+struct TwinIndex {
+    catalog: &'static Catalog<'static>,
+    /// The built-in type of each folded simple name that only one type has.
+    types: BTreeMap<String, BuiltinTypeId>,
+    /// The calls of `class_members`: a fixture tells from it that the index was asked.
+    member_calls: AtomicUsize,
+}
+
+impl TwinIndex {
+    fn new() -> Self {
+        let catalog = Catalog::shipped();
+        let mut slots: BTreeMap<String, Option<BuiltinTypeId>> = BTreeMap::new();
+        for id in catalog.types() {
+            let name = catalog.ty(id).name();
+            let simple = name.rsplit_once('.').map_or(name, |(_, simple)| simple);
+            let slot = slots.entry(simple.to_ascii_lowercase()).or_insert(Some(id));
+            // A simple name that two types share is served for neither: the fixtures name none.
+            if *slot != Some(id) {
+                *slot = None;
+            }
+        }
+        Self {
+            catalog,
+            types: slots
+                .into_iter()
+                .filter_map(|(name, id)| Some((name, id?)))
+                .collect(),
+            member_calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn twin_name(&self, id: BuiltinTypeId) -> IndexName {
+        let name = self.catalog.ty(id).name();
+        let simple = name.rsplit_once('.').map_or(name, |(_, simple)| simple);
+        IndexName::new(&format!("twin.{simple}"))
+    }
+
+    fn built_in(&self, name: &IndexName) -> Option<BuiltinTypeId> {
+        let simple = name.as_str().strip_prefix("twin.")?;
+        self.types.get(simple).copied()
+    }
+
+    fn is_object(&self, id: BuiltinTypeId) -> bool {
+        self.catalog.ty(id).name() == "Progress.Lang.Object"
+    }
+
+    fn member_type(&self, ty: BuiltinType) -> MemberType {
+        let array = |element: ResolvedType, extent: Extent| match extent {
+            Extent::Scalar => element,
+            Extent::Fixed(n) => ResolvedType::Array {
+                element: Box::new(element),
+                extent: Some(u32::from(n)),
+            },
+            Extent::Indeterminate => ResolvedType::Array {
+                element: Box::new(element),
+                extent: None,
+            },
+        };
+        match ty {
+            BuiltinType::Void => MemberType::Untyped,
+            BuiltinType::Primitive(primitive, extent) => {
+                portable(array(ResolvedType::Primitive(primitive), extent))
+            }
+            BuiltinType::Class(id, Extent::Scalar) => MemberType::Named(self.twin_name(id)),
+            _ => portable(ResolvedType::Unknown),
+        }
+    }
+
+    fn params(&self, row: MemberView<'_>) -> Vec<MemberParam> {
+        row.params()
+            .map(|param| MemberParam {
+                mode: param.mode,
+                shape: match param.ty {
+                    BuiltinType::Shape(BuiltinShape::Buffer) => MemberParamShape::Buffer,
+                    BuiltinType::Shape(BuiltinShape::Table) => MemberParamShape::Table,
+                    BuiltinType::Shape(BuiltinShape::TableHandle) => MemberParamShape::TableHandle,
+                    BuiltinType::Shape(BuiltinShape::Dataset) => MemberParamShape::Dataset,
+                    BuiltinType::Shape(BuiltinShape::DatasetHandle) => {
+                        MemberParamShape::DatasetHandle
+                    }
+                    ty => MemberParamShape::Value(self.member_type(ty)),
+                },
+            })
+            .collect()
+    }
+}
+
+fn portable(ty: ResolvedType) -> MemberType {
+    MemberType::portable(ty).expect("a primitive, an array over one and `?` are portable")
+}
+
+impl WorkspaceIndex for TwinIndex {
+    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
+        let Some(id) = self.built_in(name) else {
+            return IndexAnswer::NotFound;
+        };
+        let view = self.catalog.ty(id);
+        let twin = |id: BuiltinTypeId| (!self.is_object(id)).then(|| self.twin_name(id));
+        IndexAnswer::Found(Arc::new(ClassDescriptor {
+            name: self.twin_name(id),
+            file: IndexedFileId::new(100 + id.index()),
+            kind: view.kind(),
+            inherits: view.parent().and_then(twin),
+            implements: view.interfaces().filter_map(twin).collect(),
+            imports: Arc::default(),
+            members_complete: true,
+            is_abstract: view.is_abstract(),
+        }))
+    }
+
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        self.member_calls.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = self.built_in(class) else {
+            return IndexAnswer::NotFound;
+        };
+        let own = self.twin_name(id);
+        let members: Vec<MemberDescriptor> = self
+            .catalog
+            .ty(id)
+            .own_members()
+            .into_iter()
+            .filter_map(|member| {
+                let row = self.catalog.member(member);
+                let (kind, ty, params) = match row.kind() {
+                    BuiltinMemberKind::Constructor => return None,
+                    BuiltinMemberKind::Method => (
+                        SymbolKind::Function,
+                        self.member_type(row.ty()),
+                        Some(self.params(row).into()),
+                    ),
+                    BuiltinMemberKind::Property => {
+                        (SymbolKind::Property, self.member_type(row.ty()), None)
+                    }
+                    BuiltinMemberKind::Event => {
+                        (SymbolKind::Event, self.member_type(row.ty()), None)
+                    }
+                    BuiltinMemberKind::Variable => {
+                        (SymbolKind::Variable, self.member_type(row.ty()), None)
+                    }
+                    BuiltinMemberKind::EnumValue => {
+                        (SymbolKind::Property, MemberType::Named(own.clone()), None)
+                    }
+                };
+                Some(MemberDescriptor {
+                    name: IndexName::new(row.name()),
+                    kind,
+                    ty,
+                    access: row.access(),
+                    is_static: row.is_static() || row.kind() == BuiltinMemberKind::EnumValue,
+                    record: None,
+                    params,
+                })
+            })
+            .collect();
+        IndexAnswer::Found(members.into())
+    }
+
+    fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
+        IndexAnswer::NotFound
+    }
+
+    fn shared_producer(&self, _name: &IndexName) -> IndexAnswer<IndexedFileId> {
+        IndexAnswer::NotFound
+    }
+
+    fn revision(&self) -> IndexRevision {
+        IndexRevision::new(1)
+    }
+}
+
 fn parse_program(source: &str) -> oxabl_parser::Program {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
@@ -424,6 +625,21 @@ fn semantic_benchmarks(c: &mut Criterion) {
         CLASS_MEMBERS_INDEXED,
         Some(&BenchIndex),
     );
+    for (name, source) in [
+        ("builtin_classes_twin", BUILTIN_CLASSES),
+        ("builtin_members_twin", BUILTIN_MEMBERS),
+    ] {
+        let source = twin_source(source);
+        let index = TwinIndex::new();
+        bench_fixture_with(&mut group, name, &source, Some(&index));
+        // A twin that the index does not serve would measure the unresolved names, not the
+        // surface walk. `bench_fixture_with` checked that a member was inherited; this checks
+        // that the index was the one that gave it.
+        assert!(
+            index.member_calls.load(Ordering::Relaxed) > 0,
+            "{name}: the index gave no member"
+        );
+    }
     group.finish();
 
     // Schema-loaded resolve bench: exercises the field-lookup hot path

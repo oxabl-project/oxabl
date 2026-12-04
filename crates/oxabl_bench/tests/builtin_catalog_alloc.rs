@@ -4,10 +4,23 @@
 //! every check make no allocation. Only `write_signature` and `write_page` write text, into a
 //! buffer of the caller, and make none when the buffer is large enough.
 //!
+//! The resolve pass of a file with no built-in answer allocates what it allocated before the
+//! catalog (`docs/design/builtin-classes-steps.md`, "The budget"): `tiny`, `medium` and
+//! `class_members` of `semantic_bench` have budgets for the allocations and the bytes of one
+//! `resolve_pass`, with the band of `alloc_budget.rs`. The count is for the system allocator on
+//! x86-64 Linux with the stable Rust of CI; re-measure with
+//! `cargo test -p oxabl_bench --test builtin_catalog_alloc -- --nocapture` after a toolchain
+//! change.
+//!
 //! The counters are global, so the measurements run in one test, one after the other.
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, Usage, measure};
+use oxabl_common::FileId;
+use oxabl_lexer::tokenize;
+use oxabl_parser::Parser;
+use oxabl_schema::Schema;
 use oxabl_semantic::builtin::{BuiltinType, Catalog, Tail, shipped_bytes};
+use oxabl_semantic::{AnalysisContext, declare_pass, resolve_pass};
 
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
@@ -42,6 +55,181 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
     // A read that makes an owned string is a read that allocates: the measure can fail.
     let (_, control) = measure(|| catalog.ty(list).name().to_string());
     assert!(control.allocations > 0, "the guard counts allocations");
+
+    resolve_of_files_with_no_built_in_stays_in_budget();
+}
+
+/// The band around a budget, as a share of it, on both sides (`alloc_budget.rs`): a gain larger
+/// than this must lower the budget.
+const BAND: f64 = 0.005;
+
+struct Budget {
+    fixture: &'static str,
+    source: &'static str,
+    allocations: u64,
+    bytes: u64,
+}
+
+/// The sources are those of `crates/oxabl_semantic/benches/semantic_bench.rs`; the test
+/// `the_fixtures_are_those_of_the_bench` fails when they differ.
+const TINY: &str = r#"
+DEFINE VARIABLE x AS INTEGER NO-UNDO.
+DEFINE VARIABLE y AS CHARACTER NO-UNDO.
+ASSIGN x = 42 y = "hello".
+MESSAGE x y.
+"#;
+const MEDIUM: &str = r#"
+DEFINE VARIABLE total AS DECIMAL NO-UNDO.
+DEFINE VARIABLE count AS INTEGER NO-UNDO.
+
+PROCEDURE sum-range:
+    DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.
+    DEFINE INPUT PARAMETER b AS INTEGER NO-UNDO.
+    DEFINE OUTPUT PARAMETER result AS INTEGER NO-UNDO.
+    ASSIGN result = a + b.
+END PROCEDURE.
+
+FUNCTION avg RETURNS DECIMAL (INPUT t AS DECIMAL, INPUT c AS INTEGER):
+    RETURN t / c.
+END FUNCTION.
+
+DO count = 1 TO 10:
+    ASSIGN total = total + count.
+END.
+
+MESSAGE total count.
+PUT UNFORMATTED total " " count SKIP.
+"#;
+const CLASS_MEMBERS: &str = r#"
+CLASS bench.Node:
+    DEFINE PUBLIC PROPERTY Name AS CHARACTER NO-UNDO GET. SET.
+    DEFINE PUBLIC PROPERTY Size AS INTEGER NO-UNDO GET. SET.
+    DEFINE PUBLIC PROPERTY Tags AS CHARACTER EXTENT 3 NO-UNDO GET. SET.
+    DEFINE PUBLIC PROPERTY Next AS bench.Node NO-UNDO GET. SET.
+    DEFINE PUBLIC STATIC PROPERTY Count AS INTEGER NO-UNDO GET. SET.
+    METHOD PUBLIC INTEGER Score(INPUT p AS INTEGER):
+        RETURN p.
+    END METHOD.
+    METHOD PUBLIC CHARACTER Score(INPUT p AS CHARACTER):
+        RETURN p.
+    END METHOD.
+    METHOD PUBLIC DECIMAL Score(INPUT p AS INTEGER, INPUT q AS INTEGER):
+        RETURN p + q.
+    END METHOD.
+    METHOD PUBLIC bench.Node Link():
+        RETURN Next.
+    END METHOD.
+    METHOD PUBLIC STATIC bench.Node Make(INPUT n AS CHARACTER):
+        RETURN NEW bench.Node().
+    END METHOD.
+    METHOD PUBLIC VOID Walk():
+        DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+        DEFINE VARIABLE i AS INTEGER NO-UNDO.
+        DEFINE VARIABLE d AS DECIMAL NO-UNDO.
+        c = THIS-OBJECT:Name.
+        i = THIS-OBJECT:Size.
+        c = THIS-OBJECT:Next:Name.
+        c = THIS-OBJECT:Link():Link():Name.
+        i = THIS-OBJECT:Score(1).
+        c = THIS-OBJECT:Score("a").
+        d = THIS-OBJECT:Score(1, 2).
+        i = Score(i).
+        c = Score(c).
+        i = bench.Node:Count.
+        c = bench.Node:Make("x"):Name.
+        c = THIS-OBJECT:Tags[1].
+        c = CAST(THIS-OBJECT, bench.Node):Name.
+        MESSAGE c i d.
+    END METHOD.
+END CLASS.
+"#;
+
+const BUDGETS: [Budget; 3] = [
+    Budget {
+        fixture: "tiny",
+        source: TINY,
+        allocations: 3,
+        bytes: 420,
+    },
+    Budget {
+        fixture: "medium",
+        source: MEDIUM,
+        allocations: 4,
+        bytes: 1276,
+    },
+    Budget {
+        fixture: "class_members",
+        source: CLASS_MEMBERS,
+        allocations: 35,
+        bytes: 6533,
+    },
+];
+
+/// One `resolve_pass`, with its `declare_pass` made before the measure.
+fn resolve_usage(source: &str) -> Usage {
+    let tokens = tokenize(source);
+    let parsed = Parser::new(&tokens, source).parse_program();
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let program = parsed.statements;
+    let schema = Schema::empty();
+    let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
+    let run = || {
+        let (tree, mut symbols, _diags, revision) = declare_pass(program, &ctx);
+        measure(|| {
+            let out = resolve_pass(program, &ctx, &tree, &mut symbols, revision);
+            std::hint::black_box(out)
+        })
+        .1
+    };
+    // One run first, so the atom table and the lazy statics are not counted.
+    let _ = run();
+    run()
+}
+
+fn within(measured: u64, limit: u64) -> Option<&'static str> {
+    if measured as f64 > limit as f64 * (1.0 + BAND) {
+        Some("over")
+    } else if (measured as f64) < limit as f64 * (1.0 - BAND) {
+        Some("below")
+    } else {
+        None
+    }
+}
+
+fn resolve_of_files_with_no_built_in_stays_in_budget() {
+    let mut problems = Vec::new();
+    for budget in &BUDGETS {
+        let usage = resolve_usage(budget.source);
+        eprintln!("resolve {}: {usage:?}", budget.fixture);
+        for (what, measured, limit) in [
+            ("allocations", usage.allocations, budget.allocations),
+            ("bytes", usage.bytes, budget.bytes),
+        ] {
+            if let Some(side) = within(measured, limit) {
+                problems.push(format!(
+                    "resolve {}: {measured} {what}, {side} the budget of {limit} by more than \
+                     {}%: a file with no built-in answer allocates what it did before the \
+                     catalog, and a gain lowers the budget in the same pull request",
+                    budget.fixture,
+                    BAND * 100.0
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The fixtures that the budgets count are the fixtures that `semantic_bench` measures.
+#[test]
+fn the_fixtures_are_those_of_the_bench() {
+    let bench = include_str!("../../oxabl_semantic/benches/semantic_bench.rs");
+    for budget in &BUDGETS {
+        assert!(
+            bench.contains(budget.source),
+            "the fixture {} differs from the one in semantic_bench.rs",
+            budget.fixture
+        );
+    }
 }
 
 /// A lookup by name of a type, of a member name and of the candidates of a name.

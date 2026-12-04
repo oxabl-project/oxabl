@@ -35,6 +35,8 @@ reads the disk, but outside the measured part.
 | `parser/large_mixed/{lsp_bench,1mb}` | the same | `oxabl conformance` |
 | `semantic/large/lsp_bench/{declare,resolve,check}` | `lsp_bench.p` with its includes expanded | `oxabl analyze` |
 | `semantic/large/nested_blocks/{declare,resolve,check}` | 400 procedures with blocks 8 deep | the scope lookup of the resolve pass |
+| `semantic/builtin_classes_twin/{declare,resolve,check,analyze_file}`, `semantic/builtin_members_twin/{declare,resolve,check,analyze_file}` | the programs of `builtin_classes` and `builtin_members` with each built-in type written as a workspace class of the package `twin`, served by an index from the rows of the built-in catalog (the setup fails when no member comes from the index) | the cost of the same members through the workspace index. The budget of the built-in fixtures is "at most the twin" (`docs/design/builtin-classes-steps.md`, "Cost") |
+| `builtin_catalog/{members_named,type_named,member_name,decode}` | 2,000 (type, name) pairs drawn with a fixed seed from the shipped catalog; the decode of the shipped blob with every check | the reads of the built-in catalog, one thread, no disk |
 | `parser/temp_tables_v2` | `resources/bench_parser_temp_tables_v2.abl` | the parse of temp-table definitions |
 | `parser/pipeline_with_includes_in_memory` | `bench_preprocessor_pipeline.abl` and its includes in memory | preprocess, lex, parse |
 
@@ -164,6 +166,8 @@ budget in the same pull request, so the gain stays. A new stable Rust can move
 the counts (CI uses the newest stable). Then re-measure with
 `cargo test -p oxabl_bench --test alloc_budget -- --nocapture` and set the
 budgets to the printed numbers.
+
+`crates/oxabl_bench/tests/builtin_catalog_alloc.rs` guards the reads of the shipped built-in catalog (no allocation) and the allocations and bytes of one `resolve_pass` of `tiny`, `medium` and `class_members` of `semantic_bench` (3, 4 and 35 allocations), with the band of `alloc_budget.rs`. A file with no built-in answer allocates what it did before the catalog. A test of the file compares its three sources with `semantic_bench.rs`.
 
 `crates/oxabl_bench/tests/include_rows_alloc.rs` guards the allocations of the
 fold of the findings in includes. It lints a root that includes a file of
