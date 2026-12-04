@@ -86,10 +86,10 @@ fn every_fixture_runs_in_both_passes() {
 
 #[test]
 fn the_measure_is_the_pass_alone() {
-    // The resolve pass of `tiny` makes 3 allocations (`builtin_catalog_alloc.rs` holds the
+    // The resolve pass of `tiny` makes 2 allocations (`builtin_catalog_alloc.rs` holds the
     // budget). The declare pass, which the probe runs before the measure, makes more: a measure
     // that took it in would read higher, and a measure that took in the warm-up would read zero.
-    assert_eq!(allocations("tiny", "resolve"), 3);
+    assert_eq!(allocations("tiny", "resolve"), 2);
     assert!(allocations("tiny", "analyze_file") > allocations("tiny", "resolve"));
 }
 

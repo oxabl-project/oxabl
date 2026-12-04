@@ -1776,6 +1776,7 @@ pub fn resolve_pass(
         ctx.schema.revision(),
         "resolve_pass must run against the same schema revision declare_pass saw"
     );
+    symbols.reset_counts();
     let mut walker = ResolveWalker::new(ctx, tree, symbols, program);
     // Only the block-var-used-outside analysis (LINT0005) reads per-reference
     // scope, and only for hoisted variables. Skip that work wholesale when the
@@ -1802,12 +1803,8 @@ pub fn resolve_pass(
         walker.symbols.record_builtin_uses();
     }
 
-    // Flush symbol-level read/write counts exactly once at pass end.
-    for (sym, (reads, writes)) in &walker.counts {
-        let s = walker.symbols.get_mut(*sym);
-        s.read_count = *reads;
-        s.write_count = *writes;
-    }
+    // The counts are in the symbols; a pass over this table again starts them at zero.
+    walker.symbols.mark_counted();
 
     // Flush the outside-defining-block usage facts for block-hoisted variables.
     for (sym, (read_outside, write_outside)) in &walker.block_var_outside {
@@ -1868,9 +1865,6 @@ struct ResolveWalker<'a> {
     references: NodeIndexVec<Resolution>,
     types: NodeIndexVec<ResolvedType>,
     diagnostics: Vec<Diagnostic>,
-    /// Per-symbol `(reads, writes)` accumulator. Written to `Symbol` exactly
-    /// once at end-of-pass so the pass stays idempotent under Salsa re-run.
-    counts: FxHashMap<SymbolId, (u32, u32)>,
     /// Per-symbol `(read_outside, write_outside)` accumulator for block-hoisted
     /// variables: whether the variable is read / written from *outside* the
     /// block it was hoisted out of. Flushed to [`SymbolFlags::READ_OUTSIDE_BLOCK`]
@@ -2538,7 +2532,6 @@ impl<'a> ResolveWalker<'a> {
             references: NodeIndexVec::for_program(program, ctx.pools),
             types: NodeIndexVec::for_program(program, ctx.pools),
             diagnostics: Vec::new(),
-            counts: FxHashMap::default(),
             block_var_outside: FxHashMap::default(),
             output_args: FxHashSet::default(),
             unmodelled_touch: FxHashSet::default(),
@@ -9383,14 +9376,18 @@ impl<'a> ResolveWalker<'a> {
         self.tree.child(parent, owner, kind)
     }
 
+    /// Count a read or a write of `sym`, in the symbol itself: the resolve pass is the only
+    /// writer of the counts, and a second pass over the same table starts them at zero
+    /// ([`SymbolTable::reset_counts`]), so the pass stays idempotent.
+    #[inline]
     fn bump_count(&mut self, sym: SymbolId, mode: AccessMode) {
-        let entry = self.counts.entry(sym).or_insert((0, 0));
+        let symbol = self.symbols.get_mut(sym);
         match mode {
-            AccessMode::Read => entry.0 += 1,
-            AccessMode::Write => entry.1 += 1,
+            AccessMode::Read => symbol.read_count += 1,
+            AccessMode::Write => symbol.write_count += 1,
             AccessMode::ReadWrite => {
-                entry.0 += 1;
-                entry.1 += 1;
+                symbol.read_count += 1;
+                symbol.write_count += 1;
             }
         }
     }

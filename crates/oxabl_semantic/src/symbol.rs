@@ -466,6 +466,9 @@ pub struct SymbolTable {
     /// which is the same answer an empty map gives, so no consumer can tell the
     /// difference.
     side: Option<Box<SymbolSideMaps>>,
+    /// A resolve pass counted the reads and the writes of these symbols: the next pass over the
+    /// table starts them at zero.
+    counted: bool,
     /// The `USING` imports of the analysed file, when it has any and an index
     /// was attached: the names its class header and its members are written
     /// under. A plain field, so that recording them allocates nothing.
@@ -835,6 +838,25 @@ pub enum SiteTarget {
 impl SymbolTable {
     pub fn new() -> Self {
         SymbolTable::default()
+    }
+
+    /// Start the read and write counts at zero when a resolve pass counted them before: the
+    /// counts of a pass are the counts of its references alone. A table that no pass counted
+    /// has every count at zero, and costs one test.
+    pub(crate) fn reset_counts(&mut self) {
+        if !self.counted {
+            return;
+        }
+        for symbol in &mut self.arena {
+            symbol.read_count = 0;
+            symbol.write_count = 0;
+        }
+        self.counted = false;
+    }
+
+    /// Note that a resolve pass counted the reads and writes of the table.
+    pub(crate) fn mark_counted(&mut self) {
+        self.counted = true;
     }
 
     /// Number of symbols in the arena.

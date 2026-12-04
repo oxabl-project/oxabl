@@ -183,20 +183,20 @@ const BUDGETS: [Budget; 3] = [
     Budget {
         fixture: "tiny",
         source: TINY,
-        allocations: 3,
-        bytes: 420,
+        allocations: 2,
+        bytes: 352,
     },
     Budget {
         fixture: "medium",
         source: MEDIUM,
-        allocations: 4,
-        bytes: 1276,
+        allocations: 2,
+        bytes: 1088,
     },
     Budget {
         fixture: "class_members",
         source: CLASS_MEMBERS,
-        allocations: 35,
-        bytes: 6533,
+        allocations: 31,
+        bytes: 5697,
     },
 ];
 
@@ -211,8 +211,8 @@ const BUDGETS: [Budget; 3] = [
 const MEMBERS_BUDGET: Budget = Budget {
     fixture: "builtin_members",
     source: BUILTIN_MEMBERS,
-    allocations: 86,
-    bytes: 22832,
+    allocations: 82,
+    bytes: 21988,
 };
 
 /// One `resolve_pass`, with its `declare_pass` made before the measure.
