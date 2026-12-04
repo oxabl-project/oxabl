@@ -25,7 +25,7 @@ use std::thread::{self, JoinHandle};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::session::{Launch, Session, file_uri};
+use crate::session::{Launch, Session, file_uri, uri_path};
 
 /// The class `OpenEdge.Core.String` as the folder holds it: a stand-in with the doc comment forms
 /// the shipped sources use, and with members of the catalog missing (`Value`, `Trim`).
@@ -233,6 +233,15 @@ fn name_range(text: &str, context: &str, name: &str) -> Value {
         "start": {"line": line, "character": character},
         "end": {"line": end_line, "character": end_character}
     })
+}
+
+/// Checks that the `uri` of an answer names `file`, as a path: a server percent-encodes a Windows
+/// drive colon, so the text of two URIs for one file can differ.
+fn assert_uri(item: &Value, file: &Path) {
+    let uri = item["uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no uri in {item}"));
+    assert_eq!(uri_path(uri), file, "{uri}");
 }
 
 fn location(file: &Path, range: Value) -> Value {
@@ -733,7 +742,7 @@ fn a_built_in_type_in_the_type_hierarchy_is_placed_in_its_class_file() {
     // The type at the cursor.
     let item = prepared(&mut session, &program, PROGRAM, "OpenEdge.Core.String", 0);
     assert_eq!(item["name"], "OpenEdge.Core.String");
-    assert_eq!(item["uri"], json!(file_uri(&string_file)));
+    assert_uri(&item, &string_file);
     assert_eq!(
         item["selectionRange"],
         name_range(
@@ -760,7 +769,7 @@ fn a_built_in_type_in_the_type_hierarchy_is_placed_in_its_class_file() {
             .unwrap_or_else(|| panic!("no {name} in {supers:?}"))
     };
     let manager = place("Ccs.Common.IManager");
-    assert_eq!(manager["uri"], json!(file_uri(&manager_file)));
+    assert_uri(manager, &manager_file);
     assert_eq!(
         manager["selectionRange"],
         name_range(
@@ -771,7 +780,7 @@ fn a_built_in_type_in_the_type_hierarchy_is_placed_in_its_class_file() {
     );
     assert_eq!(manager["detail"], "IMPLEMENTS (built-in type)");
     let object = place("Progress.Lang.Object");
-    assert_eq!(object["uri"], json!(file_uri(&class)));
+    assert_uri(object, &class);
     assert_eq!(object["detail"], "INHERITS (built-in type, no source file)");
 }
 
@@ -781,7 +790,7 @@ fn without_the_folder_a_built_in_type_in_the_type_hierarchy_stays_where_the_code
     let mut session = project.session();
     let program = open_program(&project, &mut session);
     let item = prepared(&mut session, &program, PROGRAM, "OpenEdge.Core.String", 0);
-    assert_eq!(item["uri"], json!(file_uri(&program)));
+    assert_uri(&item, &program);
     assert_eq!(item["detail"], "built-in type, no source file");
 }
 
@@ -929,7 +938,7 @@ fn a_named_pipe_in_place_of_a_class_file_is_not_opened_by_the_type_hierarchy() {
         Vec::<PathBuf>::new(),
         "the pipe was opened by the server"
     );
-    assert_eq!(item["uri"], json!(file_uri(&program)));
+    assert_uri(&item, &program);
     assert_eq!(item["detail"], "built-in type, no source file");
 }
 

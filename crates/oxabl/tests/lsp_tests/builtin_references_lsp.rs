@@ -159,8 +159,13 @@ fn places(ws: &Workspace, result: &Value) -> Vec<Place> {
         .iter()
         .map(|location| {
             let uri = location["uri"].as_str().unwrap();
-            let path = PathBuf::from(uri.trim_start_matches("file://"));
-            let relative = path.strip_prefix(&ws.root).unwrap().display().to_string();
+            let path = session::uri_path(uri);
+            let relative = path
+                .strip_prefix(&ws.root)
+                .unwrap()
+                .display()
+                .to_string()
+                .replace('\\', "/");
             let text = ws.text(&relative);
             let range = &location["range"];
             let line = range["start"]["line"].as_u64().unwrap();
@@ -326,6 +331,7 @@ fn analysed(session: &Session, ws: &Workspace) -> Vec<String> {
                 .unwrap_or_else(|_| Path::new(path))
                 .display()
                 .to_string()
+                .replace('\\', "/")
         })
         .collect();
     files.sort();
