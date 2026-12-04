@@ -176,7 +176,8 @@ Verify: `cargo xtask ci --changed`.
 
 ## Step 12. Find references of built-in names (B20)
 
-- A built-in type or member is a referent by the id of its row. In a unit, a use is a site whose symbol has that id. The workspace pass keeps the built-in uses of each file, and a search reads the files of its id. A built-in referent has no declaration in the workspace, so rename refuses it. A file with no built-in use costs nothing more. See `builtin-data-layout.md`, "References".
+- A built-in type or member is a referent by the id of its row. In a unit, a use is a site whose symbol has that id. A member is searched with its family: the rows of the same name that its type, the supertypes and the subtypes declare. The workspace pass keeps the built-in uses of each file, and a search reads the files of its ids. A built-in referent has no declaration in the workspace, so rename refuses it. A file with no built-in use costs nothing more. No file under the sources of the installation is searched. See `builtin-data-layout.md`, "References", and `references.md`, "Built-in names".
+- Built in step 12 (B20). A call that resolves to a method of a workspace class that overrides a built-in method is a use of that method, not of the built-in one. A site that resolves to a built-in name is not a name that oxabl failed to resolve, so the references and the rename of a workspace method that has the name of a built-in member that the unit calls have no false gap.
 
 ## Step 13. The performance pass (B21)
 

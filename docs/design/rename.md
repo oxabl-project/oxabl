@@ -20,6 +20,7 @@ The code is in `oxabl_pipeline::rename` (what one unit says), `oxabl_daemon::ren
 | A database table or field | Refused: its name comes from the schema |
 | A field that a temp-table copies with `LIKE` | Refused: it keeps the name of the database field |
 | A program, a class, an interface or an enum | Refused: it needs a rename of the file and of each `USING` and qualified name. A rename of a file is not done |
+| A type or a member of the built-in classes of Progress (`Progress.Lang.AppError`, `GetMessage` of an error) | Refused: the name is built in. No file of the workspace declares it, and its uses are searched by the id of its row (`docs/design/references.md`, "Built-in names"). A method of a workspace class that has the same name is its own name and is renamed |
 | Anything else (a label, a preprocessor name, a keyword) | Refused |
 
 The new name is kept as typed. `prepareRename` gives the range and the text of the name at the cursor.
