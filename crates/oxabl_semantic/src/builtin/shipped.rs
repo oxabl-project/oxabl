@@ -11,11 +11,11 @@ static SHIPPED: OnceLock<Catalog<'static>> = OnceLock::new();
 
 impl Catalog<'static> {
     /// The catalog that ships with oxabl. The first call runs the structure checks of
-    /// [`Catalog::decode_trusted`] (about 62 K instructions, 56 K of them the UTF-8 check of the two string pools), once; later calls read the same
-    /// value. No call allocates after the first, and a call that finds the value ready takes no
-    /// lock.
+    /// [`Catalog::decode_trusted`] (about 8 K instructions: the header, the column table and the
+    /// lengths; it reads no pool and no column), once; later calls read the same value. No call
+    /// allocates after the first, and a call that finds the value ready takes no lock.
     ///
-    /// The content passes (10 M instructions) do not run here: the test
+    /// The content passes (about 9 M instructions) do not run here: the test
     /// `the_shipped_catalog_is_valid` runs every check of [`Catalog::decode`] on the same bytes,
     /// so a build whose bytes fail one cannot pass CI. A build whose bytes fail the structure
     /// checks stops at the first call.
@@ -43,14 +43,12 @@ mod tests {
     use super::*;
     use crate::builtin::BlobSource;
 
-    /// The size that the maintainer wants the shipped blob to have, in bytes. The blob is over
-    /// it; the performance pass before the release (task B21) must bring it here. The one-column
-    /// surfaces are the main lever (`docs/design/builtin-data-layout.md`, "Cost").
+    /// The size that the maintainer allows the shipped blob, in bytes.
     const BUDGET_BYTES: usize = 650_000;
     /// The current ceiling: the measured size, rounded up to the next 10 KB. A change that makes
-    /// the blob larger must raise it on purpose.
-    const CURRENT_CEILING_BYTES: usize = 700_000;
-    const _: () = assert!(BUDGET_BYTES < CURRENT_CEILING_BYTES);
+    /// the blob larger must raise it on purpose, and never over the budget.
+    const CEILING_BYTES: usize = 550_000;
+    const _: () = assert!(CEILING_BYTES <= BUDGET_BYTES);
 
     #[test]
     fn the_shipped_catalog_is_valid() {
@@ -59,7 +57,7 @@ mod tests {
         assert_eq!(catalog.version(), (12, 8));
         assert!(catalog.type_count() > 1000);
         assert!(catalog.member_count() > 10_000);
-        assert!(shipped_bytes().len() <= CURRENT_CEILING_BYTES);
+        assert!(shipped_bytes().len() <= CEILING_BYTES);
     }
 
     /// The load of the shipped catalog runs no content pass, and the full decode does: the

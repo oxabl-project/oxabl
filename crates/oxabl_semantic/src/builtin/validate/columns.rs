@@ -4,8 +4,11 @@
 use std::cmp::Ordering;
 
 use super::ensure;
-use crate::builtin::format::{Column, Group, NONE_ID};
-use crate::builtin::hash::{cmp_folded, first_slot, name_hash, next_slot};
+use crate::builtin::BuiltinNameId;
+use crate::builtin::format::{
+    Column, Group, MAX_NAME_BYTES, MAX_TYPE_NAME_BYTES, NAME_BUCKETS, NONE_ID,
+};
+use crate::builtin::names::{cmp_folded_bytes, name_bucket};
 use crate::builtin::view::Catalog;
 
 /// What a start column ends at.
@@ -17,7 +20,7 @@ enum Target {
 }
 
 /// Each start column: it starts at 0, never falls, and ends at the count of its target.
-const STARTS: [(Column, Target); 11] = [
+const STARTS: [(Column, Target); 12] = [
     (Column::TypeIfaceStart, Target::Group(Group::Ifaces)),
     (Column::TypeMemberStart, Target::Group(Group::Members)),
     (Column::TypeEnumStart, Target::Group(Group::EnumValues)),
@@ -27,13 +30,13 @@ const STARTS: [(Column, Target); 11] = [
     (Column::TypeSubtypeStart, Target::Group(Group::Subtypes)),
     (Column::ParamListStart, Target::Group(Group::ParamRows)),
     (Column::GenericStart, Target::Group(Group::GenericArgs)),
+    (Column::MnameBucket, Target::Group(Group::Names)),
     (Column::MnameStart, Target::Pool(Column::MnamePool)),
     (Column::StrStart, Target::Pool(Column::StrPool)),
 ];
 
 /// Each column of ids: the group that the ids index, and whether `0xFFFF` means none.
-const IDS: [(Column, Group, bool); 16] = [
-    (Column::TypeName, Group::Strings, false),
+const IDS: [(Column, Group, bool); 14] = [
     (Column::TypeParent, Group::Types, true),
     (Column::Iface, Group::Types, false),
     (Column::Tparam, Group::Strings, false),
@@ -47,7 +50,6 @@ const IDS: [(Column, Group, bool); 16] = [
     (Column::ParamType, Group::TypeRefs, false),
     (Column::GenericBase, Group::Types, false),
     (Column::GenericArg, Group::TypeRefs, false),
-    (Column::SurfaceName, Group::Names, false),
     (Column::SurfaceMember, Group::Members, false),
 ];
 
@@ -58,10 +60,13 @@ pub(super) fn check(cat: &Catalog<'_>) -> Option<()> {
     for (column, group, allow_none) in IDS {
         check_ids(cat, column, group, allow_none)?;
     }
+    // The pools are text: the strings are read as text one at a time, so the load reads no pool.
+    ensure(std::str::from_utf8(cat.names).is_ok())?;
+    ensure(std::str::from_utf8(cat.strs).is_ok())?;
     check_char_boundaries(cat, Column::MnameStart, cat.names)?;
     check_char_boundaries(cat, Column::StrStart, cat.strs)?;
     check_member_names(cat)?;
-    check_hash_table(cat)?;
+    check_name_buckets(cat)?;
     check_type_names(cat)
 }
 
@@ -101,69 +106,54 @@ fn check_ids(cat: &Catalog<'_>, column: Column, group: Group, allow_none: bool) 
     Some(())
 }
 
-/// Each string starts on a character boundary of its pool.
-fn check_char_boundaries(cat: &Catalog<'_>, starts: Column, pool: &str) -> Option<()> {
+/// Each string starts on a character boundary of its pool, which is UTF-8: at its end, or at a
+/// byte that is not a continuation byte.
+fn check_char_boundaries(cat: &Catalog<'_>, starts: Column, pool: &[u8]) -> Option<()> {
     for index in 0..entries(cat, starts) {
-        ensure(pool.is_char_boundary(cat.at32(starts, index) as usize))?;
+        let at = cat.at32(starts, index) as usize;
+        ensure(pool.get(at).is_none_or(|byte| byte & 0xC0 != 0x80))?;
     }
     Some(())
 }
 
-/// The member names are sorted by folded text with no two equal.
+/// The member names are sorted by folded text with no two equal, and none is longer than the key
+/// buffer of `member_name`.
 fn check_member_names(cat: &Catalog<'_>) -> Option<()> {
     let count = cat.count(Group::Names);
-    for index in 1..count {
-        let before = cat.name_text(crate::builtin::BuiltinNameId::from_index(index - 1));
-        let after = cat.name_text(crate::builtin::BuiltinNameId::from_index(index));
-        ensure(cmp_folded(before, after) == Ordering::Less)?;
+    for index in 0..count {
+        let name = cat.name_bytes(BuiltinNameId::from_index(index));
+        ensure(name.len() <= MAX_NAME_BYTES)?;
+        if index > 0 {
+            let before = cat.name_bytes(BuiltinNameId::from_index(index - 1));
+            ensure(cmp_folded_bytes(before, name) == Ordering::Less)?;
+        }
     }
     Some(())
 }
 
-/// The table holds each name once and nothing else, and the probe of each name reaches its slot
-/// before a free one, so a lookup ends. The loop of a probe has the slot count as its bound.
-fn check_hash_table(cat: &Catalog<'_>) -> Option<()> {
-    let slots = entries(cat, Column::MnameHash);
-    let names = cat.count(Group::Names);
-    let used = (0..slots)
-        .filter(|&slot| cat.at16(Column::MnameHash, slot) != 0)
-        .count();
-    ensure(used == names as usize)?;
-    for id in 0..names {
-        let text = cat.name_text(crate::builtin::BuiltinNameId::from_index(id));
-        ensure(probe_finds(
-            cat,
-            id + 1,
-            first_slot(name_hash(text), slots),
-            slots,
-        ))?;
+/// Each name is in the bucket of its first two bytes: the buckets are runs of the names, in the
+/// order of the names, so a lookup that searches a bucket finds each name.
+fn check_name_buckets(cat: &Catalog<'_>) -> Option<()> {
+    for bucket in 0..NAME_BUCKETS {
+        let ids = cat.at16(Column::MnameBucket, bucket)..cat.at16(Column::MnameBucket, bucket + 1);
+        for id in ids {
+            let text = cat.name_bytes(BuiltinNameId::from_index(id));
+            ensure(name_bucket(text) == bucket)?;
+        }
     }
     Some(())
-}
-
-/// Whether the probe from `slot` reaches the entry `wanted` before a free slot.
-fn probe_finds(cat: &Catalog<'_>, wanted: u32, first: u32, slots: u32) -> bool {
-    let mut slot = first;
-    for _ in 0..slots {
-        let entry = cat.at16(Column::MnameHash, slot);
-        if entry == wanted {
-            return true;
-        }
-        if entry == 0 {
-            return false;
-        }
-        slot = next_slot(slot, slots);
-    }
-    false
 }
 
 /// The types are sorted by the folded qualified name with no two equal: `type_named` is a
-/// binary search.
+/// binary search. No name is longer than the key buffer of `type_named`.
 fn check_type_names(cat: &Catalog<'_>) -> Option<()> {
-    for index in 1..cat.type_count() {
-        let before = cat.str_at(cat.at16(Column::TypeName, index - 1));
-        let after = cat.str_at(cat.at16(Column::TypeName, index));
-        ensure(cmp_folded(before, after) == Ordering::Less)?;
+    for index in 0..cat.type_count() {
+        let name = cat.str_bytes(index);
+        ensure(name.len() <= MAX_TYPE_NAME_BYTES)?;
+        if index > 0 {
+            let before = cat.str_bytes(index - 1);
+            ensure(cmp_folded_bytes(before, name) == Ordering::Less)?;
+        }
     }
     Some(())
 }

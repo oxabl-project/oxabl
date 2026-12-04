@@ -262,3 +262,83 @@ fn every_name_of_a_row_is_found_again_by_its_text() {
     }
     assert_eq!(by_text.len(), cat.name_count() as usize);
 }
+
+/// The folded text of every name that the catalog holds is found in any case, and a text that is
+/// not a name is not: the text with one byte more or less, an empty text and a text of one byte.
+#[test]
+fn a_member_name_is_found_in_any_case_and_a_near_miss_is_not() {
+    let cat = catalog();
+    let names: HashSet<String> = cat
+        .members()
+        .map(|id| cat.member(id).name().to_ascii_lowercase())
+        .collect();
+    for id in cat.members() {
+        let name = cat.member(id).name();
+        for text in [name.to_ascii_lowercase(), name.to_ascii_uppercase()] {
+            assert_eq!(
+                cat.member_name(&text),
+                Some(cat.member(id).name_id()),
+                "{text}"
+            );
+        }
+        let longer = format!("{name}x");
+        assert_eq!(
+            cat.member_name(&longer).is_some(),
+            names.contains(&longer.to_ascii_lowercase())
+        );
+        let shorter = &name[..name.len() - 1];
+        assert_eq!(
+            cat.member_name(shorter).is_some(),
+            names.contains(&shorter.to_ascii_lowercase())
+        );
+    }
+    for text in ["", "g", "~", "\u{00fc}ber", "zzzzzz"] {
+        assert_eq!(
+            cat.member_name(text).is_some(),
+            names.contains(text),
+            "{text}"
+        );
+    }
+}
+
+/// Every type is found by its name in any case, with or without generic arguments, and a name
+/// with one byte more or less is not a type.
+#[test]
+fn a_type_is_found_in_any_case_and_a_near_miss_is_not() {
+    let cat = catalog();
+    let names: HashSet<String> = cat
+        .types()
+        .map(|id| cat.ty(id).name().to_ascii_lowercase())
+        .collect();
+    for id in cat.types() {
+        let name = cat.ty(id).name();
+        let split = |text: &str| {
+            let (prefix, simple) = text.rsplit_once('.').unwrap_or(("", text));
+            (prefix.to_string(), simple.to_string())
+        };
+        for text in [
+            name.to_string(),
+            name.to_ascii_lowercase(),
+            name.to_ascii_uppercase(),
+        ] {
+            let (prefix, simple) = split(&text);
+            assert_eq!(cat.type_named(&prefix, &simple), Some(id), "{text}");
+            assert_eq!(
+                cat.type_named(&prefix, &format!("{simple}<T>")),
+                Some(id),
+                "{text}"
+            );
+        }
+        for near in [format!("{name}x"), name[..name.len() - 1].to_string()] {
+            let (prefix, simple) = split(&near);
+            assert_eq!(
+                cat.type_named(&prefix, &simple).is_some(),
+                names.contains(&near.to_ascii_lowercase()),
+                "{near}"
+            );
+        }
+    }
+    assert_eq!(cat.type_named("", ""), None);
+    assert_eq!(cat.type_named("Progress.Lang", ""), None);
+    assert_eq!(cat.type_named("", &"a".repeat(1000)), None);
+}

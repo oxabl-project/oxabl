@@ -18,7 +18,9 @@ mod surface;
 use std::fmt;
 
 use oxabl_semantic::builtin::Catalog;
-use oxabl_semantic::builtin::format::{Group, MAX_ANCESTORS, MAX_TYPE_PARAMS};
+use oxabl_semantic::builtin::format::{
+    Group, MAX_ANCESTORS, MAX_NAME_BYTES, MAX_TYPE_NAME_BYTES, MAX_TYPE_PARAMS,
+};
 
 pub use model::{CatalogModel, ExtentModel, MemberModel, ParamModel, TypeModel, TypeRefModel};
 
@@ -92,14 +94,16 @@ pub(crate) fn fold(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
-/// The per-type bounds that the writer checks. The format fixes them (`MAX_ANCESTORS` and
-/// `MAX_TYPE_PARAMS`), and `Limits::default` is those values. Only a test raises them, with
+/// The per-type bounds that the writer checks. The format fixes them (`MAX_ANCESTORS`,
+/// `MAX_TYPE_PARAMS`, `MAX_TYPE_NAME_BYTES` and `MAX_NAME_BYTES`), and `Limits::default` is those values. Only a test raises them, with
 /// [`write_with`] or [`write_unchecked`], to make a blob that the reader must refuse.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub ancestors: u32,
     pub type_params: u32,
+    pub type_name_bytes: usize,
+    pub name_bytes: usize,
 }
 
 impl Default for Limits {
@@ -107,6 +111,8 @@ impl Default for Limits {
         Self {
             ancestors: MAX_ANCESTORS,
             type_params: MAX_TYPE_PARAMS,
+            type_name_bytes: MAX_TYPE_NAME_BYTES,
+            name_bytes: MAX_NAME_BYTES,
         }
     }
 }
@@ -128,8 +134,8 @@ pub fn write_with(model: &CatalogModel, limits: Limits) -> Result<Vec<u8>, Write
 /// The bytes of a model with no check by the reader, for a test of the reader.
 #[doc(hidden)]
 pub fn write_unchecked(model: &CatalogModel, limits: Limits) -> Result<Vec<u8>, WriteError> {
-    let types = TypeIndex::build(model)?;
-    let names = Names::build(model, &types)?;
+    let types = TypeIndex::build(model, limits)?;
+    let names = Names::build(model, &types, limits)?;
     let mut pools = Pools::default();
     let type_strings = type_strings(model, &types, &mut pools)?;
     let rows = Rows::build(model, &types, &names, &mut pools)?;
@@ -163,16 +169,22 @@ pub fn write_unchecked(model: &CatalogModel, limits: Limits) -> Result<Vec<u8>, 
     emit::emit(&parts)
 }
 
-/// The string ids of the name of each type and of its type parameters.
+/// The string ids of the name of each type and of its type parameters. The name of the type with
+/// the id `n` is the string `n`.
 fn type_strings(
     model: &CatalogModel,
     types: &TypeIndex,
     pools: &mut Pools,
 ) -> Result<Vec<(u32, Vec<u32>)>, WriteError> {
-    let mut out = Vec::with_capacity(types.len());
+    // The names of the types are the first strings, in the order of the types, so that the string
+    // with the id of a type is its name and no column holds it.
+    let mut names = Vec::with_capacity(types.len());
     for &position in &types.order {
+        names.push(pools.string(&model.types[position].name)?);
+    }
+    let mut out = Vec::with_capacity(types.len());
+    for (&position, name) in types.order.iter().zip(names) {
         let ty = &model.types[position];
-        let name = pools.string(&ty.name)?;
         let mut params = Vec::with_capacity(ty.type_params.len());
         for param in &ty.type_params {
             params.push(pools.string(param)?);

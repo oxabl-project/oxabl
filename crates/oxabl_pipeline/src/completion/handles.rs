@@ -753,9 +753,9 @@ pub fn reference_documentation(key: &str) -> Option<String> {
         "attribute" => attribute(rest).map(|(_, a)| attribute_doc(a)),
         "method" => method(rest).map(|(_, m)| method_doc(m)),
         "member" => {
-            let index: usize = rest.parse().ok()?;
+            let index: u32 = rest.parse().ok()?;
             let catalog = Catalog::shipped();
-            member_doc(catalog, catalog.members().nth(index)?)
+            member_doc(catalog, catalog.member_at(index)?)
         }
         _ => None,
     }

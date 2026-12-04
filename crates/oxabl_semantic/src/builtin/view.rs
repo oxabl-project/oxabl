@@ -8,10 +8,9 @@ use std::ops::Range;
 use oxabl_ast::AccessModifier;
 
 use super::format::{
-    COLUMN_COUNT, Column, GROUP_COUNT, Group, NONE_ID, PRIMITIVES, RefKind, member_flags,
-    param_mode, type_flags, unpack_ref,
+    COLUMN_COUNT, Column, GROUP_COUNT, Group, MAX_NAME_BYTES, MAX_TYPE_NAME_BYTES, NONE_ID,
+    PRIMITIVES, RefKind, member_flags, param_mode, type_flags, unpack_ref,
 };
-use super::hash::{first_slot, name_hash, next_slot};
 use super::ids::{
     BuiltinGenericId, BuiltinMemberId, BuiltinNameId, BuiltinTypeId, BuiltinTypeRef, StrRef,
 };
@@ -19,6 +18,7 @@ use super::kinds::{
     BlobSource, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, PageForm, ParamMode,
     Tail,
 };
+use super::names::{FOLD, name_bucket};
 use crate::ClassKind;
 
 /// A validated catalog. Make one with [`Catalog::decode`].
@@ -26,13 +26,71 @@ use crate::ClassKind;
 pub struct Catalog<'a> {
     pub(super) cols: [&'a [u8]; COLUMN_COUNT],
     pub(super) counts: [u32; GROUP_COUNT],
-    pub(super) names: &'a str,
-    pub(super) strs: &'a str,
+    /// The two string pools as bytes. A string is checked as UTF-8 when it is read as text, so
+    /// the load of a catalog reads no pool (`decode` checks each pool whole).
+    pub(super) names: &'a [u8],
+    pub(super) strs: &'a [u8],
+    hot: Hot<'a>,
     pub(super) version: (u16, u16),
     pub(super) source: BlobSource,
 }
 
+/// The columns that the lookups read, as slices of records: a read of one of them then needs no
+/// division of a length and no second look at the column table.
+#[derive(Debug, Clone, Copy)]
+struct Hot<'a> {
+    surface_start: &'a [[u8; 4]],
+    /// The low and the high bytes of the member of each surface entry (a planar column).
+    surface_member: (&'a [u8], &'a [u8]),
+    member_name: &'a [[u8; 2]],
+    str_start: &'a [[u8; 4]],
+    mname_start: &'a [[u8; 4]],
+}
+
+/// The text of a string of a pool. A string that is not UTF-8 reads as the empty text: `decode`
+/// refuses such a blob, so only a caller of `decode_trusted` on bytes that no test checked can
+/// meet one.
+fn text(bytes: &[u8]) -> &str {
+    std::str::from_utf8(bytes).unwrap_or("")
+}
+
+fn le16(record: [u8; 2]) -> u32 {
+    u32::from(u16::from_le_bytes(record))
+}
+
+fn le32(record: [u8; 4]) -> u32 {
+    u32::from_le_bytes(record)
+}
+
 impl<'a> Catalog<'a> {
+    /// The catalog over columns whose lengths the structure checks proved.
+    pub(super) fn assemble(
+        cols: &[&'a [u8]; COLUMN_COUNT],
+        counts: [u32; GROUP_COUNT],
+        version: (u16, u16),
+        source: BlobSource,
+    ) -> Self {
+        let chunks2 = |column: Column| cols[column.index()].as_chunks::<2>().0;
+        let chunks4 = |column: Column| cols[column.index()].as_chunks::<4>().0;
+        let hot = Hot {
+            surface_start: chunks4(Column::TypeSurfaceStart),
+            surface_member: cols[Column::SurfaceMember.index()]
+                .split_at(cols[Column::SurfaceMember.index()].len() / 2),
+            member_name: chunks2(Column::MemberName),
+            str_start: chunks4(Column::StrStart),
+            mname_start: chunks4(Column::MnameStart),
+        };
+        Self {
+            cols: *cols,
+            counts,
+            names: cols[Column::MnamePool.index()],
+            strs: cols[Column::StrPool.index()],
+            hot,
+            version,
+            source,
+        }
+    }
+
     /// Every check of the validation (`docs/design/builtin-data-layout.md`). `None` for a blob
     /// that fails one of them: the bytes of a cache file are untrusted.
     pub fn decode(bytes: &'a [u8]) -> Option<Catalog<'a>> {
@@ -80,13 +138,39 @@ impl<'a> Catalog<'a> {
     /// The type that `prefix` and `name` spell together (`prefix.name`, or `name` alone when
     /// `prefix` is empty), in any case. Generic arguments after a `<` in `name` are ignored. No
     /// string is joined and nothing is allocated.
+    ///
+    /// A binary search over the sorted names that never compares a byte twice: it starts each
+    /// comparison after the bytes that the two nearest names of the search already share with the
+    /// key, and the names share long prefixes (`OpenEdge.Core.`).
     pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
         let name = name.split_once('<').map_or(name, |(head, _)| head);
-        let found = binary_search(self.type_count(), |index| {
-            let stored = self.str_at(self.at16(Column::TypeName, index));
-            cmp_joined(prefix, name, stored)
-        })?;
-        Some(BuiltinTypeId::from_index(found))
+        let mut key = [0u8; MAX_TYPE_NAME_BYTES];
+        let key = fold_joined(prefix, name, &mut key)?;
+        let (mut lo, mut hi) = (0, self.type_count());
+        let (mut shared_lo, mut shared_hi) = (0usize, 0usize);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let stored = self.str_bytes(mid);
+            let (order, shared) = cmp_folded_from(stored, key, shared_lo.min(shared_hi));
+            match order {
+                Ordering::Less => {
+                    lo = mid + 1;
+                    shared_lo = shared;
+                }
+                Ordering::Greater => {
+                    hi = mid;
+                    shared_hi = shared;
+                }
+                Ordering::Equal => return Some(BuiltinTypeId::from_index(mid)),
+            }
+        }
+        None
+    }
+
+    /// The member row at `index` in the order of the rows: the inverse of `BuiltinMemberId::index`,
+    /// for a key that a client sends back. `None` past the last row. No walk.
+    pub fn member_at(&self, index: u32) -> Option<BuiltinMemberId> {
+        (index < self.member_count()).then(|| BuiltinMemberId::from_index(index))
     }
 
     pub fn ty(&self, id: BuiltinTypeId) -> TypeView<'_> {
@@ -105,43 +189,111 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    /// The name id of a member name, in any case. One hash, no allocation.
+    /// The name id of a member name, in any case. No allocation: the first two bytes of the text
+    /// give the bucket of the names that start with them, and a binary search of the bucket finds
+    /// the name.
     pub fn member_name(&self, text: &str) -> Option<BuiltinNameId> {
-        let slots = u32::try_from(self.col(Column::MnameHash).len() / 2).ok()?;
-        let mut slot = first_slot(name_hash(text), slots);
-        for _ in 0..slots {
-            let entry = self.at16(Column::MnameHash, slot);
-            if entry == 0 {
-                return None;
+        let mut folded = [0u8; MAX_NAME_BYTES];
+        let key = fold_into(text.as_bytes(), &mut folded)?;
+        let bucket = name_bucket(key);
+        let (mut lo, mut hi) = (
+            self.at16(Column::MnameBucket, bucket),
+            self.at16(Column::MnameBucket, bucket + 1),
+        );
+        // Each comparison starts after the bytes that the names around it share with the key. The
+        // names of a bucket share its letters: a letter has a class of its own.
+        let letters = key
+            .iter()
+            .take(2)
+            .take_while(|b| b.is_ascii_lowercase())
+            .count();
+        let (mut shared_lo, mut shared_hi) = (letters, letters);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let id = BuiltinNameId::from_index(mid);
+            let (order, shared) =
+                cmp_folded_from(self.name_bytes(id), key, shared_lo.min(shared_hi));
+            match order {
+                Ordering::Less => {
+                    lo = mid + 1;
+                    shared_lo = shared;
+                }
+                Ordering::Greater => {
+                    hi = mid;
+                    shared_hi = shared;
+                }
+                Ordering::Equal => return Some(id),
             }
-            let id = BuiltinNameId::from_index(entry - 1);
-            if self.name_text(id).eq_ignore_ascii_case(text) {
-                return Some(id);
-            }
-            slot = next_slot(slot, slots);
         }
         None
     }
 
     /// The text of a member name, as the documentation spells it.
     pub fn name_text(&self, id: BuiltinNameId) -> &'a str {
-        let range = self.range32(Column::MnameStart, id.index());
-        &self.names[range.start as usize..range.end as usize]
+        text(self.name_bytes(id))
+    }
+
+    pub(super) fn name_bytes(&self, id: BuiltinNameId) -> &'a [u8] {
+        let index = id.index() as usize;
+        let start = le32(self.hot.mname_start[index]) as usize;
+        let end = le32(self.hot.mname_start[index + 1]) as usize;
+        &self.names[start..end]
     }
 
     pub fn str(&self, id: StrRef) -> &'a str {
         self.str_at(id.index())
     }
 
-    /// The candidates of `name` on `ty`, nearest first. The tails are not in it.
+    /// The candidates of `name` on `ty`, nearest first. The tails are not in it. The surface
+    /// holds member rows only: the name of an entry is the name of its row.
     pub fn members_named(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> MemberRange<'_> {
-        let span = self.range32(Column::TypeSurfaceStart, ty.index());
+        let at = ty.index() as usize;
+        let start = le32(self.hot.surface_start[at]);
+        let len = le32(self.hot.surface_start[at + 1]) - start;
         let key = name.index();
-        let lo = lower_bound(span.start, span.end, |i| {
-            self.at16(Column::SurfaceName, i) < key
-        });
-        let hi = lower_bound(lo, span.end, |i| self.at16(Column::SurfaceName, i) <= key);
-        MemberRange::surface(self.u16s(Column::SurfaceMember), lo, hi)
+        let names = self.hot.member_name;
+        let low = &self.hot.surface_member.0[start as usize..(start + len) as usize];
+        let high = &self.hot.surface_member.1[start as usize..(start + len) as usize];
+        let name_of = |entry: u32| {
+            let row = usize::from(low[entry as usize]) | usize::from(high[entry as usize]) << 8;
+            le16(names[row])
+        };
+        // The first entry with the name: a search that halves the range with a test of its middle.
+        let (mut lo, mut hi) = (0, len);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if name_of(mid) < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let first = lo;
+        // Most names have one or two candidates: look at the next entries before a search.
+        let mut last = first;
+        while last < len.min(first + GALLOP) && name_of(last) == key {
+            last += 1;
+        }
+        if last == first + GALLOP {
+            let (mut lo, mut hi) = (last, len);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if name_of(mid) <= key {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            last = lo;
+        }
+        MemberRange::surface(self.hot.surface_member, start + first, start + last)
+    }
+
+    /// Every row of a shared tail, in the order of the name ids.
+    pub fn tail(&self, tail: Tail) -> MemberRange<'_> {
+        let start = self.at16(Column::Tails, tail.slot());
+        let end = self.at16(Column::Tails, tail.slot() + 1);
+        MemberRange::rows(start, end)
     }
 
     /// The members of a shared tail that are called `name`.
@@ -157,7 +309,7 @@ impl<'a> Catalog<'a> {
     /// The whole flattened surface of a type, in name order.
     pub fn surface(&self, ty: BuiltinTypeId) -> MemberRange<'_> {
         let span = self.range32(Column::TypeSurfaceStart, ty.index());
-        MemberRange::surface(self.u16s(Column::SurfaceMember), span.start, span.end)
+        MemberRange::surface(self.hot.surface_member, span.start, span.end)
     }
 
     /// The constructors of a type.
@@ -196,6 +348,7 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn u16s(&self, column: Column) -> &'a [[u8; 2]] {
+        debug_assert!(!column.is_planar(), "{column:?} is read with at16");
         self.col(column).as_chunks::<2>().0
     }
 
@@ -204,10 +357,16 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn at16(&self, column: Column, index: u32) -> u32 {
+        if column.is_planar() {
+            let col = self.col(column);
+            let (low, high) = col.split_at(col.len() / 2);
+            return u32::from(low[index as usize]) | u32::from(high[index as usize]) << 8;
+        }
         u32::from(u16::from_le_bytes(self.u16s(column)[index as usize]))
     }
 
     pub(super) fn at32(&self, column: Column, index: u32) -> u32 {
+        debug_assert!(!column.is_planar(), "no column of 32 bits is planar");
         u32::from_le_bytes(self.u32s(column)[index as usize])
     }
 
@@ -230,8 +389,14 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn str_at(&self, index: u32) -> &'a str {
-        let range = self.range32(Column::StrStart, index);
-        &self.strs[range.start as usize..range.end as usize]
+        text(self.str_bytes(index))
+    }
+
+    pub(super) fn str_bytes(&self, index: u32) -> &'a [u8] {
+        let index = index as usize;
+        let start = le32(self.hot.str_start[index]) as usize;
+        let end = le32(self.hot.str_start[index + 1]) as usize;
+        &self.strs[start..end]
     }
 
     fn decode_ref(&self, raw: u32) -> BuiltinType {
@@ -282,6 +447,9 @@ impl<'a> Catalog<'a> {
     }
 }
 
+/// The candidates that `members_named` counts one by one before it searches for the end.
+const GALLOP: u32 = 4;
+
 /// The first index in `lo..hi` where `before` is false, for a `before` that is true on a prefix.
 pub(super) fn lower_bound(mut lo: u32, mut hi: u32, mut before: impl FnMut(u32) -> bool) -> u32 {
     while lo < hi {
@@ -295,45 +463,64 @@ pub(super) fn lower_bound(mut lo: u32, mut hi: u32, mut before: impl FnMut(u32) 
     lo
 }
 
-fn binary_search(count: u32, mut order: impl FnMut(u32) -> Ordering) -> Option<u32> {
-    let mut lo = 0;
-    let mut hi = count;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        match order(mid) {
-            Ordering::Less => lo = mid + 1,
-            Ordering::Greater => hi = mid,
-            Ordering::Equal => return Some(mid),
-        }
+/// `text`, folded, in `out`. `None` when `out` is shorter than the text.
+fn fold_into<'o>(text: &[u8], out: &'o mut [u8]) -> Option<&'o [u8]> {
+    let out = out.get_mut(..text.len())?;
+    for (to, from) in out.iter_mut().zip(text) {
+        *to = FOLD[usize::from(*from)];
     }
-    None
+    Some(out)
 }
 
-/// The order of `stored` against the key `prefix.name`, with no joined string.
-fn cmp_joined(prefix: &str, name: &str, stored: &str) -> Ordering {
-    let dot: &[u8] = if prefix.is_empty() { b"" } else { b"." };
-    let joined = prefix
-        .bytes()
-        .chain(dot.iter().copied())
-        .chain(name.bytes())
-        .map(|byte| byte.to_ascii_lowercase());
-    stored
-        .bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(joined)
+/// `prefix`, a dot when `prefix` is not empty, and `name`, folded, in `out`. `None` when the
+/// text is longer than `out`.
+fn fold_joined<'o>(prefix: &str, name: &str, out: &'o mut [u8]) -> Option<&'o [u8]> {
+    let dot = usize::from(!prefix.is_empty());
+    let len = prefix.len() + dot + name.len();
+    let out = out.get_mut(..len)?;
+    let (head, tail) = out.split_at_mut(prefix.len());
+    for (to, from) in head.iter_mut().zip(prefix.bytes()) {
+        *to = from.to_ascii_lowercase();
+    }
+    let (dot_byte, tail) = tail.split_at_mut(dot);
+    dot_byte.fill(b'.');
+    for (to, from) in tail.iter_mut().zip(name.bytes()) {
+        *to = from.to_ascii_lowercase();
+    }
+    Some(out)
+}
+
+/// The order of `stored`, folded, against `key`, which is folded already, when the first `from`
+/// bytes of both are equal, and the count of bytes that they share.
+fn cmp_folded_from(stored: &[u8], key: &[u8], from: usize) -> (Ordering, usize) {
+    let mut at = from;
+    while at < stored.len() && at < key.len() {
+        let byte = FOLD[usize::from(stored[at])];
+        if byte != key[at] {
+            let order = if byte < key[at] {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+            return (order, at);
+        }
+        at += 1;
+    }
+    (stored.len().cmp(&key.len()), at)
 }
 
 /// A `Copy` range of surface entries or of member rows. Iterate it for the member ids.
 #[derive(Debug, Clone, Copy)]
 pub struct MemberRange<'c> {
-    /// The member of each surface entry, or `None` when the range is of member rows.
-    entries: Option<&'c [[u8; 2]]>,
+    /// The low and the high bytes of the member of each surface entry, or `None` when the range
+    /// is of member rows.
+    entries: Option<(&'c [u8], &'c [u8])>,
     start: u32,
     end: u32,
 }
 
 impl<'c> MemberRange<'c> {
-    fn surface(entries: &'c [[u8; 2]], start: u32, end: u32) -> Self {
+    fn surface(entries: (&'c [u8], &'c [u8]), start: u32, end: u32) -> Self {
         assert!(start <= end);
         Self {
             entries: Some(entries),
@@ -366,9 +553,9 @@ impl<'c> MemberRange<'c> {
         }
         let at = self.start + position;
         Some(match self.entries {
-            Some(entries) => {
-                BuiltinMemberId::from_index(u32::from(u16::from_le_bytes(entries[at as usize])))
-            }
+            Some((low, high)) => BuiltinMemberId::from_index(
+                u32::from(low[at as usize]) | u32::from(high[at as usize]) << 8,
+            ),
             None => BuiltinMemberId::from_index(at),
         })
     }
@@ -422,9 +609,9 @@ impl<'c> TypeView<'c> {
         BuiltinTypeId::from_index(self.index)
     }
 
-    /// The qualified name, as documented.
+    /// The qualified name, as documented. The string with the id of the type is its name.
     pub fn name(&self) -> &'c str {
-        self.cat.str_at(self.cat.at16(Column::TypeName, self.index))
+        self.cat.str_at(self.index)
     }
 
     pub fn kind(&self) -> ClassKind {

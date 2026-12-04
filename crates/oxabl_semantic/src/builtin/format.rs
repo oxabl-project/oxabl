@@ -14,8 +14,11 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const HEADER_BYTES: usize = 28;
 /// Column id, offset and length, `u32` each.
 pub const ENTRY_BYTES: usize = 12;
-/// The name hash id of FNV-1a over the ASCII-folded bytes.
-pub const NAME_HASH_FNV1A: u32 = 1;
+/// The id of the name index in the header: buckets of the member names by their first two
+/// bytes (`name_bucket`). The id 1 was a hash table of the names and is refused.
+pub const NAME_INDEX_BUCKETS: u32 = 2;
+/// The buckets of the name index: 29 classes of the first byte and 29 of the second.
+pub const NAME_BUCKETS: u32 = 29 * 29;
 
 /// A column id that means "none" where a column allows none.
 pub const NONE_ID: u32 = 0xFFFF;
@@ -25,27 +28,12 @@ pub const MAX_COUNT: u32 = 65_534;
 pub const MAX_SURFACE_ENTRIES: u32 = 1 << 22;
 /// The reader refuses a blob over this size.
 pub const MAX_BLOB_BYTES: usize = 64 << 20;
-/// The most used slots of the hash table of the member names, in percent of its slots. A probe
-/// then ends within a few steps, and the table is no larger than it needs to be.
-pub const MAX_LOAD_PERCENT: u64 = 55;
-/// The fewest slots that the writer gives the hash table of the member names.
-pub const MIN_SLOTS: u32 = 8;
-
-/// The slots of a hash table for `names` names: the smallest power of two, at least `MIN_SLOTS`,
-/// that keeps the load within `MAX_LOAD_PERCENT`.
-pub fn slots_for(names: u32) -> u32 {
-    let mut slots = MIN_SLOTS;
-    while !load_is_within_bound(slots, names) {
-        slots *= 2;
-    }
-    slots
-}
-
-/// True when `names` names fill at most `MAX_LOAD_PERCENT` percent of `slots` slots.
-pub fn load_is_within_bound(slots: u32, names: u32) -> bool {
-    u64::from(slots) * MAX_LOAD_PERCENT >= u64::from(names) * 100
-}
-
+/// The most bytes of a qualified type name. `type_named` folds the key into a buffer of this
+/// size, so a longer key names no type: the writer and the validation refuse a longer name.
+pub const MAX_TYPE_NAME_BYTES: usize = 128;
+/// The most bytes of a member name. `member_name` folds its key into a buffer of this size, so a
+/// longer key names no member: the writer and the validation refuse a longer name.
+pub const MAX_NAME_BYTES: usize = 64;
 /// The longest parent chain, the type itself not counted.
 pub const MAX_PARENT_CHAIN: u32 = 32;
 /// The most transitive supertypes of one type.
@@ -166,8 +154,6 @@ pub enum Len {
     OfPlusOne(Group),
     /// A pool of bytes: any length.
     Bytes,
-    /// A table of slots: a power of two with a load within `MAX_LOAD_PERCENT`.
-    Slots,
     Fixed(u32),
 }
 
@@ -195,8 +181,7 @@ macro_rules! columns {
 }
 
 columns! {
-    TypeName = 2, Len::Defines(Group::Types);
-    TypeFlags = 2, Len::Of(Group::Types);
+    TypeFlags = 2, Len::Defines(Group::Types);
     TypeParent = 2, Len::Of(Group::Types);
     TypeIfaceStart = 2, Len::OfPlusOne(Group::Types);
     Iface = 2, Len::Defines(Group::Ifaces);
@@ -226,18 +211,37 @@ columns! {
     GenericArg = 2, Len::Defines(Group::GenericArgs);
     MnameStart = 4, Len::DefinesPlusOne(Group::Names);
     MnamePool = 1, Len::Bytes;
-    MnameHash = 2, Len::Slots;
+    MnameBucket = 2, Len::Fixed(NAME_BUCKETS + 1);
     StrStart = 4, Len::DefinesPlusOne(Group::Strings);
     StrPool = 1, Len::Bytes;
-    SurfaceName = 2, Len::Defines(Group::Surface);
-    SurfaceMember = 2, Len::Of(Group::Surface);
+    SurfaceMember = 2, Len::Defines(Group::Surface);
     Tails = 2, Len::Fixed(TAIL_ENTRIES);
 }
 
-pub const COLUMN_COUNT: usize = 37;
+pub const COLUMN_COUNT: usize = 35;
 const _: () = assert!(COLUMNS.len() == COLUMN_COUNT);
 
+/// The columns that hold each byte of their entries as a plane: the first plane has the low
+/// byte of every entry, the next one the byte above it, and so on, so byte `k` of entry `i` of
+/// a column of `n` entries is at `k * n + i`. The ids of such a column are small and rise, so
+/// the high bytes of the entries run together in a plane and compress to little; with the bytes
+/// of an entry together they would not (the blob is compressed in the `oxabl_wasm` module). A
+/// read costs one load more for each byte. Only columns that no lookup reads many times are
+/// planar.
+const PLANAR: [Column; 5] = [
+    Column::SurfaceMember,
+    Column::ParamListStart,
+    Column::TypeMemberStart,
+    Column::TypeAncestorStart,
+    Column::Subtype,
+];
+
 impl Column {
+    /// Whether the column is stored as planes of bytes (see `PLANAR`).
+    pub fn is_planar(self) -> bool {
+        PLANAR.contains(&self)
+    }
+
     pub fn index(self) -> usize {
         self as usize
     }

@@ -927,7 +927,7 @@ impl Merge<'_> {
         tails.push(Tail::Object);
         for tail in tails {
             let mut batch = Batch::default();
-            for id in tail_rows(catalog, tail) {
+            for id in catalog.tail(tail) {
                 let row = catalog.member(id);
                 if reaches(&mut batch, &row, depth) && !self.named.contains(&row.name_id()) {
                     self.add_row(&mut batch, &row, true);
@@ -1076,8 +1076,9 @@ fn same_parameters(a: &MemberView<'_>, b: &MemberView<'_>) -> bool {
 }
 
 /// The rows of a shared tail, from the types that own them: the members of
-/// `Progress.Lang.Object`, and the implicit methods of an enum and of a flags enum. A test
-/// compares them with `Catalog::tail_named` for every name.
+/// `Progress.Lang.Object`, and the implicit methods of an enum and of a flags enum. The oracle
+/// of the tests of `Catalog::tail` and `Catalog::tail_named`, which read the column of the tails.
+#[cfg(test)]
 pub(crate) fn tail_rows(
     catalog: &'static Catalog<'static>,
     tail: Tail,

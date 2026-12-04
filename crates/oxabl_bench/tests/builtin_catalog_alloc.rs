@@ -27,6 +27,7 @@ static ALLOCATOR: Counting = Counting;
 
 #[test]
 fn reads_of_the_shipped_catalog_allocate_nothing() {
+    the_fixtures_are_those_of_the_bench();
     // The first call decodes the blob and keeps the view: it is not a read.
     let catalog = Catalog::shipped();
     let list = catalog
@@ -42,6 +43,8 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
         reads += rows(catalog, list, &mut text);
         reads += u64::from(catalog.members_named(list, name).len());
         reads += u64::from(catalog.tail_named(Tail::Object, name).len());
+        reads += u64::from(catalog.tail(Tail::Enum).len());
+        reads += u64::from(catalog.member_at(catalog.member_count() - 1).is_some());
         reads
     });
     assert!(reads > 10_000, "the reads did their work: {reads}");
@@ -288,8 +291,10 @@ fn resolve_of_built_in_members_stays_in_budget() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The fixtures that the budgets count are the fixtures that `semantic_bench` measures.
-#[test]
+/// The fixtures that the budgets count are the fixtures that `semantic_bench` measures. It runs
+/// at the start of the one test: a test of its own would run beside the measures, and the
+/// harness allocates when a test ends, so the global counter would sometimes count it (the guard
+/// failed in 9 runs of 60 before this).
 fn the_fixtures_are_those_of_the_bench() {
     let bench = include_str!("../../oxabl_semantic/benches/semantic_fixtures/mod.rs");
     for budget in BUDGETS.iter().chain([&MEMBERS_BUDGET]) {
