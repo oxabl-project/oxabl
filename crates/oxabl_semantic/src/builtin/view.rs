@@ -18,7 +18,7 @@ use super::kinds::{
     BlobSource, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, PageForm, ParamMode,
     Tail,
 };
-use super::lookup::Lookup;
+use super::lookup::{Lookup, Pool};
 use super::names::{FOLD, name_bucket};
 use crate::ClassKind;
 
@@ -175,13 +175,12 @@ impl<'a> Catalog<'a> {
             lookup: Some(lookup),
             ..self
         };
-        lookup.types(catalog.type_count(), |id| catalog.str_bytes(id));
-        lookup.names(catalog.name_count(), |id| {
-            catalog.name_bytes(BuiltinNameId::from_index(id))
-        });
-        lookup.refs(catalog.count(Group::TypeRefs), |id| {
-            catalog.decode_ref(le32(catalog.hot.type_ref[id as usize]))
-        });
+        let decode = |id: u32| catalog.decode_ref(le32(catalog.hot.type_ref[id as usize]));
+        lookup.fill(
+            (catalog.type_count(), catalog.type_pool()),
+            (catalog.name_count(), catalog.name_pool()),
+            (catalog.count(Group::TypeRefs), &decode),
+        );
         catalog
     }
 
@@ -236,7 +235,7 @@ impl<'a> Catalog<'a> {
     /// The shipped catalog hashes the key eight bytes at a time and compares the names of its
     /// slots, about one for each lookup. Another catalog searches its sorted names and allocates nothing.
     pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
-        let Some(lookup) = self.lookup else {
+        let Some(table) = self.lookup.and_then(Lookup::types) else {
             return self.type_named_by_search(prefix, name);
         };
         let name = name.split_once('<').map_or(name, |(head, _)| head);
@@ -246,10 +245,8 @@ impl<'a> Catalog<'a> {
         } else {
             join_into(prefix, name, &mut joined)?
         };
-        let count = self.type_count();
-        let bytes = |id| self.str_bytes(id);
-        let id = lookup.types(count, bytes).find(key, bytes)?;
-        debug_assert!(id < count);
+        let id = table.find(key, self.type_pool())?;
+        debug_assert!(id < self.type_count());
         Some(BuiltinTypeId::from_index(id))
     }
 
@@ -310,17 +307,15 @@ impl<'a> Catalog<'a> {
     /// Another catalog reads the bucket of the first two bytes of the text and searches its
     /// sorted names, and allocates nothing.
     pub fn member_name(&self, text: &str) -> Option<BuiltinNameId> {
-        let Some(lookup) = self.lookup else {
+        let Some(table) = self.lookup.and_then(Lookup::names) else {
             return self.member_name_by_search(text);
         };
         let key = text.as_bytes();
         if key.len() > MAX_NAME_BYTES {
             return None;
         }
-        let count = self.name_count();
-        let bytes = |id| self.name_bytes(BuiltinNameId::from_index(id));
-        let id = lookup.names(count, bytes).find(key, bytes)?;
-        debug_assert!(id < count);
+        let id = table.find(key, self.name_pool())?;
+        debug_assert!(id < self.name_count());
         Some(BuiltinNameId::from_index(id))
     }
 
@@ -368,11 +363,23 @@ impl<'a> Catalog<'a> {
         &self,
     ) -> Option<(&super::lookup::HashTable, &super::lookup::HashTable)> {
         let lookup = self.lookup?;
-        let types = lookup.types(self.type_count(), |id| self.str_bytes(id));
-        let names = lookup.names(self.name_count(), |id| {
-            self.name_bytes(BuiltinNameId::from_index(id))
-        });
-        Some((types, names))
+        Some((lookup.types()?, lookup.names()?))
+    }
+
+    /// The pool of the type names: the first strings of the string pool, one for each type.
+    fn type_pool(&self) -> Pool<'a> {
+        Pool {
+            starts: self.hot.str_start,
+            bytes: self.strs,
+        }
+    }
+
+    /// The pool of the member names.
+    fn name_pool(&self) -> Pool<'a> {
+        Pool {
+            starts: self.hot.mname_start,
+            bytes: self.names,
+        }
     }
 
     /// The text of a member name, as the documentation spells it.
@@ -455,10 +462,8 @@ impl<'a> Catalog<'a> {
     /// The type that a type reference names.
     pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType {
         let at = id.index() as usize;
-        match self.lookup {
-            Some(lookup) => lookup.refs(self.count(Group::TypeRefs), |id| {
-                self.decode_ref(le32(self.hot.type_ref[id as usize]))
-            })[at],
+        match self.lookup.and_then(Lookup::refs) {
+            Some(refs) => refs[at],
             None => self.decode_ref(le32(self.hot.type_ref[at])),
         }
     }

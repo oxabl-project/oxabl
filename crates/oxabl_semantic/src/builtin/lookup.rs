@@ -73,6 +73,7 @@ pub(super) fn fold_hash(bytes: &[u8]) -> u64 {
 }
 
 /// Whether `a` and `b` are the same text, each byte folded.
+#[inline(never)]
 pub(super) fn eq_folded(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -103,11 +104,32 @@ pub(super) struct HashTable {
     slots: Box<[u16]>,
 }
 
+/// A pool of names: the start of each name in `bytes`, and one start more for the end of the
+/// last. The type names and the member names of a blob are two such pools, so one table code
+/// serves both.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pool<'a> {
+    pub(super) starts: &'a [[u8; 4]],
+    pub(super) bytes: &'a [u8],
+}
+
+impl<'a> Pool<'a> {
+    /// The text of the name with the id `id`.
+    #[inline]
+    fn text(self, id: u32) -> &'a [u8] {
+        let at = id as usize;
+        let start = u32::from_le_bytes(self.starts[at]) as usize;
+        let end = u32::from_le_bytes(self.starts[at + 1]) as usize;
+        &self.bytes[start..end]
+    }
+}
+
 impl HashTable {
-    /// The table of `count` names, `bytes(id)` the text of each. Two names with one folded text
-    /// keep the first id, as the binary search of the sorted pool did.
-    fn build<'b>(count: u32, bytes: impl Fn(u32) -> &'b [u8]) -> HashTable {
+    /// The table of the first `count` names of `pool`. Two names with one folded text keep the
+    /// first id, as the binary search of the sorted pool did.
+    fn build(count: u32, pool: Pool<'_>) -> HashTable {
         assert!(count < u32::from(u16::MAX), "an id plus one fits a slot");
+        let bytes = |id| pool.text(id);
         let len = (count as usize * 2).next_power_of_two().max(8);
         let mut slots = vec![0u16; len].into_boxed_slice();
         let mask = len - 1;
@@ -129,8 +151,11 @@ impl HashTable {
         HashTable { slots }
     }
 
-    /// The id whose text, folded, is `key` folded. `bytes(id)` reads the text of an id.
-    pub(super) fn find<'b>(&self, key: &[u8], bytes: impl Fn(u32) -> &'b [u8]) -> Option<u32> {
+    /// The id of the name of `pool` whose text, folded, is `key` folded. Inlined in its two
+    /// callers: the call of a lookup costs more than the probe of one slot.
+    #[inline(always)]
+    pub(super) fn find(&self, key: &[u8], pool: Pool<'_>) -> Option<u32> {
+        let bytes = |id| pool.text(id);
         let mask = self.slots.len() - 1;
         let mut slot = slot_of(fold_hash(key), mask);
         // At most every slot: the table is half empty, so a probe ends long before.
@@ -176,17 +201,35 @@ impl Lookup {
         }
     }
 
-    /// The decoded type references, `decode(id)` the reference with the id `id`.
-    pub(super) fn refs(&self, count: u32, decode: impl Fn(u32) -> BuiltinType) -> &[BuiltinType] {
-        self.refs.get_or_init(|| (0..count).map(decode).collect())
+    /// Make the tables that are not made: of the first `types` names of `type_pool`, of the
+    /// first `names` names of `name_pool`, and of the `refs` type references that `decode`
+    /// decodes.
+    pub(super) fn fill(
+        &self,
+        (types, type_pool): (u32, Pool<'_>),
+        (names, name_pool): (u32, Pool<'_>),
+        (refs, decode): (u32, &dyn Fn(u32) -> BuiltinType),
+    ) {
+        self.types
+            .get_or_init(|| HashTable::build(types, type_pool));
+        self.names
+            .get_or_init(|| HashTable::build(names, name_pool));
+        self.refs.get_or_init(|| (0..refs).map(decode).collect());
     }
 
-    pub(super) fn types<'b>(&self, count: u32, bytes: impl Fn(u32) -> &'b [u8]) -> &HashTable {
-        self.types.get_or_init(|| HashTable::build(count, bytes))
+    /// The table of the type names, once [`Self::fill`] made it.
+    pub(super) fn types(&self) -> Option<&HashTable> {
+        self.types.get()
     }
 
-    pub(super) fn names<'b>(&self, count: u32, bytes: impl Fn(u32) -> &'b [u8]) -> &HashTable {
-        self.names.get_or_init(|| HashTable::build(count, bytes))
+    /// The table of the member names, once [`Self::fill`] made it.
+    pub(super) fn names(&self) -> Option<&HashTable> {
+        self.names.get()
+    }
+
+    /// The decoded type references, once [`Self::fill`] made them.
+    pub(super) fn refs(&self) -> Option<&[BuiltinType]> {
+        self.refs.get().map(|refs| &**refs)
     }
 }
 
@@ -250,8 +293,19 @@ mod tests {
             "x",
             "a-very-long-member-name-1",
         ];
-        let table = HashTable::build(6, |id| names[id as usize].as_bytes());
-        let find = |key: &str| table.find(key.as_bytes(), |id| names[id as usize].as_bytes());
+        let mut starts = vec![[0u8; 4]];
+        let mut bytes = Vec::new();
+        for name in names {
+            bytes.extend_from_slice(name.as_bytes());
+            let end = u32::try_from(bytes.len()).expect("a short pool");
+            starts.push(end.to_le_bytes());
+        }
+        let pool = Pool {
+            starts: &starts,
+            bytes: &bytes,
+        };
+        let table = HashTable::build(6, pool);
+        let find = |key: &str| table.find(key.as_bytes(), pool);
         // The second spelling of one folded text keeps the first id.
         assert_eq!(find("ADD"), Some(0));
         assert_eq!(find("getmessage"), Some(2));
