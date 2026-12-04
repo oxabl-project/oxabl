@@ -139,14 +139,10 @@ fn same_parameters(a: &MemberView<'_>, b: &MemberView<'_>) -> bool {
 /// implements both list it) is shown once, at the nearer level.
 fn rows_of(symbols: &SymbolTable, sym: SymbolId, row: BuiltinMemberId) -> Vec<BuiltinMemberId> {
     let catalog = Catalog::shipped();
-    if catalog.member(row).kind() == BuiltinMemberKind::Method
-        && let Some(overloads) = symbols.method_overloads(sym)
-    {
+    let overloads = symbols.overloads(sym);
+    if catalog.member(row).kind() == BuiltinMemberKind::Method && overloads.len() > 1 {
         let mut rows: Vec<BuiltinMemberId> = Vec::with_capacity(overloads.len());
-        for id in overloads
-            .iter()
-            .filter_map(|&candidate| symbols.builtin_member(candidate))
-        {
+        for id in overloads.rows() {
             let member = catalog.member(id);
             let again = rows.iter().any(|&kept| {
                 let kept = catalog.member(kept);

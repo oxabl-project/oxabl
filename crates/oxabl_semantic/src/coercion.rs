@@ -52,6 +52,12 @@ impl<'a> ClassLattice<'a> {
         ClassLattice { symbols }
     }
 
+    /// The symbol table the lattice reads.
+    #[inline]
+    pub(crate) fn symbols(self) -> &'a SymbolTable {
+        self.symbols
+    }
+
     /// Whether a value of class `from` may stand where class `to` is expected —
     /// i.e. whether `to` is `from` itself, one of its ancestors, or an interface
     /// it (or an ancestor) implements.

@@ -11,13 +11,15 @@
 use oxabl_ast::{Expression, ExpressionKind, Identifier, Span};
 
 use crate::builtin::{
-    BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, BuiltinTypeId, Catalog, Extent,
-    Tail,
+    BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, BuiltinTypeId, Catalog, Tail,
 };
 use crate::coercion::ClassLattice;
-use crate::overload::{candidates_of, reachable_overloads};
+use std::borrow::Cow;
+
+use crate::overload::reachable_overloads;
+use crate::row_types::wrap_builtin_extent;
 use crate::signature::{CallParam, CallParamKind, ParamMode};
-use crate::symbol::SymbolTable;
+use crate::symbol::{Overload, SymbolTable};
 use crate::{
     AnalysisContext, ClassKind, Resolution, ResolvedType, Semantic, SymbolId, UnresolvedReason,
 };
@@ -93,17 +95,21 @@ fn method_misfit(
     if !catalog.ty(class).is_complete() {
         return None;
     }
-    let ids = candidates_of(&sem.symbols, *anchor);
+    let set = sem.symbols.overloads(*anchor);
     let mut member = None;
-    let mut lists: Vec<&[CallParam]> = Vec::with_capacity(ids.len());
-    for &id in &ids {
-        let view = catalog.member(sem.symbols.builtin_member(id)?);
+    let mut owned: Vec<Cow<'_, [CallParam]>> = Vec::with_capacity(set.len());
+    for overload in set.iter() {
+        let Overload::Row(row) = overload else {
+            return None;
+        };
+        let view = catalog.member(row.member());
         if view.is_docs_only() || view.kind() != BuiltinMemberKind::Method {
             return None;
         }
         member = member.or(Some(view.name()));
-        lists.push(sem.symbols.method_params(id)?);
+        owned.push(sem.symbols.overload_params(overload, set.receiver())?);
     }
+    let lists: Vec<&[CallParam]> = owned.iter().map(|list| &**list).collect();
     let args = argument_types(sem, ctx, arguments);
     let constants = constant_arguments(ctx, arguments);
     let found = judge(&lists, &args, &constants, ClassLattice::new(&sem.symbols))?;
@@ -336,32 +342,17 @@ fn call_param(symbols: &SymbolTable, param: BuiltinParam) -> CallParam {
             BuiltinShape::Buffer => CallParamKind::Buffer,
         },
         BuiltinType::Primitive(p, extent) => {
-            CallParamKind::Value(with_extent(ResolvedType::Primitive(p), extent))
+            CallParamKind::Value(wrap_builtin_extent(ResolvedType::Primitive(p), extent))
         }
         BuiltinType::Class(ty, extent) if !Catalog::shipped().ty(ty).is_generic() => {
             let class = symbol_of(symbols, ty).map_or(ResolvedType::Unknown, ResolvedType::Class);
-            CallParamKind::Value(with_extent(class, extent))
+            CallParamKind::Value(wrap_builtin_extent(class, extent))
         }
         _ => CallParamKind::Value(ResolvedType::Unknown),
     };
     CallParam {
         mode: param.mode,
         kind,
-    }
-}
-
-/// `element` with the extent of a signature: an array type, or `Unknown` for an element that is
-/// not known.
-fn with_extent(element: ResolvedType, extent: Extent) -> ResolvedType {
-    let extent = match extent {
-        Extent::Scalar => return element,
-        _ if element.is_unknown() => return ResolvedType::Unknown,
-        Extent::Fixed(n) => Some(u32::from(n)),
-        Extent::Indeterminate => None,
-    };
-    ResolvedType::Array {
-        element: Box::new(element),
-        extent,
     }
 }
 

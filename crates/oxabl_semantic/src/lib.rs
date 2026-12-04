@@ -35,6 +35,7 @@ mod namespace;
 mod operators;
 mod overload;
 mod resolve;
+mod row_types;
 mod scope;
 mod sequence;
 mod signature;
@@ -63,11 +64,12 @@ pub use misfit::{
 };
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
-pub use overload::{CallReach, call_candidates, reachable_overloads};
+pub use overload::{CallReach, reachable_overloads};
 pub use resolve::{
     Resolution, UnresolvedReason, declare_pass, resolve_pass, run_miss_is_reported,
     run_target_climbs_out,
 };
+pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
 pub use sequence::{SequenceOperand, sequence_operand};
 pub use signature::{
@@ -80,8 +82,9 @@ pub use surface::{
     resolve_named,
 };
 pub use symbol::{
-    BuiltinUses, ClassLookup, RecordSource, Site, SiteTarget, SupertypeRef, Supertypes, Symbol,
-    SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef,
+    BuiltinUses, ClassLookup, Overload, OverloadIter, Overloads, RecordSource, Site, SiteTarget,
+    SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
+    UnresolvedTypeRef,
 };
 pub use types::{AblType, PrimitiveTy, ResolvedType};
 

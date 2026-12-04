@@ -40,17 +40,19 @@ use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::builtin::format::member_flags;
 use crate::builtin::{
     BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinParam, BuiltinRun, BuiltinShape,
-    BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
+    BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, RowFacts, Tail, hash_member_name,
     may_be_object_member,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
-use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
+use crate::index::{ImportCandidate, Spelling};
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
-use crate::signature::{CallParam, CallParamKind, MemberParamShape};
-use crate::symbol::RecordSource;
+use crate::row_types::{RowRef, builtin_primitive};
+use crate::signature::MemberParamShape;
+use crate::symbol::{Overload, RecordSource};
 use crate::{
     AnalysisContext, BindingMap, ClassKind, ClassLookup, ImportContext, IndexAnswer, IndexName,
     IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam, MemberRecord, MemberType,
@@ -400,7 +402,9 @@ impl ResolveNameCache {
         let cell = self.0.get_or_init(Box::default);
         let mut inner = cell.borrow_mut();
         if idx >= inner.atoms.len() {
-            inner.atoms.resize(idx + 1, None);
+            // Sized once for the whole pool: the names of a file are asked in no order, and a
+            // table grown to each higher id reallocates on the way.
+            inner.atoms.resize(pool.len().max(idx + 1), None);
         }
         inner.atoms[idx]
             .get_or_insert_with(|| match folded {
@@ -1776,6 +1780,8 @@ pub fn resolve_pass(
         ctx.schema.revision(),
         "resolve_pass must run against the same schema revision declare_pass saw"
     );
+    symbols.reset_counts();
+    symbols.forget_builtin_uses();
     let mut walker = ResolveWalker::new(ctx, tree, symbols, program);
     // Only the block-var-used-outside analysis (LINT0005) reads per-reference
     // scope, and only for hoisted variables. Skip that work wholesale when the
@@ -1793,21 +1799,8 @@ pub fn resolve_pass(
     // pulled in. See `link_shared_consumers`.
     walker.link_shared_consumers();
 
-    // The built-in types and member rows the file used, for the workspace pass.
-    if walker
-        .cross_file
-        .as_deref()
-        .is_some_and(|cf| cf.builtin.is_some())
-    {
-        walker.symbols.record_builtin_uses();
-    }
-
-    // Flush symbol-level read/write counts exactly once at pass end.
-    for (sym, (reads, writes)) in &walker.counts {
-        let s = walker.symbols.get_mut(*sym);
-        s.read_count = *reads;
-        s.write_count = *writes;
-    }
+    // The counts are in the symbols; a pass over this table again starts them at zero.
+    walker.symbols.mark_counted();
 
     // Flush the outside-defining-block usage facts for block-hoisted variables.
     for (sym, (read_outside, write_outside)) in &walker.block_var_outside {
@@ -1868,9 +1861,6 @@ struct ResolveWalker<'a> {
     references: NodeIndexVec<Resolution>,
     types: NodeIndexVec<ResolvedType>,
     diagnostics: Vec<Diagnostic>,
-    /// Per-symbol `(reads, writes)` accumulator. Written to `Symbol` exactly
-    /// once at end-of-pass so the pass stays idempotent under Salsa re-run.
-    counts: FxHashMap<SymbolId, (u32, u32)>,
     /// Per-symbol `(read_outside, write_outside)` accumulator for block-hoisted
     /// variables: whether the variable is read / written from *outside* the
     /// block it was hoisted out of. Flushed to [`SymbolFlags::READ_OUTSIDE_BLOCK`]
@@ -2108,6 +2098,16 @@ struct CrossFileState {
     builtin: Option<Box<BuiltinRun>>,
 }
 
+/// A reference to a member through a receiver: its name, the node that records its
+/// resolution, the namespaces it reads and whether it reads or writes.
+#[derive(Clone, Copy)]
+struct MemberUse<'n> {
+    member: &'n Identifier,
+    expr_id: NodeId,
+    namespaces: &'n [NamespaceId],
+    mode: AccessMode,
+}
+
 /// The atom carried by the resolution recorded for a run-time-computed `RUN`
 /// target.
 ///
@@ -2223,14 +2223,23 @@ pub(crate) fn lookup_candidate<T>(
     name: &IndexName,
     ask_index: impl FnOnce() -> Option<T>,
 ) -> CandidateAnswer<T> {
-    let native = is_progress_name(name);
-    if native && let Some(ty) = builtin_type_named(name.as_atom()) {
+    lookup_spelling(Spelling::whole(name.as_written()), ask_index)
+}
+
+/// [`lookup_candidate`] of a spelling, with no atom made: the catalog is asked with the prefix
+/// and the name as they are.
+pub(crate) fn lookup_spelling<T>(
+    spelling: Spelling<'_>,
+    ask_index: impl FnOnce() -> Option<T>,
+) -> CandidateAnswer<T> {
+    let native = spelling.is_progress();
+    if native && let Some(ty) = spelling.builtin_type() {
         return CandidateAnswer::Builtin(ty);
     }
     if let Some(answer) = ask_index() {
         return CandidateAnswer::Index(answer);
     }
-    if !native && let Some(ty) = builtin_type_named(name.as_atom()) {
+    if !native && let Some(ty) = spelling.builtin_type() {
         return CandidateAnswer::Builtin(ty);
     }
     CandidateAnswer::Next
@@ -2301,8 +2310,41 @@ enum LookupStep {
     ProbeIf(bool),
 }
 
-/// The built-in rows of a name that a lookup reaches, with the flags of their symbols.
-type ReachableRows = SmallVec<[(BuiltinMemberId, SymbolFlags); 8]>;
+/// The rows of a name that a role reaches, with their facts: held on the stack for the
+/// overloads of a method of the shipped catalog (up to 17, `JsonObject:Add`).
+type ReachableRows = SmallVec<[(BuiltinMemberId, RowFacts, SymbolFlags); 24]>;
+
+/// The kind and the namespace of the member that a row of the catalog with the flags `flags`
+/// is, or `None` for a constructor, which is a candidate of `NEW` only.
+#[inline]
+fn row_shape(flags: u32) -> Option<(SymbolKind, NamespaceId)> {
+    match BuiltinMemberKind::from_bits(flags & member_flags::KIND_MASK)? {
+        BuiltinMemberKind::Method => Some((SymbolKind::Function, NamespaceId::Functions)),
+        BuiltinMemberKind::Property
+        | BuiltinMemberKind::Variable
+        | BuiltinMemberKind::EnumValue => Some((SymbolKind::Property, NamespaceId::Values)),
+        BuiltinMemberKind::Event => Some((SymbolKind::Event, NamespaceId::Events)),
+        BuiltinMemberKind::Constructor => None,
+    }
+}
+
+/// The access and the static flag that a symbol of a row with the flags `flags` has: an enum
+/// value is static.
+#[inline]
+fn row_symbol_flags(flags: u32) -> SymbolFlags {
+    let access = if flags & member_flags::PROTECTED != 0 {
+        SymbolFlags::PROTECTED
+    } else {
+        SymbolFlags::PUBLIC
+    };
+    let enum_value = BuiltinMemberKind::from_bits(flags & member_flags::KIND_MASK)
+        == Some(BuiltinMemberKind::EnumValue);
+    access
+        | flag_if(
+            flags & member_flags::STATIC != 0 || enum_value,
+            SymbolFlags::STATIC,
+        )
+}
 
 /// What the enclosing class's inherited surface says about a name.
 enum InheritedLookup {
@@ -2501,27 +2543,6 @@ fn param_sameness(decl: &MemberParam, param: BuiltinParam) -> Sameness {
     }
 }
 
-/// The type of a built-in primitive with its extent.
-fn builtin_primitive(primitive: crate::PrimitiveTy, extent: Extent) -> ResolvedType {
-    wrap_builtin_extent(ResolvedType::Primitive(primitive), extent)
-}
-
-/// `element` with the extent of a signature: an array type, or `Unknown` for an element that is
-/// not known (as `ResolvedType::from_declared` does).
-#[inline]
-fn wrap_builtin_extent(element: ResolvedType, extent: Extent) -> ResolvedType {
-    let extent = match extent {
-        Extent::Scalar => return element,
-        _ if element.is_unknown() => return ResolvedType::Unknown,
-        Extent::Fixed(n) => Some(u32::from(n)),
-        Extent::Indeterminate => None,
-    };
-    ResolvedType::Array {
-        element: Box::new(element),
-        extent,
-    }
-}
-
 impl<'a> ResolveWalker<'a> {
     fn new(
         ctx: &'a AnalysisContext<'a>,
@@ -2538,7 +2559,6 @@ impl<'a> ResolveWalker<'a> {
             references: NodeIndexVec::for_program(program, ctx.pools),
             types: NodeIndexVec::for_program(program, ctx.pools),
             diagnostics: Vec::new(),
-            counts: FxHashMap::default(),
             block_var_outside: FxHashMap::default(),
             output_args: FxHashSet::default(),
             unmodelled_touch: FxHashSet::default(),
@@ -2831,30 +2851,38 @@ impl<'a> ResolveWalker<'a> {
         let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
         let unseen = !raw.contains('.') && imports.has_unseen_imports();
         let mut unlooked = false;
-        for candidate in imports.candidates(raw) {
-            let name = match candidate {
-                ImportCandidate::Name(name) => name,
-                // An import from an assembly: no workspace file supplies it,
-                // and the catalog of .NET types may.
-                ImportCandidate::Assembly(name) => {
-                    return self.dotnet_lookup(&name).unwrap_or(TypeLookup::External);
-                }
-            };
+        // A spelling is asked of the scope tree and the catalog as it is; only a question to the
+        // index makes its atoms.
+        for candidate in imports.spellings(raw) {
+            // An import from an assembly: no workspace file supplies it, and the catalog of
+            // .NET types may.
+            if candidate.is_assembly() {
+                return self
+                    .dotnet_lookup(candidate)
+                    .unwrap_or(TypeLookup::External);
+            }
             if local
-                && let Some(sym) =
+                && let Some(sym) = candidate.with_text(|text| {
                     self.tree
-                        .resolve_name(ScopeId::ROOT, NamespaceId::Types, name.as_atom())
+                        .resolve_name(ScopeId::ROOT, NamespaceId::Types, text)
+                })
             {
                 return TypeLookup::Local(sym);
             }
-            match lookup_candidate(&name, || self.try_indexed_class(&name, use_span)) {
+            let asked = lookup_spelling(candidate, || {
+                self.ctx
+                    .index_loaded
+                    .then(|| self.try_indexed_class(&candidate.index_name(), use_span))
+                    .flatten()
+            });
+            match asked {
                 CandidateAnswer::Builtin(ty) => {
-                    return self.builtin_lookup(ty, &name, !unlooked && !unseen);
+                    return self.builtin_lookup(ty, candidate, !unlooked && !unseen);
                 }
                 CandidateAnswer::Index(answer) => return answer,
                 CandidateAnswer::Next => unlooked |= !searched,
             }
-            if let Some(answer) = self.dotnet_lookup(&name) {
+            if let Some(answer) = self.dotnet_lookup(candidate) {
                 return answer;
             }
         }
@@ -2863,9 +2891,9 @@ impl<'a> ResolveWalker<'a> {
 
     /// The answer for the built-in type `ty`, which the candidate spelling `name`
     /// spells, with its symbol when the answer is `sure` and the type is not generic.
-    fn builtin_lookup(&mut self, ty: BuiltinTypeId, name: &IndexName, sure: bool) -> TypeLookup {
+    fn builtin_lookup(&mut self, ty: BuiltinTypeId, name: Spelling<'_>, sure: bool) -> TypeLookup {
         if sure && !Catalog::shipped().ty(ty).is_generic() {
-            TypeLookup::BuiltinSure(self.builtin_type_symbol(ty, name))
+            TypeLookup::BuiltinSure(self.builtin_type_symbol(ty, || name.with_text(fold_atom)))
         } else {
             TypeLookup::Builtin(ty)
         }
@@ -2875,12 +2903,16 @@ impl<'a> ResolveWalker<'a> {
     /// has no other spelling than the case of its letters): one for each type the file uses,
     /// minted on first use. Its supertypes get no symbol: the class lattice reads the
     /// ancestors of the catalog.
-    fn builtin_type_symbol(&mut self, ty: BuiltinTypeId, name: &IndexName) -> SymbolId {
+    fn builtin_type_symbol(
+        &mut self,
+        ty: BuiltinTypeId,
+        folded: impl FnOnce() -> OxablAtom,
+    ) -> SymbolId {
         if let Some(sym) = self.symbols.builtin_type_symbol(ty) {
             return sym;
         }
         let sym = self.symbols.insert(Symbol::synthesized(
-            name.as_atom().clone(),
+            folded(),
             NamespaceId::Types,
             match Catalog::shipped().ty(ty).kind() {
                 ClassKind::Class | ClassKind::Enum => SymbolKind::Class,
@@ -2898,10 +2930,9 @@ impl<'a> ResolveWalker<'a> {
     /// The type of the catalog of .NET types that `name` spells, when a catalog
     /// is attached and holds it. Asked after the workspace and the built-in
     /// classes, so neither is ever shadowed by a .NET type.
-    fn dotnet_lookup(&self, name: &IndexName) -> Option<TypeLookup> {
+    fn dotnet_lookup(&self, name: Spelling<'_>) -> Option<TypeLookup> {
         let catalog = self.ctx.dotnet?;
-        catalog
-            .find_type_id(name.as_written())
+        name.with_text(|text| catalog.find_type_id(text))
             .map(TypeLookup::Dotnet)
     }
 
@@ -5690,7 +5721,7 @@ impl<'a> ResolveWalker<'a> {
             }
         } else if let Some(ty) = builtin.filter(|_| native) {
             // The AVM supplies it, whatever the workspace holds.
-            Resolution::Resolved(self.builtin_type_symbol(ty, &name))
+            Resolution::Resolved(self.builtin_type_symbol(ty, || name.as_atom().clone()))
         } else {
             match self.try_indexed_class(&name, span) {
                 Some(TypeLookup::Indexed(sym)) => Resolution::Resolved(sym),
@@ -5704,7 +5735,7 @@ impl<'a> ResolveWalker<'a> {
                 },
                 // A qualified built-in name that no workspace file supplies.
                 None if let Some(ty) = builtin => {
-                    Resolution::Resolved(self.builtin_type_symbol(ty, &name))
+                    Resolution::Resolved(self.builtin_type_symbol(ty, || name.as_atom().clone()))
                 }
                 // `None` is the index's `NotFound`: an index was attached, it looked
                 // on the configured paths, and no file declares this class. That is
@@ -6023,6 +6054,17 @@ impl<'a> ResolveWalker<'a> {
             self.resolve_dotnet_member(object, member, expr_id);
             return;
         };
+        if let Some(ty) = self.builtin_receiver(class) {
+            let reference = MemberUse {
+                member,
+                expr_id,
+                namespaces,
+                mode,
+            };
+            if self.resolve_builtin_member((class, role, ty), &reference) {
+                return;
+            }
+        }
         let folded = self.fid(member);
         let atom = self.atom_of_ident(member, folded);
         let Some(sym) = self.lookup_member(class, role, folded, &atom, namespaces, member) else {
@@ -6039,15 +6081,67 @@ impl<'a> ResolveWalker<'a> {
         self.bump_count(sym, mode);
         let method = namespaces.contains(&NamespaceId::Functions);
         let wants_static = role == ReceiverRole::TypeName;
-        let static_mismatch = crate::overload::candidates_of(self.symbols, sym)
-            .iter()
-            .any(|&c| self.symbols.get(c).flags.contains(SymbolFlags::STATIC) != wants_static);
+        let static_mismatch =
+            self.symbols.overloads(sym).iter().any(|c| {
+                self.symbols.overload_flags(c).contains(SymbolFlags::STATIC) != wants_static
+            });
         if static_mismatch
             || self.class_on_cycle(class)
             || (method && self.method_set_open(class, &atom))
         {
             self.symbols.mark_untyped_member(expr_id);
         }
+    }
+
+    /// [`Self::resolve_member_reference`] of a member of a built-in type that is read by name,
+    /// when the type has the member: the answer of [`Self::lookup_member`] for a receiver with no
+    /// body in this file, found by ids and with no atom. `false` leaves every other case to the
+    /// general path (a miss, which records the name, and every other receiver).
+    #[inline(never)]
+    fn resolve_builtin_member(
+        &mut self,
+        (class, role, ty): (SymbolId, ReceiverRole, BuiltinTypeId),
+        reference: &MemberUse<'_>,
+    ) -> bool {
+        let &MemberUse {
+            member,
+            expr_id,
+            namespaces,
+            mode,
+        } = reference;
+        if !self.reads_by_name(ty) {
+            return false;
+        }
+        let InheritedLookup::Member(sym) =
+            self.lookup_builtin_member((class, ty), namespaces, member)
+        else {
+            return false;
+        };
+        self.references.insert(expr_id, Resolution::Resolved(sym));
+        self.bump_count(sym, mode);
+        let wants_static = role == ReceiverRole::TypeName;
+        // The set of a built-in member is its rows: the static bit of each is in the set.
+        let set = self.symbols.overloads(sym);
+        debug_assert_eq!(
+            set.len(),
+            set.inherited().len(),
+            "a built-in set is inherited"
+        );
+        let static_mismatch = set.inherited().iter().any(|overload| {
+            let statik = match overload {
+                Overload::Row(row) => row.is_static(),
+                Overload::Symbol(c) => self.symbols.get(*c).flags.contains(SymbolFlags::STATIC),
+            };
+            statik != wants_static
+        });
+        // The method set of a type read by name is open when the catalog does not have every
+        // member of the type (`method_set_open`).
+        let open = namespaces.contains(&NamespaceId::Functions)
+            && !Catalog::shipped().ty(ty).is_complete();
+        if static_mismatch || self.class_on_cycle(class) || open {
+            self.symbols.mark_untyped_member(expr_id);
+        }
+        true
     }
 
     /// Resolve a member named through a receiver whose class is a type of the
@@ -6191,11 +6285,15 @@ impl<'a> ResolveWalker<'a> {
             return;
         }
         self.walk_member_surface(class);
-        let own_decls: SmallVec<[Option<Arc<[MemberParam]>>; 8]> =
-            crate::overload::candidates_of(self.symbols, own)
-                .iter()
-                .map(|&o| self.symbols.method_param_decls(o).cloned())
-                .collect();
+        let own_decls: SmallVec<[Option<Arc<[MemberParam]>>; 8]> = self
+            .symbols
+            .overloads(own)
+            .iter()
+            .map(|o| match o {
+                Overload::Symbol(o) => self.symbols.method_param_decls(o).cloned(),
+                Overload::Row(_) => None,
+            })
+            .collect();
         let shadowed = self
             .cross_file()
             .and_then(|cf| cf.inherited.get(&(class, atom.clone())))
@@ -6231,19 +6329,25 @@ impl<'a> ResolveWalker<'a> {
         if self.symbols.has_inherited_candidates(own) {
             return;
         }
-        let own_set = crate::overload::candidates_of(self.symbols, own);
-        let extra: Vec<SymbolId> = crate::overload::candidates_of(self.symbols, inherited)
-            .into_iter()
+        let own_set = self.symbols.overloads(own);
+        let inherited_set = self.symbols.overloads(inherited);
+        let receiver = inherited_set.receiver();
+        let extra: SmallVec<[Overload; 8]> = inherited_set
+            .iter()
             .filter(|&c| {
-                let Some(params) = self.symbols.method_params(c) else {
+                let Some(params) = self.symbols.overload_params(c, receiver) else {
                     return true;
                 };
-                !own_set
-                    .iter()
-                    .any(|&o| self.symbols.method_params(o) == Some(params))
+                !own_set.iter().any(|o| {
+                    self.symbols
+                        .overload_params(o, own_set.receiver())
+                        .as_deref()
+                        == Some(&*params)
+                })
             })
             .collect();
-        self.symbols.record_inherited_candidates(own, extra);
+        self.symbols
+            .record_inherited_candidates(own, &extra, receiver);
     }
 
     /// An unqualified call of a method inside its class (`Score(1)`): gather
@@ -6268,9 +6372,11 @@ impl<'a> ResolveWalker<'a> {
             self.gather_inherited(class, sym, &atom, name, false);
         }
         let instance_in_static = self.in_static
-            && crate::overload::candidates_of(self.symbols, sym)
+            && self
+                .symbols
+                .overloads(sym)
                 .iter()
-                .any(|&c| !self.symbols.get(c).flags.contains(SymbolFlags::STATIC));
+                .any(|c| !self.symbols.overload_flags(c).contains(SymbolFlags::STATIC));
         if instance_in_static || self.class_on_cycle(class) || self.method_set_open(class, &atom) {
             self.symbols.mark_untyped_member(expr_id);
         }
@@ -6455,6 +6561,22 @@ impl<'a> ResolveWalker<'a> {
     fn builtin_levels_open(&self, class: SymbolId, atom: &OxablAtom) -> bool {
         self.cross_file().is_some_and(|cf| cf.builtin.is_some())
             && (self.tails_open(class) || self.entry_open(class, atom))
+    }
+
+    /// The one built-in level of `class`, when it has one and it is not an enum: a class of the
+    /// file whose surface past its own body is that type alone.
+    #[inline]
+    fn single_plain_tail(&self, class: SymbolId) -> Option<BuiltinTypeId> {
+        let tails = self.builtin_run()?.tails(class)?;
+        let [ty] = tails.types.as_slice() else {
+            return None;
+        };
+        let view = Catalog::shipped().ty(*ty);
+        let plain = !tails.user_enum
+            && !tails.workspace
+            && view.kind() != ClassKind::Enum
+            && !view.is_flags_enum();
+        plain.then_some(*ty)
     }
 
     /// Whether the surface of `class` holds a built-in ancestor whose members the catalog does
@@ -8062,7 +8184,7 @@ impl<'a> ResolveWalker<'a> {
         if let Some(ty) = self.builtin_receiver(class)
             && self.reads_by_name(ty)
         {
-            return self.lookup_builtin_member((class, ty), atom, namespaces, use_site);
+            return self.lookup_builtin_member((class, ty), namespaces, use_site);
         }
         // With no index, no built-in state and no class with a supertype, nothing can answer
         // but a member of `Progress.Lang.Object`, and most names are none: the answer is the
@@ -8085,10 +8207,26 @@ impl<'a> ResolveWalker<'a> {
         }
         if self.ctx.index_loaded {
             self.walk_member_surface(class);
+            // A class of the file whose surface past its body is one built-in level: as with no
+            // index, below.
+            if let Some(ty) = self.single_plain_tail(class)
+                && self
+                    .cross_file()
+                    .is_none_or(|cf| !cf.indexed_class_of.contains_key(&class))
+            {
+                return self.lookup_rows_of((class, ty, false), namespaces, use_site);
+            }
         } else if self.symbols.has_resolved_supertypes() && self.builtin_receiver(class).is_none() {
             // With no index only the built-in levels are read, from the header, so a
             // workspace name keeps exactly the answer it has today.
             self.local_builtin_tails(class);
+            // One built-in level that is no enum: its rows are the surface, read by ids as a
+            // built-in receiver's are, with its `PROTECTED` members (the reference is in a
+            // subclass). Two levels may hide each other's rows, and an enum has more tails: those
+            // go through the entry of the name.
+            if let Some(ty) = self.single_plain_tail(class) {
+                return self.lookup_rows_of((class, ty, false), namespaces, use_site);
+            }
         }
         let key = (class, atom.clone());
         match self.inherited_entry(&key, namespaces, use_site) {
@@ -8209,9 +8347,9 @@ impl<'a> ResolveWalker<'a> {
         // declaration's would. For a method, each candidate is its own symbol
         // with its own type and parameter list, linked as an overload set
         // under the nearest one; the type-check pass picks among them.
-        let mut minted: SmallVec<[SymbolId; 8]> = SmallVec::with_capacity(candidates.len());
+        let mut minted: SmallVec<[Overload; 8]> = SmallVec::with_capacity(candidates.len());
         for candidate in &candidates {
-            let sym = match candidate {
+            let overload = match candidate {
                 InheritedCandidate::Workspace {
                     ty,
                     params,
@@ -8243,23 +8381,24 @@ impl<'a> ResolveWalker<'a> {
                         });
                         self.symbols.record_method_params(sym, params.into());
                     }
-                    sym
+                    Overload::Symbol(sym)
                 }
-                InheritedCandidate::Builtin { row, flags } => self.mint_builtin_candidate(
-                    class,
-                    (atom, namespace, kind),
-                    use_site,
-                    (*row, *flags),
-                ),
+                InheritedCandidate::Builtin { row, .. } => Overload::Row(self.prepare_row(*row)),
             };
-            minted.push(sym);
+            minted.push(overload);
         }
-        let sym = *minted
-            .first()
-            .expect("an inherited member has at least one candidate");
-        if minted.len() > 1 {
-            self.symbols.record_inherited_set(&minted);
-        }
+        let sym = match minted.first() {
+            Some(Overload::Symbol(sym)) => *sym,
+            Some(Overload::Row(row)) => {
+                let InheritedCandidate::Builtin { flags, .. } = candidates[0] else {
+                    unreachable!("a row is the candidate of a built-in row");
+                };
+                let row = row.member();
+                self.mint_builtin_anchor(class, (atom, namespace, kind), use_site, (row, flags))
+            }
+            None => unreachable!("an inherited member has at least one candidate"),
+        };
+        self.symbols.record_inherited_set(sym, &minted, class);
         // Put back for the readers of the surface, with the anchor recorded.
         if let Some(member) = self.cross_file_mut().inherited.get_mut(key) {
             member.candidates = candidates;
@@ -8268,33 +8407,38 @@ impl<'a> ResolveWalker<'a> {
         sym
     }
 
-    /// The symbol of one built-in candidate of the inherited member `atom` of `class`: the type
-    /// and the flags of its row, and for a method its parameter list, kept with the row.
-    fn mint_builtin_candidate(
+    /// The anchor symbol of a built-in member `atom` of `class` whose first candidate is the row
+    /// `row`, which [`Self::prepare_row`] prepared: the type and the flags of the row. The symbol
+    /// stands for the row; the other rows of the name have no symbol ([`Overload::Row`]).
+    fn mint_builtin_anchor(
         &mut self,
         class: SymbolId,
         (atom, namespace, kind): (&OxablAtom, NamespaceId, SymbolKind),
         use_site: &Identifier,
         (row, flags): (BuiltinMemberId, SymbolFlags),
     ) -> SymbolId {
-        let view = Catalog::shipped().member(row);
-        let data_type = self.builtin_member_type(view, class);
-        let sym = self.symbols.insert(Symbol {
+        let data_type = self.symbols.row_type(row, class);
+        self.symbols.insert(Symbol {
             data_type,
             flags: flags | SymbolFlags::INHERITED,
             ..Symbol::synthesized(atom.clone(), namespace, kind, identifier_span(use_site))
+        })
+    }
+
+    /// The row `row` as an overload set keeps it, with the symbol of each class type that it
+    /// names made, so that a reader after the pass reads the type of the row with no symbol to
+    /// make ([`SymbolTable::row_type`]).
+    fn prepare_row(&mut self, row: BuiltinMemberId) -> RowRef {
+        let facts = Catalog::shipped().row_facts(row);
+        self.prepare_row_with(row, &facts)
+    }
+
+    /// [`Self::prepare_row`] of a row whose facts were read.
+    fn prepare_row_with(&mut self, row: BuiltinMemberId, facts: &RowFacts) -> RowRef {
+        crate::row_types::row_class_types(row, facts, |ty| {
+            self.builtin_type_sym(ty);
         });
-        if kind == SymbolKind::Function {
-            self.symbols.begin_builtin_method(sym, row);
-            for param in view.params() {
-                let param = self.builtin_call_param(param, class);
-                self.symbols.record_builtin_param(param);
-            }
-            self.symbols.end_builtin_method();
-        } else {
-            self.symbols.record_builtin_member(sym, row);
-        }
-        sym
+        RowRef::of(row, facts)
     }
 
     /// Whether the members of the built-in type `ty` are read by name alone: a class or an
@@ -8305,100 +8449,113 @@ impl<'a> ResolveWalker<'a> {
     }
 
     /// [`Self::lookup_inherited`] for a receiver that is a built-in type: the rows of the name
-    /// in the type, else the members of `Progress.Lang.Object`, read from the catalog. The
-    /// symbols are minted at once and the entry of the name keeps only the first of them, so a
-    /// name that the file uses again is one lookup.
+    /// in the type, else the members of `Progress.Lang.Object`, read from the catalog. The anchor
+    /// is minted at once and the memo of the file keeps it by ids, so a name that the file uses
+    /// again is one probe, with no atom.
     fn lookup_builtin_member(
         &mut self,
         (class, ty): (SymbolId, BuiltinTypeId),
-        atom: &OxablAtom,
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> InheritedLookup {
-        let key = (class, atom.clone());
-        if let Some(member) = self.cross_file().and_then(|cf| cf.inherited.get(&key)) {
-            return match member.symbol {
-                Some(sym) if namespaces.contains(&member.namespace) => InheritedLookup::Member(sym),
-                _ => InheritedLookup::Absent,
-            };
-        }
+        self.lookup_rows_of((class, ty, true), namespaces, use_site)
+    }
+
+    /// [`Self::lookup_builtin_member`] of the members of the built-in type `ty` that `class`
+    /// reaches: the type itself from outside, or the one built-in level of a class of the file
+    /// from its body (`outside` false: its `PROTECTED` members are reached).
+    fn lookup_rows_of(
+        &mut self,
+        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
+        namespaces: &[NamespaceId],
+        use_site: &Identifier,
+    ) -> InheritedLookup {
         // No row is a buffer or a table: a record name is not a member name.
         let name = if is_member_namespace(namespaces) {
             self.builtin_name_id(use_site.name)
         } else {
             None
         };
-        let (shape, rows) = match name {
-            Some(name) => self.builtin_rows(&key, ty, name),
-            None => (None, SmallVec::new()),
+        let Some(name) = name else {
+            return self.builtin_absent(class, namespaces, use_site);
         };
+        if let Some((sym, namespace)) = self.builtin_run().and_then(|run| run.member(class, name)) {
+            return if namespaces.contains(&namespace) {
+                InheritedLookup::Member(sym)
+            } else {
+                InheritedLookup::Absent
+            };
+        }
+        let mut rows = ReachableRows::new();
+        let shape = self.builtin_rows((class, ty, outside), name, use_site, &mut rows);
         let Some((kind, namespace)) = shape else {
-            return self.builtin_absent(&key, namespaces);
+            return self.builtin_absent(class, namespaces, use_site);
         };
         if !namespaces.contains(&namespace) {
             return InheritedLookup::Absent;
         }
-        let mut minted: SmallVec<[SymbolId; 8]> = SmallVec::with_capacity(rows.len());
-        for &candidate in &rows {
-            minted.push(self.mint_builtin_candidate(
-                class,
-                (atom, namespace, kind),
-                use_site,
-                candidate,
-            ));
+        let atom = self.atom_of(use_site);
+        let mut members: SmallVec<[Overload; 8]> = SmallVec::with_capacity(rows.len());
+        for (row, facts, _) in &rows {
+            members.push(Overload::Row(self.prepare_row_with(*row, facts)));
         }
-        let anchor = minted[0];
-        if minted.len() > 1 {
-            self.symbols.record_inherited_set(&minted);
+        let (first, _, flags) = &rows[0];
+        let anchor =
+            self.mint_builtin_anchor(class, (&atom, namespace, kind), use_site, (*first, *flags));
+        self.symbols.record_inherited_set(anchor, &members, class);
+        if let Some(run) = self.builtin_run_mut() {
+            run.keep_member(class, name, (anchor, namespace));
         }
-        self.cross_file_mut().inherited.insert(
-            key,
-            InheritedMember {
-                kind,
-                namespace,
-                candidates: Vec::new(),
-                record: None,
-                symbol: Some(anchor),
-                open: false,
-                probed: true,
-            },
-        );
         InheritedLookup::Member(anchor)
+    }
+
+    /// The built-in state of the file, if it made one.
+    #[inline]
+    fn builtin_run(&self) -> Option<&BuiltinRun> {
+        self.cross_file.as_deref()?.builtin.as_deref()
+    }
+
+    fn builtin_run_mut(&mut self) -> Option<&mut BuiltinRun> {
+        self.cross_file.as_deref_mut()?.builtin.as_deref_mut()
     }
 
     /// The rows of the name `name` that a role outside the built-in type `ty` reaches, with
     /// the kind and the namespace of the entry: those of the type, else those of
-    /// `Progress.Lang.Object`.
+    /// `Progress.Lang.Object`. `class` is the symbol of the type.
     fn builtin_rows(
         &mut self,
-        key: &(SymbolId, OxablAtom),
-        ty: BuiltinTypeId,
+        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
         name: BuiltinNameId,
-    ) -> (Option<(SymbolKind, NamespaceId)>, ReachableRows) {
+        use_site: &Identifier,
+        rows: &mut ReachableRows,
+    ) -> Option<(SymbolKind, NamespaceId)> {
         let catalog = Catalog::shipped();
-        let mut rows = ReachableRows::new();
         let mut shape = None;
-        let found =
-            self.reachable_rows(key, catalog.members_named(ty, name), &mut shape, &mut rows);
+        let at = (class, use_site, outside);
+        let found = self.reachable_rows(at, catalog.members_named(ty, name), &mut shape, rows);
         if !found {
             let object = catalog.tail_named(Tail::Object, name);
-            self.reachable_rows(key, object, &mut shape, &mut rows);
+            self.reachable_rows(at, object, &mut shape, rows);
         }
-        (shape, rows)
+        shape
     }
 
     /// The answer for a name that no row of a built-in type reaches: `Inaccessible` when a row
     /// of the name exists and its access hides it from the namespaces of the reference.
     fn builtin_absent(
         &self,
-        key: &(SymbolId, OxablAtom),
+        class: SymbolId,
         namespaces: &[NamespaceId],
+        use_site: &Identifier,
     ) -> InheritedLookup {
         let inaccessible = self.cross_file().is_some_and(|cf| {
-            namespaces.iter().any(|&ns| {
-                cf.inherited_inaccessible
-                    .contains(&(key.0, ns, key.1.clone()))
-            })
+            !cf.inherited_inaccessible.is_empty() && {
+                let atom = self.atom_of(use_site);
+                namespaces.iter().any(|&ns| {
+                    cf.inherited_inaccessible
+                        .contains(&(class, ns, atom.clone()))
+                })
+            }
         });
         if inaccessible {
             InheritedLookup::Inaccessible
@@ -8409,11 +8566,11 @@ impl<'a> ResolveWalker<'a> {
 
     /// Add to `out` the rows of `rows` that a role outside the type reaches, with the kind and
     /// the namespace of the first one in `shape` (a row of another kind is not a candidate of
-    /// a name that its nearer row made a method), and note the others as inaccessible. Whether
-    /// `rows` had a row.
+    /// a name that its nearer row made a method), and note the others as inaccessible for the
+    /// name of `use_site` on `class`. Whether `rows` had a row.
     fn reachable_rows(
         &mut self,
-        key: &(SymbolId, OxablAtom),
+        (class, use_site, outside): (SymbolId, &Identifier, bool),
         rows: crate::builtin::MemberRange<'static>,
         shape: &mut Option<(SymbolKind, NamespaceId)>,
         out: &mut ReachableRows,
@@ -8421,36 +8578,23 @@ impl<'a> ResolveWalker<'a> {
         let catalog = Catalog::shipped();
         let any = !rows.is_empty();
         for id in rows {
-            let view = catalog.member(id);
-            let (kind, namespace) = match view.kind() {
-                BuiltinMemberKind::Method => (SymbolKind::Function, NamespaceId::Functions),
-                BuiltinMemberKind::Property
-                | BuiltinMemberKind::Variable
-                | BuiltinMemberKind::EnumValue => (SymbolKind::Property, NamespaceId::Values),
-                BuiltinMemberKind::Event => (SymbolKind::Event, NamespaceId::Events),
-                // A constructor is a candidate of `NEW` only.
-                BuiltinMemberKind::Constructor => continue,
+            let facts = catalog.row_facts(id);
+            let Some((kind, namespace)) = row_shape(facts.flags) else {
+                continue;
             };
-            if view.access() != AccessModifier::Public {
-                self.cross_file_mut().inherited_inaccessible.insert((
-                    key.0,
-                    namespace,
-                    key.1.clone(),
-                ));
+            if outside && facts.flags & member_flags::PROTECTED != 0 {
+                let atom = self.atom_of(use_site);
+                self.cross_file_mut()
+                    .inherited_inaccessible
+                    .insert((class, namespace, atom));
                 continue;
             }
             if shape.is_some_and(|(first, _)| first != kind) {
                 continue;
             }
             *shape = Some((kind, namespace));
-            out.push((
-                id,
-                access_flag(view.access())
-                    | flag_if(
-                        view.is_static() || view.kind() == BuiltinMemberKind::EnumValue,
-                        SymbolFlags::STATIC,
-                    ),
-            ));
+            let flags = row_symbol_flags(facts.flags);
+            out.push((id, facts, flags));
         }
         any
     }
@@ -8649,17 +8793,11 @@ impl<'a> ResolveWalker<'a> {
         let mut batch: Vec<InheritedCandidate> = Vec::with_capacity(rows.len() as usize);
         let mut shape: Option<(SymbolKind, NamespaceId)> = None;
         for id in rows {
-            let view = catalog.member(id);
-            let (kind, namespace) = match view.kind() {
-                BuiltinMemberKind::Method => (SymbolKind::Function, NamespaceId::Functions),
-                BuiltinMemberKind::Property
-                | BuiltinMemberKind::Variable
-                | BuiltinMemberKind::EnumValue => (SymbolKind::Property, NamespaceId::Values),
-                BuiltinMemberKind::Event => (SymbolKind::Event, NamespaceId::Events),
-                // A constructor is a candidate of `NEW` only.
-                BuiltinMemberKind::Constructor => continue,
+            let flags = catalog.row_facts(id).flags;
+            let Some((kind, namespace)) = row_shape(flags) else {
+                continue;
             };
-            if outside && view.access() != AccessModifier::Public {
+            if outside && flags & member_flags::PROTECTED != 0 {
                 self.cross_file_mut().inherited_inaccessible.insert((
                     key.0,
                     namespace,
@@ -8673,11 +8811,7 @@ impl<'a> ResolveWalker<'a> {
             shape = Some((kind, namespace));
             batch.push(InheritedCandidate::Builtin {
                 row: id,
-                flags: access_flag(view.access())
-                    | flag_if(
-                        view.is_static() || view.kind() == BuiltinMemberKind::EnumValue,
-                        SymbolFlags::STATIC,
-                    ),
+                flags: row_symbol_flags(flags),
             });
         }
         shape.map(|shape| (shape, batch))
@@ -8727,78 +8861,11 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// The type of the built-in member `row` in this file's symbol space, as the symbol of an
-    /// inherited member of `class` has it. `None` for `VOID`, a constructor and an event. A
-    /// row that only the documentation lists has the type `Unknown`.
-    fn builtin_member_type(
-        &mut self,
-        view: MemberView<'static>,
-        class: SymbolId,
-    ) -> Option<ResolvedType> {
-        if view.is_docs_only() {
-            return Some(ResolvedType::Unknown);
-        }
-        match view.kind() {
-            BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => None,
-            BuiltinMemberKind::EnumValue => {
-                Some(ResolvedType::Class(self.builtin_type_sym(view.owner())))
-            }
-            BuiltinMemberKind::Method
-            | BuiltinMemberKind::Property
-            | BuiltinMemberKind::Variable => match view.ty() {
-                BuiltinType::Void => None,
-                ty => Some(self.builtin_resolved(ty, class)),
-            },
-        }
-    }
-
-    /// A type of a signature of the catalog in this file's symbol space. A generic type, a type
-    /// parameter, a .NET type and a type the catalog does not state are `Unknown`; the type of
-    /// the receiver (the implicit rows of an enum) is `receiver`.
-    fn builtin_resolved(&mut self, ty: BuiltinType, receiver: SymbolId) -> ResolvedType {
-        match ty {
-            BuiltinType::Primitive(primitive, extent) => builtin_primitive(primitive, extent),
-            BuiltinType::Class(id, extent) => {
-                if Catalog::shipped().ty(id).is_generic() {
-                    ResolvedType::Unknown
-                } else {
-                    wrap_builtin_extent(ResolvedType::Class(self.builtin_type_sym(id)), extent)
-                }
-            }
-            BuiltinType::SelfType => ResolvedType::Class(receiver),
-            BuiltinType::Void
-            | BuiltinType::GenericInstance(..)
-            | BuiltinType::TypeParam(..)
-            | BuiltinType::External(..)
-            | BuiltinType::Shape(_)
-            | BuiltinType::Any
-            | BuiltinType::Unknown => ResolvedType::Unknown,
-        }
-    }
-
-    /// The parameter `param` of a built-in method, with its mode and extent.
-    fn builtin_call_param(&mut self, param: BuiltinParam, class: SymbolId) -> CallParam {
-        CallParam {
-            mode: param.mode,
-            kind: match param.ty {
-                BuiltinType::Shape(BuiltinShape::Buffer) => CallParamKind::Buffer,
-                BuiltinType::Shape(BuiltinShape::Table) => CallParamKind::Table,
-                BuiltinType::Shape(BuiltinShape::TableHandle) => CallParamKind::TableHandle,
-                BuiltinType::Shape(BuiltinShape::Dataset) => CallParamKind::Dataset,
-                BuiltinType::Shape(BuiltinShape::DatasetHandle) => CallParamKind::DatasetHandle,
-                other => CallParamKind::Value(self.builtin_resolved(other, class)),
-            },
-        }
-    }
-
     /// The symbol of the built-in type `ty`: the one the file made, else a new one.
     fn builtin_type_sym(&mut self, ty: BuiltinTypeId) -> SymbolId {
         match self.symbols.builtin_type_symbol(ty) {
             Some(sym) => sym,
-            None => {
-                let name = IndexName::new(Catalog::shipped().ty(ty).name());
-                self.builtin_type_symbol(ty, &name)
-            }
+            None => self.builtin_type_symbol(ty, || fold_atom(Catalog::shipped().ty(ty).name())),
         }
     }
 
@@ -9160,6 +9227,9 @@ impl<'a> ResolveWalker<'a> {
             }
         };
 
+        // Whether a level of the workspace answered: then the built-in levels are not the
+        // whole surface past the class's own body.
+        let mut workspace_level = false;
         // The names on the `INHERITS` chain: one that comes back is a cycle.
         let mut chain: FxHashSet<IndexName> = FxHashSet::default();
         if role == MemberRole::Subclass {
@@ -9181,6 +9251,7 @@ impl<'a> ResolveWalker<'a> {
             // section is what reads it.
             let (declaring, imports) = match index.class(&name) {
                 IndexAnswer::Found(descriptor) => {
+                    workspace_level = true;
                     self.symbols
                         .record_class_lookup(name.as_atom(), ClassLookup::Linked(descriptor.file));
                     // An interface's methods contribute exactly as a superclass's
@@ -9330,6 +9401,14 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
+        // A class that has built-in levels keeps whether a level of the workspace answered too.
+        if workspace_level
+            && let Some(tails) = self
+                .builtin_run_mut()
+                .and_then(|run| run.tails_if_any_mut(class))
+        {
+            tails.workspace = true;
+        }
     }
 
     /// Return the synthesized default-buffer symbol for schema table `tid`,
@@ -9383,14 +9462,18 @@ impl<'a> ResolveWalker<'a> {
         self.tree.child(parent, owner, kind)
     }
 
+    /// Count a read or a write of `sym`, in the symbol itself: the resolve pass is the only
+    /// writer of the counts, and a second pass over the same table starts them at zero
+    /// ([`SymbolTable::reset_counts`]), so the pass stays idempotent.
+    #[inline]
     fn bump_count(&mut self, sym: SymbolId, mode: AccessMode) {
-        let entry = self.counts.entry(sym).or_insert((0, 0));
+        let symbol = self.symbols.get_mut(sym);
         match mode {
-            AccessMode::Read => entry.0 += 1,
-            AccessMode::Write => entry.1 += 1,
+            AccessMode::Read => symbol.read_count += 1,
+            AccessMode::Write => symbol.write_count += 1,
             AccessMode::ReadWrite => {
-                entry.0 += 1;
-                entry.1 += 1;
+                symbol.read_count += 1;
+                symbol.write_count += 1;
             }
         }
     }
@@ -10160,12 +10243,10 @@ pub(crate) fn lookup_supertype_with(
 /// Whether the supertype name `raw`, written in a file with `imports`, is
 /// `Progress.Lang.Object`.
 fn names_root_object(imports: &ImportContext, raw: &str) -> bool {
-    match imports.explicit(raw) {
-        Some(qualified) => qualified.as_atom().as_ref() == "progress.lang.object",
-        None => {
-            let folded = fold_atom(raw);
-            folded.as_ref() == "progress.lang.object" || folded.as_ref() == "object"
-        }
+    const OBJECT: &str = "progress.lang.object";
+    match imports.explicit_qualified(raw) {
+        Some(qualified) => qualified.eq_ignore_ascii_case(OBJECT),
+        None => raw.eq_ignore_ascii_case(OBJECT) || raw.eq_ignore_ascii_case("object"),
     }
 }
 

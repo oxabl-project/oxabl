@@ -24,6 +24,9 @@ const BUILTIN_RUN_EVENT: &str = "builtin.run";
 /// The event that a test build counts for each name that is hashed for the catalog.
 const NAME_HASH_EVENT: &str = "builtin.name-hash";
 
+/// The members that the memo of [`BuiltinRun::members`] holds before it grows.
+const MEMBERS_UP_FRONT: usize = 16;
+
 /// A slot of [`BuiltinRun::names`] that no use has filled yet.
 const NAME_UNSET: u16 = 0;
 
@@ -38,6 +41,8 @@ pub(crate) struct Tails {
     pub(crate) types: SmallVec<[BuiltinTypeId; 2]>,
     /// The class is an `ENUM` of the workspace: it reads the implicit methods of an enum.
     pub(crate) user_enum: bool,
+    /// A level of the workspace answered too: the built-in levels are not the whole surface.
+    pub(crate) workspace: bool,
 }
 
 /// Count `event` in a test build. A pass has no file name, so the label is empty, and a test
@@ -65,6 +70,10 @@ pub(crate) struct BuiltinRun {
     /// The built-in class symbol of the last member lookup and its type: a lookup asks for it
     /// a few times in a row.
     last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
+    /// The member of each name that a built-in receiver read by name gave: its anchor and its
+    /// namespace. Keyed by ids, so a name that the file uses again is one probe of a hash of two
+    /// words, with no atom.
+    members: FxHashMap<(SymbolId, BuiltinNameId), (SymbolId, crate::NamespaceId)>,
 }
 
 impl BuiltinRun {
@@ -77,6 +86,7 @@ impl BuiltinRun {
             names: Vec::new(),
             tails: FxHashMap::default(),
             last_receiver: Cell::new(None),
+            members: FxHashMap::default(),
         })
     }
 
@@ -119,12 +129,45 @@ impl BuiltinRun {
     }
 
     /// The tails of `class`, if its walk was done.
+    /// The member that `name` gave on the built-in receiver `class`, if a lookup made it.
+    #[inline]
+    pub(crate) fn member(
+        &self,
+        class: SymbolId,
+        name: BuiltinNameId,
+    ) -> Option<(SymbolId, crate::NamespaceId)> {
+        if self.members.is_empty() {
+            return None;
+        }
+        self.members.get(&(class, name)).copied()
+    }
+
+    /// Keep the member that `name` gave on the built-in receiver `class`.
+    pub(crate) fn keep_member(
+        &mut self,
+        class: SymbolId,
+        name: BuiltinNameId,
+        member: (SymbolId, crate::NamespaceId),
+    ) {
+        // A file that names built-in members names a few: one allocation holds them.
+        if self.members.capacity() == 0 {
+            self.members.reserve(MEMBERS_UP_FRONT);
+        }
+        let earlier = self.members.insert((class, name), member);
+        assert!(earlier.is_none(), "a member is looked up once");
+    }
+
     pub(crate) fn tails(&self, class: SymbolId) -> Option<&Tails> {
         self.tails.get(&class)
     }
 
     /// The tails of `class`, made empty at the first call: the walk of a class adds its
     /// ancestors to them.
+    /// The built-in levels of `class`, if the walk of the class found one.
+    pub(crate) fn tails_if_any_mut(&mut self, class: SymbolId) -> Option<&mut Tails> {
+        self.tails.get_mut(&class)
+    }
+
     pub(crate) fn tails_mut(&mut self, class: SymbolId) -> &mut Tails {
         self.tails.entry(class).or_default()
     }

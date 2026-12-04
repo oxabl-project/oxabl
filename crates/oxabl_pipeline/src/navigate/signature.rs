@@ -13,6 +13,7 @@
 //! signature. When the arguments do not pick one overload, the answer lists
 //! all of them and names none as active. See `docs/design/signature-help.md`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -30,8 +31,8 @@ use oxabl_semantic::builtin::{
     Catalog, Extent, MemberView,
 };
 use oxabl_semantic::{
-    CallParam, CallParamKind, ClassLattice, ParamMode, PrimitiveTy, Resolution, ResolvedType,
-    SiteTarget, SymbolId, SymbolKind, UnresolvedReason, call_candidates, call_param_of,
+    CallParam, CallParamKind, ClassLattice, Overload, ParamMode, PrimitiveTy, Resolution,
+    ResolvedType, SiteTarget, SymbolId, SymbolKind, UnresolvedReason, call_param_of,
     reachable_overloads,
 };
 
@@ -515,7 +516,8 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         if symbols.get(sym).kind != SymbolKind::Function {
             return None;
         }
-        let mut candidates = call_candidates(symbols, sym);
+        let set = symbols.overloads(sym);
+        let mut candidates: Vec<Overload> = set.iter().collect();
         // The type check gives an untyped member no type, and the member may have
         // declarations that oxabl does not know. A member of a built-in class is
         // the exception: the catalog is the source of its declarations, and a type
@@ -526,7 +528,10 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             let catalog = Catalog::shipped();
             let rows: Vec<MemberView<'_>> = candidates
                 .iter()
-                .map(|&candidate| symbols.builtin_member(candidate).map(|r| catalog.member(r)))
+                .map(|&candidate| match candidate {
+                    Overload::Row(row) => Some(catalog.member(row.member())),
+                    Overload::Symbol(_) => None,
+                })
                 .collect::<Option<_>>()?;
             // A call through a type name reaches the static declarations only, and
             // a call through an object the others.
@@ -545,8 +550,12 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         let mut by_file: Vec<(oxabl_semantic::IndexedFileId, Vec<SymbolId>)> = Vec::new();
         // Candidates that neither the unit nor a class file of the workspace
         // declares.
-        let mut catalog: Vec<SymbolId> = Vec::new();
-        for candidate in candidates {
+        let mut catalog: Vec<Overload> = Vec::new();
+        for overload in candidates {
+            let Overload::Symbol(candidate) = overload else {
+                catalog.push(overload);
+                continue;
+            };
             let symbol = symbols.get(candidate);
             if let Some(file) = symbols.member_file(candidate) {
                 match by_file.iter_mut().find(|(known, _)| *known == file) {
@@ -556,7 +565,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             } else if symbol.declaration != NodeId::DUMMY {
                 sigs.push(self.unit_sig(symbol.name_span)?);
             } else {
-                catalog.push(candidate);
+                catalog.push(overload);
             }
         }
         let name = symbols.get(sym).name.as_ref();
@@ -564,7 +573,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             sigs.extend(self.member_sigs(file, name, &candidates)?);
         }
         if !catalog.is_empty() {
-            sigs.extend(self.builtin_class_sigs(&catalog, open_set)?);
+            sigs.extend(self.builtin_class_sigs(&catalog, set.receiver(), open_set)?);
         }
         dedupe(&mut sigs);
         (!sigs.is_empty()).then_some(sigs)
@@ -686,21 +695,30 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
     }
 
     /// The signatures of `candidates`, the methods of a built-in class that no
-    /// file declares. Each candidate stands for one row of the catalog
-    /// (`SymbolTable::builtin_member`); `None` when one does not, or its row is
-    /// not a method. `open_set` is true when the type may have more overloads
-    /// than the catalog holds.
-    fn builtin_class_sigs(&self, candidates: &[SymbolId], open_set: bool) -> Option<Vec<Sig>> {
+    /// file declares, members of `receiver`. Each candidate is one row of the
+    /// catalog; `None` when one is not, or its row is not a method. `open_set` is
+    /// true when the type may have more overloads than the catalog holds.
+    fn builtin_class_sigs(
+        &self,
+        candidates: &[Overload],
+        receiver: SymbolId,
+        open_set: bool,
+    ) -> Option<Vec<Sig>> {
         let symbols = &self.nav.model.semantic.symbols;
         let catalog = Catalog::shipped();
         candidates
             .iter()
             .map(|&candidate| {
-                let row = catalog.member(symbols.builtin_member(candidate)?);
+                let Overload::Row(row) = candidate else {
+                    return None;
+                };
+                let row = catalog.member(row.member());
                 if row.kind() != BuiltinMemberKind::Method {
                     return None;
                 }
-                let call = symbols.method_params(candidate).map(<[CallParam]>::to_vec);
+                let call = symbols
+                    .overload_params(candidate, receiver)
+                    .map(Cow::into_owned);
                 builtin_sig(row, call, open_set)
             })
             .collect()
