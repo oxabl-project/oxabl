@@ -23,6 +23,9 @@ const BUILTIN_RUN_EVENT: &str = "builtin.run";
 /// The event that a test build counts for each name that is hashed for the catalog.
 const NAME_HASH_EVENT: &str = "builtin.name-hash";
 
+/// The built-in types that the table of [`BuiltinRun::types`] holds before it grows.
+const TYPES_UP_FRONT: usize = 8;
+
 /// A slot of [`BuiltinRun::names`] that no use has filled yet.
 const NAME_UNSET: u16 = 0;
 
@@ -75,7 +78,8 @@ impl BuiltinRun {
     pub(crate) fn new() -> Box<BuiltinRun> {
         count_event(BUILTIN_RUN_EVENT);
         Box::new(BuiltinRun {
-            types: FxHashMap::default(),
+            // A file names a few built-in types: one allocation holds them.
+            types: FxHashMap::with_capacity_and_hasher(TYPES_UP_FRONT, Default::default()),
             spellings: FxHashMap::default(),
             names: Vec::new(),
             tails: FxHashMap::default(),

@@ -8283,7 +8283,8 @@ impl<'a> ResolveWalker<'a> {
         use_site: &Identifier,
         (row, flags): (BuiltinMemberId, SymbolFlags),
     ) -> SymbolId {
-        let data_type = self.builtin_member_type(row, class);
+        let view = Catalog::shipped().member(row);
+        let data_type = self.builtin_member_type(view, class);
         let sym = self.symbols.insert(Symbol {
             data_type,
             flags: flags | SymbolFlags::INHERITED,
@@ -8291,7 +8292,7 @@ impl<'a> ResolveWalker<'a> {
         });
         if kind == SymbolKind::Function {
             self.symbols.begin_builtin_method(sym, row);
-            for param in Catalog::shipped().member(row).params() {
+            for param in view.params() {
                 let param = self.builtin_call_param(param, class);
                 self.symbols.record_builtin_param(param);
             }
@@ -8737,10 +8738,9 @@ impl<'a> ResolveWalker<'a> {
     /// row that only the documentation lists has the type `Unknown`.
     fn builtin_member_type(
         &mut self,
-        row: BuiltinMemberId,
+        view: MemberView<'static>,
         class: SymbolId,
     ) -> Option<ResolvedType> {
-        let view = Catalog::shipped().member(row);
         if view.is_docs_only() {
             return Some(ResolvedType::Unknown);
         }
