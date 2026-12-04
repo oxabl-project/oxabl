@@ -127,7 +127,9 @@ impl FileSlot {
         match self {
             FileSlot::AlphaP => match variant % 4 {
                 0 => "DEFINE VARIABLE lvAlpha AS INTEGER NO-UNDO.\n\
-                      PROCEDURE DoAlpha:\n  MESSAGE \"alpha\" lvAlpha.\nEND PROCEDURE.\n"
+                      DEFINE VARIABLE oAlphaErr AS Progress.Lang.AppError NO-UNDO.\n\
+                      PROCEDURE DoAlpha:\n  MESSAGE \"alpha\" lvAlpha oAlphaErr:GetMessage(1).\n\
+                      END PROCEDURE.\n"
                     .to_owned(),
                 1 => "{common.i}\nRUN beta.p.\n\
                       PROCEDURE DoAlpha:\n  MESSAGE incCommon.\nEND PROCEDURE.\n"
@@ -209,7 +211,7 @@ impl FileSlot {
                     .to_owned(),
             },
             FileSlot::SubACls => match variant % 3 {
-                0 => "CLASS SubA INHERITS Base:\n  METHOD PUBLIC OVERRIDE VOID RunWork():\n    MESSAGE \"subA\".\n  END METHOD.\nEND CLASS.\n"
+                0 => "CLASS SubA INHERITS Base:\n  DEFINE PRIVATE VARIABLE oSubErr AS Progress.Lang.SysError NO-UNDO.\n  METHOD PUBLIC OVERRIDE VOID RunWork():\n    MESSAGE \"subA\".\n  END METHOD.\nEND CLASS.\n"
                     .to_owned(),
                 1 => "CLASS SubA:\n  METHOD PUBLIC VOID RunWork():\n    MESSAGE \"standaloneA\".\n  END METHOD.\nEND CLASS.\n"
                     .to_owned(),
@@ -233,7 +235,9 @@ impl FileSlot {
                     .to_owned(),
             },
             FileSlot::CommonI => match variant % 3 {
-                0 => "DEFINE VARIABLE incCommon AS INTEGER NO-UNDO.\n".to_owned(),
+                0 => "DEFINE VARIABLE incCommon AS INTEGER NO-UNDO.\n\
+                      DEFINE VARIABLE oIncErr AS Progress.Lang.ProError NO-UNDO.\n"
+                    .to_owned(),
                 1 => "{ext_top.i}\nDEFINE VARIABLE incCommon AS INTEGER NO-UNDO.\n".to_owned(),
                 _ => "DEFINE VARIABLE incCommon AS CHARACTER NO-UNDO.\n".to_owned(),
             },
@@ -364,6 +368,40 @@ impl SimWorld {
             stack.extend(direct_includes_in(text));
         }
         out
+    }
+
+    /// The root files whose analysis uses a built-in type: the root names one in its own text,
+    /// or an include that it expands does (each text is the open buffer, else the disk text, as
+    /// the workspace pass reads it). The pass lists the files on disk, so a file that only an
+    /// open buffer holds has no fact. The workspace files write a built-in type as
+    /// `Progress.Lang.<Name>` and nothing else spells one.
+    pub fn expected_built_in_users(&self) -> BTreeSet<FileSlot> {
+        let names_one = |text: &str| text.contains("Progress.Lang.");
+        let mut users = BTreeSet::new();
+        for &slot in self.disk.keys() {
+            if slot.is_include() || !slot.is_in_root() {
+                continue;
+            }
+            let Some(text) = self.effective_text(slot) else {
+                continue;
+            };
+            let mut found = names_one(text);
+            let mut stack = direct_includes_in(text);
+            let mut visited = BTreeSet::new();
+            while !found && let Some(include) = stack.pop() {
+                if !visited.insert(include) {
+                    continue;
+                }
+                if let Some(text) = self.effective_text(include) {
+                    found = names_one(text);
+                    stack.extend(direct_includes_in(text));
+                }
+            }
+            if found {
+                users.insert(slot);
+            }
+        }
+        users
     }
 
     /// Whether `path` would be retained by the `WatchScope` rule:
