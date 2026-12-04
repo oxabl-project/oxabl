@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.0...oxabl_vscode-v0.17.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **vscode:** give the Marketplace and Open VSX listing a short README ([#867](https://github.com/oxabl-project/oxabl/issues/867)) ([b51c9c6](https://github.com/oxabl-project/oxabl/commit/b51c9c6595e0346330580b498813e2a8abcb45e8))
+
 ## [0.17.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.16.0...oxabl_vscode-v0.17.0) (2026-12-03)
 
 

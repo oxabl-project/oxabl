@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.0...oxabl_build-v0.12.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **build:** replace a build store of oxabl 9.0.0 instead of failing on it ([#871](https://github.com/oxabl-project/oxabl/issues/871)) ([600373e](https://github.com/oxabl-project/oxabl/commit/600373ec8b65ceefab84ef5a2651b8fe69aae0ef))
+
 ## [0.12.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.11.0...oxabl_build-v0.12.0) (2026-12-03)
 
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## [10.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl-v10.0.0...oxabl-v10.0.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **build:** replace a build store of oxabl 9.0.0 instead of failing on it ([#871](https://github.com/oxabl-project/oxabl/issues/871)) ([600373e](https://github.com/oxabl-project/oxabl/commit/600373ec8b65ceefab84ef5a2651b8fe69aae0ef))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_lsp bumped from 6.0.0 to 6.0.1
+    * oxabl_build bumped from 0.12.0 to 0.12.1
+    * oxabl_build_remote bumped from 0.3.2 to 0.3.3
+
 ## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v9.0.0...oxabl-v10.0.0) (2026-12-03)
 
 
