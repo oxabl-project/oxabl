@@ -6,6 +6,8 @@
 
 use std::sync::OnceLock;
 
+use super::kinds::BuiltinType;
+
 /// A word of eight bytes with each byte `b'A'..=b'Z'` in lower case, and every other byte as it
 /// is: the same folding as `u8::to_ascii_lowercase`, for eight bytes at once.
 fn fold_word(word: u64) -> u64 {
@@ -171,11 +173,14 @@ impl HashTable {
     }
 }
 
-/// The two tables of one catalog, each made at its first lookup.
+/// The tables of one catalog, each made at its first use: the two hash tables of the names, and
+/// the type references decoded (570 of them in the shipped catalog, 8 bytes each), so a read of
+/// the type of a member or a parameter is one load.
 #[derive(Debug)]
 pub(super) struct Lookup {
     types: OnceLock<HashTable>,
     names: OnceLock<HashTable>,
+    refs: OnceLock<Box<[BuiltinType]>>,
 }
 
 impl Lookup {
@@ -183,7 +188,13 @@ impl Lookup {
         Lookup {
             types: OnceLock::new(),
             names: OnceLock::new(),
+            refs: OnceLock::new(),
         }
+    }
+
+    /// The decoded type references, `decode(id)` the reference with the id `id`.
+    pub(super) fn refs(&self, count: u32, decode: impl Fn(u32) -> BuiltinType) -> &[BuiltinType] {
+        self.refs.get_or_init(|| (0..count).map(decode).collect())
     }
 
     pub(super) fn types<'b>(&self, count: u32, bytes: impl Fn(u32) -> &'b [u8]) -> &HashTable {
@@ -339,5 +350,21 @@ mod tests {
         );
         assert!(types.longest_run() <= 16, "{}", types.longest_run());
         assert!(names.longest_run() <= 16, "{}", names.longest_run());
+    }
+
+    /// Each type reference of the shipped catalog reads the same through the decoded table as
+    /// through the decode of its packed bits.
+    #[test]
+    fn the_decoded_references_are_those_of_the_column() {
+        use crate::builtin::format::Group;
+        use crate::builtin::{BuiltinTypeRef, Catalog, shipped_bytes};
+        let shipped = Catalog::shipped();
+        let decoded = Catalog::decode(shipped_bytes()).expect("the shipped bytes decode");
+        let count = shipped.count(Group::TypeRefs);
+        assert!(count > 100);
+        for id in 0..count {
+            let id = BuiltinTypeRef::from_index(id);
+            assert_eq!(shipped.type_ref(id), decoded.type_ref(id), "{id:?}");
+        }
     }
 }

@@ -446,7 +446,13 @@ impl<'a> Catalog<'a> {
 
     /// The type that a type reference names.
     pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType {
-        self.decode_ref(le32(self.hot.type_ref[id.index() as usize]))
+        let at = id.index() as usize;
+        match self.lookup {
+            Some(lookup) => lookup.refs(self.count(Group::TypeRefs), |id| {
+                self.decode_ref(le32(self.hot.type_ref[id as usize]))
+            })[at],
+            None => self.decode_ref(le32(self.hot.type_ref[at])),
+        }
     }
 
     /// The generic type of an instance.
