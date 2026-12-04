@@ -1,29 +1,33 @@
 # Built-in classes: implementation steps
 
-The design is `docs/design/builtin-classes.md`. The data under it (the reflected catalog, the table and its one reader) is `docs/design/builtin-catalog.md`. Read both, and `docs/design/class-members.md`, first. This note replaces the steps of the first attempt (pull request #537). That attempt read the members from a crawl of the documentation. This one reads them from the table that the reflected catalog gives (#852). The feature code of #537 stays; its data layer does not.
+The design is `docs/design/builtin-classes.md`. The data under it (the reflected catalog and the join) is `docs/design/builtin-catalog.md`. The table and its one reader are in `docs/design/builtin-data-layout.md`. Read both, and `docs/design/class-members.md`, first. This note replaces the steps of the first attempt (pull request #537). That attempt read the members from a crawl of the documentation. This one reads them from the table that the reflected catalog gives (#852). The feature code of #537 stays; its data layer does not.
 
 The work starts from `master` on the local integration branch `feat/builtin-classes`. Each step is one task, in its own worktree and branch (`fanout/<task>`), merged into the integration branch with `git merge --no-ff`. The integration branch is pushed once, at the end.
 
 ## The order of the work
 
-The data comes first (`builtin-catalog.md`, "Tests", and the tasks of #850, #851 and #852): one full crawl, the dump program and its import, the committed catalog, then the table and its reader, the cross-check and the version data. The steps below start when the table and its reader (`builtin_members.rs`) are on the integration branch. Steps 9 and 10 do not need them.
+The data comes first (`builtin-catalog.md`, "Tests", and the tasks of #850, #851 and #852): one full crawl, the dump program and its import, the committed catalog, then the blob and its reader (`oxabl_semantic::builtin::Catalog`) and the join. The steps below start when the reader is on the integration branch. Steps 9 and 10 do not need it. There is no version filter, so there is no `since` column and no task for one.
 
 | Step | Task | Needs |
 | --- | --- | --- |
-| 0 | B4 | nothing |
-| 1 | B11 | the table (B8), step 0 |
+| 0 | B4b | the reader (B8c) |
+| 1 | B11 | step 0 |
 | 2 | B13 | step 1 |
 | 3 | B14 | step 2 |
-| 4 | B15 | step 2, the version data (B10) |
+| 4 | B15 | step 2 |
 | 5 | B16 | step 3 |
 | 6 | B17 | step 4 |
 | 7 | B18 | step 3 |
-| 8 | B12 | the table (B8) |
+| 8 | B12 | the reader (B8c) |
 | 9 | B7 | the crawl (B1) |
 | 10 | B5 | nothing |
 | 11 | B19 | steps 4, 6, 8, and the answers on #854 |
+| 12 | B20 | steps 2 and 6 |
+| 13 | B21 | every other step |
 
-`ABSTRACT` in type completion (item 4 of #688) is part of the table task (B8): `TypeSlot::New` reads `BuiltinClass::can_new()`.
+B20 is find references of built-in types and members, from the workspace (`builtin-data-layout.md`, "References"). B21 is the performance pass over the whole feature. It runs last, before the release, and brings every number of "Cost" inside its budget.
+
+`ABSTRACT` in type completion (item 4 of #688) is part of the reader task (B8c): `TypeSlot::New` reads `TypeView::can_new()`.
 
 ## How the code of #537 comes over
 
@@ -59,7 +63,6 @@ Every step reads the table through `oxabl_semantic::builtin::Catalog` (`builtin-
 | A `BUFFER` parameter (no mode at runtime) | The reader gives `ParamMode::Input` and `Shape(Buffer)`, as for a workspace method. Step 3: a `Maybe` fit. Step 5: never a `No`. Steps 6 and 7: written `BUFFER name`, no mode word. |
 | `Append`, `Bind`, `ByReference` | Steps 3 and 5 ignore them. Steps 6 and 7 write `APPEND`, `BIND` or `BY-REFERENCE` after the parameter. |
 | A documentation-only row (`is_reflected()` false) | Step 2: the member resolves, its type is `Unknown`, and the level is not complete. Step 3: not a candidate. Step 5: no finding. Step 6: shown with the note "From the documentation only: oxabl has no runtime signature for it." Step 7: shown with no hint. |
-| `since` | Completion: the version data task (B10). Step 5: `CL007` never reports the name. Steps 6 and 7: hidden when the project version is lower. All use `builtin_members::version_at_least`. |
 | `access()`, `getter()`, `setter()` | Step 2: the access rules of `class-members.md`. Step 6: the access word. |
 | `can_new()` | The table task (type completion); step 5 (`CL006` on a `NEW` of a type with `can_new` false is not judged: the compiler reports it). |
 
@@ -67,17 +70,17 @@ Every step reads the table through `oxabl_semantic::builtin::Catalog` (`builtin-
 
 - `docs/design/builtin-classes.md`: the target design. It starts from the design of #537, rewritten for the table and its reader. It marks each part that is not built as planned.
 - `docs/design/builtin-classes-steps.md`: this note.
-- `crates/oxabl_semantic/benches/semantic_bench.rs`: the fixture and bench names `builtin_members` of #537 (`5ffe44bb`), unchanged: the source text is the const `BUILTIN_MEMBERS` in the bench file, and the group `semantic` runs it with the names `builtin_members/{declare,resolve,check,analyze_file}`. On `master` it measures the cost of today, so every later step compares against the same input. Do not change the fixture `builtin_classes`.
+- `crates/oxabl_semantic/benches/semantic_bench.rs`: the fixture and bench names `builtin_members` of #537 (`5ffe44bb`), unchanged, and the twins `builtin_classes_twin` and `builtin_members_twin` (the same programs with each built-in type written as a workspace class of the package `twin`, which `TwinIndex` serves from the rows of the catalog): the source text is the const `BUILTIN_MEMBERS` in the bench file, and the group `semantic` runs it with the names `builtin_members/{declare,resolve,check,analyze_file}`. Every later step compares against the same input. Do not change the fixtures `builtin_classes` and `builtin_members`, and do not change the twin source rule (`twin_source`).
 
-Verify: `cargo test -p oxabl_semantic --benches`. The base counts are in "Cost", "The base of step 0".
+Verify: `cargo test -p oxabl_semantic --benches` (a twin whose members do not come from the index fails the setup). The base counts are in "Cost", "The base".
 
 ## Step 1. Built-in type symbols, sure answers and the lattice
 
 Source in #537: `72f3ca7b`, the resolve part of `80c0c26e`, `fa6dc19b`.
 
 - `crates/oxabl_semantic/src/resolve.rs`: `TypeLookup::Builtin` carries the row and `Option<SymbolId>` (the symbol is there when the answer is sure). Every place that matches `TypeLookup::Builtin` today gives `Resolved(sym)` and `Class(sym)` for a sure answer: `NEW`, `USING`, a dotted receiver, a type site, a type operand, `upgrade_class_decls` (also `CATCH`), `resolve_local_method_params`, the supertype edges of a local header, and the supertype loop of an indexed class. An answer that is not sure keeps `External`. The compiler order: a `Progress.*` candidate is the built-in type and the index is not asked; an `OpenEdge.*` or `Ccs.*` candidate asks the index first.
-- One symbol for each built-in type that a file uses, memoized in `CrossFileState`. Its supertypes get no symbol: the lattice climbs `BuiltinClass::supertypes()`.
-- `crates/oxabl_semantic/src/symbol.rs`: `record_builtin_type` and `builtin_type` stay; `builtin_class(sym)` gives the row of a built-in type symbol. `Symbol` stays 64 bytes.
+- One symbol for each built-in type that a file uses, memoized in `CrossFileState`. Its supertypes get no symbol: the lattice reads `TypeView::is_subtype_of` and the ancestors of the catalog.
+- `crates/oxabl_semantic/src/symbol.rs`: `record_builtin_type` and `builtin_type` stay; `builtin_type(sym)` gives the `BuiltinTypeId` of a built-in type symbol. `Symbol` stays 64 bytes.
 - `crates/oxabl_semantic/src/coercion.rs`: every class symbol widens to `Progress.Lang.Object`; a built-in chain climbs the rows; a supertype outside the table gives `NotKnown`.
 - `crates/oxabl_semantic/src/types.rs`: a built-in class is written with its documented name.
 - `crates/oxabl_pipeline/src/navigate.rs`: `builtin_type_at` also finds a type that now resolves to a built-in symbol, so the type hierarchy and `oxabl/docEntry` answer as before.
@@ -91,7 +94,7 @@ Verify: `cargo xtask ci --changed`. Break the `Progress.Lang.Object` rule of `re
 
 Source: `5f92178a`, `fa6dc19b`, `d2baac57`.
 
-- `crates/oxabl_semantic/src/resolve.rs`: `SupertypeLookup` gets `Builtin(&'static BuiltinClass)`, and `lookup_supertype_in` applies the compiler order of step 1. `walk_member_surface` reads a built-in level with `members_named` on the first lookup of a name, with no index. `lookup_inherited` mints the symbol with the type, the parameters with their modes and extents, the access, and `builtin_member(sym)`. Every class and interface reaches the members of `Progress.Lang.Object` (a lookup on a miss, not a level of every walk). A user `ENUM` gets `Progress.Lang.Enum` (`FLAGS`: `Progress.Lang.FlagsEnum`). The name rule of `method_set_open` for `Clone`, `Equals`, `GetClass` and `ToString` goes away. A class with no built-in ancestor other than `Progress.Lang.Object` does no other built-in work (`d2baac57`).
+- `crates/oxabl_semantic/src/resolve.rs`: `SupertypeLookup` gets `Builtin(BuiltinTypeId)`, and `lookup_supertype_in` applies the compiler order of step 1. `walk_member_surface` reads a built-in level with `members_named` on the first lookup of a name, with no index. `lookup_inherited` mints the symbol with the type, the parameters with their modes and extents, the access, and `builtin_member(sym)`. Every class and interface reaches the members of `Progress.Lang.Object` (a lookup on a miss, not a level of every walk). A user `ENUM` gets `Progress.Lang.Enum` (`FLAGS`: `Progress.Lang.FlagsEnum`). The name rule of `method_set_open` for `Clone`, `Equals`, `GetClass` and `ToString` goes away. A class with no built-in ancestor other than `Progress.Lang.Object` does no other built-in work (`d2baac57`).
 - Access is real. A `PROTECTED` built-in member is reached as `class-members.md` says for any member. The `LINT0001` softening for a class with a built-in ancestor goes away.
 - A level with a documentation-only row, a generic level, and a supertype outside the table make the surface open, as in #537.
 - `crates/oxabl_pipeline/src/fixtures.rs`: the parity rows of `b00844a7`.
@@ -114,7 +117,7 @@ Verify: `cargo xtask ci --changed`. Ignore the modes of a built-in candidate and
 
 Source: the `MemberDoc` part of `2cf4984e`; the rest of its `surface.rs` is dropped.
 
-- `crates/oxabl_semantic/src/surface.rs`: `master`'s `class_surface` is the one API. Its walk uses the `SupertypeLookup::Builtin` of step 2. At a built-in supertype it adds the members of `builtin_surface(class, reach)` as `SurfaceMember`s with `MemberOrigin::Builtin(BuiltinMember)`, after the user levels. No `ClassSource` over the table: `ClassSource` does not change. `ClassSurface::complete` is true for a user class whose built-in ancestors are complete.
+- `crates/oxabl_semantic/src/surface.rs`: `master`'s `class_surface` is the one API. Its walk uses the `SupertypeLookup::Builtin` of step 2. At a built-in supertype it adds the members of `Catalog::surface` and the tails as `SurfaceMember`s with `MemberOrigin::Builtin`, after the user levels. No `ClassSource` over the table: `ClassSource` does not change. `ClassSurface::complete` is true for a user class whose built-in ancestors are complete.
 - `crates/oxabl_pipeline/src/completion/handles.rs`: a user class that inherits a built-in class lists the built-in members.
 - `docs/design/completion.md` ("The class source", "Out of scope"), `AGENTS.md` (the `oxabl_semantic` line).
 - Tests: `completion_members_lsp.rs`: the member list of a user class that inherits `Progress.Lang.AppError` is complete (`isIncomplete: false`) and lists `GetMessage`; a `PROTECTED` built-in member is listed inside a subclass and not through an instance. A unit test compares, for every reflected class and each role, the names `class_surface` gives with the names the resolve pass finds.
@@ -123,10 +126,10 @@ Verify: `cargo xtask ci --changed`. Stop at the built-in supertype and see the `
 
 ## Step 5. `CL006` and `CL007`
 
-Source: `7ece551f`, the rule parts of `5073d152`, the `proversion` plumbing of `fbf1f2f9` (`collect.rs`).
+Source: `7ece551f`, the rule parts of `5073d152`.
 
 - `crates/oxabl_semantic/src/misfit.rs`, the lint rules `member_call_mismatch.rs` and `unknown_member.rs`, `registry.rs`, `rules/mod.rs`, `lib.rs` of `oxabl_lint`. Group `strict.calls`, preview, as `CL001` to `CL005`.
-- Drop the fail-closed rules for a scalar that may be an `EXTENT` and for a `MEMPTR` against `OpenEdge.Core.Memptr`. Keep: a complete type only, a sure receiver only, no include or preprocessor argument that did not expand, `SUPER(...)` and `THIS-OBJECT(...)` not judged, no finding on a documentation-only row, `CL007` silent on a name that a `since` member has, and `CL007` and the count verdict of `CL006` silent when `proversion` is newer than the table version (`version_at_least`). Add a mode verdict: a constant given to an `OUTPUT` or `INPUT-OUTPUT` parameter is a `No`.
+- Drop the fail-closed rules for a scalar that may be an `EXTENT` and for a `MEMPTR` against `OpenEdge.Core.Memptr`. Keep: a complete type only, a sure receiver only, no include or preprocessor argument that did not expand, `SUPER(...)` and `THIS-OBJECT(...)` not judged, no finding on a documentation-only row, and `CL007` and the count verdict of `CL006` silent for a type that is not `is_complete()`. Add a mode verdict: a constant given to an `OUTPUT` or `INPUT-OUTPUT` parameter is a `No`.
 - `crates/oxabl/skill/references/rules.md`, `docs/overview.md`, `README.md`, the JSON schema when it lists rule codes.
 - Tests: `builtin_calls_cli.rs` (`calls_that_no_overload_takes_and_unknown_members`, `the_member_rules_are_off_by_default`, `the_member_rules_need_no_search_path`, `a_super_receiver_is_not_judged_by_the_member_rules`, `a_newer_openedge_version_silences_the_absence_findings`, and the mode verdict), and the lint tests of `cl006_cl007_builtin_members.rs`.
 
@@ -136,14 +139,14 @@ Verify: `cargo xtask ci --changed`, `skill_rules`, `skill_drift`. Judge an incom
 
 Source: `eb9a16ca`, the hover parts of `5073d152`.
 
-- `crates/oxabl_pipeline/src/navigate/hover/builtin.rs`, `navigate/hover.rs`, `navigate/semantic.rs`. The hover reads the overloads through `builtin_surface`. It writes the access word, the modes, the parameter flags and `EXTENT` from `BuiltinMember::signature()`. The sentence "Parameter modes are not known." goes away. A documentation-only row has its note; a `since` row is hidden below its version. The link is the page of the declaring type.
+- `crates/oxabl_pipeline/src/navigate/hover/builtin.rs`, `navigate/hover.rs`, `navigate/semantic.rs`. The hover reads the overloads through `Catalog::surface`. It writes the access word, the modes, the parameter flags and `EXTENT` with `MemberView::write_signature`. The sentence "Parameter modes are not known." goes away. A documentation-only row has its note; the link is the page of the declaring type.
 - Tests: `builtin_navigation_lsp.rs` with the hover, definition, references, highlight, semantic token and sweep cases of `builtin_classes_lsp.rs`, the hover strings changed for access and modes.
 
 Verify: `cargo xtask ci --changed`.
 
 ## Step 7. Signature help and parameter-name hints (#853)
 
-- `crates/oxabl_pipeline/src/navigate/signature.rs`: `builtin_class_sigs` and `builtin_constructor_sigs` read the row of each candidate (`builtin_member(sym)`), with modes known. A static call, `NEW` (the public constructors), and `SUPER(` in a class that inherits a built-in class. The label is `BuiltinMember::signature()`.
+- `crates/oxabl_pipeline/src/navigate/signature.rs`: `builtin_class_sigs` and `builtin_constructor_sigs` read the row of each candidate (`builtin_member(sym)`), with modes known. A static call, `NEW` (the public constructors), and `SUPER(` in a class that inherits a built-in class. The label is `MemberView::write_signature`.
 - `docs/design/signature-help.md`: the result; no seam is named any more.
 - Tests: `signature_help_builtin_lsp.rs`, the cases of #853.
 
@@ -171,32 +174,63 @@ Verify: `cargo xtask ci --changed`.
 - A workspace class of the same name wins.
 - Tests: `builtin_sources_lsp.rs` with a synthetic folder.
 
+## Step 12. Find references of built-in names (B20)
+
+- A built-in type or member is a referent by the id of its row. In a unit, a use is a site whose symbol has that id. The workspace pass keeps the built-in uses of each file, and a search reads the files of its id. A built-in referent has no declaration in the workspace, so rename refuses it. A file with no built-in use costs nothing more. See `builtin-data-layout.md`, "References".
+
+## Step 13. The performance pass (B21)
+
+- It runs last, before the release. It measures every fixture of "Cost" against its budget, and brings each number that is over inside it (the blob size, the gzip size of `oxabl_wasm`, and the resolve cost of the builtin fixtures if a step left one over).
+
 ## Cost
 
-Each step measures `tiny`, `medium`, `skipped`, `schema_heavy`, `class_members`, `class_members_indexed`, `builtin_classes` and `builtin_members` of `semantic_bench`, on the integration branch before the merge and on the step's branch. The budgets:
+The budget applies to `semantic_bench` fixtures, measured on the integration branch just before a step and on the step's branch. A step states the number of each fixture it touches. B21 brings every number inside its budget before the release.
 
-- `tiny`, `medium`, `skipped`, `schema_heavy`, `class_members`, `class_members_indexed`: no more than 1% more instructions.
-- `builtin_classes/resolve`: no more than 30% over `master`. It does more work (it types what was `Unknown`).
-- `builtin_members/*`: the number of step 0 is the base; the pull request states each step's number.
+| Bench | Base | Budget |
+| --- | --- | --- |
+| `tiny`, `medium`, `skipped`, `schema_heavy` (resolve, analyze) | "The base" | Instructions within ±0.3%, allocations equal. No code path reaches the table: no `BuiltinRun` (a test counts it, B11), and the type lookup is one binary search. |
+| `class_members`, `class_members_indexed` (resolve, analyze) | "The base" | Instructions at most +0.5%, allocations equal. No tail is made, and a missed member name reads the `Object` tail only. With no index a miss still makes no walk. |
+| `builtin_classes/resolve` | 119,472 | At most +10% (131,419), and at most `builtin_classes_twin/resolve`. |
+| `builtin_classes/analyze_file` | 129,189 | At most +10% (142,107), and at most its twin. |
+| `builtin_members/resolve` | 144,103 | At most +20% (172,923), and at most `builtin_members_twin/resolve`. The twin walks every member of its classes into a map first, so it costs more. |
+| `builtin_members/analyze_file` | 176,379 | At most +20% (211,654), and at most its twin. |
+| `builtin_catalog/members_named` (2,000 calls) | B8b | At most 300,000 instructions (150 for each call). |
+| `builtin_catalog/type_named` | B8b | At most the cost of the text table's `builtin_class` on the same names. |
+| `builtin_catalog/decode` | B8b | At most 3 M instructions. |
+| Allocations of a catalog read | 0 | 0 (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`). |
+| Allocations of the resolve pass of `tiny`, `medium`, `class_members` | 3, 4, 35 | Equal, within 0.5% (the same test). |
+| Allocations of the resolve pass of `builtin_members` | B13 | The B13 number, ±0.5%. |
+| `builtin_catalog.bin` | 693,652 bytes | At most 650 KB. Over today: B21 brings it down (`shipped.rs` holds the ceiling). |
+| `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less (7,530,013 now). |
+| `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB (2,090,689 now: over, B21). |
+| `oxabl_semantic` build time | before B8c | Not more. |
 
 How the steps keep the cost low:
 
-- A built-in supertype gets no symbol. The lattice climbs the rows of the table.
-- A built-in level is read by name on the first lookup, with the binary search of `members_named`, which allocates nothing (`crates/oxabl_bench/tests/builtin_lookup_alloc.rs` guards it).
-- `Progress.Lang.Object` is not a level of every walk: a miss looks up its members by name once.
+- A built-in supertype gets no symbol. The lattice reads the ancestors of the catalog.
+- A built-in level is read by name on the first lookup, with the binary search of `members_named`, which allocates nothing (`builtin_catalog_alloc.rs` guards it).
+- `Progress.Lang.Object` is not a level of every walk: a miss reads its tail once.
 - A class with no built-in ancestor skips the built-in work.
 
-### The base of step 0
+### The base
 
-Instruction counts (`Ir`) on the integration branch at `fe354942` (the reflected-catalog table of #850 is in; the analysis code is `master`'s) plus the fixture, release bench profile. The count is the same on two runs.
+Instruction counts (`Ir`) of one run of `resolve_pass` and of `analyze_file`, on the integration branch at `5745133d3` (the readers are on the catalog; the analysis code is that of the commit), release bench profile. The count is the same on two runs of each.
 
-| Bench | `Ir` |
-| --- | --- |
-| `builtin_members/resolve` | 196,889 |
-| `builtin_members/analyze_file` | 317,979 |
-| `builtin_classes/resolve` | 166,777 |
-| `builtin_classes/analyze_file` | 267,033 |
+| Fixture | `/resolve` | `/analyze_file` |
+| --- | ---: | ---: |
+| `tiny` | 3,506 | 7,071 |
+| `medium` | 8,683 | 25,901 |
+| `skipped` | 19,209 | 44,114 |
+| `schema_heavy` | 53,099 | none (the group has `declare` and `resolve`) |
+| `class_members` | 64,183 | 141,887 |
+| `class_members_indexed` | 104,517 | 131,613 |
+| `builtin_classes` | 119,472 | 129,189 |
+| `builtin_members` | 144,103 | 176,379 |
+| `builtin_classes_twin` | 644,424 | 652,594 |
+| `builtin_members_twin` | 882,105 | 936,288 |
 
-The method: build the bench binary with `cargo bench -p oxabl_semantic --bench semantic_bench --no-run`. Run it once for each bench, in the harness's test mode (no `--bench` flag, so each function runs one time), under `valgrind --tool=callgrind --toggle-collect='*<fn>*'`, with `<fn>` = `resolve_pass` for `/resolve` and `analyze_file` for `/analyze_file`, and the argument `semantic/<fixture>/<bench> --exact`. The count holds one run of that function: for `/resolve` it is the resolve pass alone (the declare pass is in the setup). A later step uses the same command on its branch, and compares.
+The method: build the bench binary with `cargo bench -p oxabl_semantic --bench semantic_bench --no-run`. Run it once for each bench, in the harness's test mode (no `--bench` flag, so each function runs one time), under `valgrind --tool=callgrind --toggle-collect='*<fn>*'`, with `<fn>` = `resolve_pass` for `/resolve` and `analyze_file` for `/analyze_file`, and the argument `<group>/<fixture>/<bench> --exact` (the group is `semantic`, and `schema_resolve` for `schema_heavy`).
+
+The setup of the benches that have an index (`class_members_indexed` and the twins) calls `analyze_file` once for each of them, whatever the filter says, so every run holds those calls. Run the same command with a filter that matches no bench (`semantic/none/x`) and subtract its count: it is 1,750,367 for `resolve_pass` and 1,901,292 for `analyze_file`. The twin index keeps its types in a `BTreeMap`, so that the count does not move between runs (a `HashMap` with a random seed moved it by about 1,000). A later step uses the same commands on its branch, and compares.
 
 The pull request compares the CodSpeed runs of the base and of the branch, as `AGENTS.md`, "Benchmarks", says.
