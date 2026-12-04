@@ -35,8 +35,9 @@ const CANDIDATES_INLINE: usize = 24;
 
 /// One declaration of a method as the pick reads it: its parameter count, the mode and the fit
 /// of each parameter, and its return type. Implemented by a stored declaration
-/// ([`Candidate`]), by a row of the catalog read in place ([`RowRef`]) and by either
-/// ([`Declaration`]), so a set of one kind is picked by code made for that kind.
+/// ([`Candidate`]) and by either a stored declaration or a row of the catalog read in place
+/// ([`Declaration`]): a set of symbols is picked by code made for it, and a set of rows by
+/// [`pick_rows`].
 pub(crate) trait Pickable: Copy {
     /// The number of parameters, or `None` when the list is not known.
     fn count(&self) -> Option<usize>;
@@ -98,55 +99,37 @@ impl Pickable for Candidate<'_> {
     }
 }
 
-impl Pickable for RowRef {
-    #[inline]
-    fn count(&self) -> Option<usize> {
-        Some(self.arity())
-    }
-
-    #[inline]
-    fn mode(&self, at: usize, context: &PickContext<'_>) -> Option<ParamMode> {
-        (at < self.arity()).then(|| context.catalog.param_mode(self.param_row(at)))
-    }
-
-    #[inline]
-    fn fit(&self, at: usize, arg: &ResolvedType, any_mode: bool, context: &PickContext<'_>) -> Fit {
-        assert!(at < self.arity(), "a fit reads a parameter of the list");
-        context.fit_row(self.param_row(at), arg, any_mode)
-    }
-
-    #[inline]
-    fn ret(&self) -> Ret<'_> {
-        Ret::Row(self.member())
-    }
-}
-
 impl Pickable for Declaration<'_> {
     fn count(&self) -> Option<usize> {
         match self {
             Declaration::Symbol(candidate) => candidate.count(),
-            Declaration::Row(row) => row.count(),
+            Declaration::Row(row) => Some(row.arity()),
         }
     }
 
     fn mode(&self, at: usize, context: &PickContext<'_>) -> Option<ParamMode> {
         match self {
             Declaration::Symbol(candidate) => candidate.mode(at, context),
-            Declaration::Row(row) => row.mode(at, context),
+            Declaration::Row(row) => {
+                (at < row.arity()).then(|| context.catalog.param_mode(row.param_row(at)))
+            }
         }
     }
 
     fn fit(&self, at: usize, arg: &ResolvedType, any_mode: bool, context: &PickContext<'_>) -> Fit {
         match self {
             Declaration::Symbol(candidate) => candidate.fit(at, arg, any_mode, context),
-            Declaration::Row(row) => row.fit(at, arg, any_mode, context),
+            Declaration::Row(row) => {
+                assert!(at < row.arity(), "a fit reads a parameter of the list");
+                context.fit_row(row.param_row(at), arg, any_mode)
+            }
         }
     }
 
     fn ret(&self) -> Ret<'_> {
         match self {
             Declaration::Symbol(candidate) => candidate.ret(),
-            Declaration::Row(row) => row.ret(),
+            Declaration::Row(row) => Ret::Row(row.member()),
         }
     }
 }
@@ -499,47 +482,27 @@ fn pick_rows(
     args: &[ResolvedType],
     context: PickContext<'_>,
 ) -> ResolvedType {
-    let count = args.len();
-    let row_of = |overload: &Overload| match overload {
-        Overload::Row(row) if alone || !row.is_docs_only() => Some(*row),
-        _ => None,
-    };
-    if count > ROW_PICK_ARGS || set.len() > ROW_PICK_SET {
-        let candidates: SmallVec<[RowRef; CANDIDATES_INLINE]> =
-            set.iter().filter_map(row_of).collect();
+    let rows = PickRows { set, alone };
+    if args.len() > ROW_PICK_ARGS || set.len() > ROW_PICK_SET {
+        let candidates: SmallVec<[Declaration<'_>; CANDIDATES_INLINE]> =
+            rows.iter().map(|(_, row)| Declaration::Row(row)).collect();
         return pick(&candidates, args, context);
     }
-    let catalog = context.catalog;
-    // Rule 1: the parameter count must match. The modes of the candidates that it keeps.
-    let mut seen = [u8::MAX; ROW_PICK_ARGS];
-    let mut mixed = [false; ROW_PICK_ARGS];
-    for row in set.iter().filter_map(row_of) {
-        if row.arity() != count {
-            continue;
-        }
-        for at in 0..count {
-            let direction = DIRECTIONS[usize::from(catalog.param_mode_bits(row.param_row(at)) & 3)];
-            if seen[at] == u8::MAX {
-                seen[at] = direction;
-            } else if seen[at] != direction {
-                mixed[at] = true;
-            }
-        }
-    }
+    // Rule 1 keeps the rows with as many parameters as arguments; the modes of those rows.
+    let mixed = rows.mixed_modes(args.len(), context.catalog);
     // Rule 2: a candidate with a `No` cannot take the arguments. The candidates left are the
     // bits of `kept`, with the counts that rules 3 and 4 read.
     let mut kept = 0u64;
     let (mut exact, mut widen, mut maybe) = (0u32, 0u32, 0u32);
     let (mut first_exact, mut first_widen) = (None, None);
     for (index, overload) in set.iter().enumerate() {
-        let Some(row) = row_of(overload) else {
+        let Overload::Row(row) = *overload else {
             continue;
         };
-        if row.arity() != count {
+        if row.arity() != args.len() || (!alone && row.is_docs_only()) {
             continue;
         }
-        let worst = fit_row_args(row, args, &mixed, &context);
-        match worst {
+        match fit_row_args(row, args, &mixed, &context) {
             Fit::No => continue,
             Fit::Maybe => maybe += 1,
             Fit::Widen => {
@@ -561,18 +524,20 @@ fn pick_rows(
     } else {
         None
     };
-    if let Some(row) = picked {
-        return context.ret_type(Ret::Row(row.member()));
+    match picked {
+        Some(row) => context.ret_type(Ret::Row(row.member())),
+        None => agreed_row_type(rows, kept, &context),
     }
-    // Rule 5: every candidate left returns the same type.
+}
+
+/// Rules 5 and 6 over the rows of `rows` whose place is a bit of `kept`: the type that every
+/// row left returns, else `Unknown`.
+fn agreed_row_type(rows: PickRows<'_>, kept: u64, context: &PickContext<'_>) -> ResolvedType {
     let mut agreed: Option<Ret<'_>> = None;
-    for (index, overload) in set.iter().enumerate() {
+    for (index, row) in rows.iter() {
         if kept & (1 << index) == 0 {
             continue;
         }
-        let Some(row) = row_of(overload) else {
-            continue;
-        };
         let ret = Ret::Row(row.member());
         if context.is_void(ret) {
             return ResolvedType::Unknown;
@@ -583,8 +548,57 @@ fn pick_rows(
             Some(_) => return ResolvedType::Unknown,
         }
     }
-    // Rule 6.
     agreed.map_or(ResolvedType::Unknown, |ret| context.ret_type(ret))
+}
+
+/// The rows of a set that the pick reads: every row but one that only the documentation lists,
+/// which a set of one (`alone`) keeps.
+#[derive(Clone, Copy)]
+struct PickRows<'a> {
+    set: &'a [Overload],
+    alone: bool,
+}
+
+impl<'a> PickRows<'a> {
+    /// The rows, each with its place in the set.
+    #[inline]
+    fn iter(self) -> impl Iterator<Item = (usize, RowRef)> + 'a {
+        let alone = self.alone;
+        self.set
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, overload)| match overload {
+                Overload::Row(row) if alone || !row.is_docs_only() => Some((index, *row)),
+                _ => None,
+            })
+    }
+
+    /// For each argument position, whether the rows of `count` parameters do not all declare
+    /// the same mode there ([`mixed_modes`]).
+    #[inline]
+    fn mixed_modes(self, count: usize, catalog: &Catalog<'_>) -> [bool; ROW_PICK_ARGS] {
+        assert!(
+            count <= ROW_PICK_ARGS,
+            "the caller holds the positions on the stack"
+        );
+        let mut seen = [u8::MAX; ROW_PICK_ARGS];
+        let mut mixed = [false; ROW_PICK_ARGS];
+        for (_, row) in self.iter() {
+            if row.arity() != count {
+                continue;
+            }
+            for at in 0..count {
+                let bits = catalog.param_mode_bits(row.param_row(at)) & 3;
+                let direction = DIRECTIONS[usize::from(bits)];
+                if seen[at] == u8::MAX {
+                    seen[at] = direction;
+                } else if seen[at] != direction {
+                    mixed[at] = true;
+                }
+            }
+        }
+        mixed
+    }
 }
 
 /// The most declarations that [`pick_rows`] holds as the bits of a word.
