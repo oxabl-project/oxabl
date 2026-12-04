@@ -416,6 +416,11 @@ fn the_tails_hold_the_shared_rows() {
     assert_eq!(count(Tail::Enum, "SetFlag"), 0);
     assert_eq!(count(Tail::FlagsEnum, "SetFlag"), 1);
     assert_eq!(count(Tail::FlagsEnum, "ToggleFlag"), 1);
+    let all = |tail| catalog.tail(tail).into_iter().count();
+    assert_eq!(
+        (all(Tail::Object), all(Tail::Enum), all(Tail::FlagsEnum)),
+        (3, 2, 3)
+    );
     let id = catalog.member_name("GetEnum").expect("a name");
     let row = catalog
         .tail_named(Tail::Enum, id)
@@ -425,6 +430,19 @@ fn the_tails_hold_the_shared_rows() {
     let view = catalog.member(row);
     assert!(view.is_implicit() && view.is_static());
     assert_eq!(view.ty(), oxabl_semantic::builtin::BuiltinType::SelfType);
+}
+
+#[test]
+fn a_member_row_is_found_by_its_index() {
+    let bytes = synthetic_bytes();
+    let catalog = Catalog::decode(&bytes).expect("valid");
+    let count = catalog.member_count();
+    for id in catalog.members() {
+        assert_eq!(catalog.member_at(id.index()), Some(id));
+    }
+    assert_eq!(catalog.member_at(count - 1), catalog.members().last());
+    assert_eq!(catalog.member_at(count), None, "past the last row");
+    assert_eq!(catalog.member_at(u32::MAX), None);
 }
 
 #[test]

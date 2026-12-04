@@ -316,6 +316,28 @@ fn a_type_over_a_per_type_bound_of_the_reader_is_refused() {
     assert!(Catalog::decode(&control).is_some(), "255 is the most");
     let over = write_unchecked(&params(256), wide).expect("the writer takes 256");
     assert!(Catalog::decode(&over).is_none(), "256 parameters");
+
+    // `type_named` folds its key into a buffer of 255 bytes: a longer name names no type.
+    let named = |len: usize| {
+        let mut model = CatalogModel::new((12, 8), BlobSource::Shipped);
+        model.types = vec![class_type(&"n".repeat(len), None)];
+        model
+    };
+    let wide = Limits {
+        type_name_bytes: 300,
+        ..Limits::default()
+    };
+    let control = write_unchecked(&named(255), wide).expect("255 bytes");
+    let catalog = Catalog::decode(&control).expect("255 is the most");
+    assert!(catalog.type_named("", &"n".repeat(255)).is_some());
+    let over = write_unchecked(&named(256), wide).expect("the writer takes 256");
+    assert!(Catalog::decode(&over).is_none(), "a name of 256 bytes");
+    assert_eq!(
+        write_with(&named(256), wide),
+        Err(WriteError::SelfCheck),
+        "the writer decodes its own bytes"
+    );
+    assert!(matches!(write(&named(256)), Err(WriteError::Invalid(_))));
 }
 
 #[test]

@@ -4,8 +4,8 @@
 
 use oxabl_codegen::builtin_blob::write;
 use oxabl_semantic::builtin::format::{
-    Column, ENTRY_BYTES, HEADER_BYTES, MAX_BLOB_BYTES, RefKind, member_flags, pack_ref, param_mode,
-    type_flags,
+    COLUMN_COUNT, Column, ENTRY_BYTES, HEADER_BYTES, MAX_BLOB_BYTES, RefKind, member_flags,
+    pack_ref, param_mode, type_flags,
 };
 use oxabl_semantic::builtin::{Catalog, Extent};
 
@@ -88,8 +88,14 @@ fn a_blob_with_a_damaged_header_or_column_table_is_refused() {
         ("format version", Box::new(|b, _| b.set_word(8, 2))),
         ("source", Box::new(|b, _| b.set_word(16, 9))),
         ("name hash id", Box::new(|b, _| b.set_word(20, 2))),
-        ("one column fewer", Box::new(|b, _| b.set_word(24, 36))),
-        ("one column more", Box::new(|b, _| b.set_word(24, 38))),
+        (
+            "one column fewer",
+            Box::new(|b, _| b.set_word(24, COLUMN_COUNT as u32 - 1)),
+        ),
+        (
+            "one column more",
+            Box::new(|b, _| b.set_word(24, COLUMN_COUNT as u32 + 1)),
+        ),
         (
             "unknown column id",
             Box::new(|b, _| b.set_word(HEADER_BYTES + 5 * ENTRY_BYTES, 99)),
@@ -250,7 +256,6 @@ fn an_id_out_of_range_is_refused() {
         Column::ParamType,
         Column::GenericBase,
         Column::GenericArg,
-        Column::SurfaceName,
         Column::SurfaceMember,
     ];
     for column in id_columns {
@@ -809,18 +814,14 @@ fn a_surface_or_a_tail_that_is_wrong_is_refused() {
         let ty = ids.ty(name);
         b.idx(Column::TypeSurfaceStart, ty)..b.idx(Column::TypeSurfaceStart, ty + 1)
     };
-    refuses("an entry with the name of another member", &|b, ids| {
-        let at = surface_of(b, ids, "Demo.Base").start;
-        let name = b.get(Column::SurfaceName, at);
-        b.set(Column::SurfaceName, at, name + 1);
-    });
     refuses("a surface out of order", &|b, ids| {
         let at = surface_of(b, ids, "Demo.Base").start;
-        for column in [Column::SurfaceName, Column::SurfaceMember] {
-            let (x, y) = (b.get(column, at), b.get(column, at + 1));
-            b.set(column, at, y);
-            b.set(column, at + 1, x);
-        }
+        let (x, y) = (
+            b.get(Column::SurfaceMember, at),
+            b.get(Column::SurfaceMember, at + 1),
+        );
+        b.set(Column::SurfaceMember, at, y);
+        b.set(Column::SurfaceMember, at + 1, x);
     });
     refuses("a constructor in a surface", &|b, ids| {
         let ctor = rows_of(b, ids, "Demo.Base").0;
@@ -829,8 +830,6 @@ fn a_surface_or_a_tail_that_is_wrong_is_refused() {
             .find(|&e| b.idx(Column::SurfaceMember, e) == counter)
             .expect("an entry");
         b.set(Column::SurfaceMember, at, ctor as u64);
-        let name = b.get(Column::MemberName, ctor);
-        b.set(Column::SurfaceName, at, name);
     });
     refuses("an implicit row in a surface", &|b, ids| {
         let implicit = rows_of(b, ids, "Progress.Lang.Enum").0;
@@ -839,8 +838,6 @@ fn a_surface_or_a_tail_that_is_wrong_is_refused() {
             .find(|&e| b.idx(Column::SurfaceMember, e) == fixed)
             .expect("an entry");
         b.set(Column::SurfaceMember, at, implicit as u64);
-        let name = b.get(Column::MemberName, implicit);
-        b.set(Column::SurfaceName, at, name);
     });
     refuses("a tail that starts after it ends", &|b, _| {
         b.set(Column::Tails, 0, 5);

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use oxabl_semantic::builtin::format::Group;
 
 use super::model::CatalogModel;
-use super::{WriteError, fold, too_many};
+use super::{Limits, WriteError, fold, too_many};
 
 /// The sorted types. `order[id]` is the position in `CatalogModel::types`.
 pub(super) struct TypeIndex {
@@ -15,13 +15,19 @@ pub(super) struct TypeIndex {
 }
 
 impl TypeIndex {
-    pub fn build(model: &CatalogModel) -> Result<Self, WriteError> {
+    pub fn build(model: &CatalogModel, limits: Limits) -> Result<Self, WriteError> {
         let mut order: Vec<usize> = (0..model.types.len()).collect();
         order.sort_by_key(|&position| fold(&model.types[position].name));
         let mut ids = HashMap::with_capacity(order.len());
         for (id, &position) in order.iter().enumerate() {
             let name = &model.types[position].name;
             let id = u32::try_from(id).map_err(|_| too_many(Group::Types, order.len()))?;
+            if name.len() > limits.type_name_bytes {
+                return Err(WriteError::Invalid(format!(
+                    "the type name `{name}` is over {} bytes",
+                    limits.type_name_bytes
+                )));
+            }
             if ids.insert(fold(name), id).is_some() {
                 return Err(WriteError::DuplicateType(name.clone()));
             }

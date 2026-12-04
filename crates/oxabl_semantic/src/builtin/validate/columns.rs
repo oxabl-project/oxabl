@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use super::ensure;
-use crate::builtin::format::{Column, Group, NONE_ID};
+use crate::builtin::format::{Column, Group, MAX_TYPE_NAME_BYTES, NONE_ID};
 use crate::builtin::hash::{cmp_folded, first_slot, name_hash, next_slot};
 use crate::builtin::view::Catalog;
 
@@ -32,7 +32,7 @@ const STARTS: [(Column, Target); 11] = [
 ];
 
 /// Each column of ids: the group that the ids index, and whether `0xFFFF` means none.
-const IDS: [(Column, Group, bool); 16] = [
+const IDS: [(Column, Group, bool); 15] = [
     (Column::TypeName, Group::Strings, false),
     (Column::TypeParent, Group::Types, true),
     (Column::Iface, Group::Types, false),
@@ -47,7 +47,6 @@ const IDS: [(Column, Group, bool); 16] = [
     (Column::ParamType, Group::TypeRefs, false),
     (Column::GenericBase, Group::Types, false),
     (Column::GenericArg, Group::TypeRefs, false),
-    (Column::SurfaceName, Group::Names, false),
     (Column::SurfaceMember, Group::Members, false),
 ];
 
@@ -58,8 +57,12 @@ pub(super) fn check(cat: &Catalog<'_>) -> Option<()> {
     for (column, group, allow_none) in IDS {
         check_ids(cat, column, group, allow_none)?;
     }
-    check_char_boundaries(cat, Column::MnameStart, cat.names)?;
-    check_char_boundaries(cat, Column::StrStart, cat.strs)?;
+    check_char_boundaries(
+        cat,
+        Column::MnameStart,
+        std::str::from_utf8(cat.names).ok()?,
+    )?;
+    check_char_boundaries(cat, Column::StrStart, std::str::from_utf8(cat.strs).ok()?)?;
     check_member_names(cat)?;
     check_hash_table(cat)?;
     check_type_names(cat)
@@ -158,12 +161,15 @@ fn probe_finds(cat: &Catalog<'_>, wanted: u32, first: u32, slots: u32) -> bool {
 }
 
 /// The types are sorted by the folded qualified name with no two equal: `type_named` is a
-/// binary search.
+/// binary search. No name is longer than the key buffer of `type_named`.
 fn check_type_names(cat: &Catalog<'_>) -> Option<()> {
-    for index in 1..cat.type_count() {
-        let before = cat.str_at(cat.at16(Column::TypeName, index - 1));
-        let after = cat.str_at(cat.at16(Column::TypeName, index));
-        ensure(cmp_folded(before, after) == Ordering::Less)?;
+    for index in 0..cat.type_count() {
+        let name = cat.str_at(cat.at16(Column::TypeName, index));
+        ensure(name.len() <= MAX_TYPE_NAME_BYTES)?;
+        if index > 0 {
+            let before = cat.str_at(cat.at16(Column::TypeName, index - 1));
+            ensure(cmp_folded(before, name) == Ordering::Less)?;
+        }
     }
     Some(())
 }

@@ -377,8 +377,7 @@ fn name_hash_table(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), Write
 
 fn surface_columns(parts: &Parts<'_>, columns: &mut Columns) -> Result<(), WriteError> {
     for surface in &parts.surfaces.entries {
-        for &(name, row) in surface {
-            columns.put16(Column::SurfaceName, name)?;
+        for &(_, row) in surface {
             columns.put16(Column::SurfaceMember, row)?;
         }
     }

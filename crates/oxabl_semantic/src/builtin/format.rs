@@ -46,6 +46,9 @@ pub fn load_is_within_bound(slots: u32, names: u32) -> bool {
     u64::from(slots) * MAX_LOAD_PERCENT >= u64::from(names) * 100
 }
 
+/// The most bytes of a qualified type name. `type_named` folds the key into a buffer of this
+/// size, so a longer key names no type: the writer and the validation refuse a longer name.
+pub const MAX_TYPE_NAME_BYTES: usize = 255;
 /// The longest parent chain, the type itself not counted.
 pub const MAX_PARENT_CHAIN: u32 = 32;
 /// The most transitive supertypes of one type.
@@ -229,12 +232,11 @@ columns! {
     MnameHash = 2, Len::Slots;
     StrStart = 4, Len::DefinesPlusOne(Group::Strings);
     StrPool = 1, Len::Bytes;
-    SurfaceName = 2, Len::Defines(Group::Surface);
-    SurfaceMember = 2, Len::Of(Group::Surface);
+    SurfaceMember = 2, Len::Defines(Group::Surface);
     Tails = 2, Len::Fixed(TAIL_ENTRIES);
 }
 
-pub const COLUMN_COUNT: usize = 37;
+pub const COLUMN_COUNT: usize = 36;
 const _: () = assert!(COLUMNS.len() == COLUMN_COUNT);
 
 impl Column {

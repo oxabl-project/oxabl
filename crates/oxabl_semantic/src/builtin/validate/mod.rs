@@ -44,8 +44,8 @@ thread_local! {
     pub(super) static CONTENT_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// The structure checks only: the header, the columns (position, size, overlap), the counts, the
-/// lengths and the UTF-8 of the pools. The content of the columns is not read, so a reader of a
+/// The structure checks only: the header, the columns (position, size, overlap), the counts and
+/// the lengths. The content of the columns is not read, so a reader of a
 /// blob that fails a content check can panic on an index (the code has no `unsafe`, so it never
 /// reads outside the blob). For bytes whose full [`decode`] a test proved.
 pub(super) fn decode_trusted(bytes: &[u8]) -> Option<Catalog<'_>> {
@@ -54,16 +54,12 @@ pub(super) fn decode_trusted(bytes: &[u8]) -> Option<Catalog<'_>> {
     let cols = read_columns(bytes)?;
     let counts = read_counts(&cols)?;
     check_lengths(&cols, &counts)?;
-    let names = std::str::from_utf8(cols[Column::MnamePool.index()]).ok()?;
-    let strs = std::str::from_utf8(cols[Column::StrPool.index()]).ok()?;
-    Some(Catalog {
+    Some(Catalog::assemble(
         cols,
         counts,
-        names,
-        strs,
-        version: header.version,
-        source: header.source,
-    })
+        header.version,
+        header.source,
+    ))
 }
 
 struct Header {
@@ -194,12 +190,12 @@ mod tests {
         cols[Column::TypeName.index()] = &zeros[..at_bound + 2];
         assert!(read_counts(&cols).is_none(), "one more");
         cols[Column::TypeName.index()] = &[];
-        cols[Column::SurfaceName.index()] = &zeros[..2 * MAX_SURFACE_ENTRIES as usize];
+        cols[Column::SurfaceMember.index()] = &zeros[..2 * MAX_SURFACE_ENTRIES as usize];
         assert!(
             read_counts(&cols).is_some(),
             "the most that the surfaces hold"
         );
-        cols[Column::SurfaceName.index()] = &zeros[..2 * (MAX_SURFACE_ENTRIES as usize + 1)];
+        cols[Column::SurfaceMember.index()] = &zeros[..2 * (MAX_SURFACE_ENTRIES as usize + 1)];
         assert!(read_counts(&cols).is_none(), "one more");
     }
 }

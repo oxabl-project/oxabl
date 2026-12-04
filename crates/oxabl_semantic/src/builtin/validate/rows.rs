@@ -98,19 +98,18 @@ fn check_row_flags(cat: &Catalog<'_>, row: u32) -> Option<()> {
     Some(())
 }
 
-/// A surface is sorted by name id, and the name of each entry is the name of its member row. A
-/// surface holds no constructor and no implicit row.
+/// A surface is sorted by the name id of its member rows. A surface holds no constructor and no
+/// implicit row.
 fn check_surface(cat: &Catalog<'_>, ty: u32) -> Option<()> {
     let span = cat.range32(Column::TypeSurfaceStart, ty);
-    for entry in span.clone() {
-        let name = cat.at16(Column::SurfaceName, entry);
+    let mut before = 0;
+    for entry in span {
         let row = cat.at16(Column::SurfaceMember, entry);
-        ensure(cat.at16(Column::MemberName, row) == name)?;
+        let name = cat.at16(Column::MemberName, row);
         ensure(kind(cat, row)? != BuiltinMemberKind::Constructor)?;
         ensure(!is_implicit(cat, row))?;
-        if entry > span.start {
-            ensure(cat.at16(Column::SurfaceName, entry - 1) <= name)?;
-        }
+        ensure(before <= name)?;
+        before = name;
     }
     Some(())
 }

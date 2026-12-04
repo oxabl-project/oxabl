@@ -261,6 +261,11 @@ fn the_tail_rows_are_the_rows_of_the_catalog_tails() {
         .enumerate()
     {
         let rows: Vec<_> = tail_rows(catalog, tail).collect();
+        assert_eq!(
+            catalog.tail(tail).into_iter().collect::<Vec<_>>(),
+            rows,
+            "{tail:?}: Catalog::tail"
+        );
         for name in &names {
             let by_name: Vec<_> = rows
                 .iter()
