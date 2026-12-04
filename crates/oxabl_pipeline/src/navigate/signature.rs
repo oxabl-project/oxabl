@@ -13,7 +13,7 @@
 //! signature. When the arguments do not pick one overload, the answer lists
 //! all of them and names none as active. See `docs/design/signature-help.md`.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,10 @@ use oxabl_ast::{
 };
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::{Kind, Token};
+use oxabl_semantic::builtin::{
+    AccessModifier as BuiltinAccess, BuiltinMemberKind, BuiltinShape, BuiltinType, BuiltinTypeId,
+    Catalog, Extent, MemberView,
+};
 use oxabl_semantic::{
     CallParam, CallParamKind, ClassLattice, ParamMode, PrimitiveTy, Resolution, ResolvedType,
     SiteTarget, SymbolId, SymbolKind, UnresolvedReason, call_candidates, call_param_of,
@@ -88,9 +92,14 @@ struct Sig {
     repeats: bool,
     max_args: Option<usize>,
     /// The declaration states the mode of each parameter. A declaration that
-    /// does not (a built-in function, a catalog of built-in classes) is never
-    /// the one an overload pick chooses and gets no hint.
+    /// does not (a built-in function, a documentation-only row of a built-in
+    /// class) is never the one an overload pick chooses and gets no hint.
     modes_known: bool,
+    /// The declarations of the call may not be all that the receiver has: the
+    /// built-in type is not complete in the catalog. The arguments may then
+    /// reach a declaration that oxabl does not know, so no declaration is
+    /// picked and none gets a hint.
+    open_set: bool,
 }
 
 /// One entry of the parameter list: a parameter, or an include.
@@ -104,6 +113,12 @@ struct Slot {
 }
 
 impl Sig {
+    /// Whether a call that the arguments pick this declaration for reaches
+    /// it, so that the answer may name it active and give hints.
+    fn pickable(&self) -> bool {
+        self.modes_known && !self.open_set
+    }
+
     /// The entry that takes argument `at`, and whether `at` is the first
     /// argument of that entry.
     fn slot_of(&self, at: usize) -> Option<(usize, bool)> {
@@ -399,6 +414,16 @@ fn same_list(text: &[CallParam], analysed: &[CallParam]) -> bool {
 struct Resolver<'n, 's, 'a> {
     nav: &'n Navigation<'s, 'a>,
     files: RefCell<HashMap<PathBuf, Option<Rc<Loaded>>>>,
+    /// The symbol that the analysed file made for each built-in class, read on
+    /// the first constructor of a built-in class.
+    builtin_symbols: OnceCell<HashMap<BuiltinTypeId, SymbolId>>,
+}
+
+/// The built-in class that the receiver of a method call is.
+struct Receiver {
+    ty: BuiltinTypeId,
+    /// The receiver is a type name, so the call reaches static members.
+    wants_static: bool,
 }
 
 impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
@@ -406,6 +431,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         Resolver {
             nav,
             files: RefCell::new(HashMap::new()),
+            builtin_symbols: OnceCell::new(),
         }
     }
 
@@ -452,7 +478,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
                         continue;
                     };
                     return match references.get(node)? {
-                        Resolution::Resolved(sym) => self.symbol_sigs(node, *sym),
+                        Resolution::Resolved(sym) => self.symbol_sigs(tokens, call, node, *sym),
                         Resolution::Unresolved {
                             name,
                             reason: UnresolvedReason::External,
@@ -481,18 +507,50 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         }
     }
 
-    /// The declarations of the function or method `sym`.
-    fn symbol_sigs(&self, node: NodeId, sym: SymbolId) -> Option<Vec<Sig>> {
+    /// The declarations of the function or method `sym`, called as `call`.
+    fn symbol_sigs(
+        &self,
+        tokens: &[Token],
+        call: &Call,
+        node: NodeId,
+        sym: SymbolId,
+    ) -> Option<Vec<Sig>> {
         let symbols = &self.nav.model.semantic.symbols;
-        if symbols.get(sym).kind != SymbolKind::Function || symbols.is_untyped_member(node) {
+        if symbols.get(sym).kind != SymbolKind::Function {
             return None;
+        }
+        let mut candidates = call_candidates(symbols, sym);
+        // The type check gives an untyped member no type, and the member may have
+        // declarations that oxabl does not know. A member of a built-in class is
+        // the exception: the catalog is the source of its declarations, and a type
+        // that is not complete gives open sigs.
+        let mut open_set = false;
+        if symbols.is_untyped_member(node) {
+            let receiver = self.builtin_receiver(tokens, call)?;
+            let catalog = Catalog::shipped();
+            let rows: Vec<MemberView<'_>> = candidates
+                .iter()
+                .map(|&candidate| symbols.builtin_member(candidate).map(|r| catalog.member(r)))
+                .collect::<Option<_>>()?;
+            // A call through a type name reaches the static declarations only, and
+            // a call through an object the others.
+            candidates = candidates
+                .into_iter()
+                .zip(&rows)
+                .filter(|(_, row)| row.is_static() == receiver.wants_static)
+                .map(|(candidate, _)| candidate)
+                .collect();
+            open_set = !catalog.ty(receiver.ty).is_complete()
+                || rows
+                    .iter()
+                    .any(|row| !catalog.ty(row.owner()).is_complete());
         }
         let mut sigs: Vec<Sig> = Vec::new();
         let mut by_file: Vec<(oxabl_semantic::IndexedFileId, Vec<SymbolId>)> = Vec::new();
         // Candidates that neither the unit nor a class file of the workspace
         // declares.
         let mut catalog: Vec<SymbolId> = Vec::new();
-        for candidate in call_candidates(symbols, sym) {
+        for candidate in candidates {
             let symbol = symbols.get(candidate);
             if let Some(file) = symbols.member_file(candidate) {
                 match by_file.iter_mut().find(|(known, _)| *known == file) {
@@ -510,10 +568,51 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             sigs.extend(self.member_sigs(file, name, &candidates)?);
         }
         if !catalog.is_empty() {
-            sigs.extend(self.builtin_class_sigs(&catalog)?);
+            sigs.extend(self.builtin_class_sigs(&catalog, open_set)?);
         }
         dedupe(&mut sigs);
         (!sigs.is_empty()).then_some(sigs)
+    }
+
+    /// The built-in class that the receiver of the method call `call` is, and
+    /// whether it is a type name. `None` for any other receiver: a call that
+    /// is not `receiver:name(`, a user class, a result of a call.
+    fn builtin_receiver(&self, tokens: &[Token], call: &Call) -> Option<Receiver> {
+        let colon = before(tokens, call.name.0)?;
+        let last = before(tokens, colon)?;
+        let semantic = &self.nav.model.semantic;
+        let symbols = &semantic.symbols;
+        let (start, end) = (tokens[last].start, tokens[last].end);
+        self.nav
+            .site_index()
+            .holding(start)
+            .map(|at| &symbols.sites()[at])
+            .filter(|site| site.span.end == end && site.span.start <= start)
+            .find_map(|site| match &site.target {
+                SiteTarget::Type(Resolution::Resolved(class)) => Some(Receiver {
+                    ty: symbols.builtin_class(*class)?,
+                    wants_static: true,
+                }),
+                SiteTarget::Reference(node) => {
+                    let Resolution::Resolved(var) = semantic.references.get(*node)? else {
+                        return None;
+                    };
+                    let symbol = symbols.get(*var);
+                    let (SymbolKind::Variable | SymbolKind::Parameter | SymbolKind::Property) =
+                        symbol.kind
+                    else {
+                        return None;
+                    };
+                    let Some(ResolvedType::Class(class)) = &symbol.data_type else {
+                        return None;
+                    };
+                    Some(Receiver {
+                        ty: symbols.builtin_class(*class)?,
+                        wants_static: false,
+                    })
+                }
+                _ => None,
+            })
     }
 
     /// The declaration of the routine whose name is at `name` in the unit.
@@ -591,10 +690,24 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
     }
 
     /// The signatures of `candidates`, the methods of a built-in class that no
-    /// file declares. A catalog of the members of built-in classes answers
-    /// here. None does yet, so such a call has no signature.
-    fn builtin_class_sigs(&self, _candidates: &[SymbolId]) -> Option<Vec<Sig>> {
-        None
+    /// file declares. Each candidate stands for one row of the catalog
+    /// (`SymbolTable::builtin_member`); `None` when one does not, or its row is
+    /// not a method. `open_set` is true when the type may have more overloads
+    /// than the catalog holds.
+    fn builtin_class_sigs(&self, candidates: &[SymbolId], open_set: bool) -> Option<Vec<Sig>> {
+        let symbols = &self.nav.model.semantic.symbols;
+        let catalog = Catalog::shipped();
+        candidates
+            .iter()
+            .map(|&candidate| {
+                let row = catalog.member(symbols.builtin_member(candidate)?);
+                if row.kind() != BuiltinMemberKind::Method {
+                    return None;
+                }
+                let call = symbols.method_params(candidate).map(<[CallParam]>::to_vec);
+                builtin_sig(row, call, open_set)
+            })
+            .collect()
     }
 
     /// The built-in function `name` called at `node`.
@@ -636,7 +749,7 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
             );
         }
         if symbol.declaration == NodeId::DUMMY {
-            return self.builtin_constructor_sigs(class);
+            return self.builtin_constructor_sigs(class, access);
         }
         if symbol.kind != SymbolKind::Class {
             return None;
@@ -670,13 +783,92 @@ impl<'n, 's, 'a> Resolver<'n, 's, 'a> {
         )
     }
 
-    /// The constructors of `class`, a built-in class that no file declares.
-    /// The catalog of the members of built-in classes answers here, as it does
-    /// for the methods in `builtin_class_sigs`. None does yet, so `NEW` and
-    /// `SUPER(` of such a class have no signature. The signatures it gives
-    /// state no modes (`Sig::modes_known` is `false`).
-    fn builtin_constructor_sigs(&self, _class: SymbolId) -> Option<Vec<Sig>> {
-        None
+    /// The constructors of `class`, a built-in class that no file declares, that
+    /// `access` reaches. `None` for a symbol that is no built-in class, and for a
+    /// class that `NEW` cannot make (`SUPER(` may call the constructor of an
+    /// abstract class).
+    fn builtin_constructor_sigs(
+        &self,
+        class: SymbolId,
+        access: ConstructorAccess,
+    ) -> Option<Vec<Sig>> {
+        let symbols = &self.nav.model.semantic.symbols;
+        let ty = symbols.builtin_class(class)?;
+        let catalog = Catalog::shipped();
+        let view = catalog.ty(ty);
+        if access == ConstructorAccess::Public && !view.can_new() {
+            return None;
+        }
+        let open_set = !view.is_complete();
+        let mut sigs = Vec::new();
+        for id in catalog.constructors(ty) {
+            let row = catalog.member(id);
+            let reached = match row.access() {
+                BuiltinAccess::Public => true,
+                BuiltinAccess::Protected => access == ConstructorAccess::Inherited,
+                _ => false,
+            };
+            if row.is_static() || !reached {
+                continue;
+            }
+            let call = Some(self.builtin_call_params(&row));
+            sigs.push(builtin_sig(row, call, open_set)?);
+        }
+        (!sigs.is_empty()).then_some(sigs)
+    }
+
+    /// The parameters of the row `row` as the pick reads them, in the symbol
+    /// space of the analysed file. A class that the file has no symbol for
+    /// is `Unknown`: no argument of the file has that type.
+    fn builtin_call_params(&self, row: &MemberView<'_>) -> Vec<CallParam> {
+        let symbols = &self.nav.model.semantic.symbols;
+        let catalog = Catalog::shipped();
+        let class_symbol = |ty: BuiltinTypeId| {
+            self.builtin_symbols
+                .get_or_init(|| {
+                    symbols
+                        .iter()
+                        .filter_map(|(sym, _)| Some((symbols.builtin_class(sym)?, sym)))
+                        .collect()
+                })
+                .get(&ty)
+                .copied()
+        };
+        let with_extent = |element: ResolvedType, extent: Extent| match extent {
+            Extent::Scalar => element,
+            _ if matches!(element, ResolvedType::Unknown) => element,
+            Extent::Fixed(count) => ResolvedType::Array {
+                element: Box::new(element),
+                extent: Some(u32::from(count)),
+            },
+            Extent::Indeterminate => ResolvedType::Array {
+                element: Box::new(element),
+                extent: None,
+            },
+        };
+        row.params()
+            .map(|param| CallParam {
+                mode: param.mode,
+                kind: match param.ty {
+                    BuiltinType::Shape(BuiltinShape::Buffer) => CallParamKind::Buffer,
+                    BuiltinType::Shape(BuiltinShape::Table) => CallParamKind::Table,
+                    BuiltinType::Shape(BuiltinShape::TableHandle) => CallParamKind::TableHandle,
+                    BuiltinType::Shape(BuiltinShape::Dataset) => CallParamKind::Dataset,
+                    BuiltinType::Shape(BuiltinShape::DatasetHandle) => CallParamKind::DatasetHandle,
+                    BuiltinType::Primitive(primitive, extent) => CallParamKind::Value(with_extent(
+                        ResolvedType::Primitive(primitive),
+                        extent,
+                    )),
+                    BuiltinType::Class(ty, extent) if !catalog.ty(ty).is_generic() => {
+                        CallParamKind::Value(match class_symbol(ty) {
+                            Some(sym) => with_extent(ResolvedType::Class(sym), extent),
+                            None => ResolvedType::Unknown,
+                        })
+                    }
+                    _ => CallParamKind::Value(ResolvedType::Unknown),
+                },
+            })
+            .collect()
     }
 
     /// The declared name of the class that the unit defines.
@@ -1035,6 +1227,7 @@ fn builtin_table_sigs(full: &str, doc: &crate::keyword_docs::KeywordDoc) -> Opti
             repeats: builtin.repeats,
             max_args: builtin.max_args,
             modes_known: false,
+            open_set: false,
         })
         .collect();
     (!sigs.is_empty()).then_some(sigs)
@@ -1279,7 +1472,96 @@ fn signature(
         repeats: false,
         max_args: None,
         modes_known: true,
+        open_set: false,
     })
+}
+
+/// The signature of a row of the catalog: its label is `MemberView::write_signature`.
+/// `call` is the list that the pick reads. A documentation-only row states no mode,
+/// so it is never picked and gets no hint. `None` when the label does not read as the
+/// row says.
+fn builtin_sig(row: MemberView<'_>, call: Option<Vec<CallParam>>, open_set: bool) -> Option<Sig> {
+    let catalog = Catalog::shipped();
+    let docs_only = row.is_docs_only();
+    let mut label = String::new();
+    row.write_signature(&mut label);
+    let ranges = parameter_spans(&label)?;
+    let mut params = Vec::with_capacity(ranges.len());
+    for param in row.params() {
+        let name = catalog.str(param.name);
+        params.push(Param {
+            name: (!name.is_empty()).then(|| name.to_string()),
+            mode: (!docs_only).then_some(param.mode),
+            keyword: match param.ty {
+                BuiltinType::Shape(BuiltinShape::Buffer) => ArgumentKeyword::Buffer,
+                BuiltinType::Shape(BuiltinShape::Table) => ArgumentKeyword::Table,
+                BuiltinType::Shape(BuiltinShape::TableHandle) => ArgumentKeyword::TableHandle,
+                BuiltinType::Shape(BuiltinShape::Dataset) => ArgumentKeyword::Dataset,
+                BuiltinType::Shape(BuiltinShape::DatasetHandle) => ArgumentKeyword::DatasetHandle,
+                _ => ArgumentKeyword::None,
+            },
+        });
+    }
+    if params.len() != ranges.len() {
+        return None;
+    }
+    let mut documentation = format!("Declared in {}.", catalog.ty(row.owner()).name());
+    if docs_only {
+        documentation
+            .push_str(" From the documentation only: oxabl has no runtime signature for it.");
+    }
+    Some(Sig {
+        info: SignatureInfo {
+            label,
+            parameters: ranges,
+            active_parameter: None,
+            documentation: Some(documentation),
+        },
+        params,
+        slots: params_slots(row.params().len()),
+        call,
+        repeats: false,
+        max_args: None,
+        modes_known: !docs_only,
+        open_set,
+    })
+}
+
+fn params_slots(count: usize) -> Vec<Slot> {
+    (0..count)
+        .map(|_| Slot {
+            width: 1,
+            include: None,
+        })
+        .collect()
+}
+
+/// The bytes of each parameter in the label that `write_signature` makes: the
+/// text between the first `(` and its `)`, cut at the commas outside `<>`.
+/// `None` when the label has no such list.
+fn parameter_spans(label: &str) -> Option<Vec<Range<usize>>> {
+    let open = label.find('(')?;
+    let mut spans = Vec::new();
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    for (at, byte) in label.bytes().enumerate().skip(start) {
+        match byte {
+            b'<' => depth += 1,
+            b'>' => depth = depth.checked_sub(1)?,
+            b',' if depth == 0 => {
+                spans.push(start..at);
+                start = at + 2;
+            }
+            b')' if depth == 0 => {
+                if start < at {
+                    spans.push(start..at);
+                }
+                return Some(spans);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn sig_clone(sig: &Sig) -> Sig {
@@ -1299,6 +1581,7 @@ fn sig_clone(sig: &Sig) -> Sig {
         repeats: sig.repeats,
         max_args: sig.max_args,
         modes_known: sig.modes_known,
+        open_set: sig.open_set,
     }
 }
 
@@ -1326,7 +1609,7 @@ fn can_name_a_call(kind: Kind, word: &str) -> bool {
 /// The index of the declaration the call reaches, when it is sure and the
 /// declaration states its modes: the pick reads them.
 fn picked_sig(sigs: &[Sig], reach: &oxabl_semantic::CallReach) -> Option<usize> {
-    reach.picked.filter(|&at| sigs[at].modes_known)
+    reach.picked.filter(|&at| sigs[at].pickable())
 }
 
 /// Whether an argument that is the name `argument` repeats what the hint for
@@ -1394,7 +1677,9 @@ impl Navigation<'_, '_> {
         let open = call.open;
         let args = arguments(tokens, text, open);
         let active = match sigs.len() {
-            1 => Some(0),
+            // The only declaration is the one the call reaches, unless the set
+            // is open: another declaration may exist.
+            1 => (!sigs[0].open_set).then_some(0),
             _ if args.items.iter().any(Option::is_none) => None,
             _ => picked_sig(&sigs, &resolver.reach(tokens, text, &sigs, &args)),
         };
@@ -1492,7 +1777,7 @@ impl Navigation<'_, '_> {
                 1 => Some(0),
                 _ => picked_sig(&sigs, &resolver.reach(tokens, text, &sigs, &args)),
             };
-            let Some(sig) = target.map(|at| &sigs[at]).filter(|sig| sig.modes_known) else {
+            let Some(sig) = target.map(|at| &sigs[at]).filter(|sig| sig.pickable()) else {
                 continue;
             };
             for (index, arg) in args.items.iter().enumerate() {
@@ -1655,6 +1940,7 @@ mod tests {
             repeats: false,
             max_args: None,
             modes_known,
+            open_set: false,
         }
     }
 
@@ -1668,6 +1954,56 @@ mod tests {
         assert_eq!(picked_sig(&sigs, &reach(Some(0))), Some(0));
         assert_eq!(picked_sig(&sigs, &reach(Some(1))), None);
         assert_eq!(picked_sig(&sigs, &reach(None)), None);
+    }
+
+    #[test]
+    fn a_documentation_only_row_states_no_mode() {
+        let catalog = Catalog::shipped();
+        let class = catalog.type_named("Progress.Lang", "Class").unwrap();
+        let (docs, reflected): (Vec<_>, Vec<_>) = catalog
+            .surface(class)
+            .into_iter()
+            .map(|id| catalog.member(id))
+            .filter(|row| row.kind() == BuiltinMemberKind::Method && row.params().len() > 0)
+            .partition(MemberView::is_docs_only);
+        assert!(!docs.is_empty() && !reflected.is_empty());
+        for row in docs {
+            let sig = builtin_sig(row, None, false).unwrap();
+            assert!(!sig.modes_known, "{}", sig.info.label);
+            assert!(sig.params.iter().all(|p| p.mode.is_none()));
+        }
+        for row in reflected {
+            let sig = builtin_sig(row, None, false).unwrap();
+            assert!(sig.modes_known, "{}", sig.info.label);
+            assert!(sig.params.iter().all(|p| p.mode.is_some()));
+        }
+    }
+
+    #[test]
+    fn the_parameters_of_a_label_are_cut_outside_the_angle_brackets() {
+        let label = "METHOD F(INPUT a AS List<A, Map<B, C>>, OUTPUT b AS INTEGER EXTENT) AS VOID";
+        let spans = parameter_spans(label).unwrap();
+        let texts: Vec<&str> = spans.iter().map(|r| &label[r.clone()]).collect();
+        assert_eq!(
+            texts,
+            [
+                "INPUT a AS List<A, Map<B, C>>",
+                "OUTPUT b AS INTEGER EXTENT"
+            ]
+        );
+        assert_eq!(parameter_spans("METHOD F() AS VOID").unwrap(), []);
+        assert_eq!(parameter_spans("METHOD F(INPUT a AS List<A"), None);
+    }
+
+    #[test]
+    fn a_declaration_of_an_open_set_is_never_picked() {
+        let reach = oxabl_semantic::CallReach {
+            possible: vec![0],
+            picked: Some(0),
+        };
+        let mut open = sig(true);
+        open.open_set = true;
+        assert_eq!(picked_sig(&[open], &reach), None);
     }
 
     #[test]
